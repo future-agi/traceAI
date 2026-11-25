@@ -443,7 +443,7 @@ func (s *spanSanitizer) spend(n, bytes, depth int) {
 }
 func (s *spanSanitizer) text(key, value string) string {
 	s.spend(1, len(value), 0)
-	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace, s.registered()...)
+	value = wire.Unguarded.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace, s.registered()...)
 	return sanitize(value, s.config.TraceConfig).(string)
 }
 
@@ -484,7 +484,7 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 		return s.text("", value), true
 	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
 		s.spend(1, len(value), 0)
-		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
+		value = wire.Unguarded.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
 		return sanitize(value, s.config.TraceConfig).(string), true
 	}
 	return "", false
@@ -494,9 +494,9 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 // mode when its MIME/type context may be incomplete.
 func (s *spanSanitizer) walk(values, siblings map[string]any) any {
 	if s.risk != nil {
-		return wire.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk, s.registered()...)
+		return wire.Unguarded.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk, s.registered()...)
 	}
-	return wire.PrivacyValueWithMasker(values, "", siblings, s.secrets.replace, s.registered()...)
+	return wire.Unguarded.PrivacyValueWithMasker(values, "", siblings, s.secrets.replace, s.registered()...)
 }
 
 func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int, _ int) []attribute.KeyValue {
