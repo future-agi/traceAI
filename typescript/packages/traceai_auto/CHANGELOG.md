@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Changed
+- With the next `@traceai/fi-core` release, a plaintext (`http://`) base URL that carries FI keys is allowed by default to a private host as well as to literal loopback: a literal IP in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`, a single-label name, a name under `.svc.cluster.local`, `.internal` or `.home.arpa`, or `<service>.<namespace>.svc`, judged on the host as written with no DNS lookup. `FI_ALLOW_INSECURE_HTTP=0` refuses private hosts (loopback only) unless `allowInsecureHttp: true` is passed; `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp: true` allows any host that is not Future AGI, as before. See the `@traceai/fi-core` changelog for the full list.
 - Exports use `@traceai/fi-core`'s shared credential pair rule: the value of a credential-named pair in text (`password=…`, `token: …`, `"secret": …`, `--token …`), in a URL fragment or path segment, or under a vocabulary name such as `pwd` or `pin`, is exported as `<redacted>` to the end of the value. Object keys take the same text rules.
 
 ## [0.4.2] - 2026-11-20

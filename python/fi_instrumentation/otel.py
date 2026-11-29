@@ -2,6 +2,7 @@ import atexit
 import collections
 import contextlib
 import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -1135,8 +1136,8 @@ def _guard_future_agi_request(
     The endpoint rules of the exporters apply before any request: a Future AGI host reached over http, or in a form that
     cannot be verified, raises UnsupportedFutureAGIEndpointError (which names FI_BASE_URL) when Future AGI credentials are
     set. ``named`` marks a URL the user configured as their Future AGI base, which is then treated as self-hosted when
-    it is not a futureagi.com host. A plain http base on a host other than loopback is refused unless it is opted in
-    (see ``_authorize_plain_text``).
+    it is not a futureagi.com host. A plain http base is allowed to loopback and, by default, to a private host; any
+    other host is refused unless it is opted in (see ``_authorize_plain_text``).
     """
     # The base as written is checked first (``from_env``: it is the one the environment names), then the request URL.
     _check_future_agi_endpoint(base or url, False, named=named or from_env)
@@ -1406,7 +1407,7 @@ def _written_host(endpoint: str | None) -> str | None:
     """The host of a URL or gRPC target as written, lower-cased and without brackets, before any normalisation.
 
     One trailing dot stays on the host, and forms a parser rewrites (``127.1``, ``0x7f.0.0.1``, ``2130706433``) stay as
-    written. Every loopback decision reads this host.
+    written. Every loopback and private-host decision reads this host.
     """
     if not endpoint:
         return None
@@ -1428,10 +1429,57 @@ def _is_loopback_host(host: str | None) -> bool:
     """True only for the literal forms ``localhost``, ``127.0.0.1`` and ``::1`` (``[::1]``), as written.
 
     A form a parser rewrites into loopback (``127.1``, ``0x7f.0.0.1``, ``2130706433``), a trailing dot
-    (``127.0.0.1.``, ``localhost.``) and a name that merely ends in ``.localhost`` are not loopback: they are treated
-    like any other self-hosted host.
+    (``127.0.0.1.``, ``localhost.``) and a name that merely ends in ``.localhost`` are not loopback: they are judged
+    like any other self-hosted host (see ``_is_private_host``).
     """
     return bool(host) and host.strip("[]").lower() in _LOOPBACK_FORMS
+
+
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+_PRIVATE_SUFFIXES = (".svc.cluster.local", ".internal", ".home.arpa")
+_NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
+# gRPC reads these as resolver schemes (``dns:host``, ``xds:name``), not as a host, so none of them is a private name.
+_RESOLVER_SCHEME_LABELS = frozenset({"dns", "unix", "unix-abstract", "xds", "google-c2p", "ipv4", "ipv6", "vsock"})
+
+
+def _is_name_label(label: str) -> bool:
+    return len(label) <= 63 and _HOST_LABEL.fullmatch(label) is not None
+
+
+def _is_private_host(host: str | None) -> bool:
+    """True when ``host``, as written, is a private host, judged without DNS resolution.
+
+    A private host is a literal address in ``10.0.0.0/8``, ``172.16.0.0/12``, ``192.168.0.0/16`` or ``fc00::/7``;
+    a single-label ASCII name of at most 63 characters matching ``[a-z0-9]([a-z0-9-]*[a-z0-9])?`` and not all digits
+    or ``0x[0-9a-f]*``; a name of valid labels ending in ``.svc.cluster.local``, ``.internal`` or ``.home.arpa`` with at
+    least one label before the suffix; or exactly three valid labels ending in ``.svc``.
+
+    A trailing dot, ``.local``, link-local or CGNAT address, any other literal IP, numeric shorthand, a two-label
+    ``name.svc``, IPv4-mapped IPv6 and other multi-label names are not private.
+    """
+    if not host:
+        return False
+    host = host.lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or not host.isascii() or host.endswith(".") or "%" in host or _is_futureagi_host(host):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        return any(address.version == network.version and address in network for network in _PRIVATE_NETWORKS)
+    labels = host.split(".")
+    if not all(_is_name_label(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return _NUMERIC_LABEL.fullmatch(host) is None and host not in _RESOLVER_SCHEME_LABELS
+    if len(labels) == 3 and labels[2] == "svc":
+        return True
+    return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _PRIVATE_SUFFIXES)
 
 
 def _plain_text_requested(target: tuple[str, str, int], insecure: Any) -> bool:
@@ -1455,8 +1503,8 @@ def _force_tls_for_future_agi(endpoint: str | None, insecure: Any, allow: bool =
     A futureagi.com target is reached over TLS only: a plain channel asked for by the ``insecure`` argument, by
     ``OTEL_EXPORTER_OTLP_TRACES_INSECURE`` or ``OTEL_EXPORTER_OTLP_INSECURE``, or by an ``http`` scheme raises
     UnsupportedFutureAGIEndpointError (``insecure_futureagi_grpc``). Loopback keeps the configured channel. Any other
-    host uses TLS unless the settings ask for plain text, which needs the opt-in (see ``_authorize_plain_text``);
-    with it, the configured plain channel is kept.
+    host uses TLS unless the settings ask for plain text, which is allowed to a private host by default and to any other
+    host with the opt-in (see ``_authorize_plain_text``); when allowed, the configured plain channel is kept.
     """
     target = _grpc_target(endpoint)
     if target is None or _is_loopback_host(_written_host(endpoint)):
@@ -1577,22 +1625,73 @@ def _client_may_proxy(session: Any, host: str, port: int) -> bool:
         return True
 
 
-def _authorize_plain_text(host: str, port: int, allow: bool = False, session: Any = None, grpc: bool = False) -> None:
-    """Allow Future AGI keys on a plain (not TLS) channel to ``host:port``, or raise UnsupportedFutureAGIEndpointError.
+_PRIVATE_HOSTS_TEXT = (
+    "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, written as a canonical address (four "
+    "decimal octets without leading zeros, or an IPv6 literal; another spelling of an address is refused); a single-label ASCII name of at most 63 "
+    "characters matching [a-z0-9]([a-z0-9-]*[a-z0-9])? that is not all digits or 0x[0-9a-f]*; a multi-label name with "
+    "valid labels ending in .svc.cluster.local, .internal or .home.arpa, with at least one label before the suffix; or "
+    "exactly three valid labels ending in .svc (<service>.<namespace>.svc)"
+)
 
-    Loopback needs no opt-in. Any other host needs ``FI_ALLOW_INSECURE_HTTP=1`` or the ``allow_insecure_http`` option
-    (``insecure_self_hosted_target``). A ``requests`` session the caller passed that may use a proxy, or cannot be inspected,
-    is refused (``proxied``); a transport this package builds for a plain channel has proxies off (see
-    ``_without_proxies``). An allowed channel to a host other than loopback logs one warning per process that names the
-    setting and the origin (scheme, host and port), and no userinfo, path, query or key.
+
+def _plain_text_origin(host: str, port: int, grpc: bool) -> str:
+    """The origin of a plain channel for a log line: scheme, host as written (IPv6 in brackets) and port."""
+    host = host.strip("[]").lower()
+    shown = f"[{host}]" if ":" in host else host
+    return f"{'grpc' if grpc else 'http'}://{shown}:{port}"
+
+
+def _authorize_plain_text(host: str, port: int, allow: bool = False, session: Any = None, grpc: bool = False) -> None:
+    """Allow Future AGI keys on a plain channel to ``host:port``, or raise UnsupportedFutureAGIEndpointError.
+
+    The host is judged as written, with no DNS lookup, in this order:
+
+    - a futureagi.com host is refused (``insecure_futureagi_http``, or ``insecure_futureagi_grpc`` for gRPC);
+    - literal loopback (``localhost``, ``127.0.0.1``, ``::1``) is allowed with no setting;
+    - the ``allow_insecure_http`` option, or ``FI_ALLOW_INSECURE_HTTP=1`` (exactly ``1``), allows any other host;
+    - ``FI_ALLOW_INSECURE_HTTP=0`` (exactly ``0``) allows loopback only;
+    - a private host (see ``_is_private_host``) is allowed by default;
+    - any other host is refused (``insecure_self_hosted_target``).
+
+    Another value of ``FI_ALLOW_INSECURE_HTTP`` (``true``, `` 1``, empty) is read as unset. The option outranks the
+    environment, so ``allow_insecure_http=True`` allows a host under ``FI_ALLOW_INSECURE_HTTP=0`` too.
+
+    A ``requests`` session the caller passed that may use a proxy, or cannot be inspected, is refused (``proxied``); a
+    transport this package builds for a plain channel has proxies off (see ``_without_proxies``). The first allowed channel
+    to a host other than loopback logs one warning per process that names the origin (scheme, host and port) and why it was
+    allowed, and no userinfo, path, query, header value or key.
     """
-    loopback = _is_loopback_host(host)
-    if not loopback and not (allow or os.environ.get(_ALLOW_INSECURE_HTTP) == "1"):
+    if _is_futureagi_host(host):
+        code = "insecure_futureagi_grpc" if grpc else "insecure_futureagi_http"
         raise UnsupportedFutureAGIEndpointError(
-            "Future AGI keys are not sent over a plain channel to a host other than loopback. Use https (or TLS), or set "
-            f"{_ALLOW_INSECURE_HTTP}=1 (or the allow_insecure_http option) to allow it for your own self-hosted collector.",
-            "insecure_self_hosted_target",
+            "A Future AGI host is reached over TLS only, so the Future AGI credentials are not sent to it over a plain channel. "
+            "Use the https (or TLS) Future AGI endpoint, or remove the credentials.",
+            code,
         )
+    loopback = _is_loopback_host(host)
+    setting = os.environ.get(_ALLOW_INSECURE_HTTP)
+    reason = None
+    if not loopback:
+        if allow is True or setting == "1":
+            reason = f"allowed by {_ALLOW_INSECURE_HTTP} / the option"
+        elif setting == "0":
+            raise UnsupportedFutureAGIEndpointError(
+                f"{_ALLOW_INSECURE_HTTP}=0 allows loopback only (localhost, 127.0.0.1, ::1), so Future AGI keys are not sent "
+                "over a plain channel (http://, or gRPC without TLS) to this host. Use https (or TLS), unset "
+                f"{_ALLOW_INSECURE_HTTP} to allow private hosts as well, or set {_ALLOW_INSECURE_HTTP}=1 (or the "
+                "allow_insecure_http option) to allow it for your own self-hosted collector.",
+                "insecure_self_hosted_target",
+            )
+        elif _is_private_host(host):
+            reason = f"a private host, allowed by default; set {_ALLOW_INSECURE_HTTP}=0 to refuse"
+        else:
+            raise UnsupportedFutureAGIEndpointError(
+                "Future AGI keys are sent over a plain channel (http://, or gRPC without TLS) only to loopback (localhost, "
+                f"127.0.0.1, ::1) and, by default, to a private host: {_PRIVATE_HOSTS_TEXT}. This host is not one of them. "
+                f"Use https (or TLS), or set {_ALLOW_INSECURE_HTTP}=1 (or the allow_insecure_http option) to allow it for "
+                f"your own self-hosted collector. {_ALLOW_INSECURE_HTTP}=0 allows loopback only.",
+                "insecure_self_hosted_target",
+            )
     if session is not None and _client_may_proxy(session, host, port):
         raise UnsupportedFutureAGIEndpointError(
             "The requests session passed to the exporter may send through a proxy, or cannot be inspected, so Future AGI keys "
@@ -1604,10 +1703,9 @@ def _authorize_plain_text(host: str, port: int, allow: bool = False, session: An
         return
     _PLAIN_TEXT_WARNED.add(f"{host}:{port}")
     logger.warning(
-        "Future AGI keys are sent over a plain channel to http://%s:%s, allowed by %s. Use https (or TLS) to send them over TLS.",
-        host,
-        port,
-        _ALLOW_INSECURE_HTTP,
+        "Future AGI keys are sent over a plain channel to %s: %s. Use https (or TLS) to send them over TLS.",
+        _plain_text_origin(host, port, grpc),
+        reason,
     )
 
 
@@ -1866,8 +1964,9 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         headers: Headers to send when exporting. For a Future AGI endpoint, the
             `FI_API_KEY` and `FI_SECRET_KEY` environment variables are added when no
             credential header is given.
-        allow_insecure_http (bool): Allow Future AGI keys over a plain channel to a self-hosted host other
-            than loopback, like ``FI_ALLOW_INSECURE_HTTP=1``. It does not apply to a Future AGI host. A plain
+        allow_insecure_http (bool): Allow Future AGI keys over a plain channel to any self-hosted host, like
+            ``FI_ALLOW_INSECURE_HTTP=1``; loopback and private hosts are allowed without it unless
+            ``FI_ALLOW_INSECURE_HTTP=0``, which this option outranks. It does not apply to a Future AGI host. A plain
             channel this exporter builds reads no proxy (``grpc.enable_http_proxy`` is ``0``).
     """
 
@@ -1951,8 +2050,9 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         headers: Headers to send when exporting. For a Future AGI endpoint, the
             `FI_API_KEY` and `FI_SECRET_KEY` environment variables are added when no
             credential header is given.
-        allow_insecure_http (bool): Allow Future AGI keys over plain http to a self-hosted host other than
-            loopback, like ``FI_ALLOW_INSECURE_HTTP=1``. It does not apply to a Future AGI host. A plain
+        allow_insecure_http (bool): Allow Future AGI keys over plain http to any self-hosted host, like
+            ``FI_ALLOW_INSECURE_HTTP=1``; loopback and private hosts are allowed without it unless
+            ``FI_ALLOW_INSECURE_HTTP=0``, which this option outranks. It does not apply to a Future AGI host. A plain
             channel with a session this exporter builds reads no proxy; a session you pass that may use a proxy,
             or cannot be inspected (a hook, a routing function of ``requests`` replaced on a class or the session), raises
             ``UnsupportedFutureAGIEndpointError`` (code ``proxied``). The exporter then sends with an isolated copy of it, made
