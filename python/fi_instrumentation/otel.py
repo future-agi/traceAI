@@ -1626,7 +1626,8 @@ def _client_may_proxy(session: Any, host: str, port: int) -> bool:
 
 
 _PRIVATE_HOSTS_TEXT = (
-    "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7; a single-label ASCII name of at most 63 "
+    "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, written as a canonical address (four "
+    "decimal octets without leading zeros, or an IPv6 literal; another spelling of an address is refused); a single-label ASCII name of at most 63 "
     "characters matching [a-z0-9]([a-z0-9-]*[a-z0-9])? that is not all digits or 0x[0-9a-f]*; a multi-label name with "
     "valid labels ending in .svc.cluster.local, .internal or .home.arpa, with at least one label before the suffix; or "
     "exactly three valid labels ending in .svc (<service>.<namespace>.svc)"

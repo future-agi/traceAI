@@ -277,3 +277,29 @@ describe("one warning per process, naming the origin and why it was allowed", ()
     expect(logged.join("\n")).not.toMatch(MARKERS);
   });
 });
+
+describe("IPv6, spellings and https", () => {
+  test("bracketed IPv6 loopback parses for gRPC and is allowed, strict mode too", () => {
+    for (const setting of [undefined, "0"]) {
+      if (setting === undefined) delete process.env.FI_ALLOW_INSECURE_HTTP; else process.env.FI_ALLOW_INSECURE_HTTP = setting;
+      expect(decide("http://[::1]:4317", "grpc")).toMatchObject({ tls: false, plaintextOptIn: false });
+      expect(decide("[::1]:4317", "grpc", { credentials: insecure() })).toMatchObject({ tls: false, plaintextOptIn: false });
+    }
+  });
+  test("link-local IPv6 is refused for gRPC by default", () => {
+    expect(refusal(() => decide("http://[fe80::1]:4317", "grpc"))?.code).toBe("FI_PLAINTEXT_NOT_ALLOWED");
+  });
+  test.each(["http://010.0.0.1:4318", "http://0x0a.0.0.1:4318", "http://10.1:4318", "http://[::ffff:10.0.0.1]:4318"])(
+    "%s fails closed, says only a canonical address counts, and echoes nothing", base => {
+      const error = refusal(() => decide(`${base}/v1/traces?token=synthetic-query-secret`));
+      expect(error?.code).toBe("FI_PLAINTEXT_NOT_ALLOWED");
+      expect(error?.message).toMatch(/canonical address/);
+      expect(error?.message).toMatch(/another spelling of an address is refused/);
+      expect(error?.message).not.toMatch(/synthetic|token=|010\.|0x0a/);
+    });
+  test.each([undefined, "0", "1"])("FI_ALLOW_INSECURE_HTTP=%p leaves https endpoints unchanged", setting => {
+    if (setting !== undefined) process.env.FI_ALLOW_INSECURE_HTTP = setting;
+    expect(decide("https://collector.example:4318")).toMatchObject({ keys: true, tls: true });
+    expect(decide("https://collector.example:4317", "grpc")).toMatchObject({ keys: true, tls: true });
+  });
+});

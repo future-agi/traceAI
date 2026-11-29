@@ -27,7 +27,8 @@ const MESSAGES: Record<FiKeyRefusalCode, string> = {
   FI_EMPTY_AUTHORITY: "The endpoint has an empty host (scheme followed by no host), so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.",
   FI_PLAINTEXT_FI_HOST: "Future AGI keys are sent only over TLS: use an https:// endpoint for a Future AGI host.",
   FI_PLAINTEXT_NOT_ALLOWED: "Future AGI keys are sent over a plaintext channel by default only to loopback (localhost, 127.0.0.1, ::1) or to a private host: "
-    + "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, a single-label name, a name under .svc.cluster.local, .internal or .home.arpa, "
+    + "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, written as a canonical address (four decimal octets without leading zeros, "
+    + "or an IPv6 literal; another spelling of an address is refused), a single-label name, a name under .svc.cluster.local, .internal or .home.arpa, "
     + "or service.namespace.svc. For another self-hosted collector without TLS, set FI_ALLOW_INSECURE_HTTP=1 or pass allowInsecureHttp: true. "
     + "FI_ALLOW_INSECURE_HTTP=0 allows loopback only.",
   FI_PLAINTEXT_PROXIED: "A plaintext channel to a host other than loopback (a private host, or one FI_ALLOW_INSECURE_HTTP or allowInsecureHttp allows) is not used when the request would go through an HTTP or HTTPS proxy; use TLS, or send without a proxy dispatcher.",
