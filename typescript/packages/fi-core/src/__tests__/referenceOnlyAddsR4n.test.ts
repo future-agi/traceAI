@@ -90,7 +90,8 @@ describe("which read is kept when the two reads disagree both ways", () => {
   // hides replaced.
   const four: [input: string, secrets: string[], expected: string][] = [
     ["\\\"api_key\\\"Bearer Bearer {\"secret\"=\": \"", ["er Bearer {\"sec", "\"secret\"=\": \""], "\\<redacted>"],
-    [" : [\"TAILVA712\"]auth\"=a b,", ["TAILVA712\"]aut", "2\"]auth\"=a b,", "auth\"=a "], " : <omitted: incomplete JSON>"],
+    // The tail is hidden whole either way; a cut JSON prefix is read as text, so the placeholder is the credential one.
+    [" : [\"TAILVA712\"]auth\"=a b,", ["TAILVA712\"]aut", "2\"]auth\"=a b,", "auth\"=a "], " : <redacted>"],
   ];
   test.each(apis)("%s: a shown forced piece of four characters is hidden", (_, run) => {
     for (const [input, secrets, expected] of four) expect(run(input, secrets)).toBe(expected);
