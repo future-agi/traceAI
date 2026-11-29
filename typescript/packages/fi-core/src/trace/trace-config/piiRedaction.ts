@@ -7,11 +7,14 @@
 
 // ---------------------------------------------------------------------------
 // Conservative admission, not a second copy of the redaction grammars. Every
-// SSN/card/IP/phone match contains an ASCII digit; every key has this fixed prefix.
+// SSN/card/IP/phone match contains a decimal digit; every key has this fixed prefix.
 // Email's at-sign is checked separately below. False positives only trigger the
 // retained scans; fixed-size alternatives keep this admission pass linear.
 // ---------------------------------------------------------------------------
-const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod)[-_]/;
+const DECIMAL = String.raw`\p{Nd}`;
+const WORD = String.raw`[\p{L}\p{N}_]`;
+const DECIMAL_DIGIT = new RegExp(DECIMAL, "u");
+const QUICK_CHECK = new RegExp(`${DECIMAL}|(?:sk|pk)[-_](?:live|test|prod)[-_]`, "u");
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -91,6 +94,57 @@ function redactEmailAddresses(text: string): string {
   return parts.join("");
 }
 
+// Match Python's Unicode word boundaries and prefer a complete 17–19 digit
+// grouped card before the generic candidate can end at the fourth group.
+const FOUR_GROUPS = `${DECIMAL}{4}(?:[ -]${DECIMAL}{4}){3}`;
+const CARD_CANDIDATE = new RegExp(
+  `(?<!${WORD})(?:(${FOUR_GROUPS})[ -]${DECIMAL}{1,3}(?!${WORD})` +
+    `|(?:${DECIMAL}[ -]*?){13,19}(?:(?<=${WORD})(?!${WORD})|(?<!${WORD})(?=${WORD})))`,
+  "gu",
+);
+
+const CREDIT_CARD = "<CREDIT_CARD>";
+
+function decimalValue(digit: string): number {
+  const code = digit.codePointAt(0)!;
+  if (code >= 48 && code <= 57) return code - 48;
+  // Adjacent Unicode decimal digits are laid out in runs of ten, zero first.
+  let start = code;
+  while (start > 0 && DECIMAL_DIGIT.test(String.fromCodePoint(start - 1))) start--;
+  return (code - start) % 10;
+}
+
+function isCardLike(candidate: string): boolean {
+  const groups = candidate.split(/[ -]+/).filter(Boolean).map((group) => Array.from(group));
+  const digits = groups.flat();
+  if (digits.length < 13 || digits.length > 19) return false;
+  if (groups.length > 1) {
+    const fullGroups = groups.every(({ length }) => length >= 4 && length <= 6);
+    const shortFinalGroup = groups.slice(0, -1).every(({ length }) => length === 4)
+      && groups[groups.length - 1].length <= 4;
+    if (!fullGroups && !shortFinalGroup) return false;
+  }
+  let total = 0;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let digit = decimalValue(digits[i]);
+    if ((digits.length - 1 - i) % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    total += digit;
+  }
+  return total % 10 === 0;
+}
+
+function replaceCard(candidate: string, fourGroups?: string): string {
+  if (isCardLike(candidate)) return CREDIT_CARD;
+  // A complete 16-digit card can precede a separate short number or phone.
+  if (fourGroups && isCardLike(fourGroups)) {
+    return CREDIT_CARD + candidate.slice(fourGroups.length);
+  }
+  return candidate;
+}
+
 // ---------------------------------------------------------------------------
 // Remaining PII patterns — email is handled first, then this order is preserved.
 // ---------------------------------------------------------------------------
@@ -100,8 +154,8 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<SSN>",
   },
   {
-    regex: /\b(?:\d[ \-]*?){13,19}\b/g,
-    replacement: "<CREDIT_CARD>",
+    regex: CARD_CANDIDATE,
+    replacement: CREDIT_CARD,
   },
   {
     regex: /\b(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}\b/g,
@@ -113,7 +167,12 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<IP_ADDRESS>",
   },
   {
-    regex: /(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/g,
+    // Do not match an identifier's suffix; a serialized newline/tab still starts a phone.
+    regex: new RegExp(
+      `(?:(?<!${WORD})|(?<=\\\\[ntr]))` +
+        String.raw`(?:\+?1[\s.\-]?)?\(?${DECIMAL}{3}\)?[\s.\-]?${DECIMAL}{3}[\s.\-]?${DECIMAL}{4}(?!${WORD})`,
+      "gu",
+    ),
     replacement: "<PHONE_NUMBER>",
   },
 ];
@@ -128,7 +187,9 @@ export function redactPiiInString(text: string): string {
   let result = redactEmailAddresses(text);
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
-    result = result.replace(regex, replacement);
+    result = regex === CARD_CANDIDATE
+      ? result.replace(regex, replaceCard)
+      : result.replace(regex, replacement);
   }
   return result;
 }
