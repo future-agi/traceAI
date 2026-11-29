@@ -554,5 +554,113 @@ exports[`preserves the baseline output for the shared card and identifier policy
     "data:image/png;base64,AAAA",
     "[image-redacted]",
   ],
+  [
+    "qty 2 <CREDIT_CARD>",
+    "qty 2 <CREDIT_CARD>",
+  ],
+  [
+    "qty 2 17 8 <CREDIT_CARD>",
+    "qty 2 17 8 <CREDIT_CARD>",
+  ],
+  [
+    "2026-11-30 <CREDIT_CARD>",
+    "2026-11-30 <CREDIT_CARD>",
+  ],
+  [
+    "2026-11-30 10:15 <CREDIT_CARD>",
+    "2026-11-30 10:15 <CREDIT_CARD>",
+  ],
+  [
+    "10:15:00 <CREDIT_CARD>",
+    "10:15:00 <CREDIT_CARD>",
+  ],
+  [
+    "order 12 <CREDIT_CARD>",
+    "order 12 <CREDIT_CARD>",
+  ],
+  [
+    "card <CREDIT_CARD> 12",
+    "card <CREDIT_CARD> 12",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "5551234567x",
+    "5551234567x",
+  ],
+  [
+    "5551234567_",
+    "5551234567_",
+  ],
+  [
+    "item 3 <CREDIT_CARD> thanks",
+    "item 3 <CREDIT_CARD> thanks",
+  ],
+  [
+    "2 <CREDIT_CARD>",
+    "2 <CREDIT_CARD>",
+  ],
+  [
+    "10:30 <CREDIT_CARD>",
+    "10:30 <CREDIT_CARD>",
+  ],
+  [
+    "call <PHONE_NUMBER> now",
+    "call <PHONE_NUMBER> now",
+  ],
+  [
+    "<PHONE_NUMBER>",
+    "<PHONE_NUMBER>",
+  ],
+  [
+    "+447911123456x",
+    "+447911123456x",
+  ],
+  [
+    "+447911123456_",
+    "+447911123456_",
+  ],
+  [
+    "2026-11-30 10:15:00",
+    "2026-11-30 10:15:00",
+  ],
+  [
+    "2 17 8 <CREDIT_CARD> 12",
+    "2 17 8 <CREDIT_CARD> 12",
+  ],
+  [
+    "+33 1 23 45 67 89x",
+    "+33 1 23 45 67 89x",
+  ],
 ]
 `;

@@ -136,13 +136,40 @@ function isCardLike(candidate: string): boolean {
   return total % 10 === 0;
 }
 
-function replaceCard(candidate: string, fourGroups?: string): string {
-  if (isCardLike(candidate)) return CREDIT_CARD;
-  // A complete 16-digit card can precede a separate short number or phone.
-  if (fourGroups && isCardLike(fourGroups)) {
-    return CREDIT_CARD + candidate.slice(fourGroups.length);
+// After a rejected candidate, resume at its next group rather than after the
+// entire match. An earlier short number must not hide a later card.
+function redactCreditCards(text: string): string {
+  CARD_CANDIDATE.lastIndex = 0;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  for (let match = CARD_CANDIDATE.exec(text); match; match = CARD_CANDIDATE.exec(text)) {
+    const candidate = match[0];
+    let length = 0;
+    if (isCardLike(candidate)) length = candidate.length;
+    else if (match[1] && isCardLike(match[1])) length = match[1].length;
+    if (length === 0) {
+      // Try shorter whole-group prefixes before moving to the next start.
+      const separators = Array.from(candidate.matchAll(/[ -]+(?=\p{Nd})/gu));
+      for (let i = separators.length - 1; i >= 0; i--) {
+        const end = separators[i].index!;
+        if (isCardLike(candidate.slice(0, end))) {
+          length = end;
+          break;
+        }
+      }
+      if (length === 0 && separators.length) {
+        CARD_CANDIDATE.lastIndex = match.index + separators[0].index! + separators[0][0].length;
+      }
+    }
+    if (length > 0) {
+      parts.push(text.slice(copiedUntil, match.index), CREDIT_CARD);
+      copiedUntil = match.index + length;
+      CARD_CANDIDATE.lastIndex = copiedUntil;
+    }
   }
-  return candidate;
+  if (parts.length === 0) return text;
+  parts.push(text.slice(copiedUntil));
+  return parts.join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -167,10 +194,13 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<IP_ADDRESS>",
   },
   {
-    // Do not match an identifier's suffix; a serialized newline/tab still starts a phone.
+    // A leading '+' admits a whole international number, optionally with a
+    // separated country code. Bare numbers still use the existing phone grammar.
+    // Keep word boundaries (including the serialized newline/tab exception).
     regex: new RegExp(
       `(?:(?<!${WORD})|(?<=\\\\[ntr]))` +
-        String.raw`(?:\+?1[\s.\-]?)?\(?${DECIMAL}{3}\)?[\s.\-]?${DECIMAL}{3}[\s.\-]?${DECIMAL}{4}(?!${WORD})`,
+        String.raw`(?:\+(?:[1-9]${DECIMAL}{6,14}|[1-9]${DECIMAL}{0,2}[ .-]${DECIMAL}(?:[ .-]?${DECIMAL}){6,11}(?![ .-]${DECIMAL}))` +
+        String.raw`|(?:\+?1[\s.\-]?)?\(?${DECIMAL}{3}\)?[\s.\-]?${DECIMAL}{3}[\s.\-]?${DECIMAL}{4})(?!${WORD})`,
       "gu",
     ),
     replacement: "<PHONE_NUMBER>",
@@ -188,7 +218,7 @@ export function redactPiiInString(text: string): string {
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
     result = regex === CARD_CANDIDATE
-      ? result.replace(regex, replaceCard)
+      ? redactCreditCards(result)
       : result.replace(regex, replacement);
   }
   return result;
