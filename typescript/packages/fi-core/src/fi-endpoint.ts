@@ -143,3 +143,83 @@ export function isLiteralLoopback(endpoint: string, transport: EndpointTransport
   const host = writtenHost(endpoint, transport);
   return host !== undefined && LOOPBACK_HOSTS.has(host) && hostsAgree(endpoint, transport);
 }
+
+// --- private hosts -----------------------------------------------------------------------------------------------
+
+/** A label of a host name: [a-z0-9] with optional inner hyphens, at most 63 characters. */
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A single label that a resolver or URL parser may read as a number (2130706433, 0x7f000001): not a name. */
+const NUMERIC_LABEL = /^(?:[0-9]+|0x[0-9a-f]*)$/;
+// gRPC reads these as resolver schemes (dns:host, xds:name), not as a host, so they are never a private name.
+const RESOLVER_SCHEME_LABELS = new Set(["dns", "unix", "unix-abstract", "xds", "google-c2p", "ipv4", "ipv6", "vsock"]);
+/** Suffixes of names that resolve only inside a cluster, a cloud network or a home network; at least one label must come before them. */
+const PRIVATE_SUFFIXES = [".svc.cluster.local", ".internal", ".home.arpa"];
+
+/** The four octets of a dotted-quad IPv4 address written in full (no leading zeros, no shorthand), or undefined. */
+function ipv4Octets(text: string): number[] | undefined {
+  if (!/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(text)) return undefined;
+  const octets = text.split(".").map(Number);
+  return octets.every(octet => octet <= 255) ? octets : undefined;
+}
+/** The eight 16-bit groups of an IPv6 address (no brackets, no zone; a trailing dotted quad allowed), or undefined. */
+function ipv6Groups(text: string): number[] | undefined {
+  const halves = text.split("::");
+  if (halves.length > 2) return undefined;
+  const groups = (part: string, last: boolean): number[] | undefined => {
+    if (part === "") return [];
+    const pieces = part.split(":"), out: number[] = [];
+    for (let i = 0; i < pieces.length; i++) {
+      const piece = pieces[i];
+      if (last && i === pieces.length - 1 && piece.includes(".")) {
+        const octets = ipv4Octets(piece);
+        if (octets === undefined) return undefined;
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else if (/^[0-9a-f]{1,4}$/.test(piece)) out.push(parseInt(piece, 16));
+      else return undefined;
+    }
+    return out;
+  };
+  const head = groups(halves[0], halves.length === 1), tail = halves.length === 2 ? groups(halves[1], true) : [];
+  if (head === undefined || tail === undefined) return undefined;
+  if (halves.length === 1) return head.length === 8 ? head : undefined;
+  const elided = 8 - head.length - tail.length;
+  return elided >= 1 ? [...head, ...new Array<number>(elided).fill(0), ...tail] : undefined;
+}
+
+/**
+ * Whether a host, as written (any case, IPv6 brackets allowed; no DNS lookup), is a private host:
+ *   - a literal IP in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7 (an IPv4 address written as four decimal octets in full);
+ *   - a single-label name (each label [a-z0-9] with optional inner hyphens, at most 63 characters) that is not a numeric
+ *     address spelling (all digits, or 0x and hex digits);
+ *   - a name of valid labels ending in .svc.cluster.local, .internal or .home.arpa, with at least one label before the suffix;
+ *   - a name of exactly three labels ending in .svc (service.namespace.svc).
+ * Not private: a trailing dot, .local, link-local (169.254.0.0/16, fe80::/10), 100.64.0.0/10, 0.0.0.0, ::, IPv4-mapped IPv6,
+ * numeric shorthand (127.1, 10.1, 0x7f.0.0.1), a two-label name ending in .svc, and every other name or address.
+ * Loopback and Future AGI hosts are decided before this, by their own rules.
+ */
+export function isPrivateHostName(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (name.includes(":")) {
+    const groups = ipv6Groups(name);
+    return groups !== undefined && (groups[0] & 0xfe00) === 0xfc00;
+  }
+  const octets = ipv4Octets(name);
+  if (octets !== undefined) return octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] === 192 && octets[1] === 168);
+  const labels = name.split(".");
+  if (!labels.every(label => HOST_LABEL.test(label))) return false;
+  if (labels.length === 1) return !NUMERIC_LABEL.test(name) && !RESOLVER_SCHEME_LABELS.has(name);
+  if (PRIVATE_SUFFIXES.some(suffix => name.endsWith(suffix) && labels.length > suffix.split(".").length - 1)) return true;
+  return labels.length === 3 && labels[2] === "svc";
+}
+
+/**
+ * True when the host as written is a private host (isPrivateHostName) and the host the exporter dials is the same host:
+ * the same name, or the same IPv6 address however its groups are written.
+ */
+export function isLiteralPrivateHost(endpoint: string, transport: EndpointTransport): boolean {
+  const written = writtenHost(endpoint, transport), parsed = endpointTarget(endpoint, transport)?.hostname;
+  if (written === undefined || parsed === undefined || !isPrivateHostName(written)) return false;
+  const unbracketed = (host: string) => host.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (unbracketed(written).includes(":")) return ipv6Groups(unbracketed(parsed))?.join(":") === ipv6Groups(unbracketed(written))?.join(":");
+  return comparableHost(written) === comparableHost(parsed);
+}

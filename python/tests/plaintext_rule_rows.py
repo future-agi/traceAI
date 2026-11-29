@@ -62,7 +62,7 @@ GRPC_PROXIES = {
 }
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy",
                    "grpc_proxy", "GRPC_PROXY", "no_grpc_proxy", "NO_GRPC_PROXY")
-OPT_INS = {"unset": None, "1": "1", "true": "true"}
+OPT_INS = {"unset": None, "1": "1", "true": "true", "0": "0"}
 GRPC_SOURCES = {
     "scheme-or-none": ({}, {}),
     "insecure-argument": ({"insecure": True}, {}),
@@ -75,10 +75,29 @@ HOSTS = {
         "futureagi": ["https://api.futureagi.com"],
         "futureagi-trailing-dot": ["https://api.futureagi.com.", "http://api.futureagi.com./"],
         "futureagi-plain": ["http://api.futureagi.com"],
-        "self-hosted": ["http://collector.internal:8080", "https://collector.internal"],
+        "private-ipv4-10": ["http://10.0.0.5:8080"],
+        "private-ipv4-172": ["http://172.16.0.5:8080"],
+        "private-ipv4-192": ["http://192.168.1.5:8080"],
+        "private-ipv6-unique-local": ["http://[fd00::5]:8080"],
+        "private-single-label": ["http://collector:8080"],
+        "private-svc-cluster-local": ["http://otel.observability.svc.cluster.local:4318"],
+        "private-internal": ["http://collector.internal:8080"],
+        "private-home-arpa": ["http://nas.home.arpa:4318"],
+        "private-service-namespace-svc": ["http://otel.observability.svc:4318"],
+        "self-hosted-public": ["http://collector.example:8080", "https://collector.example"],
+        "public-literal": ["http://203.0.113.7:8080"],
+        "ipv4-link-local": ["http://169.254.0.1:8080"],
+        "ipv6-link-local": ["http://[fe80::1]:8080"],
+        "metadata": ["http://169.254.169.254:80"],
+        "cgnat": ["http://100.64.0.1:8080"],
+        "unspecified": ["http://0.0.0.0:8080", "http://[::]:8080"],
+        "ipv4-mapped-ipv6": ["http://[::ffff:10.0.0.1]:8080"],
+        "mdns-local": ["http://printer.local:8080"],
+        "trailing-dot": ["http://collector.:8080", "http://10.0.0.1.:8080"],
+        "numeric-shorthand": ["http://foo.svc:8080", "http://10.1:8080", "http://127.1:8080", "http://0x7f.0.0.1:8080"],
+        "numeric-single-label": ["http://2130706433:8080", "http://0x7f000001:8080"],
         "literal-loopback": ["http://localhost:4318", "http://127.0.0.1:4318", "http://[::1]:4318"],
-        "written-not-loopback": ["http://127.0.0.1.:4318", "http://127.1:4318", "http://0x7f.0.0.1:4318", "http://2130706433:4318",
-                                 "http://localhost.:4318", "http://app.localhost:4318"],
+        "written-not-loopback": ["http://127.0.0.1.:4318", "http://localhost.:4318", "http://app.localhost:4318"],
         "look-alike": ["https://api.futureagi.com:8443", "https://myfutureagi.corp", "https://futureagi.com.example", "https://ａｐｉ.futureagi.com"],
         "disputed-authority": ["http://localhost\\@evil.example:4318", "https://api.futureagi.com\\@evil.example:4318",
                                "http://localhost%5C@evil.example:4318", "http://localhost:4318/path@evil.example", "http://user@evil.example:4318"],
@@ -88,10 +107,29 @@ HOSTS = {
         "futureagi": ["grpc.futureagi.com:443", "https://grpc.futureagi.com"],
         "futureagi-trailing-dot": ["grpc.futureagi.com.:443", "http://grpc.futureagi.com."],
         "futureagi-plain-scheme": ["http://grpc.futureagi.com"],
-        "self-hosted": ["collector.internal:50051", "http://collector.internal:50051", "https://collector.internal:50051"],
+        "private-ipv4-10": ["10.0.0.5:50051"],
+        "private-ipv4-172": ["http://172.16.0.5:50051"],
+        "private-ipv4-192": ["192.168.1.5:50051"],
+        "private-ipv6-unique-local": ["[fd00::5]:50051"],
+        "private-single-label": ["collector:50051"],
+        "private-svc-cluster-local": ["otel.observability.svc.cluster.local:4317"],
+        "private-internal": ["collector.internal:50051"],
+        "private-home-arpa": ["nas.home.arpa:4317"],
+        "private-service-namespace-svc": ["otel.observability.svc:4317"],
+        "self-hosted-public": ["collector.example:50051", "http://collector.example:50051"],
+        "public-literal": ["203.0.113.7:50051"],
+        "ipv4-link-local": ["169.254.0.1:50051"],
+        "ipv6-link-local": ["[fe80::1]:50051"],
+        "metadata": ["169.254.169.254:50051"],
+        "cgnat": ["100.64.0.1:50051"],
+        "unspecified": ["0.0.0.0:50051", "[::]:50051"],
+        "ipv4-mapped-ipv6": ["[::ffff:10.0.0.1]:50051"],
+        "mdns-local": ["printer.local:50051"],
+        "trailing-dot": ["collector.:50051", "10.0.0.1.:50051"],
+        "numeric-shorthand": ["foo.svc:50051", "10.1:50051", "127.1:50051", "0x7f.0.0.1:50051"],
+        "numeric-single-label": ["2130706433:50051", "0x7f000001:50051"],
         "literal-loopback": ["localhost:50051", "127.0.0.1:50051", "[::1]:50051", "http://127.0.0.1:50051"],
-        "written-not-loopback": ["127.0.0.1.:50051", "http://127.1:50051", "0x7f.0.0.1:50051", "2130706433:50051", "localhost.:50051",
-                                 "app.localhost:50051"],
+        "written-not-loopback": ["127.0.0.1.:50051", "localhost.:50051", "app.localhost:50051"],
         "look-alike": ["grpc.futureagi.com:4317", "myfutureagi.corp:4317", "futureagi.com.example:4317", "ｇｒｐｃ.futureagi.com:443"],
         "disputed-authority": ["localhost\\@evil.example:4317", "grpc://grpc.futureagi.com\\@evil.example:4317",
                                "grpc://localhost%5C@evil.example:4317", "user@evil.example:4317", "grpc.futureagi.com:443\n",
@@ -101,8 +139,14 @@ HOSTS = {
 HOSTS["eval-config"] = HOSTS["http"]
 
 
-ENV_GROUPS = ("futureagi", "futureagi-trailing-dot", "futureagi-plain", "futureagi-plain-scheme", "self-hosted", "literal-loopback", "written-not-loopback")
-PLAIN_PROXY_GROUPS = ("self-hosted", "written-not-loopback", "literal-loopback", "futureagi-plain", "futureagi-plain-scheme")
+FUTUREAGI_GROUPS = ("futureagi", "futureagi-trailing-dot", "futureagi-plain", "futureagi-plain-scheme")
+PRIVATE_GROUPS = tuple(group for group in HOSTS["http"] if group.startswith("private-"))
+OPT_IN_GROUPS = tuple(group for group in HOSTS["http"] if group in (
+    "self-hosted-public", "public-literal", "ipv4-link-local", "ipv6-link-local", "metadata", "cgnat", "unspecified",
+    "ipv4-mapped-ipv6", "mdns-local", "trailing-dot", "numeric-shorthand", "numeric-single-label", "written-not-loopback",
+))
+ENV_GROUPS = (*FUTUREAGI_GROUPS, *PRIVATE_GROUPS, *OPT_IN_GROUPS, "literal-loopback")
+PLAIN_PROXY_GROUPS = (*PRIVATE_GROUPS, *OPT_IN_GROUPS, "literal-loopback", "futureagi-plain", "futureagi-plain-scheme")
 
 
 def row_specs():
@@ -128,7 +172,9 @@ def row_specs():
                     for proxy in (GRPC_PROXIES if transport == "grpc" else PROXIES):
                         if proxy == "none" or (proxy == "caller-proxies" and transport != "http"):
                             continue
-                        specs.append(_spec(transport, group, endpoint, "scheme-or-none", "1", proxy, "env"))
+                        opt_names = ("1", "unset") if group in PRIVATE_GROUPS else ("1",)
+                        for opt_name in opt_names:
+                            specs.append(_spec(transport, group, endpoint, "scheme-or-none", opt_name, proxy, "env"))
     seen, unique = set(), []
     for spec in specs:
         if spec["id"] not in seen:
@@ -283,12 +329,17 @@ def check_invariants(spec, outcome):
         problems.append("keys to a disputed or empty authority")
     if outcome["keys"] and outcome["tls"] == "plain":
         loopback = group == "literal-loopback"
-        if not loopback and not (opt_in == "1" and group in ("self-hosted", "written-not-loopback")):
-            problems.append("keys on a plain channel without a literal loopback host or the opt-in")
+        allowed = opt_in == "1" or (opt_in != "0" and group in PRIVATE_GROUPS)
+        if not loopback and not (allowed and group in (*PRIVATE_GROUPS, *OPT_IN_GROUPS)):
+            problems.append("keys on a plain channel without loopback, a private host or the opt-in")
+        if not loopback and opt_in == "0":
+            problems.append("keys on a plain channel to a host other than loopback while FI_ALLOW_INSECURE_HTTP=0")
         if not loopback and spec["proxy"] == "caller-proxies":
             problems.append("keys on a plain channel with a session of the caller's that has a proxy")
-    if opt_in in (None, "true") and group in ("self-hosted", "written-not-loopback") and outcome["tls"] == "plain" and outcome["keys"]:
-        problems.append("keys on a plain channel without the exact opt-in")
+    if opt_in in (None, "true", "0") and group in OPT_IN_GROUPS and outcome["tls"] == "plain" and outcome["keys"]:
+        problems.append("keys on a host outside the private classes without the exact opt-in")
+    if group in PRIVATE_GROUPS and opt_in != "0" and spec["proxy"] != "caller-proxies" and outcome["error"]:
+        problems.append("a private host refused without FI_ALLOW_INSECURE_HTTP=0")
     return problems
 
 
@@ -303,7 +354,8 @@ def generate():
 
 
 def serialise(rows):
-    return json.dumps({"rule": "FI keys go to Future AGI hosts only over TLS; a plain channel needs literal loopback or FI_ALLOW_INSECURE_HTTP=1",
+    return json.dumps({"rule": "Future AGI keys use TLS for Future AGI hosts; plaintext allows literal loopback and private hosts by default "
+                               "(unless FI_ALLOW_INSECURE_HTTP=0); FI_ALLOW_INSECURE_HTTP=1 or allow_insecure_http=True allows any host.",
                        "rows": rows}, indent=1, ensure_ascii=False, sort_keys=False) + "\n"
 
 

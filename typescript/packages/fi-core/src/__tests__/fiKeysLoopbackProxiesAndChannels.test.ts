@@ -10,10 +10,10 @@ import { EvalName, EvalSpanKind, EvalTagType, ModelChoices } from "../fi_types";
 import { Agent } from "undici";
 
 /**
- * Loopback keeps only the plaintext opt-in exemption: a plaintext request that carries Future AGI keys is never proxied, loopback
- * included. A caller's proxy dispatcher, a global environment-reading dispatcher and NODE_USE_ENV_PROXY are refused for loopback
- * as for any other host, and a plaintext gRPC channel is always built with proxies off. Caller TLS credentials are never replaced
- * with insecure ones. Every cell with a proxy asserts that the proxy listener saw no bytes.
+ * Loopback and private hosts are allowed on a plaintext channel without the setting, but a plaintext request that carries Future AGI
+ * keys is never proxied, loopback included. A caller's proxy dispatcher, a global environment-reading dispatcher and NODE_USE_ENV_PROXY
+ * are refused for loopback as for any other host, and a plaintext gRPC channel is always built with proxies off. Caller TLS credentials
+ * are never replaced with insecure ones. Every cell with a proxy asserts that the proxy listener saw no bytes.
  */
 const KEYS = { "x-api-key": "synthetic-fi-key-0001", "x-secret-key": "synthetic-fi-secret-0001" };
 const NAMES = ["FI_API_KEY", "FI_SECRET_KEY", "FI_BASE_URL", "FI_ALLOW_INSECURE_HTTP", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",

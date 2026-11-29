@@ -10,7 +10,8 @@
 //              On gRPC there is no caller-supplied client in this SDK, so client_with_proxy and uninspectable_transport rows are skipped.
 //   source     tls: https URL (gRPC: https:// target). http_scheme: http URL (gRPC: http:// target). otel_insecure_env: gRPC only, OTEL_EXPORTER_OTLP_INSECURE=true
 //              with a bare target. insecure_argument: gRPC only, caller credentials that are insecure. On HTTP the last two have no TypeScript analog.
-//   opt_in     the value of FI_ALLOW_INSECURE_HTTP in the environment ("1", " 1", "true", or unset).
+//   opt_in     the value of FI_ALLOW_INSECURE_HTTP in the environment ("1", " 1", "true", "0" for strict mode, or unset); a key this table
+//              does not name is read from the file's dimensions.opt_in.
 //   env/no_proxy  the proxy variables of the row's env value; NO_PROXY text is not in the file, so none is set (a send the SDK builds disables proxies).
 // Compared: decision, error code (through the fixed name table below), dialed target when the row says "target", TLS or plain, keys on the wire.
 const { test } = require('node:test');
@@ -28,7 +29,7 @@ const grpc = load('@grpc/grpc-js');
 
 const CODE_OF = { insecure_futureagi_http: 'FI_PLAINTEXT_FI_HOST', insecure_futureagi_grpc: 'FI_PLAINTEXT_FI_HOST', insecure_self_hosted_target: 'FI_PLAINTEXT_NOT_ALLOWED',
   proxied: 'FI_PLAINTEXT_PROXIED', disputed_authority: 'FI_HOST_MISMATCH', empty_authority: 'FI_EMPTY_AUTHORITY' };
-const OPT_IN = { one: '1', space_one: ' 1', true: 'true', unset: undefined };
+const OPT_IN = { one: '1', space_one: ' 1', true: 'true', zero: '0', unset: undefined };
 const EVAL_PORTS = { T: '4318', A: '41001', B: '41002' };
 
 // Stand-ins shaped like undici's dispatchers, as in fixture-rows.test.cjs.
@@ -59,6 +60,13 @@ test('the oracle matches its sidecar sums: the .gz bytes and the JSON after gunz
 const oracle = JSON.parse(json.toString('utf8'));
 const hosts = oracle.dimensions.hosts, envValues = oracle.dimensions.env_values;
 
+/** The FI_ALLOW_INSECURE_HTTP value of an opt_in key: this table's, else the file's own dimension (null is unset). */
+function optInValue(key) {
+  if (Object.prototype.hasOwnProperty.call(OPT_IN, key)) return OPT_IN[key];
+  const value = (oracle.dimensions.opt_in || {})[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
 /** The row as the SDK sees it, or { skip: reason }. */
 function adapt(row, ports = EVAL_PORTS) {
   const http = row.transport === 'http' || row.transport === 'eval-config';
@@ -75,7 +83,7 @@ function adapt(row, ports = EVAL_PORTS) {
   else if (source === 'http_scheme') target = `http://${authority}`;
   else { target = authority; if (source === 'otel_insecure_env') insecureEnv = true; else credentials = grpc.credentials.createInsecure(); }
   const proxyEnv = Object.fromEntries(Object.entries(envValues[row.env] || {}).map(([k, v]) => [k, v.replace('{A}', ports.A).replace('{B}', ports.B)]));
-  const optIn = row.opt_in === '*' ? undefined : OPT_IN[row.opt_in];
+  const optIn = row.opt_in === '*' ? undefined : optInValue(row.opt_in);
   const dispatcher = !http ? undefined : { none: undefined, client_with_proxy: new ProxyAgent(), uninspectable_transport: new Pool() }[caller];
   return { target, transport: http ? 'http' : 'grpc', proxyEnv, optIn, insecureEnv, credentials, dispatcher, caller };
 }
@@ -235,7 +243,7 @@ async function sendForReal(input, ports) {
     if (input.optIn !== undefined) process.env.FI_ALLOW_INSECURE_HTTP = input.optIn;
     dispatcher = { none: undefined, client_with_proxy: new undici.ProxyAgent(`http://127.0.0.1:${ports.A}`), uninspectable_transport: new undici.Pool(`http://127.0.0.1:${ports.T}`) }[input.caller];
     const decision = policy.decideFiRequest({ target: input.target, transport: 'http', headers: { ...MARKER }, dispatcher });
-    await guard.guardedFetch({ url: input.target, init: { method: 'POST', headers: decision.headers, body: '{}', dispatcher }, intended: guard.intendedFrom(decision) });
+    await guard.guardedFetch({ url: input.target, init: { method: 'POST', headers: decision.headers, body: '{}', dispatcher, signal: AbortSignal.timeout(2000) }, intended: guard.intendedFrom(decision) });
     return 'attempted';
   } catch (error) {
     if (error && error.name === 'FiKeyRefusal') return 'refused';

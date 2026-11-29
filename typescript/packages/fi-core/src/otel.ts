@@ -137,7 +137,7 @@ interface HTTPSpanExporterOptions extends ExportPrivacyOptions {
   endpoint: string; // This should be the full URL
   headers?: FIHeaders;
   verbose?: boolean;
-  /** Allows plaintext to a self-hosted collector that is not a Future AGI host; see FI_ALLOW_INSECURE_HTTP. */
+  /** Allows plaintext to any self-hosted collector that is not a Future AGI host (loopback and private hosts need no setting); see FI_ALLOW_INSECURE_HTTP. */
   allowInsecureHttp?: boolean;
   /**
    * An http:// or https:// proxy for key-carrying exports and checks to https destinations (CONNECT only, TLS verified to the destination and, for an
@@ -509,8 +509,9 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
   transport?: Transport;
   verbose?: boolean;
   /**
-   * Allows FI keys to go in plaintext to a self-hosted collector that is not a Future AGI host and not loopback
-   * (the environment's FI_ALLOW_INSECURE_HTTP=1 does the same). Never applies to a Future AGI host or through a proxy.
+   * Allows FI keys to go in plaintext to a self-hosted collector that is not a Future AGI host, not loopback and not a
+   * private host (the environment's FI_ALLOW_INSECURE_HTTP=1 does the same). It outranks FI_ALLOW_INSECURE_HTTP=0, which
+   * otherwise refuses private hosts. Never applies to a Future AGI host or through a proxy.
    */
   allowInsecureHttp?: boolean;
   /**

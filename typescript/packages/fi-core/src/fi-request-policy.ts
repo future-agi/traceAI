@@ -16,7 +16,7 @@
  */
 import * as grpc from "@grpc/grpc-js";
 import { diag } from "@opentelemetry/api";
-import { comparableHost, endpointTarget, fiHostname, isFiEndpoint, isFiHostName, isLiteralLoopback, sameEndpointTarget, targetShape, writtenHost, type EndpointTransport } from "./fi-endpoint";
+import { comparableHost, endpointTarget, fiHostname, isFiEndpoint, isFiHostName, isLiteralLoopback, isLiteralPrivateHost, sameEndpointTarget, targetShape, writtenHost, type EndpointTransport } from "./fi-endpoint";
 import { parseKeyPairsIntoRecord } from "@opentelemetry/core";
 import { credentialSecrets } from "./privacy-runtime";
 import { seedSecrets } from "./secrets";
@@ -26,16 +26,27 @@ const MESSAGES: Record<FiKeyRefusalCode, string> = {
   FI_HOST_MISMATCH: "The endpoint names its host in a way parsers read differently (a backslash, a percent-encoded backslash or an @ outside the host part), so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.",
   FI_EMPTY_AUTHORITY: "The endpoint has an empty host (scheme followed by no host), so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.",
   FI_PLAINTEXT_FI_HOST: "Future AGI keys are sent only over TLS: use an https:// endpoint for a Future AGI host.",
-  FI_PLAINTEXT_NOT_ALLOWED: "Future AGI keys are sent over a plaintext channel only to loopback. For a self-hosted collector without TLS, set FI_ALLOW_INSECURE_HTTP=1 or pass allowInsecureHttp: true.",
-  FI_PLAINTEXT_PROXIED: "FI_ALLOW_INSECURE_HTTP and allowInsecureHttp do not apply when the request would go through an HTTP or HTTPS proxy; use TLS, or send without a proxy dispatcher.",
+  FI_PLAINTEXT_NOT_ALLOWED: "Future AGI keys are sent over a plaintext channel by default only to loopback (localhost, 127.0.0.1, ::1) or to a private host: "
+    + "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, a single-label name, a name under .svc.cluster.local, .internal or .home.arpa, "
+    + "or service.namespace.svc. For another self-hosted collector without TLS, set FI_ALLOW_INSECURE_HTTP=1 or pass allowInsecureHttp: true. "
+    + "FI_ALLOW_INSECURE_HTTP=0 allows loopback only.",
+  FI_PLAINTEXT_PROXIED: "A plaintext channel to a host other than loopback (a private host, or one FI_ALLOW_INSECURE_HTTP or allowInsecureHttp allows) is not used when the request would go through an HTTP or HTTPS proxy; use TLS, or send without a proxy dispatcher.",
   FI_AMBIENT_KEY_HEADERS: "OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_TRACES_HEADERS carries a Future AGI key header or a Future AGI key value, so no exporter is created for this collector. Remove it from those variables, or send the traces to Future AGI.",
   FI_REDIRECT: "The collector answered with a redirect, which is not followed when Future AGI keys are sent; nothing further was sent.",
   FI_DISPATCHER_UNKNOWN: "Key-carrying exports and checks use the SDK's own transport, so a dispatcher option is not accepted for them. Remove the dispatcher option.",
   FI_PROXY_UNSUPPORTED: "The https proxy setting (FI_HTTPS_PROXY, the httpsProxy option, or HTTPS_PROXY under NODE_USE_ENV_PROXY=1) is not an http:// or https:// proxy URL, so no Future AGI key is sent. Use an http:// or https:// proxy URL, or remove the setting.",
 };
+/** The FI_PLAINTEXT_NOT_ALLOWED message when FI_ALLOW_INSECURE_HTTP=0 (strict mode) is set: the code is the same. */
+const STRICT_PLAINTEXT_MESSAGE = "Future AGI keys are sent over a plaintext channel only to loopback (localhost, 127.0.0.1, ::1): FI_ALLOW_INSECURE_HTTP=0 allows loopback only, "
+  + "so private hosts are refused too. For a self-hosted collector without TLS, pass allowInsecureHttp: true, or set FI_ALLOW_INSECURE_HTTP=1.";
 export class FiKeyRefusal extends Error {
   readonly code: FiKeyRefusalCode;
-  constructor(code: FiKeyRefusalCode) { super(MESSAGES[code]); this.name = "FiKeyRefusal"; this.code = code; }
+  readonly messageVariant: "strict" | undefined;
+  /** `variant` "strict" selects the strict-mode text of FI_PLAINTEXT_NOT_ALLOWED; the code does not change. */
+  constructor(code: FiKeyRefusalCode, variant?: "strict") {
+    super(code === "FI_PLAINTEXT_NOT_ALLOWED" && variant === "strict" ? STRICT_PLAINTEXT_MESSAGE : MESSAGES[code]);
+    this.name = "FiKeyRefusal"; this.code = code; this.messageVariant = variant;
+  }
 }
 
 type FIHeaders = Record<string, string>;
@@ -209,12 +220,19 @@ function dispatcherReadsProxy(dispatcher: unknown): boolean {
 
 let warnedInsecure = false;
 /**
- * The plaintext rule for a request that carries Future AGI keys. Over TLS anything goes (not asked). In plaintext:
- * a Future AGI host (one trailing dot stripped) never is allowed; any host that is not literal loopback needs
- * FI_ALLOW_INSECURE_HTTP=1 (exactly) or `allowInsecureHttp: true`, with one warning per process; literal loopback needs
- * no opt-in. Nothing plaintext that carries keys goes through a proxy, loopback included: a request the SDK builds itself is
+ * The plaintext rule for a request that carries Future AGI keys. Over TLS anything goes (not asked). In plaintext, judged on
+ * the host as written (no DNS lookup):
+ *   - a Future AGI host (one trailing dot stripped) is refused, checked first, whatever the settings say;
+ *   - literal loopback (localhost, 127.0.0.1, ::1) is allowed with no setting and no warning;
+ *   - a private host (isPrivateHostName: 10/8, 172.16/12, 192.168/16, fc00::/7, a single-label name, a name under
+ *     .svc.cluster.local, .internal or .home.arpa, or service.namespace.svc) is allowed by default;
+ *   - any other host needs FI_ALLOW_INSECURE_HTTP=1 (exactly) or `allowInsecureHttp: true`.
+ * FI_ALLOW_INSECURE_HTTP=0 (exactly) is strict mode: loopback only, so a private host is refused, unless `allowInsecureHttp: true`
+ * is passed (the option outranks the environment). Any other value of the variable is the default. The first allowed channel to
+ * a host other than loopback logs one warning per process, naming its origin and why it was allowed.
+ * Nothing plaintext that carries keys goes through a proxy, loopback included: a request the SDK builds itself is
  * built with proxies off (see the callers), and a request through a dispatcher the caller supplies is refused when that
- * dispatcher would proxy it. Returns whether the opt-in allowed the request.
+ * dispatcher would proxy it. Returns whether a host other than loopback was allowed (by default or by the opt-in).
  */
 function plaintextRule(target: string, transport: EndpointTransport, allowInsecureHttp: unknown, dispatcher: unknown): boolean {
   const parsed = endpointTarget(target, transport);
@@ -222,7 +240,10 @@ function plaintextRule(target: string, transport: EndpointTransport, allowInsecu
   const host = fiHostname(parsed.hostname), written = writtenHost(target, transport);
   if (isFiHostName(host) || (written !== undefined && isFiHostName(written))) throw new FiKeyRefusal("FI_PLAINTEXT_FI_HOST");
   const loopback = isLiteralLoopback(target, transport);
-  if (!loopback && allowInsecureHttp !== true && process.env.FI_ALLOW_INSECURE_HTTP !== "1") throw new FiKeyRefusal("FI_PLAINTEXT_NOT_ALLOWED");
+  const setting = process.env.FI_ALLOW_INSECURE_HTTP;
+  const optedIn = allowInsecureHttp === true || setting === "1", strict = setting === "0";
+  const privateHost = !loopback && !optedIn && !strict && isLiteralPrivateHost(target, transport);
+  if (!loopback && !optedIn && !privateHost) throw new FiKeyRefusal("FI_PLAINTEXT_NOT_ALLOWED", strict ? "strict" : undefined);
   const explicitPort = transport === "http" ? (() => { try { return new URL(target.trim()).port; } catch { return ""; } })() : parsed.port;
   // Loopback is exempt from the opt-in only: a dispatcher that may read a proxy is refused for it too, while a plain agent
   // (which never proxies on its own) is direct whatever the proxy environment says.
@@ -230,7 +251,10 @@ function plaintextRule(target: string, transport: EndpointTransport, allowInsecu
   if (loopback) return false;
   if (!warnedInsecure) {
     warnedInsecure = true;
-    const message = `Sending Future AGI keys in plaintext to ${transport === "http" ? parsed.protocol : "grpc:"}//${parsed.hostname}:${parsed.port} because FI_ALLOW_INSECURE_HTTP or allowInsecureHttp is set.`;
+    const originHost = written ?? parsed.hostname;
+    const origin = `${transport === "http" ? parsed.protocol : "grpc:"}//${originHost}:${parsed.port}`;
+    const reason = privateHost ? "a private host, allowed by default; set FI_ALLOW_INSECURE_HTTP=0 to refuse" : "allowed by FI_ALLOW_INSECURE_HTTP / the option";
+    const message = `Sending Future AGI keys in plaintext to ${origin}: ${reason}.`;
     diag.warn(message);
     try { process.emitWarning(message, { code: "FI_KEYS_PLAINTEXT" }); } catch { /* A host warning handler may throw; the decision stands. */ }
   }
@@ -305,7 +329,7 @@ export interface FiRequest {
   metadata?: unknown;
   /** The caller's gRPC channel credentials. */
   credentials?: unknown;
-  /** The `allowInsecureHttp` option; FI_ALLOW_INSECURE_HTTP=1 in the environment does the same. */
+  /** The `allowInsecureHttp` option: plaintext to any host that is not Future AGI. FI_ALLOW_INSECURE_HTTP=1 in the environment does the same; the option outranks FI_ALLOW_INSECURE_HTTP=0. */
   allowInsecureHttp?: unknown;
   /** The SDK's own wiring says the target is the Future AGI route (the auto package resolves its base URL). */
   declaredFi?: boolean;
@@ -329,7 +353,7 @@ export interface FiDecision {
   credentials?: grpc.ChannelCredentials;
   /** gRPC only: the credentials the SDK builds (`channelCredentials` in fi-send-guard.ts) when the caller supplied none; undefined for the exporter's own choice. */
   credentialsKind?: "tls" | "plaintext";
-  /** A plaintext request that carries keys to a host that is not literal loopback was allowed by the opt-in. */
+  /** A plaintext request that carries keys to a host that is not literal loopback was allowed: a private host by default, or any host by the opt-in. */
   plaintextOptIn: boolean;
   /** The request is plaintext and carries keys, loopback included: the SDK builds its transport with proxies off. */
   plaintextDirect: boolean;
@@ -379,7 +403,7 @@ export function decideFiRequest(request: FiRequest): FiDecision {
   // gRPC channel. A Future AGI host always gets TLS, whatever the scheme, the credentials or OTEL_EXPORTER_OTLP_(TRACES_)INSECURE say.
   // Caller-supplied credentials are never replaced: TLS stays TLS. Without credentials, a plaintext channel is the one the target asks for
   // (an http:// scheme, the INSECURE environment variable, or literal loopback without an https:// scheme); a plaintext channel that
-  // carries keys is built with proxies off, and needs the opt-in unless it is literal loopback.
+  // carries keys is built with proxies off, and follows the plaintext rule (loopback, a private host by default, or the opt-in).
   const supplied = request.credentials as grpc.ChannelCredentials | undefined;
   const dialedHost = parsed ? comparableHost(parsed.hostname) : "";
   const done = (credentials: grpc.ChannelCredentials | undefined, credentialsKind: "tls" | "plaintext" | undefined, tls: boolean, plaintextOptIn = false): FiDecision => ({ fiBound, keys, tls, dialedHost, headers, metadata, credentials, credentialsKind, plaintextOptIn, plaintextDirect: keys && !tls });

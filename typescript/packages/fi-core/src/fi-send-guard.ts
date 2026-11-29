@@ -13,7 +13,7 @@
  * What the guard refuses, with a value-free FiKeyRefusal and nothing sent:
  *   - an FI key NAME (case-insensitive, percent-decoded) in the final set that the decision did not put there, or with another value;
  *   - an FI key VALUE (FI_API_KEY / FI_SECRET_KEY, or a key value the exporter's own options carry) under any other name;
- *   - a plaintext request that carries keys when the destination rules refuse it (Future AGI host, no opt-in, ambiguous host);
+ *   - a plaintext request that carries keys when the destination rules refuse it (Future AGI host, disallowed host, ambiguous host);
  *   - a plaintext request that carries keys through a proxy, loopback included: a dispatcher that may route it (a proxy agent, an
  *     environment-reading agent, an origin-bound dispatcher whose origin is not the target's, one that cannot be inspected),
  *     NODE_USE_ENV_PROXY, --use-env-proxy;
@@ -72,7 +72,7 @@ function firstRefusal(): boolean {
  */
 export function refusalSummary(error: FiKeyRefusal): string { return `not sent (${error.code})`; }
 function reportedRefusal(error: FiKeyRefusal): FiKeyRefusal {
-  const reported = new FiKeyRefusal(error.code);
+  const reported = new FiKeyRefusal(error.code, error.messageVariant);
   Object.defineProperty(reported, "message", { value: refusalSummary(error), enumerable: false, writable: true, configurable: true });
   return reported;
 }

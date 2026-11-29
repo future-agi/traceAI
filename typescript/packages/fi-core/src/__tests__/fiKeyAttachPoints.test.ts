@@ -11,7 +11,7 @@ import * as ts from "typescript";
  *   3. the only functions that write key-named headers/metadata;
  *   4. every site that hands a headers/metadata container to a transport (fetch, super({ headers | metadata | url }),
  *      new grpc.Metadata, an OTLP delegate) calls the decider first, or is pinned as consuming an already-decided set;
- *   5. the decider is called from exactly the pinned sites, and the loopback decision is made in exactly the pinned places.
+ *   5. the decider is called from exactly the pinned sites, and written-host class decisions are made in exactly the pinned places.
  * A new site fails here until it is added with its role. See FI_KEY_ATTACH_SITES.md.
  */
 const PACKAGES = join(__dirname, "..", "..", "..");
@@ -200,11 +200,11 @@ describe("the decider is called from the pinned sites only", () => {
   });
 });
 
-describe("loopback is decided on the host as written, in the pinned places only", () => {
-  test("only these functions name the loopback set or call the literal-loopback decider", () => {
-    expect(sites(node => ts.isIdentifier(node) && /^(?:LOOPBACK_HOSTS|isLiteralLoopback)$/.test(node.text))).toEqual([
-      "fi-core/fi-endpoint.ts::<top level>", "fi-core/fi-endpoint.ts::isLiteralLoopback", "fi-core/fi-request-policy.ts::<top level>" /* the import */,
-      "fi-core/fi-request-policy.ts::decideFiRequest", "fi-core/fi-request-policy.ts::hostClass", "fi-core/fi-request-policy.ts::plaintextRule"]);
+describe("host classes are decided on the host as written, in the pinned places only", () => {
+  test("only these functions name the loopback set or call a host-class decider", () => {
+    expect(sites(node => ts.isIdentifier(node) && /^(?:LOOPBACK_HOSTS|isLiteralLoopback|isPrivateHostName|isLiteralPrivateHost)$/.test(node.text))).toEqual([
+      "fi-core/fi-endpoint.ts::<top level>", "fi-core/fi-endpoint.ts::isLiteralLoopback", "fi-core/fi-endpoint.ts::isLiteralPrivateHost", "fi-core/fi-endpoint.ts::isPrivateHostName",
+      "fi-core/fi-request-policy.ts::<top level>", "fi-core/fi-request-policy.ts::decideFiRequest", "fi-core/fi-request-policy.ts::hostClass", "fi-core/fi-request-policy.ts::plaintextRule"]);
   });
   test("the decider reads the written host and agrees it with the parsed one; it never reads the parsed host alone", () => {
     const parsed = PARSED.find(p => p.id === "fi-core/fi-endpoint.ts")!.sf;
