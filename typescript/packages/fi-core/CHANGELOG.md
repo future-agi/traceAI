@@ -54,7 +54,7 @@
 - Where several registered secrets in a text fall in one JSON string and a later one takes the opening or closing quote of that string with characters beside it that are part of a known secret, the string is replaced with its quotes by the bare placeholder, as for the first secret in the string.
 
 ### Fixed
-- With `piiRedaction` on, card numbers and correlation IDs are handled as in the Python SDK. `<CREDIT_CARD>` replaces only card-shaped numbers of 13 to 19 digits (Unicode decimal digits included) that pass the Luhn check, so long numeric IDs and millisecond timestamps are kept. `session.id`, `user.id`, `gen_ai.conversation.id`, `conversation.id` and their dot-delimited child keys are exported unchanged, and session binding uses the original ID; the image cap and hide rules still apply to them. Numbers inside a longer identifier are not read as phone numbers, and a phone number after a JSON escape (`\n`, `\t`, `\r`) is redacted. Free text and metadata are still redacted.
+- With `piiRedaction` on, card numbers and correlation IDs are handled as in the Python SDK. `<CREDIT_CARD>` replaces only card-shaped numbers of 13 to 19 digits (Unicode decimal digits included) that pass the Luhn check, so long numeric IDs and millisecond timestamps that fail the check are kept. `session.id`, `user.id`, `gen_ai.conversation.id`, `conversation.id` and their dot-delimited child keys are exported unchanged, and session binding uses the original ID; the image cap and hide rules still apply to them. Numbers inside a longer identifier are not read as phone numbers, and a phone number after a JSON escape (`\n`, `\t`, `\r`) is redacted. Free text and metadata are still redacted.
 
 ## [1.4.2] - 2026-11-20
 
