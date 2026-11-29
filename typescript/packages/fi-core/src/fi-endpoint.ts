@@ -150,7 +150,7 @@ export function isLiteralLoopback(endpoint: string, transport: EndpointTransport
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 /** A single label that a resolver or URL parser may read as a number (2130706433, 0x7f000001): not a name. */
 const NUMERIC_LABEL = /^(?:[0-9]+|0x[0-9a-f]*)$/;
-// gRPC reads these as resolver schemes (dns:host, xds:name), not as a host, so they are never a private name.
+// gRPC reads these as resolver schemes (dns:host, xds:name), not as a host, so none of them is a private name.
 const RESOLVER_SCHEME_LABELS = new Set(["dns", "unix", "unix-abstract", "xds", "google-c2p", "ipv4", "ipv6", "vsock"]);
 /** Suffixes of names that resolve only inside a cluster, a cloud network or a home network; at least one label must come before them. */
 const PRIVATE_SUFFIXES = [".svc.cluster.local", ".internal", ".home.arpa"];

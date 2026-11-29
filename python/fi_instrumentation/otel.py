@@ -1440,7 +1440,7 @@ _PRIVATE_NETWORKS = tuple(
 )
 _PRIVATE_SUFFIXES = (".svc.cluster.local", ".internal", ".home.arpa")
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
-# gRPC reads these as resolver schemes (``dns:host``, ``xds:name``), not as a host, so they are never a private name.
+# gRPC reads these as resolver schemes (``dns:host``, ``xds:name``), not as a host, so none of them is a private name.
 _RESOLVER_SCHEME_LABELS = frozenset({"dns", "unix", "unix-abstract", "xds", "google-c2p", "ipv4", "ipv6", "vsock"})
 
 
