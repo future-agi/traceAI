@@ -662,5 +662,21 @@ exports[`preserves the baseline output for the shared card and identifier policy
     "+33 1 23 45 67 89x",
     "+33 1 23 45 67 89x",
   ],
+  [
+    "call <PHONE_NUMBER> now",
+    "call <PHONE_NUMBER> now",
+  ],
+  [
+    "+4420794 60018x",
+    "+4420794 60018x",
+  ],
+  [
+    "phone <PHONE_NUMBER>",
+    "phone <PHONE_NUMBER>",
+  ],
+  [
+    "call <PHONE_NUMBER>  12",
+    "call <PHONE_NUMBER>  12",
+  ],
 ]
 `;

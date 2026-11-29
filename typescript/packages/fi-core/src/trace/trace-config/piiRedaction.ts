@@ -98,8 +98,17 @@ function redactEmailAddresses(text: string): string {
 // grouped card before the generic candidate can end at the fourth group.
 const FOUR_GROUPS = `${DECIMAL}{4}(?:[ -]${DECIMAL}{4}){3}`;
 const CARD_CANDIDATE = new RegExp(
-  `(?<!${WORD})(?:(${FOUR_GROUPS})[ -]${DECIMAL}{1,3}(?!${WORD})` +
+  `(?<!${WORD})(?:${FOUR_GROUPS}[ -]${DECIMAL}{1,3}(?!${WORD})` +
     `|(?:${DECIMAL}[ -]*?){13,19}(?:(?<=${WORD})(?!${WORD})|(?<!${WORD})(?=${WORD})))`,
+  "gu",
+);
+
+// A plus-prefixed phone can overlap a card or dotted IP candidate. Match the
+// whole phone before those passes, but don't change the order for bare numbers.
+// Single separators are internal; punctuation or repeated spaces delimit it.
+const INTERNATIONAL_PHONE = new RegExp(
+  `(?:(?<!${WORD})|(?<=\\\\[ntr]))` +
+    String.raw`\+[1-9](?:[ .-]?${DECIMAL}){6,14}(?!${WORD}|[ .-]${DECIMAL})`,
   "gu",
 );
 
@@ -146,7 +155,6 @@ function redactCreditCards(text: string): string {
     const candidate = match[0];
     let length = 0;
     if (isCardLike(candidate)) length = candidate.length;
-    else if (match[1] && isCardLike(match[1])) length = match[1].length;
     if (length === 0) {
       // Try shorter whole-group prefixes before moving to the next start.
       const separators = Array.from(candidate.matchAll(/[ -]+(?=\p{Nd})/gu));
@@ -194,13 +202,10 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<IP_ADDRESS>",
   },
   {
-    // A leading '+' admits a whole international number, optionally with a
-    // separated country code. Bare numbers still use the existing phone grammar.
-    // Keep word boundaries (including the serialized newline/tab exception).
+    // Do not match an identifier's suffix; a serialized newline/tab still starts a phone.
     regex: new RegExp(
       `(?:(?<!${WORD})|(?<=\\\\[ntr]))` +
-        String.raw`(?:\+(?:[1-9]${DECIMAL}{6,14}|[1-9]${DECIMAL}{0,2}[ .-]${DECIMAL}(?:[ .-]?${DECIMAL}){6,11}(?![ .-]${DECIMAL}))` +
-        String.raw`|(?:\+?1[\s.\-]?)?\(?${DECIMAL}{3}\)?[\s.\-]?${DECIMAL}{3}[\s.\-]?${DECIMAL}{4})(?!${WORD})`,
+        String.raw`(?:\+?1[\s.\-]?)?\(?${DECIMAL}{3}\)?[\s.\-]?${DECIMAL}{3}[\s.\-]?${DECIMAL}{4}(?!${WORD})`,
       "gu",
     ),
     replacement: "<PHONE_NUMBER>",
@@ -215,6 +220,7 @@ export function redactPiiInString(text: string): string {
     return text;
   }
   let result = redactEmailAddresses(text);
+  if (result.includes("+")) result = result.replace(INTERNATIONAL_PHONE, "<PHONE_NUMBER>");
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
     result = regex === CARD_CANDIDATE

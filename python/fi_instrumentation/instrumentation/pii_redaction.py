@@ -120,16 +120,19 @@ _CREDIT_CARD_RE = re.compile(
     r"|\b(?:\d[ \-]*?){13,19}\b"
 )
 
-# A leading + admits a whole international number, optionally with a separated
-# country code. Do not match the last ten/eleven digits of a longer identifier. A negative
-# word lookbehind also keeps the full leading '+'/'(' in a telephone match;
-# placing a word boundary before those non-word characters would leave them.
-# A JSON escape before the number (backslash followed by n, t or r) also starts a
-# match, so a phone after a newline in serialized metadata or messages is found.
+# Do not match the last ten/eleven digits of a longer identifier. A negative
+# word lookbehind also keeps the full leading '+'/'(' in a telephone match.
+# A JSON escape also starts a match in serialized metadata or messages.
 _PHONE_RE = re.compile(
     r"(?:(?<!\w)|(?<=\\[ntr]))"
-    r"(?:\+(?:[1-9]\d{6,14}|[1-9]\d{0,2}[ .-]\d(?:[ .-]?\d){6,11}(?![ .-]\d))"
-    r"|(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4})(?!\w)"
+    r"(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\w)"
+)
+
+# A plus-prefixed phone can overlap a card or dotted IP candidate. Match the
+# whole phone before those passes, but don't change the order for bare numbers.
+# Single separators are internal; punctuation or repeated spaces delimit it.
+_INTERNATIONAL_PHONE_RE = re.compile(
+    r"(?:(?<!\w)|(?<=\\[ntr]))\+[1-9](?:[ .-]?\d){6,14}(?!\w|[ .-]\d)"
 )
 
 _IP_RE = re.compile(
@@ -188,7 +191,6 @@ def _is_card_like(candidate: str) -> bool:
 
 
 _CARD_GROUP_SEPARATOR_RE = re.compile(r"[ -]+(?=\d)")
-_FOUR_GROUP_CARD_WITH_TAIL_RE = re.compile(r"(\d{4}(?:[ -]\d{4}){3})[ -]\d{1,3}")
 
 
 def _redact_credit_cards(text: str) -> str:
@@ -199,10 +201,6 @@ def _redact_credit_cards(text: str) -> str:
         candidate = match.group(0)
         search_from = match.end()
         length = len(candidate) if _is_card_like(candidate) else 0
-        if not length:
-            four_groups = _FOUR_GROUP_CARD_WITH_TAIL_RE.fullmatch(candidate)
-            if four_groups and _is_card_like(four_groups[1]):
-                length = len(four_groups[1])
         if not length:
             # Try shorter whole-group prefixes before moving to the next start.
             separators = list(_CARD_GROUP_SEPARATOR_RE.finditer(candidate))
@@ -254,6 +252,8 @@ def redact_pii_in_string(text: str) -> str:
         return text
     if "@" in text:
         text = _redact_email_addresses(text)
+    if "+" in text:
+        text = _INTERNATIONAL_PHONE_RE.sub("<PHONE_NUMBER>", text)
     for pattern, replacement in _PII_PATTERNS:
         if pattern is _CREDIT_CARD_RE:
             text = _redact_credit_cards(text)

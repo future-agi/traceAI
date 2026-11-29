@@ -42,5 +42,9 @@
   {"name": "international suffix underscore", "key": "input.value", "input": "+447911123456_", "expected": "+447911123456_"},
   {"name": "timestamp without a card", "key": "input.value", "input": "2026-11-30 10:15:00", "expected": "2026-11-30 10:15:00"},
   {"name": "grouped card between short numbers", "key": "input.value", "input": "2 17 8 4111 1111 1111 1111 12", "expected": "2 17 8 <CREDIT_CARD> 12"},
-  {"name": "formatted international suffix letter", "key": "input.value", "input": "+33 1 23 45 67 89x", "expected": "+33 1 23 45 67 89x"}
+  {"name": "formatted international suffix letter", "key": "input.value", "input": "+33 1 23 45 67 89x", "expected": "+33 1 23 45 67 89x"},
+  {"name": "international phone split after compact prefix", "key": "input.value", "input": "call +442079 460018 now", "expected": "call <PHONE_NUMBER> now"},
+  {"name": "mixed international phone identifier suffix", "key": "input.value", "input": "+4420794 60018x", "expected": "+4420794 60018x"},
+  {"name": "dot-separated international phone before IPv4 pass", "key": "input.value", "input": "phone +33.1.23.45.67.89", "expected": "phone <PHONE_NUMBER>"},
+  {"name": "international phone and separate quantity", "key": "input.value", "input": "call +44 7911 123456  12", "expected": "call <PHONE_NUMBER>  12"}
 ]
