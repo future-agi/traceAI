@@ -1,5 +1,5 @@
-// Runs the sealed cross-language plaintext/proxy oracle through the send-level guard. The oracle is plaintext-rule-oracle.json.gz next to this
-// file (override the path with FI_ORACLE_ROWS). Both sums, of the .gz bytes and of the JSON after gunzip, are read from the SHA256SUMS file beside
+// Runs the sealed cross-language plaintext/proxy oracle through the send-level guard. The oracle is the one copy Python shares,
+// spec/plaintext-channel/plaintext-rule-oracle.json.gz at the repository root (override the path with FI_ORACLE_ROWS). Both sums, of the .gz bytes and of the JSON after gunzip, are read from the SHA256SUMS file beside
 // it; no sum is written in this code. Field names are the file's own: a row is { transport, host, caller, source, opt_in, env, no_proxy, decision,
 // error, dialed, tls, key_bytes_allowed, key_bytes_at_sink, proxied_by, fact_keys }; the header carries dimensions.hosts (authority and path with
 // the port placeholder {T}) and dimensions.env_values (environment variables with {A}/{B} proxy ports).
@@ -40,7 +40,7 @@ const SCOPED = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_P
   'OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'OTEL_EXPORTER_OTLP_INSECURE', 'OTEL_EXPORTER_OTLP_TRACES_INSECURE'];
 const KEYS = { 'x-api-key': 'synthetic-fi-key-0001', 'x-secret-key': 'synthetic-fi-secret-0001' };
 
-const rowsPath = path.resolve(process.env.FI_ORACLE_ROWS || path.join(__dirname, 'fixtures', 'plaintext-rule-oracle.json.gz'));
+const rowsPath = path.resolve(process.env.FI_ORACLE_ROWS || path.join(__dirname, '..', '..', '..', '..', 'spec', 'plaintext-channel', 'plaintext-rule-oracle.json.gz'));
 const sums = fs.readFileSync(path.join(path.dirname(rowsPath), 'SHA256SUMS'), 'utf8').split('\n').filter(Boolean)
   .map(line => /^([0-9a-f]{64}) [ *](.+)$/.exec(line)).filter(Boolean);
 const sumOf = name => { const entry = sums.find(([, , entryName]) => entryName === name); return entry && entry[1]; };

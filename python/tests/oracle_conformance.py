@@ -1,6 +1,6 @@
 """Drive the rows of the shared plain-channel oracle through this package's own exporters and request functions.
 
-The oracle (``fixtures/plaintext-rule-oracle.json.gz``) states, for every combination of transport, host, source of the
+The oracle (``spec/plaintext-channel/plaintext-rule-oracle.json.gz``, shared with TypeScript) states, for every combination of transport, host, source of the
 plain channel, opt-in, proxy environment, bypass list and caller, the decision (build or refuse), the error code, the route
 that is dialed and whether Future AGI keys may reach a sink. This module executes a row against the code and measures:
 
@@ -31,9 +31,13 @@ import requests
 from fi_instrumentation import otel as _otel
 
 HERE = pathlib.Path(__file__).resolve().parent
-ORACLE_GZ = HERE / "fixtures" / "plaintext-rule-oracle.json.gz"
+# One sealed oracle serves Python and TypeScript; both read it from spec/, with its sums beside it.
+ORACLE_DIR = HERE.parents[1] / "spec" / "plaintext-channel"
+ORACLE_GZ = ORACLE_DIR / "plaintext-rule-oracle.json.gz"
+ORACLE_SUMS = ORACLE_DIR / "SHA256SUMS"
 ORACLE_GZ_SHA256 = "bb75798b5c34c68e428ca9b31a17c8df33bfdede43844dd36ff728f70552d1eb"
 ORACLE_JSON_SHA256 = "c2072ae9e74dc80543e10fabaf54da26554bf12d3033c7bbe46067cf8aac4f1e"
+ORACLE_GENERATOR_COMMIT = "41d01f1db086ce8e3a6d8f88240bd128d999655b"
 
 # The suite's autouse fixture replaces this function with a mock; the original is taken at import time.
 CHECK_EXISTS = _otel.check_custom_eval_config_exists

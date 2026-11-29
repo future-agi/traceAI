@@ -1,6 +1,6 @@
 """Every applicable row of the shared plain-channel oracle, run through this package's own exporters and requests.
 
-The oracle is vendored as it was sealed (``fixtures/plaintext-rule-oracle.json.gz``). Each row is executed with this package's
+The oracle is vendored as it was sealed (``spec/plaintext-channel/plaintext-rule-oracle.json.gz``, the one copy Python and TypeScript share). Each row is executed with this package's
 marker keys against loopback listeners with byte counters (see ``oracle_conformance``): a refused row must raise the row's
 error code and put no marker byte on any listener, a built row must reach the route the row names.
 """
@@ -42,6 +42,21 @@ def test_the_vendored_oracle_is_the_sealed_file_in_both_forms():
     gz_digest, json_digest = oc.digests()
     assert gz_digest == oc.ORACLE_GZ_SHA256 == "bb75798b5c34c68e428ca9b31a17c8df33bfdede43844dd36ff728f70552d1eb"
     assert json_digest == oc.ORACLE_JSON_SHA256 == "c2072ae9e74dc80543e10fabaf54da26554bf12d3033c7bbe46067cf8aac4f1e"
+
+
+def test_python_and_typescript_share_one_oracle_with_its_sums_beside_it():
+    sums = dict(reversed(line.split()) for line in oc.ORACLE_SUMS.read_text().splitlines() if line.strip())
+    assert sums == {
+        "plaintext-rule-oracle.json.gz": oc.ORACLE_GZ_SHA256,
+        "plaintext-rule-oracle.json": oc.ORACLE_JSON_SHA256,
+    }
+    ts_fixtures = oc.HERE.parents[1] / "typescript" / "packages" / "fi-core" / "test" / "fixtures"
+    assert not (ts_fixtures / "plaintext-rule-oracle.json.gz").exists()
+    assert "plaintext-rule-oracle" not in (ts_fixtures / "SHA256SUMS").read_text()
+
+
+def test_the_oracle_names_the_generator_commit_it_was_sealed_from():
+    assert ORACLE["header"]["generator_commit"] == oc.ORACLE_GENERATOR_COMMIT
 
 
 def test_the_oracle_has_the_rows_and_dimensions_the_driver_reads():
