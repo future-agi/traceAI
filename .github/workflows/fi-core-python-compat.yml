@@ -7,6 +7,7 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
+      - 'spec/plaintext-channel/**'
       - '.github/workflows/fi-core-python-compat.yml'
   push:
     branches: [dev]
@@ -14,6 +15,7 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
+      - 'spec/plaintext-channel/**'
       - '.github/workflows/fi-core-python-compat.yml'
 
 permissions:

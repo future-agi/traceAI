@@ -40,8 +40,8 @@ def _clean_warnings():
 
 def test_the_vendored_oracle_is_the_sealed_file_in_both_forms():
     gz_digest, json_digest = oc.digests()
-    assert gz_digest == oc.ORACLE_GZ_SHA256 == "bb75798b5c34c68e428ca9b31a17c8df33bfdede43844dd36ff728f70552d1eb"
-    assert json_digest == oc.ORACLE_JSON_SHA256 == "c2072ae9e74dc80543e10fabaf54da26554bf12d3033c7bbe46067cf8aac4f1e"
+    assert gz_digest == oc.ORACLE_GZ_SHA256 == "11cfdd37b031abfd7f6d80c9480b43a0bbd08c0d09fea0852460f5af04cd33ea"
+    assert json_digest == oc.ORACLE_JSON_SHA256 == "61fed75e841419739534eca168caec4c4afa148ab7735b0eab470581928368dc"
 
 
 def test_python_and_typescript_share_one_oracle_with_its_sums_beside_it():
@@ -60,7 +60,7 @@ def test_the_oracle_names_the_generator_commit_it_was_sealed_from():
 
 
 def test_the_oracle_has_the_rows_and_dimensions_the_driver_reads():
-    assert len(ORACLE["rows"]) == 58787
+    assert len(ORACLE["rows"]) == 168433
     assert set(ORACLE["dimensions"]["callers"]) == set(oc.CALLERS)
     assert set(ORACLE["dimensions"]["transports"]) == set(TRANSPORTS)
     assert {row["host"] for row in ORACLE["rows"]} == set(ORACLE["dimensions"]["hosts"])
@@ -142,8 +142,8 @@ def test_the_only_rows_this_package_answers_differently_are_the_ones_the_ruling_
 
 def test_the_not_applicable_rows_are_counted_per_transport():
     counts = {t: oc.cases(ORACLE, t)[1] for t in TRANSPORTS}
-    assert counts == {"http": 0, "grpc": 7456, "eval-config": 7406}
-    assert sum(counts.values()) == 14862
+    assert counts == {"http": 0, "grpc": 24312, "eval-config": 24182}
+    assert sum(counts.values()) == 48494
 
 
 def test_the_conformance_counts(capsys):

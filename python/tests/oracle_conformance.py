@@ -35,9 +35,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 ORACLE_DIR = HERE.parents[1] / "spec" / "plaintext-channel"
 ORACLE_GZ = ORACLE_DIR / "plaintext-rule-oracle.json.gz"
 ORACLE_SUMS = ORACLE_DIR / "SHA256SUMS"
-ORACLE_GZ_SHA256 = "bb75798b5c34c68e428ca9b31a17c8df33bfdede43844dd36ff728f70552d1eb"
-ORACLE_JSON_SHA256 = "c2072ae9e74dc80543e10fabaf54da26554bf12d3033c7bbe46067cf8aac4f1e"
-ORACLE_GENERATOR_COMMIT = "41d01f1db086ce8e3a6d8f88240bd128d999655b"
+ORACLE_GZ_SHA256 = "11cfdd37b031abfd7f6d80c9480b43a0bbd08c0d09fea0852460f5af04cd33ea"
+ORACLE_JSON_SHA256 = "61fed75e841419739534eca168caec4c4afa148ab7735b0eab470581928368dc"
+ORACLE_GENERATOR_COMMIT = "7a98967c652cac7459cb44dac6f54b710207de1b"
 
 # The suite's autouse fixture replaces this function with a mock; the original is taken at import time.
 CHECK_EXISTS = _otel.check_custom_eval_config_exists
