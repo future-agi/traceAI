@@ -1,0 +1,19 @@
+[
+  {"name": "card in message", "key": "gen_ai.input.messages.0.message.content", "input": "card 4111111111111111 today", "expected": "card <CREDIT_CARD> today"},
+  {"name": "invalid checksum", "key": "input.value", "input": "request 4111111111111112 failed", "expected": "request 4111111111111112 failed"},
+  {"name": "short final group", "key": "input.value", "input": "4222 2222 2222 2", "expected": "<CREDIT_CARD>"},
+  {"name": "four-six-five grouping", "key": "input.value", "input": "3782 822463 10005", "expected": "<CREDIT_CARD>"},
+  {"name": "nineteen digits", "key": "input.value", "input": "4000 0000 0000 0000 006", "expected": "<CREDIT_CARD>"},
+  {"name": "Unicode decimal digits", "key": "input.value", "input": "４１１１ １１１１ １１１１ １１１１", "expected": "<CREDIT_CARD>"},
+  {"name": "card then phone", "key": "input.value", "input": "4111 1111 1111 1111 212-555-0199", "expected": "<CREDIT_CARD> <PHONE_NUMBER>"},
+  {"name": "long unbroken identifier", "key": "input.value", "input": "1234567890123456789012345", "expected": "1234567890123456789012345"},
+  {"name": "session id", "key": "session.id", "input": "4111111111111111", "expected": "4111111111111111"},
+  {"name": "user id", "key": "user.id", "input": "4111111111111111", "expected": "4111111111111111"},
+  {"name": "conversation id descendant", "key": "conversation.id.0", "input": "4111111111111111", "expected": "4111111111111111"},
+  {"name": "GenAI conversation id", "key": "gen_ai.conversation.id", "input": "4111111111111111", "expected": "4111111111111111"},
+  {"name": "similar but not exempt", "key": "user.identity_note", "input": "4111111111111111", "expected": "<CREDIT_CARD>"},
+  {"name": "metadata numeric ids", "key": "metadata", "input": "{\"request_id\":\"20240115103045123\",\"sequence\":4111111111111112}", "expected": "{\"request_id\":\"20240115103045123\",\"sequence\":4111111111111112}"},
+  {"name": "metadata retains PII scanning", "key": "metadata.request_id", "input": "4111111111111111", "expected": "<CREDIT_CARD>"},
+  {"name": "metadata phone after JSON escape", "key": "metadata", "input": "{\"contact\":\"call\\n2125550199\"}", "expected": "{\"contact\":\"call\\n<PHONE_NUMBER>\"}"},
+  {"name": "identifier still subject to image cap", "key": "session.id", "input": "data:image/png;base64,AAAA", "expected": "[image-redacted]"}
+]
