@@ -20,6 +20,7 @@ import {
   import { type PrivacyHints, rememberSessionIdentity } from "../../privacy-runtime";
   import { privacyFilter, rememberAuthoredRedactions, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
   import { projectAttributes, tracerAttributeLimit } from "../../attribute-projection";
+  import { GEN_AI_CONVERSATION_ID, SESSION_ID } from "@traceai/fi-semantic-conventions";
   
   /**
    * Formats the params for the startActiveSpan method
@@ -211,7 +212,13 @@ import {
       context: Context | undefined,
       sessionId?: string,
     ): FISpan {
-      const attributes = { ...contextAttributes, ...options?.attributes };
+      const attributes: Attributes = { ...contextAttributes, ...options?.attributes };
+      // A span that carries a session id also carries it as the conversation id,
+      // unless the span sets its own, so traces can be grouped by conversation.
+      const sessionValue = attributes[SESSION_ID];
+      if (typeof sessionValue === "string" && sessionValue !== "" && !Object.prototype.hasOwnProperty.call(attributes, GEN_AI_CONVERSATION_ID)) {
+        attributes[GEN_AI_CONVERSATION_ID] = sessionValue;
+      }
       // Exact-secret/media/hide sanitization precedes SDK count/value limits.
       // Otherwise truncation can turn a known credential into an unknown prefix.
       let startAttributes: Attributes | undefined;

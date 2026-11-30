@@ -1060,6 +1060,7 @@ describe("OpenAIInstrumentation", () => {
     expect(span.attributes).toMatchInlineSnapshot(`
 {
   "fi.span.kind": "LLM",
+  "gen_ai.conversation.id": "session-id",
   "gen_ai.operation.name": "text_completion",
   "gen_ai.provider.name": "openai",
   "gen_ai.request.model": "gpt-3.5-turbo-instruct",

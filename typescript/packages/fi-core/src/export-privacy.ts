@@ -169,16 +169,17 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
   return false;
 }
 // Q8b: no prefix, length, hash, digest or other content-dependent marker choice.
-function withheldMarker(key: string): string { return key === "session.id" ? "<redacted>" : HOST_TRUNCATED; }
-// Session, user and session-name grouping keys are correlation metadata, not
-// transport credentials. On spans made by an FI tracer, or converted and marked
-// by a traceAI integration, they are exempt from the credential NAME rule only:
+function withheldMarker(key: string): string { return key === "session.id" || key === "gen_ai.conversation.id" ? "<redacted>" : HOST_TRUNCATED; }
+// Session, conversation (gen_ai.conversation.id), user and session-name
+// grouping keys are correlation metadata, not transport credentials. On spans
+// made by an FI tracer, or converted and marked by a traceAI integration, they
+// are exempt from the credential NAME rule only:
 // registered secrets, credential-shaped values and media rules still apply to
 // their values, and SDK data loss still withholds them. Spans from any other
 // tracer, such as forwarded application spans, keep the credential name rule for
 // these keys. On every span, discovery reads their values without their names,
 // so an id never becomes a registered credential.
-const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
+const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "gen_ai.conversation.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
 // Integrations that also record a session id under their own attribute name (the
 // current session id, or a resumed or forked-from one) get the same name-only exemption. Exact
 // keys only: other session-named attributes, such as session tokens and
