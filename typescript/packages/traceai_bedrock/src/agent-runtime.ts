@@ -384,11 +384,13 @@ class AgentTraceBuilder {
   }
 
   private failure(failure: Json) {
-    const reason = asString(failure.failureReason) ?? asString(failure.failureCode) ?? "agent failure";
+    const reason = asString(failure.failureReason);
     const span = this.start("agent_failure", {
       [SemanticConventions.FI_SPAN_KIND]: FISpanKind.CHAIN,
     });
-    span.setStatus({ code: SpanStatusCode.ERROR, message: reason });
+    // The failure reason stays in output.value, where the hide settings apply.
+    setSpanAttribute(span, SemanticConventions.OUTPUT_VALUE, reason);
+    span.setStatus({ code: SpanStatusCode.ERROR });
     span.setAttribute("error.type", asString(failure.failureCode) ?? "AgentFailure");
     span.end();
   }

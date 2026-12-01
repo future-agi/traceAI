@@ -480,4 +480,43 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
       }
     }
   });
+
+  it("keeps agent failure reason out of span status", async () => {
+    const failureEvents = (failureCode?: string): Event[] => [
+      trace({
+        failureTrace: {
+          traceId: "t-1-a-b-c-4",
+          ...(failureCode !== undefined ? { failureCode } : {}),
+          failureReason: "secret-failure-reason",
+        },
+      }),
+    ];
+
+    for (const [traceConfig, failureCode, expectedType] of [
+      [undefined, "400", "400"],
+      [{ hideOutputs: true }, "400", "400"],
+      [{ hideOutputs: true }, undefined, "AgentFailure"],
+    ] as const) {
+      const { stream } = completionStream(failureEvents(failureCode));
+      const { client, exporter } = setup(() => ({ completion: stream }), traceConfig);
+      const response = await client.send(command({ enableTrace: true }));
+      await drain(response.completion as AsyncIterable<Event>);
+
+      const spans = exporter.getFinishedSpans();
+      const failureSpan = byName(spans, "agent_failure")!;
+      expect(failureSpan).toBeDefined();
+      expect(failureSpan.status.code).toBe(SpanStatusCode.ERROR);
+      expect(failureSpan.status.message ?? "").not.toContain("secret-failure-reason");
+      expect(attr(failureSpan, "error.type")).toBe(expectedType);
+      if (traceConfig?.hideOutputs) {
+        for (const span of spans) {
+          expect(JSON.stringify(span.attributes)).not.toContain("secret-failure-reason");
+          expect(span.status.message ?? "").not.toContain("secret-failure-reason");
+          expect(JSON.stringify(span.events)).not.toContain("secret-failure-reason");
+        }
+      } else {
+        expect(attr(failureSpan, "output.value")).toBe("secret-failure-reason");
+      }
+    }
+  });
 });
