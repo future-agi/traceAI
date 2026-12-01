@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Changed
+- A `skill.load` from a coding-agent host can carry `fi.skill.load.via` `host.claude-code` or `host.codex` and `fi.skill.load.evidence` `agent_read`. These values now keep runtime export priority, as the other listed values do. Any other value is still refused.
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.
 - Exported text is read in one order: URL and data URI tokens, then registered secrets (longest first, equal lengths by code point), then credential value shapes once over the assembled text, then the credential pair rule.
 - Exported text and object keys go through the shared credential pair rule, after registered secrets and value shapes: the value of a credential-named `name=value`, `name: value`, `"name": value`, `--name value` or `-name value` is replaced with `<redacted>` to the end of the value (the next pair, the line end for `Cookie`, `Set-Cookie`, `Authorization` and `Proxy-Authorization`, or the end of the text). The placeholder is written bare (`password=<redacted>`), not quoted, and a value that runs on over later words of the same value is replaced with them.
