@@ -125,3 +125,48 @@ test("caller start attributes are not mutated", async () => {
   expect(span.attributes[CONVERSATION]).toBe("s-3");
   expect(attributes).toEqual({ [SESSION]: "s-3" });
 });
+
+// A copy of an FI span with a cloned context is not an FI span: session.id keeps
+// the credential name rule there, and a conversation id with the same value
+// exports as session.id does.
+function cloned(native: ReadableSpan, attributes: Attributes): any {
+  return { _spanContext: { ...native.spanContext() }, name: "application", kind: 2, startTime: [1, 0], endTime: [2, 0], _duration: [1, 0], attributes,
+    status: { code: 1 }, resource: { attributes: {} }, instrumentationScope: { name: "application" }, events: [], links: [] };
+}
+
+describe("a span not made by an FI tracer", () => {
+  test.each([
+    ["plain", "conversation-plain-correlation", { piiRedaction: false }],
+    ["PII redaction", "person@example.com", { piiRedaction: true }],
+  ] as const)("exports an equal conversation id as its session.id (%s)", async (_label, id, options) => {
+    const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: id }), undefined, options);
+    const fi = privacyFilter(options).span(native);
+    const other = cloned(native, { [SESSION]: id, [CONVERSATION]: id, "control.label": "public-control" });
+    const first = privacyFilter(options).span(other);
+    for (const clean of [first, privacyFilter(options).span(first)]) {
+      expect(clean.attributes[SESSION]).toBe("<redacted>");
+      expect(clean.attributes[CONVERSATION]).toBe(clean.attributes[SESSION]);
+      expect(clean.attributes["control.label"]).toBe("public-control");
+      expect(JSON.stringify(clean.attributes)).not.toContain(id);
+    }
+    // The FI span itself keeps both keys as grouping keys.
+    expect(fi.attributes[CONVERSATION]).toBe(fi.attributes[SESSION]);
+    expect(fi.attributes[SESSION]).toBe(options.piiRedaction ? "<EMAIL_ADDRESS>" : id);
+  });
+
+  test("withheld content gives both keys the same marker", async () => {
+    const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: "conversation-withheld" }));
+    const other = { ...cloned(native, { [SESSION]: "conversation-withheld", [CONVERSATION]: "conversation-withheld" }), droppedAttributesCount: 3 };
+    const clean = privacyFilter().span(other);
+    expect(clean.attributes[SESSION]).toBe("<redacted>");
+    expect(clean.attributes[CONVERSATION]).toBe("<redacted>");
+  });
+
+  test("a conversation id with another value keeps its own policy", async () => {
+    const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: "conversation-own-session" }));
+    const other = cloned(native, { [SESSION]: "conversation-own-session", [CONVERSATION]: "conversation-own-value" });
+    const clean = privacyFilter().span(other);
+    expect(clean.attributes[SESSION]).toBe("<redacted>");
+    expect(clean.attributes[CONVERSATION]).toBe("conversation-own-value");
+  });
+});

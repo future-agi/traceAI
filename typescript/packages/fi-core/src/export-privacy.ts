@@ -199,6 +199,20 @@ const METADATA_KEY = "metadata";
 const METADATA_GROUPING_FIELDS = ["session_id", "user_id"] as const;
 const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const hasOwn = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
+// Off FI spans session.id keeps the credential name rule. A conversation id
+// that holds the raw value of the same map's session.id exports exactly as that
+// session.id does (or not at all when it is not exported), so the two keys
+// cannot differ in exposure.
+function followSessionExport(pairs: readonly [string, unknown][], target: Attributes): void {
+  let session: unknown, conversation: unknown;
+  for (const [key, item] of pairs) {
+    if (key === "session.id") session = item;
+    else if (key === "gen_ai.conversation.id") conversation = item;
+  }
+  if (typeof session !== "string" || session !== conversation) return;
+  if (hasOwn(target, "session.id")) target["gen_ai.conversation.id"] = target["session.id"];
+  else delete target["gen_ai.conversation.id"];
+}
 /** Discovery view of FI metadata with grouping fields: the object without
  * them, then each grouping value on its own. Undefined keeps the original. */
 function metadataDiscoverySources(value: string, charge: (characters: number) => void): string[] | undefined {
@@ -567,7 +581,8 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     };
     if (!admission && withholdContent) {
       const withheld: Attributes = Object.create(null);
-      for (const [key, item] of entries(attrs, scanBudget)) {
+      const pairs = entries(attrs, scanBudget);
+      for (const [key, item] of pairs) {
         if (item === undefined) continue;
         const name = string(key);
         if (!nonContent(key, item)) withheld[name] = withheldMarker(key);
@@ -577,6 +592,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           withheld[name] = clean === raw ? item : clean;
         }
       }
+      if (!identityExemption) followSessionExport(pairs, withheld);
       return withheld;
     }
     // Only discriminator values are examined by the hint index. Do not copy or
@@ -682,7 +698,8 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       return restored ? JSON.stringify(result) : cleaned;
     };
     const clean: Attributes = Object.create(null);
-    for (const [key, original] of entries(attrs)) {
+    const pairs = entries(attrs);
+    for (const [key, original] of pairs) {
       // Preserve optional usage/detail absence before value() can stringify it.
       if (original === undefined) continue;
       // Do this before parsing capsules, parser-bound responses, PII, hide
@@ -789,6 +806,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
     }
     const masked = maskAttributes({ config: tc, attributes: clean });
+    if (!admission && !identityExemption) followSessionExport(pairs, masked);
     if (!admission) carryAttributeEvidence(attrs, masked);
     return masked;
   };

@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+- Spans started by the FI tracer that have `session.id` when they start also carry `gen_ai.conversation.id` with the same value, unless the span sets it, so traces can be grouped by conversation.
+- On spans not made by an FI tracer, a `gen_ai.conversation.id` equal to the span's `session.id` is exported as that `session.id` is.
+
 ### Changed
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.
 - Exported text is read in one order: URL and data URI tokens, then registered secrets (longest first, equal lengths by code point), then credential value shapes once over the assembled text, then the credential pair rule.
@@ -52,7 +56,6 @@
 - The one to four character runs of the registered secrets, which decide whether a JSON string's quote goes with its placeholder, are read once per list of secrets while the list holds the same secrets.
 - A text that is not one JSON document is exported, as the reference exports it, near the depth limit and with thousands of credential pairs: JSON found in it that would reach past the depth limit is left as the reads of the whole text leave it, a text that is one JSON document only once its registered secrets are replaced is read as text there, and the pairs read after an object a secret crosses are charged to a budget of their own.
 - Where several registered secrets in a text fall in one JSON string and a later one takes the opening or closing quote of that string with characters beside it that are part of a known secret, the string is replaced with its quotes by the bare placeholder, as for the first secret in the string.
-- Spans started by the FI tracer that carry `session.id` also carry `gen_ai.conversation.id` with the same value, unless the span sets it, so traces can be grouped by conversation.
 
 ## [1.4.2] - 2026-11-20
 
