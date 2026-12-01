@@ -4,6 +4,7 @@ import contextlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -829,12 +830,31 @@ class UnsupportedFutureAGIEndpointError(ValueError):
 
     ``code`` names the reason: ``disputed_authority``, ``empty_authority``, ``insecure_futureagi_http``,
     ``insecure_futureagi_grpc``, ``insecure_self_hosted_target``, ``proxied``, ``unverified_endpoint`` or
-    ``key_header_in_environment``. The message names no value.
+    ``key_header_in_environment``. The message names no value and ends with its code, as ``(code <code>)``.
     """
 
     def __init__(self, message: str, code: str | None = None):
+        if code and f"(code {code})" not in message:
+            message = f"{message} (code {code})"
         super().__init__(message)
         self.code = code
+
+
+def _check_export_timeout(timeout: Any) -> None:
+    """Raise ValueError when an exporter timeout is set and is not a finite number of seconds.
+
+    None and 0 pass: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
+    """
+    if timeout is None:
+        return
+    finite = False
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        try:
+            finite = math.isfinite(float(timeout))
+        except OverflowError:  # an int too large for a float
+            finite = False
+    if not finite:
+        raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
@@ -1153,7 +1173,12 @@ _SUPPORTED_OTLP_EXPORTERS = "1.29.0 to 1.45.x"
 
 
 class UnsupportedOTLPExporterError(RuntimeError):
-    """An exporter bound for Future AGI whose headers this release cannot set."""
+    """An exporter bound for Future AGI whose headers this release cannot set.
+
+    The message ends with its code, ``(code unsupported_otlp_exporter)``.
+    """
+
+    code = "unsupported_otlp_exporter"
 
 
 def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporterError:
@@ -1172,7 +1197,7 @@ def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporte
         f"Cannot send traces to Future AGI with {type(exporter).__name__} from {package} {installed}: "
         "its header handling is not one this release can set, so headers from "
         "OTEL_EXPORTER_OTLP_HEADERS cannot be kept out of its requests. "
-        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}."
+        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}. (code {UnsupportedOTLPExporterError.code})"
     )
 
 
@@ -1873,6 +1898,7 @@ class GRPCSpanExporter(_GRPCSpanExporter):
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
+        _check_export_timeout(bound_args.arguments.get("timeout"))
         # Read once; gRPC metadata names are lower case.
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"), lower=True)
         if "headers" in bound_args.arguments:
@@ -1962,6 +1988,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
+        _check_export_timeout(bound_args.arguments.get("timeout"))
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"))
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers

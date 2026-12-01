@@ -1,5 +1,6 @@
 """Endpoint binding regressions; no real credentials or external collector calls."""
 import inspect
+import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -197,3 +198,84 @@ def test_empty_bytes_credential_does_not_hide_env_credentials(transport, empty, 
 def test_non_empty_bytes_credential_is_kept(transport, monkeypatch):
     headers = _captured_headers(transport, monkeypatch, ENV_PAIR, {"Authorization": b"Bearer synthetic"})
     assert headers == {"authorization": b"Bearer synthetic"}
+
+
+NON_FINITE = [float("nan"), float("inf"), float("-inf")]
+
+
+def _synthetic_value():
+    return "synthetic-" + uuid.uuid4().hex
+
+
+@pytest.mark.parametrize("timeout", NON_FINITE, ids=["nan", "inf", "-inf"])
+def test_http_exporter_refuses_non_finite_timeout(timeout):
+    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)") as raised:
+        otel.HTTPSpanExporter(endpoint="http://127.0.0.1:4318/v1/traces", timeout=timeout)
+    assert repr(timeout) not in str(raised.value)
+
+
+@pytest.mark.parametrize("timeout", NON_FINITE, ids=["nan", "inf", "-inf"])
+def test_grpc_exporter_refuses_non_finite_timeout(timeout):
+    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)") as raised:
+        otel.GRPCSpanExporter(endpoint="127.0.0.1:4317", insecure=True, timeout=timeout)
+    assert repr(timeout) not in str(raised.value)
+
+
+@pytest.mark.parametrize("transport", ["grpc", "http"])
+@pytest.mark.parametrize("timeout", [True, "5", [5], 10**400], ids=["bool", "str", "list", "huge-int"])
+def test_exporter_refuses_a_timeout_that_is_not_a_number(transport, timeout):
+    cls, endpoint = (otel.GRPCSpanExporter, "127.0.0.1:4317") if transport == "grpc" else (otel.HTTPSpanExporter, "http://127.0.0.1:4318/v1/traces")
+    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
+        cls(endpoint=endpoint, timeout=timeout)
+
+
+@pytest.mark.parametrize("transport", ["grpc", "http"])
+def test_default_exporter_refuses_non_finite_timeout(transport):
+    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
+        otel.SimpleSpanProcessor(transport=otel.Transport(transport), timeout=float("nan"))
+
+
+@pytest.mark.parametrize("transport", ["grpc", "http"])
+@pytest.mark.parametrize("timeout", [7, 2.5, 0, None])
+def test_finite_timeout_still_passes(transport, timeout, monkeypatch):
+    monkeypatch.setattr(otel, "get_env_fi_auth_header", lambda: None)
+    cls, base = (otel.GRPCSpanExporter, otel._GRPCSpanExporter) if transport == "grpc" else (otel.HTTPSpanExporter, otel._HTTPSpanExporter)
+    endpoint = "127.0.0.1:4317" if transport == "grpc" else "http://127.0.0.1:4318/v1/traces"
+    captured = {}
+    signature = inspect.signature(base)
+    init_signature = inspect.signature(base.__init__)
+    def capture(self, *args, **kwargs):
+        captured.update(signature.bind_partial(*args, **kwargs).arguments)
+        _emulate_parent(self, captured)
+    capture.__signature__ = init_signature
+    with patch.object(base, "__init__", capture):
+        cls(endpoint=endpoint, timeout=timeout)
+    assert captured["timeout"] == timeout
+
+
+def test_refusal_message_names_code(monkeypatch):
+    monkeypatch.setenv("FI_API_KEY", _synthetic_value())
+    monkeypatch.setenv("FI_SECRET_KEY", _synthetic_value())
+    with pytest.raises(otel.UnsupportedFutureAGIEndpointError) as raised:
+        otel.HTTPSpanExporter(endpoint="http://api.futureagi.com/tracer/v1/traces")
+    err = raised.value
+    assert err.code == "insecure_futureagi_http"
+    assert str(err).startswith(otel._REFUSAL_MESSAGES["insecure_futureagi_http"])
+    assert str(err).endswith("(code insecure_futureagi_http)")
+
+
+def test_refusal_message_names_its_code_once():
+    err = otel.UnsupportedFutureAGIEndpointError("Refused (code proxied)", "proxied")
+    assert str(err) == "Refused (code proxied)" and err.code == "proxied"
+    assert str(otel.UnsupportedFutureAGIEndpointError("Refused")) == "Refused"
+
+
+def test_unsupported_exporter_message_names_code():
+    class Stub:
+        pass
+
+    err = otel._unsupported_exporter(Stub(), "opentelemetry-exporter-otlp-proto-http")
+    assert isinstance(err, otel.UnsupportedOTLPExporterError)
+    assert err.code == "unsupported_otlp_exporter"
+    assert str(err).endswith(" (code unsupported_otlp_exporter)")
+    assert "Stub" in str(err)
