@@ -1,7 +1,7 @@
 ## [Unreleased]
 
 ### Changed
-- Exporters refuse a non-finite timeout, and refusal messages end with their code.
+- Exporters and register() refuse a timeout that is not a finite number (code invalid_timeout), and refusal messages end with their code.
 - Zero-code tracing turns on the `promptflow` integration when `promptflow.tracing` is first imported, so an application that installs `promptflow-core` or `promptflow-tracing` without the full `promptflow` package is traced.
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.
 - In the copy the zero-code agent sends to Future AGI, the value of every credential-named pair in text (`name=value`, `name: value`, a quoted name with `:` or `=`, `--name value`, and `-name value` for a whole credential name) is replaced to the true end of the value instead of to the end of its first word, after known keys and credential shapes. A name longer than 128 characters, one separated from its `=` or `:` by whitespace other than up to eight spaces, or one after a `?` that holds more than eight `?`, is treated as a credential name. A URL value is read the same way after its query; each string inside JSON text is read on its own.

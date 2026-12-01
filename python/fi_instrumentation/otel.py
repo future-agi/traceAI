@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 import math
+import numbers
 import os
 import re
 import socket
@@ -223,10 +224,13 @@ def register(
         export_timeout_millis (float): Batch export timeout, in **milliseconds**.
 
         Exporter tuning (used only when `span_exporter` is not provided):
-        span_exporter (SpanExporter): Pre-built exporter; bypasses the default one
-            (and `timeout` below).
+        span_exporter (SpanExporter): Pre-built exporter; bypasses the default one,
+            and `timeout` below is not applied to it (it is still checked).
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
-            milliseconds for the batch params above).
+            milliseconds for the batch params above). Any real number other than bool
+            is read as an int or float. A value other than None that is not a finite
+            real number raises `ValueError` (code `invalid_timeout`) before
+            register() makes any request or builds any object.
 
         Provider tuning:
         sampler (Sampler): Head sampler (e.g. `TraceIdRatioBased`) to shed volume.
@@ -238,6 +242,9 @@ def register(
     The returned provider is discoverable through get_registered_tracer_providers()
     even when it is not global. That registry does not keep providers alive.
     """
+
+    # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
+    _check_export_timeout(timeout)
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
@@ -840,21 +847,24 @@ class UnsupportedFutureAGIEndpointError(ValueError):
         self.code = code
 
 
-def _check_export_timeout(timeout: Any) -> None:
-    """Raise ValueError when an exporter timeout is set and is not a finite number of seconds.
+def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
+    """Return an exporter timeout as a builtin int or float; raise ValueError when it is not a finite number.
 
-    None and 0 pass: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
+    Any ``numbers.Real`` other than bool is a number here (int, float, ``fractions.Fraction``, numpy
+    integer and floating types); ``decimal.Decimal`` and strings are not. The value is returned as an int
+    (for a ``numbers.Integral``) or a float, the types a socket timeout takes. None and 0 pass: OpenTelemetry
+    then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
     """
     if timeout is None:
-        return
-    finite = False
-    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        return None
+    if isinstance(timeout, numbers.Real) and not isinstance(timeout, bool):
         try:
-            finite = math.isfinite(float(timeout))
-        except OverflowError:  # an int too large for a float
-            finite = False
-    if not finite:
-        raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
+            seconds = float(timeout)
+        except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
+            seconds = math.nan
+        if math.isfinite(seconds):
+            return int(timeout) if isinstance(timeout, numbers.Integral) else seconds
+    raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
@@ -1898,7 +1908,9 @@ class GRPCSpanExporter(_GRPCSpanExporter):
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
-        _check_export_timeout(bound_args.arguments.get("timeout"))
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         # Read once; gRPC metadata names are lower case.
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"), lower=True)
         if "headers" in bound_args.arguments:
@@ -1988,7 +2000,9 @@ class HTTPSpanExporter(_HTTPSpanExporter):
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
-        _check_export_timeout(bound_args.arguments.get("timeout"))
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"))
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers
