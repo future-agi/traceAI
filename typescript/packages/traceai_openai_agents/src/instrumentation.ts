@@ -109,6 +109,8 @@ export class FITracingProcessor implements TracingProcessor {
   private _traceInputs: Map<string, unknown> = new Map();
   private _traceOutputs: Map<string, unknown> = new Map();
   private _handoffs: Map<string, string> = new Map();
+  /** Error message of a failed top-level span, per trace. The SDK's trace has no error. */
+  private _traceErrors: Map<string, string> = new Map();
 
   constructor(tracer: FITracer) {
     this._tracer = tracer;
@@ -125,6 +127,8 @@ export class FITracingProcessor implements TracingProcessor {
   }
 
   onTraceEnd(agentTrace: AgentTrace): void {
+    const errMsg = this._traceErrors.get(agentTrace.traceId);
+    this._traceErrors.delete(agentTrace.traceId);
     const rootSpan = this._rootSpans.get(agentTrace.traceId);
     if (!rootSpan) return;
 
@@ -153,7 +157,11 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    rootSpan.setStatus({ code: SpanStatusCode.OK });
+    rootSpan.setStatus(
+      errMsg
+        ? { code: SpanStatusCode.ERROR, message: errMsg }
+        : { code: SpanStatusCode.OK }
+    );
     rootSpan.end();
 
     this._rootSpans.delete(agentTrace.traceId);
@@ -231,6 +239,12 @@ export class FITracingProcessor implements TracingProcessor {
             : `${message}: ${typeof data === "string" ? data : safeJsonStringify(data)}`,
       });
       span.setStatus({ code: SpanStatusCode.ERROR, message });
+      // A failed run puts its error on a top-level span (the task span, or the agent span
+      // when task spans are off); a nested span's error (e.g. a tool's) may be recovered
+      // from. Only the message goes to the root.
+      if (!agentSpan.parentId && !this._traceErrors.has(agentSpan.traceId)) {
+        this._traceErrors.set(agentSpan.traceId, message || "Agent run failed");
+      }
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -363,6 +377,7 @@ export class FITracingProcessor implements TracingProcessor {
     this._traceInputs.clear();
     this._traceOutputs.clear();
     this._handoffs.clear();
+    this._traceErrors.clear();
   }
 }
 
