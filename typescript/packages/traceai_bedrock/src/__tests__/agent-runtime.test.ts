@@ -431,4 +431,53 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
     expect(byName(spans, "invoke_agent AGENT1/ALIAS1")).toBeDefined();
     expect(byName(spans, "execute_tool get_weather")).toBeDefined();
   });
+
+  it("keeps code-interpreter error text out of span status", async () => {
+    const codeEvents = (): Event[] => [
+      trace({
+        orchestrationTrace: {
+          invocationInput: {
+            traceId: "t-1-a-b-c-3",
+            invocationType: "ACTION_GROUP_CODE_INTERPRETER",
+            codeInterpreterInvocationInput: { code: "print(open('/etc/hosts').read())" },
+          },
+        },
+      }),
+      trace({
+        orchestrationTrace: {
+          observation: {
+            traceId: "t-1-a-b-c-3",
+            type: "ACTION_GROUP_CODE_INTERPRETER",
+            codeInterpreterInvocationOutput: { executionError: "secret-trace" },
+          },
+        },
+      }),
+      chunk("done"),
+    ];
+
+    for (const traceConfig of [undefined, { hideOutputs: true }]) {
+      const { stream } = completionStream(codeEvents());
+      const { client, exporter } = setup(() => ({ completion: stream }), traceConfig);
+      const response = await client.send(command({ enableTrace: true }));
+      await drain(response.completion as AsyncIterable<Event>);
+
+      const spans = exporter.getFinishedSpans();
+      const tool = byName(spans, "execute_tool code_interpreter")!;
+      expect(tool).toBeDefined();
+      expect(tool.status.code).toBe(SpanStatusCode.ERROR);
+      expect(tool.status.message ?? "").not.toContain("secret-trace");
+      expect(attr(tool, "error.type")).toBe("CodeInterpreterExecutionError");
+      if (traceConfig?.hideOutputs) {
+        // Hidden outputs: the error text appears in no attribute, status or event of any span.
+        for (const span of spans) {
+          expect(JSON.stringify(span.attributes)).not.toContain("secret-trace");
+          expect(span.status.message ?? "").not.toContain("secret-trace");
+          expect(JSON.stringify(span.events)).not.toContain("secret-trace");
+        }
+      } else {
+        // Visible outputs: the error text is reported as the tool output.
+        expect(attr(tool, "output.value")).toBe("secret-trace");
+      }
+    }
+  });
 });

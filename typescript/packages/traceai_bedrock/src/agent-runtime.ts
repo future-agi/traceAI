@@ -336,8 +336,11 @@ class AgentTraceBuilder {
         SemanticConventions.OUTPUT_VALUE,
         asString(code.executionOutput) ?? error,
       );
-      if (error) span.setStatus({ code: SpanStatusCode.ERROR, message: error });
-      else span.setStatus({ code: SpanStatusCode.OK });
+      if (error) {
+        // The error text stays in output.value, where the hide settings apply.
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        span.setAttribute("error.type", "CodeInterpreterExecutionError");
+      } else span.setStatus({ code: SpanStatusCode.OK });
       span.end();
     } else if (knowledgeBase) {
       const span = this.take(traceId, "kb");
@@ -414,9 +417,36 @@ function compact(values: Record<string, string | undefined>): Record<string, str
   );
 }
 
+interface AgentStreamSpan {
+  span: Span;
+  ended: boolean;
+}
+
+// Holdings contain only span state: no source, wrapper, iterator, steps or callback
+// closing over them. The weak token lives with the returned stream and its
+// iterators, so an abandoned completion can actually be collected.
+const agentStreams = typeof FinalizationRegistry === "undefined"
+  ? undefined
+  : new FinalizationRegistry<AgentStreamSpan>((state) => {
+    if (state.ended) return;
+    state.ended = true;
+    try {
+      try {
+        state.span.setAttribute("fi.stream.consumed", false);
+        state.span.setStatus({ code: SpanStatusCode.UNSET });
+      } finally {
+        state.span.end();
+      }
+    } catch (error) {
+      diag.warn("Error finalizing unconsumed Bedrock agent stream:", error);
+    }
+  });
+
 /**
  * Wraps the `completion` stream of an InvokeAgent response. The agent span ends when the
  * stream is fully consumed, fails, or is abandoned (the caller stops iterating or closes it).
+ * A stream that is not iterated ends best-effort on GC as UNSET with
+ * fi.stream.consumed=false; no timer, no upstream pull.
  */
 export function observeAgentCompletion({
   stream,
@@ -435,10 +465,15 @@ export function observeAgentCompletion({
   const decoder = new TextDecoder();
   let output = "";
   let finished = false;
+  const lifetime = {};
+  const lifecycle: AgentStreamSpan = { span, ended: false };
+  agentStreams?.register(lifetime, lifecycle, lifetime);
 
   const finalize = (result: { error: unknown } | { cancelled: boolean }) => {
     if (finished) return;
     finished = true;
+    lifecycle.ended = true;
+    agentStreams?.unregister(lifetime);
     try {
       output += decoder.decode();
       if (output) {
@@ -469,10 +504,13 @@ export function observeAgentCompletion({
     }
   };
 
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<unknown> {
+  // The iterable and each iterator hold the GC token, so it lives exactly as long as they do.
+  const completion: AsyncIterable<unknown> & { readonly lifetime: object } = {
+    lifetime,
+    [Symbol.asyncIterator](): AsyncIterator<unknown> & { readonly lifetime: object } {
       const source = stream[Symbol.asyncIterator]();
       return {
+        lifetime,
         async next(...args: [] | [undefined]) {
           let result: IteratorResult<unknown>;
           try {
@@ -504,4 +542,5 @@ export function observeAgentCompletion({
       };
     },
   };
+  return completion;
 }
