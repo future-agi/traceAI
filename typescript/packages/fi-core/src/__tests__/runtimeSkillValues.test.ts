@@ -43,7 +43,8 @@ test.each([undefined, null, 1, true, ["host.codex"], { value: "host.codex" }])("
 
 test("identity shapes are unchanged: lowercase UUIDs and 71-character digests only", () => {
   expect(validRuntimeValue("fi.skill.version_id", uuid)).toBe(true);
-  expect(validRuntimeValue("fi.skill.version_id", uuid.toUpperCase())).toBe(false);
+  expect(validRuntimeValue("fi.skill.version_id", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")).toBe(true);
+  expect(validRuntimeValue("fi.skill.version_id", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE")).toBe(false);
   expect(validRuntimeValue("fi.skill.id", "11111111-1111-4111-8111-11111111111A")).toBe(false);
   expect(validRuntimeValue("fi.skill.digest", digest)).toBe(true);
   expect(validRuntimeValue("fi.skill.digest", digest.slice(0, 70))).toBe(false);
