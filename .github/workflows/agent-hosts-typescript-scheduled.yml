@@ -1,13 +1,41 @@
 name: TypeScript agent host scheduled checks
 
-# Not a required check and never run on pull requests or pushes. Both jobs depend on
-# things a required gate must not: wall-clock timing on shared runners, and the network
-# (a clone of futureagi-sdk). The required `hosts` job in agent-hosts-typescript-tests.yml
-# runs neither.
+# Neither job may ever be a required check (do not add them to branch protection).
+# Both depend on things a required gate must not: wall-clock timing on shared runners,
+# and the network (a clone of futureagi-sdk). The required `hosts` job in
+# agent-hosts-typescript-tests.yml runs neither.
+#
+# GitHub runs `schedule` and dispatches `workflow_dispatch` only from the default branch
+# (main). The path-filtered pull_request and dev push triggers run these checks when
+# their own inputs change before a release reaches main; there they are informational.
 on:
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
+  # Keep the two path lists identical.
+  pull_request:
+    paths:
+      - .github/workflows/agent-hosts-typescript-scheduled.yml
+      - typescript/packages/traceai_agent_core/src/skills.ts
+      - typescript/packages/traceai_agent_core/src/skill-contract.ts
+      - typescript/packages/traceai_agent_core/src/file-lock.ts
+      - typescript/packages/traceai_agent_core/package.json
+      - typescript/packages/traceai_agent_core/test/skills-timing.bench.cjs
+      - typescript/packages/traceai_agent_core/test/fixtures/skill-fixture.cjs
+      - typescript/packages/traceai_agent_core/test/fixtures/ownership_v1.json
+      - typescript/packages/traceai_agent_core/test/skills-recognizer.test.cjs
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/agent-hosts-typescript-scheduled.yml
+      - typescript/packages/traceai_agent_core/src/skills.ts
+      - typescript/packages/traceai_agent_core/src/skill-contract.ts
+      - typescript/packages/traceai_agent_core/src/file-lock.ts
+      - typescript/packages/traceai_agent_core/package.json
+      - typescript/packages/traceai_agent_core/test/skills-timing.bench.cjs
+      - typescript/packages/traceai_agent_core/test/fixtures/skill-fixture.cjs
+      - typescript/packages/traceai_agent_core/test/fixtures/ownership_v1.json
+      - typescript/packages/traceai_agent_core/test/skills-recognizer.test.cjs
 
 permissions:
   contents: read
