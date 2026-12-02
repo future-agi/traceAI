@@ -7,6 +7,8 @@ import functools
 import inspect
 import logging
 import sys
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _installed_version
 from typing import Any, Collection, Optional
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -22,6 +24,8 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 _instruments = ("pydantic-ai >= 0.0.1",)
+# A slim-only install has no pydantic-ai distribution.
+_slim_instruments = ("pydantic-ai-slim >= 0.0.6a1",)
 
 
 class PydanticAIInstrumentor(BaseInstrumentor):
@@ -71,8 +75,12 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         self._use_builtin: bool = False
 
     def instrumentation_dependencies(self) -> Collection[str]:
-        """Return the instrumentation dependencies."""
-        return _instruments
+        """Name pydantic-ai-slim when it is installed, else today's pydantic-ai line."""
+        try:
+            _installed_version("pydantic-ai-slim")
+        except PackageNotFoundError:
+            return _instruments
+        return _slim_instruments
 
     def _instrument(self, **kwargs: Any) -> None:
         """Instrument Pydantic AI.
