@@ -1,78 +1,63 @@
-// SKILL-LOAD-EMITTER §3.2.3 cold budget. Both hosts start a fresh node process per hook
-// event, so each event here is a fresh process that takes the same event lease and
-// persists its private state as the Claude Code hook does (acquireWriteLock on
-// `${state}.event`, readJson, updateJson). The cost measured is the time added by
-// recognition (including reading and writing the persisted hash cache) against the same
-// event with recognition off. Budgets: cache hit p95 <= 20 ms; cache miss on a 200-file,
-// 2 MiB skill p95 <= 60 ms.
+// SKILL-LOAD-EMITTER §3.2.3 cost, counted rather than timed. The cold-process budgets
+// (cache hit p95 <= 20 ms; cache miss on a 200-file, 2 MiB skill p95 <= 60 ms) are about
+// the owned-file hashing recognition does. Wall-clock timing on shared runners is not a
+// gate, so this required test counts that work through an internal counter instead:
+// a cache hit stats every owned file and hashes none; a miss hashes exactly the files whose
+// stat changed (or every file when there is no cache entry). The wall-clock bench is
+// test/skills-timing.bench.cjs, run only by .github/workflows/agent-hosts-typescript-scheduled.yml.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { vectors, temp, put, receipt, inventory } = require('./fixtures/skill-fixture.cjs');
+const { recognizeSkillRead: read } = require('../dist/src/index.js');
+// Internal seam: not re-exported from the package index and not in the exports map.
+const { skillWork } = require('../dist/src/skill-work.js');
+const { vectors, env, temp, put, receipt, inventory } = require('./fixtures/skill-fixture.cjs');
 
-const DIST = path.join(__dirname, '../dist/src');
-const EVENTS = 20;
-const CHILD = `
-const [dist, state, request, mode] = process.argv.slice(1);
-const c = require(dist + '/index.js');
-const { acquireWriteLock } = require(dist + '/file-lock.js');
-(async () => {
-  const input = JSON.parse(request);
-  process.env.TRACEAI_SKILL_LOADS = mode === 'off' ? 'off' : 'on';
-  delete process.env.FI_SKILLS_TRACING;
-  const started = performance.now();
-  const lease = await acquireWriteLock(state + '.event', { lockWaitMs: 3000 });
-  let ok = null;
-  try {
-    const saved = (await c.readJson(state, true, 1024 * 1024)) ?? {};
-    const cache = mode === 'miss' || !saved.skillCache ? { entries: [] } : saved.skillCache;
-    if (mode !== 'off') ok = c.recognizeSkillRead({ ...input, cache })?.ok ?? null;
-    await lease.assertHeld();
-    await c.updateJson(state, () => ({ ...saved, events: (saved.events ?? 0) + 1,
-      ...(mode === 'off' ? {} : { skillCache: cache }) }), { maxBytes: 1024 * 1024 });
-  } finally { await lease.release(); }
-  process.stdout.write(JSON.stringify({ ms: performance.now() - started, ok }));
-})().catch(e => process.stdout.write(JSON.stringify({ error: String(e && e.message) })));
-`;
-
-function event(state, input, mode) {
-  const out = JSON.parse(execFileSync(process.execPath, ['-e', CHILD, DIST, state, JSON.stringify(input), mode],
-    { encoding: 'utf8', timeout: 30000 }));
-  assert.equal(out.error, undefined, out.error);
-  assert.equal(out.ok, mode === 'off' ? null : true, mode);
-  return out.ms;
+function counted(input) {
+  const checked = skillWork.checked, hashed = skillWork.hashed;
+  const result = read(input);
+  return { ok: result?.ok ?? null, checked: skillWork.checked - checked, hashed: skillWork.hashed - hashed };
 }
-const percentile = (values, p) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)];
-};
 
-test('cold-process recognition stays within the §3.2.3 budgets (200 files, 2 MiB)', t => {
-  const root = temp(t), state = temp(t), tree = path.join(root, '.claude/skills/refund');
+test('§3.2.3 cost: a cache hit hashes no owned file; a miss hashes exactly the changed files (200 files, 2 MiB)', t => {
+  env('on');
+  const root = temp(t), tree = path.join(root, '.claude/skills/refund');
   const r = JSON.parse(vectors[0].receipt), files = { 'SKILL.md': Buffer.from('---\nname: refund\n---\nFollow the policy.\n') };
   for (let i = 1; i < 200; i++) files[`reference/part-${String(i).padStart(3, '0')}.md`] = Buffer.alloc(10000, 97 + (i % 26));
   const total = Object.values(files).reduce((n, b) => n + b.length, 0);
   assert.ok(total > 1.9e6 && total <= 2 * 1024 * 1024, String(total));
   for (const [p, b] of Object.entries(files)) put(tree, p, b);
   inventory(r.skills[0], files); receipt(root, r);
-  // Hit-case entries must be older than the 2 s untrusted mtime window.
+  // Cached entries are trusted only when older than the 2 s untrusted mtime window.
   const old = new Date(Date.now() - 60000);
   for (const p of Object.keys(files)) fs.utimesSync(path.join(tree, p), old, old);
   const input = { host: 'claude-code', cwd: root, toolOk: true, toolName: 'Read', rawInput: { file_path: '.claude/skills/refund/SKILL.md' } };
 
-  const paths = mode => path.join(state, `${mode}.json`);
-  event(paths('off'), input, 'off'); event(paths('hit'), input, 'hit'); event(paths('miss'), input, 'miss'); // warm-up, fills the hit cache
-  const samples = { off: [], hit: [], miss: [] };
-  for (let i = 0; i < EVENTS; i++) for (const mode of ['off', 'hit', 'miss']) samples[mode].push(event(paths(mode), input, mode));
-  const cache = JSON.parse(fs.readFileSync(paths('hit'), 'utf8')).skillCache;
+  // No cache at all, and an empty cache: every owned file is read and hashed once.
+  assert.deepEqual(counted(input), { ok: true, checked: 200, hashed: 200 });
+  const cache = { entries: [] };
+  assert.deepEqual(counted({ ...input, cache }), { ok: true, checked: 200, hashed: 200 });
   assert.equal(cache.entries.length, 1);
   assert.equal(cache.entries[0].files.length, 200);
 
-  const base = percentile(samples.off, 0.5);
-  const added = mode => percentile(samples[mode].map(ms => ms - base), 0.95);
-  t.diagnostic(`off p50 ${base.toFixed(1)} ms; added p95: hit ${added('hit').toFixed(1)} ms, miss ${added('miss').toFixed(1)} ms`);
-  assert.ok(added('hit') <= 20, `cache hit added p95 ${added('hit').toFixed(1)} ms > 20 ms`);
-  assert.ok(added('miss') <= 60, `cache miss added p95 ${added('miss').toFixed(1)} ms > 60 ms`);
+  // Cache hit, after the JSON round trip hosts persist it through: stat only, no hashing.
+  const persisted = JSON.parse(JSON.stringify(cache));
+  assert.deepEqual(counted({ ...input, cache: persisted }), { ok: true, checked: 200, hashed: 0 });
+  assert.deepEqual(counted({ ...input, cache: persisted }), { ok: true, checked: 200, hashed: 0 });
+
+  // Miss on three files: same bytes, changed stat. Exactly those three are re-hashed,
+  // and the refreshed entry is a full hit on the next event.
+  const changed = ['SKILL.md', 'reference/part-007.md', 'reference/part-150.md'];
+  const older = new Date(Date.now() - 120000);
+  for (const p of changed) fs.utimesSync(path.join(tree, p), older, older);
+  assert.deepEqual(counted({ ...input, cache: persisted }), { ok: true, checked: 200, hashed: changed.length });
+  assert.deepEqual(counted({ ...input, cache: persisted }), { ok: true, checked: 200, hashed: 0 });
+
+  // A file inside the untrusted mtime window is re-hashed on every event and never cached.
+  // A future mtime stays untrusted however long this run takes.
+  const recent = new Date(Date.now() + 60000);
+  fs.utimesSync(path.join(tree, 'reference/part-050.md'), recent, recent);
+  for (let i = 0; i < 2; i++) assert.deepEqual(counted({ ...input, cache: persisted }), { ok: true, checked: 200, hashed: 1 });
+  assert.equal(persisted.entries[0].files.length, 199);
 });

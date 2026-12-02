@@ -149,6 +149,28 @@ for (const capture of [false, true]) {
   });
 }
 
+// admitRecord builds a fresh allowlist projection: an otherwise valid record that carries an
+// extra key is still emitted, without that key. Capture on as well, so a capture-off scrub
+// cannot be what removes it.
+for (const capture of [false, true]) {
+  test(`an extra key on a valid record is projected away; the load is still emitted (capture ${capture})`, async t => {
+    const v = vectors[0], { root, record } = recognised(t, v);
+    assert.equal(record.ok, true);
+    const sentinel = 'extra-key-sentinel-3f9c1e';
+    const extra = { ok: true, attrs: { ...record.attrs, 'input.value': sentinel } };
+    const { spans } = await exportOne(t, { capture, record: extra, root });
+    const loads = spans.filter(s => s.name === 'skill.load');
+    assert.equal(loads.length, 1);
+    const a = attr(loads[0]), i = v.expected.identity;
+    assert.equal(a['input.value'], undefined);
+    assert.deepEqual(a['fi.skill.id'], { stringValue: i.skill_id });
+    assert.deepEqual(a['fi.skill.version_id'], { stringValue: i.version_id });
+    assert.deepEqual(a['fi.skill.digest'], { stringValue: i.digest });
+    for (const key of Object.keys(a)) assert.ok(ALLOWED.has(key), key);
+    assert.ok(!JSON.stringify(spans).includes(sentinel), 'the extra value appears on no span');
+  });
+}
+
 test('the span id is deterministic; a checkpointed load is not re-exported but still scopes later children', async t => {
   const { root, record } = recognised(t, vectors[0]);
   const first = await exportOne(t, { capture: false, record, root, extraChild: true });

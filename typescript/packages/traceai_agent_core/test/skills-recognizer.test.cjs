@@ -107,6 +107,31 @@ test('symlinks: an escaping read or linked metadata emits nothing; a link inside
   assert.equal(read(input).ok, true);
 });
 
+test('case/Unicode-colliding siblings: a difference on the skill path, refused on the receipt path (SDK path_collision)', t => {
+  const root = temp(t), input = install(root);
+  // A case-insensitive file system cannot hold both names, so there is nothing to compare.
+  put(root, 'case-probe/a', '');
+  if (fs.existsSync(path.join(root, 'case-probe/A'))) return t.skip('case-insensitive file system');
+  fs.rmSync(path.join(root, 'case-probe'), { recursive: true });
+  assert.equal(read(input).ok, true);
+  // SafeProject.parent / files_under raise inside verify_installed's try: local_modification,
+  // no identity. U+212A (Kelvin sign) is NFC "K", so it folds to "k" as the SDK's collision_key does.
+  for (const sibling of ['.claude/skills/Refund', '.Claude', '.claude/Skills', '.claude/sKills',
+    '.claude/skills/refund/Reference']) {
+    fs.mkdirSync(path.join(root, sibling));
+    try { assert.deepEqual(read(input), local(vectors[0]), sibling); }
+    finally { fs.rmdirSync(path.join(root, sibling)); }
+  }
+  assert.equal(read(input).ok, true);
+  // The same collision on the receipt or lock path is raised outside that try: nothing is emitted.
+  for (const sibling of ['.FutureAGI', '.futureagi/Skills', '.futureagi/skills/Ownership.json', '.FutureAGI-skills.lock.json']) {
+    put(root, sibling.endsWith('.json') ? sibling : `${sibling}/x`, '{}');
+    try { assert.equal(read(input), null, sibling); }
+    finally { fs.rmSync(path.join(root, sibling), { recursive: true }); }
+  }
+  assert.equal(read(input).ok, true);
+});
+
 test('lock parity is byte-for-byte; receipt bounds: 50 skills, one scope, 1 MiB', t => {
   const root = temp(t), input = install(root);
   put(root, lockPath, vectors[0].lock+'\n'); assert.equal(read(input),null);

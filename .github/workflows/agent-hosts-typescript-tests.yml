@@ -11,6 +11,7 @@ on:
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'typescript/pnpm-lock.yaml'
       - 'typescript/tsconfig*'
+      - 'integrations/coding-agents/fixtures/**'
       - '.github/workflows/agent-hosts-typescript-tests.yml'
   push:
     branches: [dev]
@@ -22,6 +23,7 @@ on:
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'typescript/pnpm-lock.yaml'
       - 'typescript/tsconfig*'
+      - 'integrations/coding-agents/fixtures/**'
       - '.github/workflows/agent-hosts-typescript-tests.yml'
   workflow_dispatch:
 
@@ -55,6 +57,8 @@ jobs:
           pnpm --filter @traceai/claude-code run build
           pnpm --filter @traceai/codex-plugin run build
       # Run as the runner user: agent-core checks file ownership and modes on its private state.
+      # No wall-clock assertion runs here: the skill-load timing bench (test/skills-timing.bench.cjs)
+      # runs only in agent-hosts-typescript-scheduled.yml.
       - name: Run @traceai/agent-core tests
         working-directory: typescript
         run: pnpm --filter @traceai/agent-core test

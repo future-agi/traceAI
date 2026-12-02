@@ -6,6 +6,7 @@ import {
   digest, hash, integer, MAX_BUNDLE, MAX_FILES, object, selector, selectorAttrs, skillLoadMode,
   slug, uuid, type SkillHost, type SkillLoadRecord, type SkillSelector,
 } from "./skill-contract.js";
+import { skillWork } from "./skill-work.js";
 
 export type { SkillHost, SkillLoadAttrs, SkillLoadRecord, SkillSelector } from "./skill-contract.js";
 export { skillLoadMode } from "./skill-contract.js";
@@ -67,6 +68,24 @@ const forbidden = new Set((".git .github .claude .codex .cursor .gemini .vscode 
   "makefile dockerfile compose.yml docker-compose.yml .env .gitmodules").split(" "));
 // fi.context.lock.collision_key is NFC + casefold; upper-then-lower is the closest JS fold.
 const fold = (s: string) => s.normalize("NFC").toUpperCase().toLowerCase();
+/** fi.context.journal.SafeProject._check_case, applied to each component of `rel` below
+ * `root`: false when a directory on the way holds another entry with the same collision
+ * key as the component. A directory that does not exist lists nothing; the caller's
+ * own existence check decides that case. */
+function caseSafe(root: string, rel: string): boolean {
+  let dir = root;
+  for (const part of rel.split("/")) {
+    let entries: string[];
+    try { entries = fs.readdirSync(dir); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+    const key = fold(part);
+    if (entries.some(entry => entry !== part && fold(entry) === key)) return false;
+    dir = join(dir, part);
+  }
+  return true;
+}
 /** fi.context.lock.validate_path(source=True) plus check_supporting_path. */
 function sourcePath(v: unknown): v is string {
   if (typeof v !== "string" || !v || [...v].length > 255 || /[\x00-\x1f\x7f\\:]|[\ud800-\udfff]/u.test(v)) return false;
@@ -182,7 +201,12 @@ function cacheEntries(cache: SkillHashCache | undefined): SkillHashCache["entrie
 
 /** fi.skills._installed.verify_installed: true when every owned file matches and nothing
  * else is under the skill directory. A missing, changed, linked, hard-linked or special
- * file, an unlisted file, or an inventory over its bound is a difference (false). */
+ * file, an unlisted file, or an inventory over its bound is a difference (false). So is a
+ * case/Unicode collision (NFC + casefold), as SafeProject.parent and files_under raise
+ * path_collision inside verify_installed's try: a sibling entry colliding with the profile
+ * directory, `skills` or the skill name (`.Claude`, `Refund/` beside `refund/`), or two
+ * colliding entries in one directory of the tree. The same collision on the receipt or
+ * lock path is raised outside that try and refuses instead (recognizeSkillRead). */
 function verify(root: string, dir: string, skill: OwnedSkill, cache?: SkillHashCache): boolean {
   try {
     return verifyTree(root, dir, skill, cache);
@@ -194,6 +218,8 @@ function verify(root: string, dir: string, skill: OwnedSkill, cache?: SkillHashC
 function verifyTree(root: string, dir: string, skill: OwnedSkill, cache?: SkillHashCache): boolean {
   // The skills directory and the skill directory must not be reached through a link
   // (refused: nothing is attributed). A missing skill directory is a difference.
+  // A case/Unicode-colliding sibling on the way to it is a difference too.
+  same(caseSafe(root, relative(root, dir).split(sep).join("/")));
   let resolved: string;
   try { resolved = real(dir); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Difference("MISSING");
@@ -209,9 +235,13 @@ function verifyTree(root: string, dir: string, skill: OwnedSkill, cache?: SkillH
       throw error;
     }
     try {
+      // files_under: two case/Unicode-colliding entries in one directory are a difference.
+      const keys = new Set<string>();
       let ent: fs.Dirent | null;
       while ((ent = d.readSync())) {
         same(++visited <= 10000 && depth <= 16);
+        const key = fold(ent.name);
+        same(!keys.has(key)); keys.add(key);
         const file = prefix + ent.name;
         if (ent.isDirectory()) walk(join(path, ent.name), file + "/", depth + 1);
         else { same(ent.isFile()); inventory.add(file); }
@@ -236,10 +266,13 @@ function verifyTree(root: string, dir: string, skill: OwnedSkill, cache?: SkillH
     // No directory on the way may have become a link since the inventory walk.
     same(real(path) === path);
     const stat = tuple(st), hit = previous.get(f.path);
+    skillWork.checked++;
     // A file rewritten within the same mtime tick keeps size and inode: an entry
     // from the ambiguous 2 s window is neither trusted nor persisted.
     const trusted = st.mtimeNs < trustedBefore;
-    const sha256 = trusted && hit?.[1] === stat ? hit[2] : sha(readBounded(path, st, FILE_LIMIT));
+    const cached = trusted && hit?.[1] === stat;
+    if (!cached) skillWork.hashed++;
+    const sha256 = cached && hit ? hit[2] : sha(readBounded(path, st, FILE_LIMIT));
     same(sha256 === f.sha256);
     if (trusted) next.push([f.path, stat, sha256]);
     observed.push({ ...f, sha256 });
@@ -292,6 +325,9 @@ export function recognizeSkillRead(input: {
       real(isAbsolute(operand as string) ? operand as string : `${base}/${operand}`)).split(sep);
     const [name, ...rest] = parts, file = rest.join("/");
     if (!slug(name) || !sourcePath(file)) return null;
+    // SafeProject.read raises path_collision for a case/Unicode-colliding sibling of the
+    // receipt or lock path (`.FutureAGI` beside `.futureagi`): the receipt is refused.
+    check(caseSafe(root, OWNERSHIP) && caseSafe(root, LOCK));
     const skills = readOwnership(readMetadata(join(root, OWNERSHIP)), readMetadata(join(root, LOCK)), host);
     const s = skills.find(s => s.name === name);
     if (!s || !s.files.some(f => f.path === file)) return null;

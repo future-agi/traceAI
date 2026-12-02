@@ -1,0 +1,80 @@
+name: TypeScript agent host scheduled checks
+
+# Not a required check and never run on pull requests or pushes. Both jobs depend on
+# things a required gate must not: wall-clock timing on shared runners, and the network
+# (a clone of futureagi-sdk). The required `hosts` job in agent-hosts-typescript-tests.yml
+# runs neither.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  skills-timing-bench:
+    # SKILL-LOAD-EMITTER §3.2.3 cold-process budgets, measured in wall-clock time.
+    # Timing on shared runners is not a gate: the required suite counts the same work
+    # deterministically (test/skills-bench.test.cjs). Run serially, alone.
+    name: Agent core skill-load timing bench
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.4'
+      # --ignore-scripts skips every package's prepare step, so build in dependency order.
+      - name: Install and build agent-core
+        working-directory: typescript
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack-bin"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" pnpm
+          export PATH="$RUNNER_TEMP/corepack-bin:$PATH"
+          echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
+          pnpm --filter '@traceai/agent-core...' --filter '@traceai/claude-code...' --filter '@traceai/codex-plugin...' install --frozen-lockfile --ignore-scripts
+          pnpm --filter @traceai/fi-semantic-conventions run build
+          pnpm --filter @traceai/fi-core run build
+          pnpm --filter @traceai/agent-core run build
+      # Run as the runner user: agent-core checks file ownership and modes on its private state.
+      - name: Run the timing bench (--test-concurrency=1)
+        working-directory: typescript
+        run: pnpm --filter @traceai/agent-core run test:bench
+
+  ownership-vector-drift:
+    # test/fixtures/ownership_v1.json is vendored from futureagi-sdk dev and pinned by
+    # sha256 in test/skills-recognizer.test.cjs. This compares it with SDK dev, anonymously.
+    name: Ownership vectors match futureagi-sdk dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compare the vendored ownership vectors with futureagi-sdk dev
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          VENDORED: typescript/packages/traceai_agent_core/test/fixtures/ownership_v1.json
+          UPSTREAM: python/tests/telemetry/vectors/ownership_v1.json
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/futureagi-sdk"
+          if ! git clone --quiet --depth 1 --single-branch --branch dev https://github.com/future-agi/futureagi-sdk.git "$sdk"; then
+            echo "::error::Could not clone futureagi-sdk dev anonymously. The drift check did not run; this is not a drift result."
+            exit 1
+          fi
+          head="$(git -C "$sdk" rev-parse HEAD)"
+          if [ ! -f "$sdk/$UPSTREAM" ]; then
+            echo "::error::futureagi-sdk dev ($head) has no $UPSTREAM; the vendored copy cannot be checked."
+            exit 1
+          fi
+          want="$(sha256sum "$sdk/$UPSTREAM" | cut -d' ' -f1)"
+          have="$(sha256sum "$VENDORED" | cut -d' ' -f1)"
+          if [ "$want" != "$have" ]; then
+            echo "::error file=$VENDORED::Ownership vector drift: futureagi-sdk dev ($head) $UPSTREAM has sha256 $want, the vendored copy has $have. Re-vendor the file and update its pin in test/skills-recognizer.test.cjs together."
+            exit 1
+          fi
+          echo "The vendored ownership vectors match futureagi-sdk dev $head (sha256 $have)."
