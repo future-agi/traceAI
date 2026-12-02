@@ -104,3 +104,60 @@ test("a non-sensitive key on the previous line never hides the next sensitive ke
     assert.ok(!redact(text).includes("abc123SECRET"), JSON.stringify(redact(text)));
   }
 });
+
+test("an earlier pass's marker after a sensitive key keeps the text that follows it", () => {
+  // Hosts redact before the tracer redacts again, and credential replacement can
+  // leave `key=[REDACTED]` in free text. Neither may delete the remaining content.
+  assert.equal(redact("secret_key=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] visible-marker"), "[REDACTED] [REDACTED] visible-marker");
+  assert.equal(redact("token: [REDACTED]\nmodel: kept"), "[REDACTED]\nmodel: kept");
+  assert.equal(redact("password=[REDACTED_SIZE_LIMIT], kept"), "[REDACTED], kept");
+  // A marker that does not end at a value boundary is not a marker; fail closed.
+  assert.ok(!redact("password=[REDACTED]SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
+  assert.ok(!redact("password=[REDACTEDX] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
+  // A YAML plain scalar still covers its whole line, marker or not.
+  assert.ok(!redact("password: [REDACTED] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
+  // Unparseable structured values remain ambiguous and still omit the tail.
+  assert.ok(!redact("password=[SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
+});
+
+test("a quoted credential inside a JSON-encoded string keeps that string valid", () => {
+  const text = "Final output:\n" + JSON.stringify({
+    payload: 'PASSWORD="SYNTHETIC_PRIVATE_VALUE with \\"embedded\\" quotes"',
+    nested: JSON.stringify({ credentials: { password: "SYNTHETIC_NESTED_VALUE" } }),
+    header: "Authorization: Basic SYNTHETIC_BASIC_VALUE",
+    safe: "visible-safe-result",
+  });
+  const out = redact(text);
+  assert.ok(!/SYNTHETIC_(?:PRIVATE|NESTED|BASIC)_VALUE/.test(out), out);
+  const parsed = JSON.parse(out.slice(out.indexOf("{")));
+  assert.equal(parsed.safe, "visible-safe-result");
+  assert.match(parsed.payload, /\[REDACTED\]/);
+  const doubled = redact(JSON.stringify({ log: JSON.stringify({ cmd: 'token="SYNTHETIC_PRIVATE_VALUE" ok' }) }));
+  assert.ok(!doubled.includes("SYNTHETIC_PRIVATE_VALUE"), doubled);
+  assert.equal(JSON.parse(JSON.parse(doubled).log).cmd.endsWith(" ok"), true);
+});
+
+test("redaction is idempotent, so hosts and the tracer can both apply it", () => {
+  const corpus = [
+    `PASSWORD="quoted-password with spaces" TOKEN='quoted-token' API_KEY="quoted-api" secret_key=alias-secret AWS_SECRET_ACCESS_KEY=alias-aws secret-access-key='alias-dashed' password="part\\"escaped-double" token='part\\'escaped-single' visible-marker`,
+    "Process exited with code 0\nFinal output:\n" + JSON.stringify({
+      payload: 'PASSWORD="ESCAPED with \\"embedded\\" quotes"',
+      nested: JSON.stringify({ credentials: { password: "NESTED" } }),
+      header: "Authorization: Basic BASIC",
+      safe: "visible-safe-result",
+    }),
+    "service:\n  password: first second\n  public: retained",
+    "api_key: |\n  MULTILINE\nmodel: gpt",
+    JSON.stringify({ config: "x: 1\naccess_token: |\n  MULTILINE\ny: 2" }),
+    "PASSWORD=synthetic-value public-command --flag",
+    "curl -H 'Authorization: Bearer abc.def' https://user:pw@example.com/x mail me@example.com",
+    "secret_key=[REDACTED] tail and token: [REDACTED]\nnext: ok",
+    'log password="prefix\\"suffix',
+    "ordinary output with [brackets] and {braces}",
+  ];
+  for (const text of corpus) {
+    const once = redact(text);
+    assert.equal(redact(once), once, JSON.stringify(text));
+    assert.deepEqual(redactStructured({ value: once }), { value: once });
+  }
+});

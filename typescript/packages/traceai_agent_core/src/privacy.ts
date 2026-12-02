@@ -129,7 +129,12 @@ function redactAssignments(text: string): string {
       }
     } else {
       const remainder = text.slice(assignment.lastIndex);
-      const auth = /^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
+      // A complete marker from an earlier pass (or from credential replacement) is
+      // an already-redacted value, not an unparseable structured one. It must end at
+      // a value boundary, so `[REDACTED]tail` is still treated as ambiguous.
+      const marker =
+        /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;"'}\]]|\\+[nrt"'])/.exec(remainder);
+      const auth =/^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
         remainder,
       );
       // YAML block scalar (`key: |`, `key: >-`, ...): the secret is on the following
@@ -137,7 +142,7 @@ function redactAssignments(text: string): string {
       const block =
         /^[|>][0-9+-]{0,3}[ \t]*(?:#[^\r\n\\]*)?(\r?\n|(?:\\+r)?\\+n)/.exec(remainder);
       if (block) end = blockScalarEnd(text, match.index, assignment.lastIndex, block);
-      else if (/^[{\[]/.test(remainder)) {
+      else if (!marker && /^[{\[]/.test(remainder)) {
         // Unparseable structured credential values are ambiguous: omit the tail.
         end = text.length;
       } else if (/:\s*$/.test(match[2])) {
@@ -148,16 +153,24 @@ function redactAssignments(text: string): string {
           ? blockScalarEnd(text, match.index, assignment.lastIndex, firstLine)
           : text.length;
       } else if (auth) end = assignment.lastIndex + auth[0].length;
+      else if (marker) end = assignment.lastIndex + marker[0].length;
       else {
         end =
           assignment.lastIndex +
           (/^[^\s,;"'}\]]*/.exec(remainder)?.[0].length ?? 0);
       }
     }
+    // A quoted value keeps its delimiter at the escape depth it was found at, so a
+    // credential inside a JSON-encoded string leaves that string valid.
+    const quoted = !delimiter
+      ? ""
+      : delimiter.length === 1
+        ? '"[REDACTED]"'
+        : delimiter + "[REDACTED]" + delimiter;
     result +=
       text.slice(offset, match.index) +
       match[1] +
-      (delimiter ? match[2] + '"[REDACTED]"' : "[REDACTED]");
+      (delimiter ? match[2] + quoted : "[REDACTED]");
     offset = end;
     assignment.lastIndex = end;
   }
