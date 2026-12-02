@@ -34,7 +34,7 @@ test("shared redaction protects normalized sensitive-key aliases, nested objects
   ]) {
     const serialized = JSON.stringify(clean);
     assert.match(serialized, /public/);
-    assert.match(serialized, /\[REDACTED\]/);
+    assert.match(serialized, /<redacted>/);
     assert.ok(!serialized.includes("SYNTHETIC_PRIVATE_VALUE_"));
   }
   assert.equal(redact("ordinary output"), "ordinary output");
@@ -210,4 +210,53 @@ test("redaction is idempotent, so hosts and the tracer can both apply it", () =>
     assert.equal(redact(once), once, JSON.stringify(text));
     assert.deepEqual(redactStructured({ value: once }), { value: once });
   }
+});
+
+// fi-core's real secret discovery and attribute scrubbing, as the agent hosts run them at attribute write.
+const { discoverSecrets, scrubValue } = require("@traceai/fi-core/privacy");
+const { redactValue, JSON_MEMBER_PLACEHOLDER } = require("../dist/src/privacy.js");
+const credentials = {
+  token: "synthetic-token-value",
+  api_key: "synthetic-api-value",
+  password: "synthetic-password-value",
+  authorization: "Basic synthetic-authorization-value",
+};
+
+test("credential members inside JSON carry fi-core's placeholder, which fi-core never learns as a secret", () => {
+  assert.equal(JSON_MEMBER_PLACEHOLDER, "<redacted>");
+  // A tool input object and a tool response with embedded JSON, as the Codex hook writes them.
+  const input = JSON.stringify(redactValue({ nested: [{ ...credentials, safe: "visible-tool-content" }] }));
+  const output = redact("Response: " + JSON.stringify({ nested: credentials, safe: "visible-output" }));
+  assert.deepEqual(discoverSecrets([input, output]), []);
+  const exported = scrubValue(output, discoverSecrets([input, output]));
+  assert.ok(exported.includes("visible-output"), exported);
+  assert.ok(!/synthetic-(?:token|api|password|authorization)-value/.test(input + output + exported));
+  // A nested JSON string is walked from its own root by discovery.
+  const nested = redact(JSON.stringify({ log: JSON.stringify({ api_key: "synthetic-api-value", safe: "kept" }) }));
+  assert.deepEqual(discoverSecrets([nested]), []);
+  // Invalid JSON whose quoted credential the text path rewrites into valid JSON.
+  const repaired = redact('{"token":"synthetic\\qvalue","safe":"kept"}');
+  assert.equal(repaired, '{"token":"<redacted>","safe":"kept"}');
+  assert.deepEqual(discoverSecrets([repaired]), []);
+  // The same member inside an escaped JSON string keeps its delimiters at that depth.
+  assert.equal(redact('x {\\"token\\":\\"synthetic value\\" tail'), 'x {\\"token\\":\\"<redacted>\\" tail');
+});
+
+test("quoted values outside JSON members keep the free-text marker", () => {
+  assert.equal(redact('password: "SYNTHETIC_PRIVATE_VALUE"'), 'password: "[REDACTED]"');
+  assert.equal(redact("'token': 'SYNTHETIC_PRIVATE_VALUE'"), "'token': \"[REDACTED]\"");
+  assert.equal(redact('PASSWORD="SYNTHETIC PRIVATE VALUE" next'), 'PASSWORD="[REDACTED]" next');
+});
+
+test("the JSON member placeholder is stable across agent-core and fi-core passes", () => {
+  for (const text of [
+    '{"token":"<redacted>","safe":"kept"}',
+    'x {"token":"<redacted>","safe":"kept"} y',
+    '{"token":"<redacted>", bad',
+    'x {\\"token\\":\\"<redacted>\\" tail',
+  ]) assert.equal(redact(text), text, JSON.stringify(text));
+  // agent-core → fi-core → agent-core again never turns a member back into a learnable bracketed marker.
+  const once = redact("Response: " + JSON.stringify({ nested: credentials, safe: "visible-output" }));
+  const exported = scrubValue(once, discoverSecrets([once]));
+  assert.ok(!/"(?:token|api_key|password|authorization)":"\[REDACTED\]"/.test(redact(exported)), redact(exported));
 });
