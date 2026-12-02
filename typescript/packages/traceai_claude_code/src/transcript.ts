@@ -162,6 +162,9 @@ function text(value: unknown, config: ResolvedConfig): string | undefined {
   if (value === undefined) return undefined;
   let s =
     typeof value === "string" ? value : JSON.stringify(redactValue(value));
+  // The bracketed marker is deliberate here: redact() runs after it, so a URI's
+  // `user:[REDACTED]@host` still matches the userinfo rule (a `<` would end that match and
+  // export the host), and redact() writes fi-core's placeholder for a whole JSON member value.
   for (const key of [config.credentials?.apiKey, config.credentials?.secretKey])
     if (key) s = s.split(key).join("[REDACTED]");
   return redact(s).slice(0, 20000);

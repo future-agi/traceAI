@@ -127,6 +127,9 @@ export function cleanText(
     typeof value === "string"
       ? redactEmbeddedJson(value)
       : JSON.stringify(redactValue(value));
+  // The bracketed marker is deliberate here: redact() runs after it, so a URI's
+  // `user:[REDACTED]@host` still matches the userinfo rule (a `<` would end that match and
+  // export the host), and redact() writes fi-core's placeholder for a whole JSON member value.
   for (const key of [config.credentials?.apiKey, config.credentials?.secretKey])
     if (key) text = text.split(key).join("[REDACTED]");
   // Redact before truncation so a quoted credential cut at the limit cannot leak.

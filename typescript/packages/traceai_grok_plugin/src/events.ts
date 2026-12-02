@@ -52,6 +52,9 @@ export function text(
   const safe = redactStructured(v);
   let value = typeof safe === "string" ? safe : JSON.stringify(safe);
   if (value === undefined) return undefined;
+  // Kept as the bracketed marker: this text is redacted again by the tracer, which writes the JSON
+  // member placeholder for a whole-member marker. A `<` here would end the URI userinfo match in
+  // text joined from streamed chunks and export the user name.
   for (const key of [config.credentials?.apiKey, config.credentials?.secretKey])
     if (key) value = value.split(key).join("[REDACTED]");
   return value.slice(0, 20000);

@@ -201,7 +201,8 @@ test("generation context and tool-only output are bounded, credential-redacted, 
   const result = await new TranscriptReader(f.config).read(p.file);
   assert.equal(result.turns.length, 1);
   const [first, last] = result.turns[0].messages;
-  assert.match(first.output, /tool_calls.*Read.*\[REDACTED\]/);
+  // The configured credential is the whole `key` argument, so JSON carries the member placeholder.
+  assert.match(first.output, /tool_calls.*Read.*"key":"<redacted>"/);
   assert.match(last.input, /tool-context \[REDACTED\]/);
   assert.ok(!JSON.stringify(result).includes("synthetic-cursor-secret"));
   assert.ok(!JSON.stringify(result).includes("synthetic-cursor-api"));

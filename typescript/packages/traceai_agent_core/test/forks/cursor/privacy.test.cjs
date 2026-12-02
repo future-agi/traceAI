@@ -53,8 +53,9 @@ test("shared structural redaction suppresses strings beyond the processing byte 
     });
     assert.ok(Buffer.byteLength(value) > LIMITS.ingress);
     assert.equal(redact(value), "[REDACTED_SIZE_LIMIT]");
+    // Inside JSON a whole-value marker is written as the member placeholder.
     assert.deepEqual(redactStructured({ encoded: value }), {
-      encoded: "[REDACTED_SIZE_LIMIT]",
+      encoded: "<redacted>",
     });
   }
 });
@@ -62,5 +63,8 @@ test("shared structural redaction suppresses strings beyond the processing byte 
 test("shared structural redaction bounds recursive input", () => {
   const cycle = { safe: "public" };
   cycle.next = cycle;
-  assert.match(JSON.stringify(redactStructured(cycle)), /REDACTED_DEPTH_LIMIT/);
+  // The value cut at the depth limit is a JSON member, so it carries the member placeholder.
+  const bounded = redactStructured(cycle);
+  assert.match(JSON.stringify(bounded), /<redacted>/);
+  assert.deepEqual(redactStructured(bounded), bounded);
 });

@@ -52,7 +52,8 @@ test('fixture stream reaches real local OTLP as one aggregate-run + one tool wit
   assert.equal(child.traceId, root.traceId); assert.equal(attrs(child)['fi.span.kind'], 'TOOL');
   const exported = JSON.stringify(spans);
   for (const privateValue of ['dummy-api-key-canary', 'dummy-secret-key-canary', '/private/workspace', 'private@example.invalid', 'input_tokens']) assert.ok(!exported.includes(privateValue), privateValue);
-  assert.ok(exported.includes('[REDACTED]')); assert.ok(!exported.includes('llm.token_count'));
+  // The shared tracer replaces configured credentials with fi-core's placeholder.
+  assert.ok(exported.includes('<redacted>')); assert.ok(!exported.includes('llm.token_count'));
   assert.ok(!spans.some(s => attrs(s)['fi.span.kind'] === 'LLM'));
   for (const req of f.requests) assert.equal(req.headers['x-project-name'], 'cursor-fixture');
   console.log(JSON.stringify({ source: 'synthetic-stream-fixture-not-real-Cursor',

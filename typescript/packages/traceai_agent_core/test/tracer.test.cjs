@@ -51,6 +51,30 @@ function attrs(span) {
     (span.attributes || []).map((a) => [a.key, Object.values(a.value)[0]]),
   );
 }
+// First in this file on purpose: fi-core's secret registry is process-wide, so this reads it
+// before any other test here has exported content.
+test("a configured credential that is a whole JSON member value is exported as fi-core's placeholder", async (t) => {
+  const { discoverSecrets } = require("@traceai/fi-core/privacy");
+  const registry = () => globalThis[Symbol.for("traceai.secrets")]?.values() ?? [];
+  const f = await fixture(t),
+    tracer = c.createTurnTracer({ config: f.config });
+  assert.ok(!registry().includes("[REDACTED]"));
+  // fi-core treats `session` as a credential name; agent-core's key check does not, so only the
+  // configured-credential replacement after redaction rewrites this value.
+  tracer
+    .startTurn({
+      sessionId: "s",
+      turnId: "member",
+      input: JSON.stringify({ session: "test-secret", visible: "public-sibling" }),
+    })
+    .end();
+  await tracer.shutdown();
+  const text = attrs(spans(f)[0])["input.value"];
+  assert.deepEqual(JSON.parse(text), { session: "<redacted>", visible: "public-sibling" });
+  assert.deepEqual(discoverSecrets([text]), []);
+  // The export path never learned a bracketed marker as a secret.
+  assert.ok(!registry().includes("[REDACTED]"));
+});
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {
   const f = await fixture(t), tracer = c.createTurnTracer({config: f.config});
   for (const surface of ["cli", "app", "untrusted-value", undefined])
