@@ -79,6 +79,9 @@ describe("a bracketed redaction marker is never a known secret", () => {
       // Controls: a scheme word with another credential, and a first word that is not a scheme word, are learned whole.
       expect(discoverSecrets([{ [name]: "Token synthetic-session-value" }])).toEqual(["Token synthetic-session-value"]);
       expect(discoverSecrets([{ [name]: "synthetic-word [REDACTED]" }])).toEqual(["synthetic-word [REDACTED]"]);
+      // A scheme word followed by more than a whole marker reaches the remainder check and is learned whole.
+      for (const value of ["Bearer [REDACTED] tail", "Bearer x[REDACTED]", "Bearer Bearer [REDACTED]", "Token sk-live-[REDACTED]-9f3c", "Token " + quote("[REDACTED] tail")])
+        expect({ name, value, secrets: discoverSecrets([{ [name]: value }]) }).toEqual({ name, value, secrets: [value] });
     }
   });
 
