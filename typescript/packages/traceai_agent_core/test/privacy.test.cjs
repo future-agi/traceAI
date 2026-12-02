@@ -402,6 +402,7 @@ test("the URI and email rules give exactly the previous output, including case a
     "x".repeat(70) + "://" + "y".repeat(70) + "@z.example.com",
   );
   for (const text of cases) assert.equal(redact(text), previous(text), JSON.stringify(text));
+});
 
 // A credential carried as a name/value pair: the credential name is a value, not a key.
 const PAIR_SECRET = "SYNTHETIC_PAIR_VALUE_";
@@ -411,6 +412,7 @@ const pairShapes = [
   { label: "stack parameter (ParameterKey/ParameterValue)", nameField: "ParameterKey", name: "DbPassword", valueField: "ParameterValue" },
   { label: "key/value entry", nameField: "key", name: "API_TOKEN", valueField: "value" },
   { label: "tag or parameter-store entry (Key/Value)", nameField: "Key", name: "api_key", valueField: "Value" },
+  { label: "stack output (OutputKey/OutputValue)", nameField: "OutputKey", name: "DbPassword", valueField: "OutputValue" },
 ];
 pairShapes.forEach((shape, i) => {
   test(`a credential name carried as a value redacts its pair value: ${shape.label}`, () => {
@@ -498,6 +500,12 @@ test("name/value pairs without a credential name, or without a value, are unchan
     { value: "x" },
     { name: 12345678, value: "x" },
     { env: [{ name: "region", value: "us-east-1" }] },
+    // Token counts and limits are not credentials, whatever their spelling.
+    { name: "max_tokens", value: 4096 },
+    { name: "gen_ai.usage.input_tokens", value: 12 },
+    { key: "llm.token_count.prompt", value: 7 },
+    { Name: "completion_tokens", Value: "34" },
+    { OutputKey: "TokenizerName", OutputValue: "cl100k_base" },
   ]) {
     assert.deepEqual(redactValue(pair), pair);
     assert.equal(redact(JSON.stringify(pair)), JSON.stringify(pair));

@@ -37,8 +37,15 @@ export function redact(text: string): string {
 }
 /** Name/value pairs carry the credential name as a value, not a key: container environment
  * entries, stack parameters, tags and parameter-store entries. */
-const PAIR_NAME_FIELDS = new Set(["name", "Name", "key", "Key", "ParameterKey"]);
-const PAIR_VALUE_FIELDS = new Set(["value", "Value", "ParameterValue", "ResolvedValue"]);
+const PAIR_NAME_FIELDS = new Set(["name", "Name", "key", "Key", "ParameterKey", "OutputKey"]);
+const PAIR_VALUE_FIELDS = new Set(["value", "Value", "ParameterValue", "ResolvedValue", "OutputValue"]);
+/** A pair name for a token count, limit or tokenizer (max_tokens, gen_ai.usage.input_tokens,
+ * llm.token_count.prompt): it names a number, not a credential. */
+const TOKEN_USAGE_NAME =
+  /(?:input|output|prompt|completion|total|cached|cacheread|cachewrite|cachecreation|reasoning|max|num)tokens$|tokencount|tokenusage|tokenizer/i;
+function credentialPairName(name: string): boolean {
+  return isSensitiveField(name) && !TOKEN_USAGE_NAME.test(name.replace(/[^a-z0-9]/gi, ""));
+}
 /** Check normalized keys before serialization, including nested JSON-encoded strings. */
 export function redactStructured(value: unknown, depth = 0): unknown {
   if (depth > 16) return "[REDACTED_DEPTH_LIMIT]";
@@ -51,7 +58,7 @@ export function redactStructured(value: unknown, depth = 0): unknown {
       ([key, item]) =>
         PAIR_NAME_FIELDS.has(key) &&
         typeof item === "string" &&
-        isSensitiveField(item),
+        credentialPairName(item),
     );
     return Object.fromEntries(
       entries.map(([key, item]) => [
