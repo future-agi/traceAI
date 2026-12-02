@@ -260,3 +260,22 @@ test("the JSON member placeholder is stable across agent-core and fi-core passes
   const exported = scrubValue(once, discoverSecrets([once]));
   assert.ok(!/"(?:token|api_key|password|authorization)":"\[REDACTED\]"/.test(redact(exported)), redact(exported));
 });
+
+test("a JSON member is recognised from its closing quote, wherever the key match starts", () => {
+  // A key with a space, or one after an escaped tab, starts the key match after its opening quote.
+  const spaced = redact('{"session token":"synthetic\\qvalue","safe":"kept"}');
+  assert.equal(spaced, '{"session token":"<redacted>","safe":"kept"}');
+  assert.deepEqual(discoverSecrets([spaced]), []);
+  const tabbed = redact('{"log":"{\\t\\"token\\":\\"synthetic\\q\\"}"}');
+  assert.equal(tabbed, '{"log":"{\\t\\"token\\":\\"<redacted>\\"}"}');
+  assert.deepEqual(discoverSecrets([tabbed]), []);
+  // An existing placeholder is never turned back into the bracketed marker.
+  const kept = redact('{"session token":"<redacted>","password":"synthetic\\qvalue"}');
+  assert.equal(kept, '{"session token":"<redacted>","password":"<redacted>"}');
+  assert.deepEqual(discoverSecrets([kept]), []);
+  // A closing quote at a different escape depth from the value is not a member.
+  assert.equal(redact('{"token\\":"synthetic value"'), '{"token\\":"[REDACTED]"');
+  // Long backslash runs around a key are read in one pass (functional check, no timing).
+  const run = "\\".repeat(50000);
+  assert.ok(!redact("{" + run + '"token' + run + '":"synthetic value"').includes("synthetic value"));
+});

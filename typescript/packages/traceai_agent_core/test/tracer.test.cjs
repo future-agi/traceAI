@@ -683,7 +683,8 @@ for (const newline of ['\n', '\r\n']) for (const scalar of ['|', 'first']) {
       assert.ok(!actual.includes('SYNTHETIC_YAML_CANARY'), actual);
       if (name === 'raw') assert.ok(actual.includes('retained'), actual);
       else for (const span of spans(f)) for (const field of ['input.value', 'output.value'])
-        assert.equal(attrs(span)[field], 'tool result: "<redacted>"');
+        // The credential line is redacted inside the JSON; the public line beside it survives.
+        assert.ok(attrs(span)[field].startsWith('tool result: {') && attrs(span)[field].includes('public: retained'), attrs(span)[field]);
       assert.equal(spans(f).length, 2);
     });
   }
@@ -706,7 +707,7 @@ for (const newline of ['\n', '\r\n']) for (const ending of ['eof', 'newline', 'm
       assert.match(attrs(span)['input.value'], /REDACTED|<redacted>/);
       assert.match(attrs(span)['output.value'], /REDACTED|<redacted>/);
       if (ending === 'mapping' || ending === 'folded') assert.match(attrs(span)['output.value'],
-        attrs(span)['input.value'].startsWith('tool result: ') ? /^tool result: "<redacted>"$/ : /public: retained/);
+        /public: retained/);
     }
   });
 }
