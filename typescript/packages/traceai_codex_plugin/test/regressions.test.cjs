@@ -958,7 +958,7 @@ test("bundled hook redacts quoted assignments, escapes, and all secret aliases o
     const encoded = JSON.stringify(span);
     for (const value of values)
       assert(!encoded.includes(value), `leaked synthetic marker ${value}`);
-    assert(encoded.includes("visible-marker"), "DIAG26 " + encoded.slice(0, 8000));
+    assert(encoded.includes("visible-marker"), "DIAG26 " + span.attributes.filter((a) => /^(?:input|output)\.value$/.test(a.key)).map((a) => a.key + "=" + [...String(Object.values(a.value)[0])].join("|")).join(" ;; ").slice(0, 4000));
     assert(/\[REDACTED\]|<redacted>/.test(encoded));
   }
 });
@@ -1186,7 +1186,7 @@ test("nested serialized secrets and escaped assignments never escape direct or r
   );
   const body = JSON.stringify(spans);
   for (const marker of markers) assert(!body.includes(marker), marker);
-  assert(body.includes("visible-safe-result"), "DIAG32 " + body.slice(0, 8000));
+  assert(body.includes("visible-safe-result"), "DIAG32 " + spans.flatMap((s) => s.attributes).filter((a) => /^(?:input|output)\.value$/.test(a.key)).map((a) => a.key + "=" + [...String(Object.values(a.value)[0])].join("|")).join(" ;; ").slice(0, 4000));
 });
 
 test("issue 606 accepts provider-qualified hook model names", () => {
