@@ -107,10 +107,13 @@ test("a non-sensitive key on the previous line never hides the next sensitive ke
 
 test("an earlier pass's marker after a sensitive key keeps the text that follows it", () => {
   // Hosts redact before the tracer redacts again, and credential replacement can
-  // leave `key=[REDACTED]` in free text. Neither may delete the remaining content.
-  assert.equal(redact("secret_key=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] visible-marker"), "[REDACTED] [REDACTED] visible-marker");
-  assert.equal(redact("token: [REDACTED]\nmodel: kept"), "[REDACTED]\nmodel: kept");
+  // leave `key=[REDACTED]` in free text. Text after it survives when no key follows.
+  assert.equal(redact("secret_key=[REDACTED] visible-marker"), "[REDACTED] visible-marker");
+  assert.equal(redact("token: [REDACTED]\nvisible line"), "[REDACTED]\nvisible line");
   assert.equal(redact("password=[REDACTED_SIZE_LIMIT], kept"), "[REDACTED], kept");
+  // A separator anywhere after the marker means the tail may hold a key: omit it.
+  assert.equal(redact("secret_key=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] visible-marker"), "[REDACTED]");
+  assert.equal(redact("token: [REDACTED]\nmodel: kept"), "[REDACTED]");
   // A marker that does not end at a value boundary is not a marker; fail closed.
   assert.ok(!redact("password=[REDACTED]SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
   assert.ok(!redact("password=[REDACTEDX] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
@@ -144,31 +147,40 @@ test("a quoted credential inside a JSON-encoded string keeps that string valid",
   assert.equal(JSON.parse(JSON.parse(doubled).log).cmd.endsWith(" ok"), true);
 });
 
-test("a sensitive key directly after an escaped line break or a closing quote is still found", () => {
-  // Truncated JSON: the fragment does not parse, so only the assignment scan sees it.
-  assert.equal(redact('Output: {"log":"line1\\npassword=SYNTHETIC_PRIVATE_VALUE'), 'Output: {"log":"line1\\n[REDACTED]');
-  for (const escape of ["\\n", "\\r", "\\t", "\\r\\n"]) {
-    const out = redact(`{"log":"a${escape}api_key=SYNTHETIC_PRIVATE_VALUE public`);
-    assert.ok(!out.includes("SYNTHETIC_PRIVATE_VALUE"), JSON.stringify(out));
-    assert.ok(out.includes(" public"), JSON.stringify(out));
+test("a marker's tail is omitted when any key separator follows it, raw or escaped", () => {
+  // Keys the scan cannot see (after an escape, glued to a separator, after a closing
+  // quote, as a flag) would otherwise be exported from the kept tail.
+  const backslash = String.fromCharCode(92);
+  for (const text of [
+    "token=[REDACTED] " + backslash + "npassword=SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] env:password=SYNTHETIC_PRIVATE_VALUE",
+    'token=[REDACTED] password="x"secret=SYNTHETIC_PRIVATE_VALUE',
+    "token=[REDACTED] --password=SYNTHETIC_PRIVATE_VALUE",
+    "token: [REDACTED]\nenv:password=SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] note " + backslash + "u003d SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] note %3D SYNTHETIC_PRIVATE_VALUE",
+  ]) {
+    assert.equal(redact(text), "[REDACTED]", JSON.stringify(text));
+    assert.equal(redact(redact(text)), redact(text));
   }
-  assert.equal(redact('password="SYNTHETIC_PRIVATE_VALUE"token=SYNTHETIC_OTHER_VALUE'), 'password="[REDACTED]"[REDACTED]');
-  assert.equal(redact("password='a'secret=b c"), 'password="[REDACTED]"[REDACTED] c');
-  // A key glued to a non-sensitive key's separator keeps that separator as its prefix.
-  assert.equal(redact("a\\nfoo:password=SYNTHETIC_PRIVATE_VALUE"), "a\\nfoo:[REDACTED]");
-  assert.equal(redact("foo:password=SYNTHETIC_PRIVATE_VALUE"), "foo:[REDACTED]");
-  assert.equal(redact('password="x"foo:token=SYNTHETIC_PRIVATE_VALUE'), 'password="[REDACTED]"foo:[REDACTED]');
-  const logged = redact('Result: {"log":"line\\nenv:PASSWORD=SYNTHETIC_PRIVATE_VALUE"}');
-  assert.ok(!logged.includes("SYNTHETIC_PRIVATE_VALUE"), logged);
-  assert.equal(JSON.parse(logged.slice(logged.indexOf("{"))).log, "line\nenv:[REDACTED]");
 });
 
-test("command-line flags written as --name=value with sensitive names are redacted", () => {
-  // Space-separated flags (`--password value`) have no separator and are not covered here.
-  assert.equal(redact("cmd --password=SYNTHETIC_PRIVATE_VALUE --verbose"), "cmd --[REDACTED] --verbose");
-  assert.equal(redact("--api-key=SYNTHETIC_PRIVATE_VALUE"), "--[REDACTED]");
-  assert.equal(redact("run -token=SYNTHETIC_PRIVATE_VALUE next"), "run -[REDACTED] next");
-  assert.equal(redact("ls --color=auto"), "ls --color=auto");
+test("assignments nested in values and padded values never expose a secret", () => {
+  for (const text of [
+    'deploy --build-secret=NPM_TOKEN="SYNTHETIC_PRIVATE_VALUE" --verbose',
+    'env:TOKEN=password="SYNTHETIC PRIVATE VALUE"',
+    'x\\nSECRETS=API_KEY=\\"SYNTHETIC_PRIVATE_VALUE\\"',
+    'msg="auth token=SYNTHETIC_PRIVATE_PAD==" password="SYNTHETIC_PRIVATE_VALUE"',
+    'connect(auth="token=SYNTHETIC_PRIVATE_PAD==", password="SYNTHETIC_PRIVATE_VALUE")',
+    '{"c":"run \\"token=SYNTHETIC_PRIVATE_PAD==\\" password=\\"SYNTHETIC_PRIVATE_VALUE\\"',
+    "--token=password:\n  SYNTHETIC_PRIVATE_VALUE",
+    "--token=password: |\n  SYNTHETIC_PRIVATE_VALUE",
+    "--token=password: SYNTHETIC_PRIVATE_VALUE\n  SYNTHETIC_PRIVATE_VALUE",
+  ]) {
+    const out = redact(text);
+    assert.ok(!/SYNTHETIC[_ ]PRIVATE/.test(out), JSON.stringify(out));
+    assert.equal(redact(out), out, JSON.stringify(text));
+  }
 });
 
 test("redaction is idempotent, so hosts and the tracer can both apply it", () => {

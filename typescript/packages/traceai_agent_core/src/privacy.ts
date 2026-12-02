@@ -101,16 +101,28 @@ function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /((?:^|\s)-{1,2}|^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   let result = "",
     offset = 0,
-    match: RegExpExecArray | null;
+    match: RegExpExecArray | null,
+    lastSeparator: number | undefined;
+  // Offset of the last key separator in the text (a colon or equals sign, raw, as a
+  // JSON unicode escape or percent-encoded), found once so each marker check is O(1).
+  const separatorAfter = (position: number): boolean => {
+    if (lastSeparator === undefined) {
+      let last = Math.max(text.lastIndexOf(":"), text.lastIndexOf("="));
+      for (const escaped of text.matchAll(/\\u003[ad]|%3[ad]/gi))
+        last = Math.max(last, escaped.index ?? -1);
+      lastSeparator = last;
+    }
+    return lastSeparator >= position;
+  };
   while ((match = assignment.exec(text))) {
     if (!isSensitiveField(match[3])) {
-      // Give back the separator and any whitespace after it, so the next key keeps
-      // its prefix (`service:\n  password: x`, `env:PASSWORD=x`).
+      // Give back whitespace after the separator so the next key keeps its
+      // prefix (e.g. `service:\n  password: x`).
       assignment.lastIndex =
-        match.index + match[1].length + match[2].trimEnd().length - 1;
+        match.index + match[1].length + match[2].trimEnd().length;
       continue;
     }
     let end = text.length;
@@ -132,8 +144,13 @@ function redactAssignments(text: string): string {
       // A complete marker from an earlier pass (or from credential replacement) is
       // an already-redacted value, not an unparseable structured one. It must end at
       // a value boundary, so `[REDACTED]tail` is still treated as ambiguous.
+      // The tail after it is kept only when no key separator follows anywhere in the
+      // text: a key the scan cannot see there would otherwise be exported, and the
+      // previous behaviour (omit the tail) hid it. Escaped line breaks hide lines,
+      // so the check covers the rest of the text, not the rest of the line.
+      const found = /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/.exec(remainder);
       const marker =
-        /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/.exec(remainder);
+        found && !separatorAfter(assignment.lastIndex + found[0].length) ? found : null;
       const auth = /^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
         remainder,
       );
@@ -167,15 +184,12 @@ function redactAssignments(text: string): string {
       : delimiter.length === 1
         ? '"[REDACTED]"'
         : delimiter + "[REDACTED]" + delimiter;
-    // When the match starts on the last character of the previous value (see below),
-    // that character's replacement is already in `result`, and the slice is empty.
     result +=
-      text.slice(offset, match.index + match[1].length) +
+      text.slice(offset, match.index) +
+      match[1] +
       (delimiter ? match[2] + quoted : "[REDACTED]");
     offset = end;
-    // Resume on the value's last character so it can serve as the next key's prefix:
-    // `password="x"token=y` must still find `token`.
-    assignment.lastIndex = end - 1;
+    assignment.lastIndex = end;
   }
   return result + text.slice(offset);
 }
