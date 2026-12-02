@@ -507,6 +507,9 @@ test("name/value pairs without a credential name, or without a value, are unchan
     { Name: "completion_tokens", Value: "34" },
     { OutputKey: "TokenizerName", OutputValue: "cl100k_base" },
     { name: "TOKEN_COUNT", value: 9 },
+    { name: "MaxTokens", value: 1024 },
+    { Key: "cache_read_tokens", Value: 5 },
+    { key: "usage.cachedTokens", value: 3 },
   ]) {
     assert.deepEqual(redactValue(pair), pair);
     assert.equal(redact(JSON.stringify(pair)), JSON.stringify(pair));
@@ -515,7 +518,13 @@ test("name/value pairs without a credential name, or without a value, are unchan
 });
 
 test("a credential name that also holds a token-usage phrase is still a credential name", () => {
-  for (const name of ["TOKENIZER_API_KEY", "HF_TOKENIZER_AUTH_TOKEN", "TOKENIZER_SECRET", "TOKENCOUNT_SECRET", "TOKENUSAGE_SECRET", "secret_max_tokens", "api_key_input_tokens"]) {
+  for (const name of [
+    "TOKENIZER_API_KEY", "HF_TOKENIZER_AUTH_TOKEN", "TOKENIZER_SECRET", "TOKENCOUNT_SECRET", "TOKENUSAGE_SECRET",
+    "secret_max_tokens", "api_key_input_tokens",
+    // A token-usage phrase is matched on whole words: the plural must not borrow the next word's first letter.
+    "MAX_TOKEN_SECRET", "INPUT_TOKEN_SECRET", "CACHED_TOKEN_SECRET", "cachedTokenSecret", "maxTokenSecret",
+    "OUTPUT_TOKEN_SIGNING_KEY", "num_tokens_secret",
+  ]) {
     const pair = { name, value: PAIR_SECRET + "usage", note: "visible-sibling" };
     const expected = { name, value: JSON_MEMBER_PLACEHOLDER, note: "visible-sibling" };
     assert.deepEqual(redactValue(pair), expected, name);
