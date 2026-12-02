@@ -114,6 +114,13 @@ test("an earlier pass's marker after a sensitive key keeps the text that follows
   // A marker that does not end at a value boundary is not a marker; fail closed.
   assert.ok(!redact("password=[REDACTED]SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
   assert.ok(!redact("password=[REDACTEDX] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
+  // Quotes, brackets and escape sequences are not value boundaries for a marker.
+  for (const tail of ["'SYNTHETIC_PRIVATE_TAIL'", "]SYNTHETIC_PRIVATE_TAIL", "}SYNTHETIC_PRIVATE_TAIL",
+    '"SYNTHETIC_PRIVATE_TAIL"', "\\tSYNTHETIC_PRIVATE_TAIL", "\\npassword=SYNTHETIC_PRIVATE_TAIL",
+    "\\r\\npassword=SYNTHETIC_PRIVATE_TAIL", "\\tapi_key=SYNTHETIC_PRIVATE_TAIL"]) {
+    const out = redact(`token=[REDACTED]${tail}`);
+    assert.ok(!out.includes("SYNTHETIC_PRIVATE_TAIL"), JSON.stringify(out));
+  }
   // A YAML plain scalar still covers its whole line, marker or not.
   assert.ok(!redact("password: [REDACTED] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
   // Unparseable structured values remain ambiguous and still omit the tail.
@@ -137,7 +144,23 @@ test("a quoted credential inside a JSON-encoded string keeps that string valid",
   assert.equal(JSON.parse(JSON.parse(doubled).log).cmd.endsWith(" ok"), true);
 });
 
+test("a sensitive key directly after an escaped line break or a closing quote is still found", () => {
+  // Truncated JSON: the fragment does not parse, so only the assignment scan sees it.
+  assert.equal(redact('Output: {"log":"line1\\npassword=SYNTHETIC_PRIVATE_VALUE'), 'Output: {"log":"line1\\n[REDACTED]');
+  for (const escape of ["\\n", "\\r", "\\t", "\\r\\n"]) {
+    const out = redact(`{"log":"a${escape}api_key=SYNTHETIC_PRIVATE_VALUE public`);
+    assert.ok(!out.includes("SYNTHETIC_PRIVATE_VALUE"), JSON.stringify(out));
+    assert.ok(out.includes(" public"), JSON.stringify(out));
+  }
+  assert.equal(redact('password="SYNTHETIC_PRIVATE_VALUE"token=SYNTHETIC_OTHER_VALUE'), 'password="[REDACTED]"[REDACTED]');
+  assert.equal(redact("password='a'secret=b c"), 'password="[REDACTED]"[REDACTED] c');
+});
+
 test("redaction is idempotent, so hosts and the tracer can both apply it", () => {
+  // Host shape: replace a configured credential, redact, then the tracer redacts again.
+  const host = redact("secret_key=SYNTHETIC_CONFIGURED_KEY visible-marker".split("SYNTHETIC_CONFIGURED_KEY").join("[REDACTED]"));
+  assert.equal(host, "[REDACTED] visible-marker");
+  assert.equal(redact(host), host);
   const corpus = [
     `PASSWORD="quoted-password with spaces" TOKEN='quoted-token' API_KEY="quoted-api" secret_key=alias-secret AWS_SECRET_ACCESS_KEY=alias-aws secret-access-key='alias-dashed' password="part\\"escaped-double" token='part\\'escaped-single' visible-marker`,
     "Process exited with code 0\nFinal output:\n" + JSON.stringify({

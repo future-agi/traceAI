@@ -101,7 +101,7 @@ function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /(^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   let result = "",
     offset = 0,
     match: RegExpExecArray | null;
@@ -133,8 +133,8 @@ function redactAssignments(text: string): string {
       // an already-redacted value, not an unparseable structured one. It must end at
       // a value boundary, so `[REDACTED]tail` is still treated as ambiguous.
       const marker =
-        /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;"'}\]]|\\+[nrt"'])/.exec(remainder);
-      const auth =/^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
+        /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/.exec(remainder);
+      const auth = /^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
         remainder,
       );
       // YAML block scalar (`key: |`, `key: >-`, ...): the secret is on the following
@@ -167,12 +167,15 @@ function redactAssignments(text: string): string {
       : delimiter.length === 1
         ? '"[REDACTED]"'
         : delimiter + "[REDACTED]" + delimiter;
+    // When the match starts on the last character of the previous value (see below),
+    // that character's replacement is already in `result`, and the slice is empty.
     result +=
-      text.slice(offset, match.index) +
-      match[1] +
+      text.slice(offset, match.index + match[1].length) +
       (delimiter ? match[2] + quoted : "[REDACTED]");
     offset = end;
-    assignment.lastIndex = end;
+    // Resume on the value's last character so it can serve as the next key's prefix:
+    // `password="x"token=y` must still find `token`.
+    assignment.lastIndex = end - 1;
   }
   return result + text.slice(offset);
 }
