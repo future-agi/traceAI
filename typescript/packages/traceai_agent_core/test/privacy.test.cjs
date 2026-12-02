@@ -169,6 +169,21 @@ test("command-line flags written as --name=value with sensitive names are redact
   assert.equal(redact("--api-key=SYNTHETIC_PRIVATE_VALUE"), "--[REDACTED]");
   assert.equal(redact("run -token=SYNTHETIC_PRIVATE_VALUE next"), "run -[REDACTED] next");
   assert.equal(redact("ls --color=auto"), "ls --color=auto");
+  // Token-count flags are usage, not credentials.
+  assert.equal(redact("llm --max-tokens=4096 --model=x"), "llm --max-tokens=4096 --model=x");
+  assert.equal(redact("max_output_tokens: 5\nresult: ok"), "max_output_tokens: 5\nresult: ok");
+});
+
+test("a sensitive value that is itself an assignment is redacted through its own value", () => {
+  // The outer key is found first, so the inner key's value must not be left behind.
+  assert.ok(!redact('deploy --build-secret=NPM_TOKEN="SYNTHETIC_PRIVATE_VALUE" --verbose').includes("SYNTHETIC_PRIVATE_VALUE"));
+  assert.equal(redact('deploy --build-secret=NPM_TOKEN="SYNTHETIC_PRIVATE_VALUE" --verbose'), "deploy --[REDACTED] --verbose");
+  assert.ok(!redact('env:TOKEN=password="SYNTHETIC PRIVATE VALUE"').includes("PRIVATE"));
+  assert.equal(redact('x\\nSECRETS=API_KEY=\\"SYNTHETIC_PRIVATE_VALUE\\"'), "x\\n[REDACTED]");
+  assert.equal(redact("--token=password: SYNTHETIC PRIVATE VALUE"), "--[REDACTED]");
+  assert.equal(redact("--token=Authorization=Bearer SYNTHETIC_PRIVATE_VALUE tail"), "--[REDACTED] tail");
+  // A key that opened a string it does not close keeps that opening quote.
+  assert.equal(redact('{"msg":"password=SYNTHETIC_PRIVATE_VALUE","lvl":"info"'), '{"msg":"[REDACTED]","lvl":"info"');
 });
 
 test("redaction is idempotent, so hosts and the tracer can both apply it", () => {
@@ -192,6 +207,11 @@ test("redaction is idempotent, so hosts and the tracer can both apply it", () =>
     "secret_key=[REDACTED] tail and token: [REDACTED]\nnext: ok",
     'log password="prefix\\"suffix',
     "ordinary output with [brackets] and {braces}",
+    'deploy --build-secret=NPM_TOKEN="nested value" --verbose',
+    'env:TOKEN=password="a b" after',
+    'x\\nSECRETS=API_KEY=\\"abc\\" tail',
+    "a\\nfoo:password=x and password=\"y\"token=z",
+    "cmd --password=x --api-key=y -token=z --max-tokens=5",
   ];
   for (const text of corpus) {
     const once = redact(text);
