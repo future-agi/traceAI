@@ -322,11 +322,23 @@ function redactText(text: string, depth = 0): string {
   // Only the userinfo is replaced, so where the match starts inside the scheme does
   // not change the output. The scheme is bounded so each "://" is reached from a
   // bounded number of start positions; a run of more than 64 scheme characters is
-  // matched by its 65-character tail, so its userinfo is still redacted.
+  // matched by its 65-character tail, so its userinfo is still redacted. A tail
+  // match applies only where `\b[a-z][a-z0-9+.-]*://` (the unbounded rule) would
+  // match: some letter of the scheme run starts at a word boundary. Otherwise the
+  // text is left for the later rules, exactly as before (each run is read once).
   if (out.includes("://"))
     out = out.replace(
       /(?:\b[a-z][a-z0-9+.-]{0,63}|[a-z0-9+.-]{65}):\/\/[^\s/"'<>]*@/gi,
-      (uri) => uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@",
+      (uri: string, offset: number, whole: string) => {
+        const colon = offset + uri.indexOf("://");
+        let start = offset;
+        while (start > 0 && /[a-z0-9+.-]/i.test(whole.charAt(start - 1))) start--;
+        let schemeStart = false;
+        for (let i = start; i < colon && !schemeStart; i++)
+          schemeStart =
+            /[a-z]/i.test(whole.charAt(i)) && (i === 0 || !/\w/.test(whole.charAt(i - 1)));
+        return schemeStart ? uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@" : uri;
+      },
     );
   out = out
     .replace(/\b(?:bearer|basic)\s+[^\s,;"']+/gi, "[REDACTED]")

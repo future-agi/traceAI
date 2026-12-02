@@ -362,3 +362,16 @@ test("long runs that never complete an email address or URI userinfo are left un
   const uri = "a.".repeat(50_000) + "a://" + "b".repeat(200_000);
   assert.equal(redact(uri), uri);
 });
+
+test("a scheme-like run that the unbounded rule would not read as a scheme leaves the email rule in charge", () => {
+  // No letter of the run starts at a word boundary, so it is not a URI scheme.
+  assert.equal(redact("1".repeat(65) + "://john@example.com"), "1".repeat(65) + "://[REDACTED_EMAIL]");
+  assert.equal(redact("_" + "a".repeat(65) + "://john@example.com"), "_" + "a".repeat(65) + "://[REDACTED_EMAIL]");
+  // A letter-led scheme longer than 64 characters still has its userinfo redacted.
+  assert.equal(redact("a".repeat(100) + "://user:pw@host"), "a".repeat(100) + "://[REDACTED]@host");
+});
+
+test("an email after a non-address @ is still redacted", () => {
+  assert.equal(redact("@scope/pkg by bob@example.com"), "@scope/pkg by [REDACTED_EMAIL]");
+  assert.equal(redact("postgres://u:p@db then alice@example.com"), "postgres://[REDACTED]@db then [REDACTED_EMAIL]");
+});
