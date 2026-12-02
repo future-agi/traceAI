@@ -279,3 +279,86 @@ test("a JSON member is recognised from its closing quote, wherever the key match
   const run = "\\".repeat(50000);
   assert.ok(!redact("{" + run + '"token' + run + '":"synthetic value"').includes("synthetic value"));
 });
+
+test("block scalar indicator comments up to 200 characters redact exactly as before, raw or escaped", () => {
+  assert.equal(
+    redact("service:\n  password: >+  # comment\n    MULTILINE_CANARY\n  name: kept"),
+    "service:\n  [REDACTED]\n  name: kept",
+  );
+  // Escaped line breaks (`\n` and `\r\n` as text) inside a log line.
+  assert.equal(
+    redact("cfg access_token: |  # note\\n  MULTILINE_CANARY\\n  SECOND_CANARY\\ny: 2 end"),
+    "cfg [REDACTED]\\ny: 2 end",
+  );
+  assert.equal(
+    redact("cfg access_token: |  # note\\r\\n  MULTILINE_CANARY\\r\\ny: 2"),
+    "cfg [REDACTED]\\r\\ny: 2",
+  );
+  // A comment of exactly 200 characters is still parsed as a block scalar.
+  assert.equal(
+    redact("token: |  #" + "c".repeat(200) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]\nnext: kept",
+  );
+});
+
+test("an indicator comment longer than 200 characters fails closed and redacts the rest of the text", () => {
+  assert.equal(
+    redact("token: |  #" + "c".repeat(201) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]",
+  );
+  // A shell-style assignment would otherwise fall back to redacting only `|`.
+  assert.equal(redact("token=| #" + "c".repeat(201) + "\n  MULTILINE_CANARY"), "[REDACTED]");
+  assert.equal(
+    redact("token: | #" + "c".repeat(300_000) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]",
+  );
+});
+
+test("keys repeated inside one unterminated indicator comment are redacted in one step", () => {
+  assert.equal(redact("token=| #".repeat(40_000)), "[REDACTED]");
+});
+
+test("URI userinfo redaction is unchanged for schemes up to 64 characters and still applies beyond", () => {
+  assert.equal(redact("dsn postgres://user:pw@db.local/app"), "dsn postgres://[REDACTED]@db.local/app");
+  assert.equal(redact("curl https://user:pw@example.com/x"), "curl [REDACTED_LOCATION]");
+  assert.equal(redact("x://a@b@c rest"), "x://[REDACTED]@c rest");
+  for (const length of [64, 100]) {
+    const scheme = "a".repeat(length);
+    assert.equal(redact(`${scheme}://user:pw@host`), `${scheme}://[REDACTED]@host`);
+  }
+  // The scheme text is kept, so where the match starts inside it does not matter.
+  const scheme = "0".repeat(70) + "+abc";
+  assert.equal(redact(`${scheme}://u@h`), `${scheme}://[REDACTED]@h`);
+});
+
+test("email redaction is unchanged, including local parts longer than 64 characters", () => {
+  assert.equal(redact("mail me@example.com now"), "mail [REDACTED_EMAIL] now");
+  assert.equal(redact("first.last+tag@sub.example.co.uk"), "[REDACTED_EMAIL]");
+  assert.equal(redact("a".repeat(64) + "@example.com"), "[REDACTED_EMAIL]");
+  assert.equal(redact("a".repeat(65) + "@example.com"), "[REDACTED_EMAIL]");
+  // Percent-encoded text glued to an address is one local part and is replaced whole.
+  assert.equal(
+    redact(
+      "GET /cb?next=%2Fapp%3Faccess_token%3DSECRET123%26state%3D" +
+        "x".repeat(60) +
+        "%26email%3Djohn@example.com",
+    ),
+    "GET /cb?next=%[REDACTED_EMAIL]",
+  );
+  // The local part starts at its first word boundary, not at the start of the run.
+  assert.equal(redact("..ab@c.com"), "..[REDACTED_EMAIL]");
+  assert.equal(redact("....@example.com"), "....@example.com");
+  assert.equal(redact("a@b.com@c.org"), "[REDACTED_EMAIL]@c.org");
+  assert.equal(redact("a@b.com.x@c.org"), "[REDACTED_EMAIL][REDACTED_EMAIL]");
+  // The domain is not bounded, so a long one is still redacted whole.
+  assert.equal(redact("me@" + "a".repeat(300) + ".com"), "[REDACTED_EMAIL]");
+});
+
+test("long runs that never complete an email address or URI userinfo are left unchanged", () => {
+  // Every character starts a word boundary, and the "@" has no dotted domain after it.
+  const local = "a.".repeat(100_000) + "@" + "b".repeat(100_000);
+  assert.equal(redact(local), local);
+  // A long dotted scheme before "://" and a long userinfo-like run with no "@".
+  const uri = "a.".repeat(50_000) + "a://" + "b".repeat(200_000);
+  assert.equal(redact(uri), uri);
+});
