@@ -25,6 +25,10 @@ export function isSensitiveField(key: string): boolean {
   );
 }
 export const isSensitiveKey = isSensitiveField;
+/** The value written for a credential member inside JSON. It is fi-core's own placeholder, which the
+ * fi-core secret registry never learns: a bracketed marker on a credential-named path would be
+ * learned as a secret and could then remove whole JSON values elsewhere. Free text keeps `[REDACTED]`. */
+export const JSON_MEMBER_PLACEHOLDER = "<redacted>";
 export const redactValue = (value: unknown, depth = 0): unknown =>
   redactStructured(value, depth);
 /** Defense in depth for content-on-by-default. Structure-only omits content entirely. */
@@ -41,7 +45,7 @@ export function redactStructured(value: unknown, depth = 0): unknown {
       Object.entries(value).map(([key, item]) => [
         key,
         isSensitiveField(key)
-          ? "[REDACTED]"
+          ? JSON_MEMBER_PLACEHOLDER
           : redactStructured(item, depth + 1),
       ]),
     );
@@ -179,11 +183,16 @@ function redactAssignments(text: string): string {
     }
     // A quoted value keeps its delimiter at the escape depth it was found at, so a
     // credential inside a JSON-encoded string leaves that string valid.
+    // A JSON member (`"key":` with the key quoted at the value's escape depth) gets the JSON
+    // member placeholder, as the structured path writes; other quoted forms keep `[REDACTED]`.
+    const member =
+      !!delimiter && /^(\\*)"[^"]*\1"\s*:\s*$/.test(match[2]);
+    const placeholder = member ? JSON_MEMBER_PLACEHOLDER : "[REDACTED]";
     const quoted = !delimiter
       ? ""
       : delimiter.length === 1
-        ? '"[REDACTED]"'
-        : delimiter + "[REDACTED]" + delimiter;
+        ? '"' + placeholder + '"'
+        : delimiter + placeholder + delimiter;
     result +=
       text.slice(offset, match.index) +
       match[1] +
