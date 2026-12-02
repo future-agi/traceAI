@@ -107,10 +107,13 @@ test("a non-sensitive key on the previous line never hides the next sensitive ke
 
 test("an earlier pass's marker after a sensitive key keeps the text that follows it", () => {
   // Hosts redact before the tracer redacts again, and credential replacement can
-  // leave `key=[REDACTED]` in free text. Neither may delete the remaining content.
-  assert.equal(redact("secret_key=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] visible-marker"), "[REDACTED] [REDACTED] visible-marker");
-  assert.equal(redact("token: [REDACTED]\nmodel: kept"), "[REDACTED]\nmodel: kept");
+  // leave `key=[REDACTED]` in free text. Text after it survives when no key follows.
+  assert.equal(redact("secret_key=[REDACTED] visible-marker"), "[REDACTED] visible-marker");
+  assert.equal(redact("token: [REDACTED]\nvisible line"), "[REDACTED]\nvisible line");
   assert.equal(redact("password=[REDACTED_SIZE_LIMIT], kept"), "[REDACTED], kept");
+  // A separator anywhere after the marker means the tail may hold a key: omit it.
+  assert.equal(redact("secret_key=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] visible-marker"), "[REDACTED]");
+  assert.equal(redact("token: [REDACTED]\nmodel: kept"), "[REDACTED]");
   // A marker that does not end at a value boundary is not a marker; fail closed.
   assert.ok(!redact("password=[REDACTED]SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
   assert.ok(!redact("password=[REDACTEDX] SYNTHETIC_PRIVATE_TAIL").includes("SYNTHETIC_PRIVATE_TAIL"));
@@ -142,6 +145,24 @@ test("a quoted credential inside a JSON-encoded string keeps that string valid",
   const doubled = redact(JSON.stringify({ log: JSON.stringify({ cmd: 'token="SYNTHETIC_PRIVATE_VALUE" ok' }) }));
   assert.ok(!doubled.includes("SYNTHETIC_PRIVATE_VALUE"), doubled);
   assert.equal(JSON.parse(JSON.parse(doubled).log).cmd.endsWith(" ok"), true);
+});
+
+test("a marker's tail is omitted when any key separator follows it, raw or escaped", () => {
+  // Keys the scan cannot see (after an escape, glued to a separator, after a closing
+  // quote, as a flag) would otherwise be exported from the kept tail.
+  const backslash = String.fromCharCode(92);
+  for (const text of [
+    "token=[REDACTED] " + backslash + "npassword=SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] env:password=SYNTHETIC_PRIVATE_VALUE",
+    'token=[REDACTED] password="x"secret=SYNTHETIC_PRIVATE_VALUE',
+    "token=[REDACTED] --password=SYNTHETIC_PRIVATE_VALUE",
+    "token: [REDACTED]\nenv:password=SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] note " + backslash + "u003d SYNTHETIC_PRIVATE_VALUE",
+    "token=[REDACTED] note %3D SYNTHETIC_PRIVATE_VALUE",
+  ]) {
+    assert.equal(redact(text), "[REDACTED]", JSON.stringify(text));
+    assert.equal(redact(redact(text)), redact(text));
+  }
 });
 
 test("assignments nested in values and padded values never expose a secret", () => {
