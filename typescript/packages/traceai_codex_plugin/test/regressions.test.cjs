@@ -232,7 +232,7 @@ test("actual hook exports redact nested structured credentials and quoted JSON r
   ])
     assert(!body.includes(value), value);
   assert(body.includes("visible-tool-content"));
-  assert(body.includes("visible-output"));
+  assert(body.includes("visible-output"), "DIAG10 " + body.slice(0, 8000));
   assert(/\[REDACTED\]|<redacted>/.test(body));
   const boundary = sanitizeEvent(
     {
@@ -958,7 +958,7 @@ test("bundled hook redacts quoted assignments, escapes, and all secret aliases o
     const encoded = JSON.stringify(span);
     for (const value of values)
       assert(!encoded.includes(value), `leaked synthetic marker ${value}`);
-    assert(encoded.includes("visible-marker"));
+    assert(encoded.includes("visible-marker"), "DIAG26 " + encoded.slice(0, 8000));
     assert(/\[REDACTED\]|<redacted>/.test(encoded));
   }
 });
@@ -1186,7 +1186,7 @@ test("nested serialized secrets and escaped assignments never escape direct or r
   );
   const body = JSON.stringify(spans);
   for (const marker of markers) assert(!body.includes(marker), marker);
-  assert(body.includes("visible-safe-result"));
+  assert(body.includes("visible-safe-result"), "DIAG32 " + body.slice(0, 8000));
 });
 
 test("issue 606 accepts provider-qualified hook model names", () => {
