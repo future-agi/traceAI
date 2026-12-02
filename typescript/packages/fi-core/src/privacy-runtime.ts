@@ -64,7 +64,11 @@ function isTrailedOrCutQueryMarker(value: string): boolean {
   // own closing bracket is read with it, so the marker is the text through the first character read.
   let end = value.length;
   while (end > 0 && (`,.;:!?)]}'"*`.includes(value[end - 1]) || value[end - 1] === "`" || value[end - 1].trim() === "")) end--;
-  if (end < value.length && value[end] === "]" && (isRedactionMarker(value.slice(0, end + 1)) || isSchemeMarker(value.slice(0, end + 1)))) return true;
+  if (end < value.length && value[end] === "]") {
+    // Through the closing bracket, and through a JSON string's closing quote right after it (`"[REDACTED]",`).
+    for (const cut of value[end + 1] === '"' ? [end + 1, end + 2] : [end + 1])
+      if (isRedactionMarker(value.slice(0, cut)) || isSchemeMarker(value.slice(0, cut))) return true;
+  }
   // A cut marker, alone or after a scheme word: the first word is a scheme word where it is one before a whole marker.
   const text = value.trimStart();
   let space = 0;

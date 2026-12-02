@@ -122,7 +122,16 @@ describe("a bracketed redaction marker is never a known secret", () => {
       "https://example.invalid/cb?token=%5BREDACTED%5D%60",
       "https://example.invalid/cb?token=%5BREDACTED%5D%2A%2A",
       "`https://example.invalid/cb?auth=Bearer+[REDACTED]`",
+      // Quotes and a closing brace after a URL, as in quoted prose or a Python-style dict.
+      "{'url': 'https://example.invalid/cb?key=[REDACTED]'}",
+      "see 'https://example.invalid/cb?key=[REDACTED]', then",
+      "https://example.invalid/cb?token=%5BREDACTED%5D%22",
+      // A JSON-quoted marker that punctuation follows, read through its closing quote.
+      "https://example.invalid/cb?key=%22%5BREDACTED%5D%22%2C",
+      "https://example.invalid/cb?key=%22%5BREDACTED_EMAIL%5D%22.",
     ]) expect({ text, secrets: discoverSecrets([text]) }).toEqual({ text, secrets: [] });
+    // Control: a quoted value with other text before its closing quote is still learned.
+    expect(discoverSecrets(["https://example.invalid/cb?key=%22%5BREDACTED%5Dx%22%2C"])).not.toEqual([]);
   });
 
   test("query pairs whose marker a capped text cuts before its closing bracket are refused, raw or percent-encoded", () => {
