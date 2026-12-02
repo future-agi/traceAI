@@ -540,6 +540,9 @@ def test_a_value_that_is_not_a_whole_marker_is_still_registered(monkeypatch):
         # A first word that is not a scheme word, and a scheme word with another credential.
         "synthetic-word [REDACTED]", "Token synthetic-session-value", "Bearer synthetic-token-value",
         "synthetic-registered-value",
+        # A scheme word followed by more than a whole marker reaches the remainder check and is still registered.
+        "Bearer [REDACTED] tail", "Bearer x[REDACTED]", "Bearer Bearer [REDACTED]", "Token sk-live-[REDACTED]-9f3c",
+        "Token " + json.dumps("[REDACTED] tail"),
         # Characters str.strip and re.I read differently from JavaScript: U+001F and U+0085 are not trimmed, and the
         # Kelvin sign is no k.
         chr(0x1F) + "[REDACTED]", chr(0x85) + "[REDACTED]", "To" + chr(0x212A) + "en [REDACTED]",
