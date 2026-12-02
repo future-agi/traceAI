@@ -87,7 +87,7 @@ class _ChatWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -142,7 +142,7 @@ class _AsyncChatWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,
@@ -196,7 +196,7 @@ class _ChatStreamWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -364,11 +364,8 @@ class _AsyncChatStreamWrapper(_ChatStreamWrapper):
                 final_response["text"] = "".join(content_parts)
                 if _input_hidden(self._tracer):
                     final_response = _response_side(final_response)
-                # Legacy provider-specific tool fields do not pass through
-                # the core's canonical output-message masking rules.
-                if (self._config.hide_outputs or self._config.hide_output_messages
-                        or self._config.hide_output_text):
-                    final_response.pop("tool_calls", None)
+                # Provider-specific tool call fields are filtered by the
+                # response extractor under the output hide settings.
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -500,7 +497,7 @@ class _RerankWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor()
+        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -554,7 +551,7 @@ class _AsyncRerankWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor()
+        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,
