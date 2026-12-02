@@ -154,6 +154,20 @@ test("a sensitive key directly after an escaped line break or a closing quote is
   }
   assert.equal(redact('password="SYNTHETIC_PRIVATE_VALUE"token=SYNTHETIC_OTHER_VALUE'), 'password="[REDACTED]"[REDACTED]');
   assert.equal(redact("password='a'secret=b c"), 'password="[REDACTED]"[REDACTED] c');
+  // A key glued to a non-sensitive key's separator keeps that separator as its prefix.
+  assert.equal(redact("a\\nfoo:password=SYNTHETIC_PRIVATE_VALUE"), "a\\nfoo:[REDACTED]");
+  assert.equal(redact("foo:password=SYNTHETIC_PRIVATE_VALUE"), "foo:[REDACTED]");
+  assert.equal(redact('password="x"foo:token=SYNTHETIC_PRIVATE_VALUE'), 'password="[REDACTED]"foo:[REDACTED]');
+  const logged = redact('Result: {"log":"line\\nenv:PASSWORD=SYNTHETIC_PRIVATE_VALUE"}');
+  assert.ok(!logged.includes("SYNTHETIC_PRIVATE_VALUE"), logged);
+  assert.equal(JSON.parse(logged.slice(logged.indexOf("{"))).log, "line\nenv:[REDACTED]");
+});
+
+test("command-line flags with sensitive names are redacted", () => {
+  assert.equal(redact("cmd --password=SYNTHETIC_PRIVATE_VALUE --verbose"), "cmd --[REDACTED] --verbose");
+  assert.equal(redact("--api-key=SYNTHETIC_PRIVATE_VALUE"), "--[REDACTED]");
+  assert.equal(redact("run -token=SYNTHETIC_PRIVATE_VALUE next"), "run -[REDACTED] next");
+  assert.equal(redact("ls --color=auto"), "ls --color=auto");
 });
 
 test("redaction is idempotent, so hosts and the tracer can both apply it", () => {

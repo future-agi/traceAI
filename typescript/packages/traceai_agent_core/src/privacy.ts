@@ -101,16 +101,16 @@ function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /(^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /((?:^|\s)-{1,2}|^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   let result = "",
     offset = 0,
     match: RegExpExecArray | null;
   while ((match = assignment.exec(text))) {
     if (!isSensitiveField(match[3])) {
-      // Give back whitespace after the separator so the next key keeps its
-      // prefix (e.g. `service:\n  password: x`).
+      // Give back the separator and any whitespace after it, so the next key keeps
+      // its prefix (`service:\n  password: x`, `env:PASSWORD=x`).
       assignment.lastIndex =
-        match.index + match[1].length + match[2].trimEnd().length;
+        match.index + match[1].length + match[2].trimEnd().length - 1;
       continue;
     }
     let end = text.length;
