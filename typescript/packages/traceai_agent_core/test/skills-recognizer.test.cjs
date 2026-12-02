@@ -151,7 +151,9 @@ test('lock parity is byte-for-byte; receipt bounds: 50 skills, one scope, 1 MiB'
   install(root);
   const r = JSON.parse(vectors[0].receipt);
   r.skills[0].identity.extra = 'x'; receipt(root, r); assert.equal(read(input), null);
-  delete r.skills[0].identity.extra; r.skills[0].identity.skill_id = r.skills[0].identity.skill_id.toUpperCase();
+  delete r.skills[0].identity.extra;
+  // A UUID with letters, so upper-casing really changes it; lower-case it is a valid id.
+  r.skills[0].identity.skill_id = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
   receipt(root, r); assert.equal(read(input), null);
 });
 
