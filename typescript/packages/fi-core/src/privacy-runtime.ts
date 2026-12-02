@@ -33,6 +33,27 @@ const catalog: PrivacyCatalog = require("./privacy.json");
 
 export const MAX_DISCOVERY_BODY_BYTES = catalog.limits.max_text_chars;
 const replacement = catalog.credentials.replacement;
+/** A bracketed marker that redaction writes in place of a hidden value ([REDACTED], [REDACTED_EMAIL], ...), as the whole value once
+ * surrounding whitespace is trimmed, also inside JSON string literals. Like the placeholder it is never a known secret: it stands for
+ * a value already hidden, and learning it would replace every later copy of the marker. */
+export function isRedactionMarker(value: unknown): boolean {
+  if (typeof value !== "string" || !value.includes("[REDACTED")) return false;
+  let text = value.trim();
+  for (let layer = 0; text.startsWith('"') && layer <= catalog.limits.max_depth; layer++) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { return false; }
+    if (typeof parsed !== "string") return false;
+    text = parsed.trim();
+  }
+  return /^\[REDACTED(?:_[A-Z]+)*\]$/.test(text);
+}
+/** A credential scheme word and a bracketed marker as its credential ("Bearer [REDACTED]", "Token [REDACTED]"). Like a marker it stands
+ * for a value already hidden, so it is never a known secret. A first word that is not a scheme word leaves a value like any other. */
+export function isSchemeMarker(value: unknown): boolean {
+  if (typeof value !== "string" || !value.includes("[REDACTED")) return false;
+  const scheme = /^\s*(\S+)\s+/.exec(value);
+  return !!scheme && /^(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)$/i.test(scheme[1]) && isRedactionMarker(value.slice(scheme[0].length));
+}
 const media = catalog.media, mime = media.mime_siblings, audio = media.audio;
 // Names repeat across spans and recognition passes. Bound both cardinality and
 // string length; never retain an arbitrarily large user value in this memo.
@@ -3788,11 +3809,13 @@ export function discoverSecrets(sources: Iterable<unknown>, entries = dataEntrie
 }
 function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParents?: WeakSet<object>, budget: PrivacyBudget = newBudget(), inspect?: (characters: number) => void): string[] {
   const found = new Set<string>(), seen = new Set<object>();
-  const add = (value: string) => { if (!longEnoughSecret(value) || value === replacement) return; if (found.size >= 1024 && !found.has(value)) throw new Error("Privacy credential budget"); found.add(value); };
+  const add = (value: string) => { if (!longEnoughSecret(value) || value === replacement || isRedactionMarker(value) || isSchemeMarker(value)) return; if (found.size >= 1024 && !found.has(value)) throw new Error("Privacy credential budget"); found.add(value); };
   const urls = (value: string) => {
     const visit = (url: string) => {
       inspect?.(url.length);
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true)) { add(pair.value); add(pair.decodedValue); }
+      // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
+      // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings).
+      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {
@@ -3849,7 +3872,7 @@ export function credentialSecrets(headers: Record<string, string>, configured: r
   for (const [name, value] of Object.entries(headers)) if (isCredentialName(name)) {
     values.add(value); if (leaf(name).endsWith("authorization")) values.add(value.replace(/^\S+\s+/, ""));
   }
-  return [...values].filter(value => longEnoughSecret(value) && value !== replacement).sort((a, b) => b.length - a.length);
+  return [...values].filter(value => longEnoughSecret(value) && value !== replacement && !isRedactionMarker(value) && !isSchemeMarker(value)).sort((a, b) => b.length - a.length);
 }
 
 /** Explicit provider-root context. Never inferred from an attribute name or JSON shape. */

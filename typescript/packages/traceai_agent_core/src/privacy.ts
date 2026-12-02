@@ -26,8 +26,8 @@ export function isSensitiveField(key: string): boolean {
 }
 export const isSensitiveKey = isSensitiveField;
 /** The value written for a credential member inside JSON. It is fi-core's own placeholder, which the
- * fi-core secret registry never learns: a bracketed marker on a credential-named path would be
- * learned as a secret and could then remove whole JSON values elsewhere. Free text keeps `[REDACTED]`. */
+ * fi-core secret registry never learns (nor a bracketed marker such as `[REDACTED]`). Free text keeps
+ * `[REDACTED]`. */
 export const JSON_MEMBER_PLACEHOLDER = "<redacted>";
 export const redactValue = (value: unknown, depth = 0): unknown =>
   redactStructured(value, depth);
