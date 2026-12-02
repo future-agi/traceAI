@@ -120,6 +120,29 @@ jobs:
           echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
           pnpm --filter '@traceai/agents...' install --frozen-lockfile --ignore-scripts
           pnpm --filter '@traceai/agents...' --workspace-concurrency=1 run build
+      # Fails when a package this job builds is missing from either path filter above, so a
+      # change to that package would not run this job.
+      - name: Check the path filters cover every package this job builds
+        working-directory: typescript
+        run: |
+          set -o pipefail
+          workflow="$GITHUB_WORKSPACE/.github/workflows/agent-hosts-typescript-tests.yml"
+          dirs=$(pnpm --filter '@traceai/agents...' ls --depth -1 --json | jq -r '.[].path')
+          # Never pass on an empty or failed listing.
+          if ! grep -q '/traceai_agents$' <<<"$dirs"; then
+            echo "::error::Could not list the packages this job builds."
+            exit 1
+          fi
+          missing=0
+          while read -r dir; do
+            entry="- 'typescript/${dir#"$PWD/"}/**'"
+            count=$(grep -cF -- "$entry" "$workflow" || true)
+            if [ "$count" != 2 ]; then
+              echo "::error::$entry appears $count times in the path filters; it must be in both."
+              missing=1
+            fi
+          done <<<"$dirs"
+          exit "$missing"
       - name: Run @traceai/codex-plugin tests
         working-directory: typescript
         run: pnpm --filter @traceai/codex-plugin test
