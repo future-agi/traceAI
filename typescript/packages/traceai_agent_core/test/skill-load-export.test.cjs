@@ -25,13 +25,14 @@ function recognised(t, v) {
   return { root, input, record: c.recognizeSkillRead(input) };
 }
 // One receiver keeps the destination, so the namespace and therefore span ids are stable across tracers.
-async function exportOne(t, { capture, record, root, agent = 'claude', checkpoint, extraChild = false, r }) {
+async function exportOne(t, { capture, record, root, agent = 'claude', checkpoint, extraChild = false, r,
+  toolCall = { name: 'Read', input: '{"file_path":".claude/skills/refund/SKILL.md"}' } }) {
   r ??= await receiver(t, agent, capture);
   const start = r.spans.length;
   const tracer = r.tracer();
   const atMs = Date.now() - 60000;
   const turn = tracer.startTurn({ sessionId: 'session-1', turnId: 'turn-1', input: `read a skill under ${root}`, checkpoint });
-  const tool = turn.child({ id: 'toolu_1', kind: 'tool', name: 'Read', toolCallId: 'toolu_1', input: '{"file_path":".claude/skills/refund/SKILL.md"}' });
+  const tool = turn.child({ id: 'toolu_1', kind: 'tool', name: toolCall.name, toolCallId: 'toolu_1', input: toolCall.input });
   tool.end({ output: 'skill text' });
   turn.emitSkillLoad({ id: 'skill:toolu_1', parent: tool, atMs, record });
   if (extraChild) turn.child({ id: 'toolu_2', kind: 'tool', name: 'Bash' }).end();
@@ -102,6 +103,49 @@ for (const capture of [false, true]) {
     assert.ok(!JSON.stringify(load).includes(root));
     // A failed load contributes nothing to the scope lists.
     for (const s of spans) assert.equal(attr(s)['fi.skills.version_ids'], undefined);
+  });
+}
+
+for (const capture of [false, true]) {
+  test(`codex version-selected load: requested_version intValue 3, no requested_label, via host.codex (capture ${capture})`, async t => {
+    const v = vectors.find(x => x.name === 'codex-match'), { root, input, record } = recognised(t, v);
+    assert.equal(input.host, 'codex');
+    assert.equal(record.ok, true);
+    const { spans, atMs } = await exportOne(t, { capture, record, root, agent: 'codex',
+      toolCall: { name: 'exec_command', input: JSON.stringify(input.rawInput) } });
+    const loads = spans.filter(s => s.name === 'skill.load');
+    assert.equal(loads.length, 1);
+    const [load] = loads, a = attr(load), i = v.expected.identity;
+    assert.equal(load.scope, 'futureagi.skills');
+    assert.equal(load.kind, 1); // SPAN_KIND_INTERNAL
+    assert.ok(!load.status || !load.status.code, 'status must be unset on success, never OK');
+    assert.deepEqual(a['fi.skill.id'], { stringValue: i.skill_id });
+    assert.deepEqual(a['fi.skill.version_id'], { stringValue: i.version_id });
+    assert.deepEqual(a['fi.skill.digest'], { stringValue: i.digest });
+    assert.deepEqual(a['fi.skill.name'], { stringValue: 'refund' });
+    // The selector is a version: an OTLP intValue, and no label key at all.
+    assert.equal(kind(a['fi.skill.requested_version']), 'intValue');
+    assert.equal(Number(a['fi.skill.requested_version'].intValue), 3);
+    assert.equal(a['fi.skill.requested_label'], undefined);
+    assert.deepEqual(a['fi.skill.load.via'], { stringValue: 'host.codex' });
+    assert.deepEqual(a['fi.skill.load.evidence'], { stringValue: 'agent_read' });
+    assert.deepEqual(a['gen_ai.agent.name'], { stringValue: 'codex' });
+    for (const [key, n] of [['fi.skill.version', 3], ['fi.skill.files', 2], ['fi.skill.bytes', 105]]) {
+      assert.equal(kind(a[key]), 'intValue', key); assert.equal(Number(a[key].intValue), n, key);
+    }
+    assert.equal(a['error.type'], undefined);
+    for (const key of Object.keys(a)) assert.ok(ALLOWED.has(key), key);
+    for (const key of FORBIDDEN) assert.equal(a[key], undefined, key);
+    const tool = spans.find(s => s.name === 'exec_command');
+    assert.equal(load.parentSpanId, tool.spanId);
+    assert.equal(load.traceId, tool.traceId);
+    assert.equal(String(load.startTimeUnixNano), String(load.endTimeUnixNano));
+    atMillis(load.startTimeUnixNano, atMs);
+    assert.deepEqual(load.resource.attributes.find(x => x.key === 'service.name').value, { stringValue: 'futureagi-agent-codex' });
+    const text = JSON.stringify(load);
+    assert.ok(!text.includes(root) && !text.includes('.agents/') && !text.includes('SKILL.md') && !text.includes('policy'));
+    if (!capture) assert.ok(!JSON.stringify(spans).includes(root));
+    else assert.ok(attr(spans.find(s => s.name === 'codex'))['input.value'], 'capture on: input.value on the turn span');
   });
 }
 
