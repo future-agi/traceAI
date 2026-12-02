@@ -212,7 +212,9 @@ function redactAssignments(text: string): string {
         if (key[i] === '"') {
           let slashes = 0;
           for (i--; i >= 0 && key[i] === "\\"; i--) slashes++;
-          member = slashes === delimiter.length - 1;
+          // Same escape rule as the value scan above: a key ending in an escaped
+          // backslash (`"token\\":`) still closes at the value's depth.
+          member = slashes % (2 * delimiter.length) === delimiter.length - 1;
         }
       }
     }
