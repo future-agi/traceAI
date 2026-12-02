@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import json
+import logging
 import os
 import sys
 import types
@@ -11,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fi_instrumentation import TraceConfig
+from fi_instrumentation import FITracer, TraceConfig
 from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -30,6 +31,7 @@ from traceai_claude_agent_sdk._hooks import (
     clear_parent_span,
     set_mcp_servers,
 )
+from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
 KEEP, MARKER, DROPPED = "kept", "marker", "dropped"
 _NO_CONFIG = object()
@@ -635,4 +637,169 @@ def test_every_exported_key_is_a_classified_constant(harness):
     tracer_keys = {_ERROR_TYPE, *_plain_exception_attributes(ValueError("x"))}
     keys = {key for span in spans for key in span.attributes}
     keys |= {key for span in spans for event in span.events for key in event.attributes}
+    assert sorted(keys - (_constant_strings() & _CLASSIFIED) - tracer_keys) == []
+
+
+# SubagentTracker, handed a tracer directly.
+_SUB_ID = "tu-sub"
+_SUB_SPAN = "claude_agent.subagent.Explore"
+_SUB_DESCRIPTION = "S-IN-SUB-DESCRIPTION search the code"
+_SUB_PROMPT = "S-IN-SUB-PROMPT find every caller"
+_SUB_RESULT = "S-OUT-SUB-RESULT three callers"
+_SUB_ERROR = "S-ERR-SUB lookup failed"
+# What each checked field is written under, and its value as given.
+_SUB_FIELDS = {
+    "description": (Attrs.SUBAGENT_DESCRIPTION, _SUB_DESCRIPTION),
+    "prompt": (Attrs.SUBAGENT_PROMPT, _SUB_PROMPT),
+    "result": (Attrs.TOOL_OUTPUT, _SUB_RESULT),
+}
+_PACKAGE_LOGGER = "traceai_claude_agent_sdk"
+
+
+def _subagent_tracer(provider, config_fields=None):
+    """The provider's own tracer, or a FITracer over it with these TraceConfig fields."""
+    plain = provider.get_tracer("test")
+    return plain if config_fields is None else FITracer(plain, config=TraceConfig(**config_fields))
+
+
+def _run_subagent(exporter, provider, tracer, **end):
+    """Start one sub-agent under a parent span, end it with ``end``; return its span and all spans."""
+    parent = provider.get_tracer("parent").start_span("parent")
+    tracker = SubagentTracker(tracer)
+    tracker.start_subagent(
+        _SUB_ID,
+        {"subagent_type": "Explore", "description": _SUB_DESCRIPTION, "prompt": _SUB_PROMPT},
+        parent_span=parent,
+    )
+    tracker.end_subagent(_SUB_ID, **end)
+    parent.end()
+    spans = exporter.get_finished_spans()
+    assert Counter(span.name for span in spans) == Counter({_SUB_SPAN: 1, "parent": 1})
+    (subagent,) = [span for span in spans if span.name == _SUB_SPAN]
+    assert subagent.parent is not None
+    assert subagent.parent.span_id == parent.get_span_context().span_id
+    assert subagent.context.trace_id == parent.get_span_context().trace_id
+    return subagent, spans
+
+
+def _check_subagent_fields(subagent, spans, expect):
+    dump = _dump(spans)
+    for field, outcome in expect.items():
+        key, value = _SUB_FIELDS[field]
+        if outcome == KEEP:
+            assert subagent.attributes.get(key) == value, field
+        else:
+            assert subagent.attributes.get(key) == REDACTED_VALUE, field
+            assert value not in dump, field
+
+
+def _exception_events(span):
+    return [event for event in span.events if event.name == "exception"]
+
+
+@pytest.mark.parametrize(
+    "config_fields, env, result, expect",
+    [
+        pytest.param(
+            None, {"FI_HIDE_INPUTS": "true"}, None, {"description": MARKER, "prompt": MARKER},
+            id="plain-FI_HIDE_INPUTS",
+        ),
+        pytest.param(
+            {"hide_inputs": True}, {}, None, {"description": MARKER, "prompt": MARKER},
+            id="FITracer-hide_inputs",
+        ),
+        pytest.param(
+            None, {"FI_HIDE_OUTPUTS": "true"}, _SUB_RESULT, {"result": MARKER},
+            id="plain-FI_HIDE_OUTPUTS-result",
+        ),
+        pytest.param(
+            None, {}, _SUB_RESULT, {"description": KEEP, "prompt": KEEP, "result": KEEP},
+            id="plain-none",
+        ),
+        pytest.param(
+            {"hide_inputs": True}, {}, _SUB_RESULT, {"result": KEEP},
+            id="FITracer-hide_inputs-result",
+        ),
+    ],
+)
+def test_subagent_tracker_follows_the_config_of_its_tracer(clean_env, monkeypatch, config_fields, env, result, expect):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    exporter, provider = _new_exporter()
+    tracer = _subagent_tracer(provider, config_fields)
+    subagent, spans = _run_subagent(exporter, provider, tracer, result=result)
+    _check_subagent_fields(subagent, spans, expect)
+
+
+def test_subagent_tracker_marks_all_content_when_a_fitracer_config_cannot_be_read(clean_env, caplog):
+    caplog.set_level(logging.DEBUG, logger=_PACKAGE_LOGGER)
+    exporter, provider = _new_exporter()
+    tracer = _subagent_tracer(provider, {})
+    del tracer._self_config
+    subagent, spans = _run_subagent(exporter, provider, tracer, result=_SUB_RESULT)
+    _check_subagent_fields(subagent, spans, dict.fromkeys(_SUB_FIELDS, MARKER))
+    records = [
+        record
+        for record in caplog.records
+        if record.name.startswith(_PACKAGE_LOGGER) and record.levelno >= logging.WARNING
+    ]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert type(tracer).__name__ in message
+    assert "0x" not in message
+    for _, value in _SUB_FIELDS.values():
+        assert value not in message
+
+
+def test_a_subagent_error_follows_the_error_details_setting(clean_env, monkeypatch):
+    monkeypatch.setenv("FI_HIDE_ERROR_DETAILS", "true")
+    exporter, provider = _new_exporter()
+    subagent, spans = _run_subagent(exporter, provider, _subagent_tracer(provider), error=ValueError(_SUB_ERROR))
+    assert subagent.status.status_code is StatusCode.ERROR
+    assert _SUB_ERROR not in (subagent.status.description or "")
+    events = _exception_events(subagent)
+    assert len(events) == 1
+    assert _SUB_ERROR not in json.dumps(dict(events[0].attributes))
+    assert _SUB_ERROR not in str(subagent.attributes.get(Attrs.TOOL_ERROR_MESSAGE, ""))
+    assert _SUB_ERROR not in _dump(spans)
+
+
+def test_a_subagent_error_message_key_follows_the_output_setting(clean_env, monkeypatch):
+    monkeypatch.setenv("FI_HIDE_OUTPUTS", "true")
+    monkeypatch.setenv("FI_HIDE_ERROR_DETAILS", "false")
+    exporter, provider = _new_exporter()
+    error = ValueError(_SUB_ERROR)
+    subagent, _ = _run_subagent(exporter, provider, _subagent_tracer(provider), error=error)
+    assert subagent.attributes.get(Attrs.TOOL_ERROR_MESSAGE) == REDACTED_VALUE
+    # The error details setting governs the exception itself.
+    assert subagent.status.status_code is StatusCode.ERROR
+    assert subagent.status.description == str(error)
+    events = _exception_events(subagent)
+    assert len(events) == 1
+    assert events[0].attributes["exception.message"] == str(error)
+
+
+def test_a_subagent_error_status_is_its_message_and_its_event_is_recorded(clean_env):
+    exporter, provider = _new_exporter()
+    error = ValueError(_SUB_ERROR)
+    subagent, _ = _run_subagent(exporter, provider, _subagent_tracer(provider), error=error)
+    assert subagent.status.status_code is StatusCode.ERROR
+    assert subagent.status.description == str(error)
+    events = _exception_events(subagent)
+    assert len(events) == 1
+    # Type, message, stack trace and escaped flag, as a plain span records them.
+    assert dict(events[0].attributes) == dict(_plain_exception_attributes(error))
+    # A builtin exception's error.type is its bare class name.
+    assert subagent.attributes.get(_ERROR_TYPE) == "ValueError"
+
+
+def test_every_key_the_subagent_tracker_exports_is_a_classified_constant(clean_env):
+    keys = set()
+    for end in ({"result": _SUB_RESULT}, {"error": ValueError(_SUB_ERROR)}):
+        exporter, provider = _new_exporter()
+        subagent, _ = _run_subagent(exporter, provider, _subagent_tracer(provider), **end)
+        keys |= set(subagent.attributes)
+        keys |= {key for event in subagent.events for key in event.attributes}
+    # The tracer's own keys: error.type and the exception event's attributes.
+    tracer_keys = {_ERROR_TYPE, *_plain_exception_attributes(ValueError("x"))}
     assert sorted(keys - (_constant_strings() & _CLASSIFIED) - tracer_keys) == []
