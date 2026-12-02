@@ -163,7 +163,8 @@ test("a sensitive key directly after an escaped line break or a closing quote is
   assert.equal(JSON.parse(logged.slice(logged.indexOf("{"))).log, "line\nenv:[REDACTED]");
 });
 
-test("command-line flags with sensitive names are redacted", () => {
+test("command-line flags written as --name=value with sensitive names are redacted", () => {
+  // Space-separated flags (`--password value`) have no separator and are not covered here.
   assert.equal(redact("cmd --password=SYNTHETIC_PRIVATE_VALUE --verbose"), "cmd --[REDACTED] --verbose");
   assert.equal(redact("--api-key=SYNTHETIC_PRIVATE_VALUE"), "--[REDACTED]");
   assert.equal(redact("run -token=SYNTHETIC_PRIVATE_VALUE next"), "run -[REDACTED] next");
