@@ -241,12 +241,51 @@ function redactEmbeddedJson(text: string, depth: number): string {
     quoted = false,
     escaped = false,
     result = "";
-  const stack: string[] = [];
+  // Indexes into `opens`/`closes` of the brackets still open in the current region.
+  const stack: number[] = [];
+  // Every bracket pair the current region's scan read as structure, in opening order.
+  // `closes[k]` is -1 while (or if) the opening at `opens[k]` has no matching close.
+  const opens: number[] = [],
+    closes: number[] = [];
+  // Replace the region [from, to] when it is valid JSON; false when it is not.
+  const attempt = (from: number, to: number): boolean => {
+    try {
+      const parsed = JSON.parse(text.slice(from, to + 1));
+      const clean = redactStructured(parsed, depth + 1);
+      const sanitized = JSON.stringify(clean);
+      // Do not rewrite harmless JSON-looking code or change prompt correlation.
+      result += text.slice(offset, from) + (sanitized === JSON.stringify(parsed)
+        ? text.slice(from, to + 1) : sanitized);
+      offset = to + 1;
+      return true;
+    } catch {
+      // Code and other non-JSON fragments still receive free-text redaction.
+      return false;
+    }
+  };
+  // A region that is not JSON (balanced but invalid, never closed, or ended by a closer
+  // that does not match its opening) can still hold JSON: `[{"k":"v"}, NaN]`, a stray `[`
+  // before an object, or `[ {"k":"v"} }`. Each pair inside it gets its own attempt,
+  // outermost first; a pair inside one that parsed is already covered.
+  // Only pairs this scan read as structure are tried: a scan from such an opening would
+  // repeat this scan from the same state, so the recorded pairs are what it would find.
+  // Brackets inside strings are not tried. Nesting is capped at 32, so each character is
+  // inside at most 32 tried pairs and the work stays linear in the text.
+  // A rewritten inner object keeps the text after it, as a valid top-level object does.
+  const attemptInner = () => {
+    let covered = -1;
+    for (let k = 1; k < opens.length; k++) {
+      if (opens[k] <= covered || closes[k] < 0) continue;
+      if (attempt(opens[k], closes[k])) covered = closes[k];
+    }
+  };
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
     if (start < 0) {
       if (char !== "{" && char !== "[") continue;
       start = i;
+      opens.length = 0;
+      closes.length = 0;
     }
     if (quoted) {
       if (escaped) escaped = false;
@@ -259,30 +298,29 @@ function redactEmbeddedJson(text: string, depth: number): string {
       continue;
     }
     if (char === "{" || char === "[") {
-      stack.push(char);
+      stack.push(opens.length);
+      opens.push(i);
+      closes.push(-1);
       if (stack.length > 32) return "[REDACTED_DEPTH_LIMIT]";
     } else if (char === "}" || char === "]") {
-      if (stack.pop() !== (char === "}" ? "{" : "[")) {
+      const top = stack.pop();
+      if (top === undefined || text[opens[top]] !== (char === "}" ? "{" : "[")) {
+        // A mismatched closer ends the region with its opening still unclosed: the
+        // pairs that closed inside it are tried as for a region open at the end.
+        attemptInner();
         stack.length = 0;
         start = -1;
         continue;
       }
+      closes[top] = i;
       if (!stack.length) {
-        try {
-          const parsed = JSON.parse(text.slice(start, i + 1));
-          const clean = redactStructured(parsed, depth + 1);
-          const sanitized = JSON.stringify(clean);
-          // Do not rewrite harmless JSON-looking code or change prompt correlation.
-          result += text.slice(offset, start) + (sanitized === JSON.stringify(parsed)
-            ? text.slice(start, i + 1) : sanitized);
-          offset = i + 1;
-        } catch {
-          // Code and other non-JSON fragments still receive free-text redaction.
-        }
+        if (!attempt(start, i)) attemptInner();
         start = -1;
       }
     }
   }
+  // A region still open at the end of the text: the pairs that closed inside it.
+  if (start >= 0) attemptInner();
   return result + text.slice(offset);
 }
 /** Replace what /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi matches, in linear

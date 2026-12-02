@@ -538,3 +538,144 @@ test("the URI and email rules give exactly the previous output, including case a
   );
   for (const text of cases) assert.equal(redact(text), previous(text), JSON.stringify(text));
 });
+
+// Keys whose credential name the free-text rule cannot read (a space before the last word,
+// a leading underscore) show what the embedded-JSON scan itself finds. The name/value pair
+// shape (`{"name":"DB_PASSWORD","value":...}`) needs the separate name/value rule.
+test("an unclosed bracket before a JSON object no longer hides its credential members", () => {
+  const cases = [
+    ['see [ {"api key":"s3cret"}', 'see [ {"api key":"<redacted>"}'],
+    ['see [ {"_password":"s3cret"}', 'see [ {"_password":"<redacted>"}'],
+    ['note { {"access key":"s3cret"}', 'note { {"access key":"<redacted>"}'],
+    // Several unclosed openings before the object.
+    ['[ [ {"api key":"s3cret"}', '[ [ {"api key":"<redacted>"}'],
+    // Inside larger text, with ordinary members kept.
+    [
+      'step 1 done\nresult [ {"access key":"s3cret","region":"eu-west-1"} and more text',
+      'step 1 done\nresult [ {"access key":"<redacted>","region":"eu-west-1"} and more text',
+    ],
+    // Two occurrences, each after its own unclosed bracket.
+    [
+      'a [ {"api key":"one-s3cret"} b [ {"_password":"two-s3cret"} c',
+      'a [ {"api key":"<redacted>"} b [ {"_password":"<redacted>"} c',
+    ],
+    // Keys the free-text rule also reads give the same output as before.
+    ['see [ {"password":"s3cret"}', 'see [ {"password":"<redacted>"}'],
+    ['see [ {"api_key":"s3cret"}', 'see [ {"api_key":"<redacted>"}'],
+  ];
+  for (const [text, expected] of cases) {
+    const out = redact(text);
+    assert.equal(out, expected, JSON.stringify(text));
+    assert.ok(!out.includes("s3cret"), out);
+    assert.equal(redact(out), out, JSON.stringify(text));
+  }
+});
+
+test("balanced JSON-like text that does not parse no longer hides the valid objects inside it", () => {
+  const cases = [
+    ['[{"api key":"s3cret"}, NaN]', '[{"api key":"<redacted>"}, NaN]'],
+    [
+      'result: [{"name":"a"}, {"access key":"s3cret"}, undefined] done',
+      'result: [{"name":"a"}, {"access key":"<redacted>"}, undefined] done',
+    ],
+    // The outermost valid region inside is replaced whole.
+    ['[[{"_password":"s3cret"}], NaN]', '[[{"_password":"<redacted>"}], NaN]'],
+    // A non-string credential value gets the JSON member placeholder.
+    ['[{"password": 12345}, NaN]', '[{"password":"<redacted>"}, NaN]'],
+    // A key the free-text rule also reads gives the same output as before.
+    ['[{"password":"s3cret"}, NaN]', '[{"password":"<redacted>"}, NaN]'],
+  ];
+  for (const [text, expected] of cases) {
+    const out = redact(text);
+    assert.equal(out, expected, JSON.stringify(text));
+    assert.ok(!out.includes("s3cret") && !out.includes("12345"), out);
+    assert.equal(redact(out), out, JSON.stringify(text));
+  }
+});
+
+test("JSON without credentials after an unclosed bracket or inside invalid JSON is left byte-identical", () => {
+  for (const text of [
+    'see [ { "a" : 1 }',
+    'see [ {"name":"build","status":"ok"}',
+    'see [ [1, 2] and {"count": 3}',
+    '[{"name":"build"}, NaN]',
+    'log [ {"items": [ {"id": 1}, {"id": 2} ]} end',
+    // Brackets inside a string are not structure and are not tried on their own.
+    '{"pattern":"' + "[".repeat(40) + '", bad}',
+    'body="{\\"a\\":[\\"x\\"]}" tail',
+  ]) {
+    assert.equal(redact(text), text, JSON.stringify(text));
+  }
+});
+
+test("retrying the regions inside unclosed or invalid JSON stays linear on long bracket runs", () => {
+  // One unclosed bracket, then many harmless objects, then one credential object.
+  const harmless = '{"n":1} '.repeat(30_000);
+  assert.equal(
+    redact("[ " + harmless + '{"api key":"s3cret"}'),
+    "[ " + harmless + '{"api key":"<redacted>"}',
+  );
+  // An unclosed bracket and a quote, then a long run of brackets inside escaped quotes.
+  const escapedRun = '[ "' + '[\\"'.repeat(100_000);
+  assert.equal(redact(escapedRun), escapedRun);
+  // Thirty-two nested regions that do not parse, around long filler.
+  const nested = "[NaN,".repeat(32) + "x ".repeat(100_000) + "]".repeat(32);
+  assert.equal(redact(nested), nested);
+  // Many invalid regions, each holding a harmless valid object.
+  const siblings = "[ " + '[{"n":1}, NaN] '.repeat(20_000);
+  assert.equal(redact(siblings), siblings);
+});
+
+test("a closer that does not match the unclosed bracket still lets the JSON before it be found", () => {
+  const cases = [
+    ['see [ {"api key":"s3cret"} }', 'see [ {"api key":"<redacted>"} }'],
+    ['note { {"_password":"s3cret"} ] tail', 'note { {"_password":"<redacted>"} ] tail'],
+    // The unclosed bracket sits inside an enclosing structure whose closer ends the region.
+    ['cfg { mode: [ {"api key":"s3cret"} } tail', 'cfg { mode: [ {"api key":"<redacted>"} } tail'],
+    // Two occurrences, each in its own region.
+    [
+      'a [ {"api key":"one-s3cret"} } b { {"_password":"two-s3cret"} ] c',
+      'a [ {"api key":"<redacted>"} } b { {"_password":"<redacted>"} ] c',
+    ],
+    // A key the free-text rule also reads gives the same output as before.
+    ['see [ {"password":"s3cret"} }', 'see [ {"password":"<redacted>"} }'],
+  ];
+  for (const [text, expected] of cases) {
+    const out = redact(text);
+    assert.equal(out, expected, JSON.stringify(text));
+    assert.ok(!out.includes("s3cret"), out);
+    assert.equal(redact(out), out, JSON.stringify(text));
+  }
+  // JSON without credentials before a mismatched closer is left byte-identical.
+  for (const text of ['see [ {"a":1} }', 'cfg { mode: [ {"name":"build"} } tail', 'x { [1, 2] ] y']) {
+    assert.equal(redact(text), text, JSON.stringify(text));
+  }
+});
+
+test("retrying the pairs before a mismatched closer stays linear on long runs", () => {
+  // Thirty-two nested regions that do not parse, ended by a closer that does not match.
+  const nested = "[NaN,".repeat(32) + "x ".repeat(100_000) + "]".repeat(31) + "}";
+  assert.equal(redact(nested), nested);
+  // Many regions ended by a mismatched closer, each holding a harmless object, then one credential object.
+  const regions = '{ [ {"n":1} } '.repeat(20_000);
+  assert.equal(
+    redact(regions + '{ [ {"api key":"s3cret"} }'),
+    regions + '{ [ {"api key":"<redacted>"} }',
+  );
+});
+
+test("text after a rewritten inner object is kept, as it is after a valid top-level object", () => {
+  // Before inner objects were tried, a credential member with an object or array value in
+  // an unparsed region made the free-text rule omit the rest of the text. The inner object
+  // is now rewritten like a top-level one, and the text after it is kept in both cases.
+  const tail = " then the build finished";
+  for (const [text, expected] of [
+    ['see [ {"password":["s3cret"]}' + tail, 'see [ {"password":"<redacted>"}' + tail],
+    ['[{"token":{"v":"s3cret"}}, NaN]' + tail, '[{"token":"<redacted>"}, NaN]' + tail],
+    ['{"password":["s3cret"]}' + tail, '{"password":"<redacted>"}' + tail],
+  ]) {
+    const out = redact(text);
+    assert.equal(out, expected, JSON.stringify(text));
+    assert.equal(redact(out), out, JSON.stringify(text));
+  }
+});
