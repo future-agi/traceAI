@@ -377,3 +377,127 @@ test("hosts that replace a configured credential before redacting still export t
   const uri = redact(replace(`curl https://user:${configured}@host.example/path`));
   assert.equal(uri, "curl [REDACTED_LOCATION]");
 });
+
+test("block scalar indicator comments up to 200 characters redact exactly as before, raw or escaped", () => {
+  assert.equal(
+    redact("service:\n  password: >+  # comment\n    MULTILINE_CANARY\n  name: kept"),
+    "service:\n  [REDACTED]\n  name: kept",
+  );
+  // Escaped line breaks (`\n` and `\r\n` as text) inside a log line.
+  assert.equal(
+    redact("cfg access_token: |  # note\\n  MULTILINE_CANARY\\n  SECOND_CANARY\\ny: 2 end"),
+    "cfg [REDACTED]\\ny: 2 end",
+  );
+  assert.equal(
+    redact("cfg access_token: |  # note\\r\\n  MULTILINE_CANARY\\r\\ny: 2"),
+    "cfg [REDACTED]\\r\\ny: 2",
+  );
+  // A comment of exactly 200 characters is still parsed as a block scalar.
+  assert.equal(
+    redact("token: |  #" + "c".repeat(200) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]\nnext: kept",
+  );
+});
+
+test("an indicator comment longer than 200 characters fails closed and redacts the rest of the text", () => {
+  assert.equal(
+    redact("token: |  #" + "c".repeat(201) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]",
+  );
+  // A shell-style assignment would otherwise fall back to redacting only `|`.
+  assert.equal(redact("token=| #" + "c".repeat(201) + "\n  MULTILINE_CANARY"), "[REDACTED]");
+  assert.equal(
+    redact("token: | #" + "c".repeat(300_000) + "\n  MULTILINE_CANARY\nnext: kept"),
+    "[REDACTED]",
+  );
+});
+
+test("keys repeated inside one unterminated indicator comment are redacted in one step", () => {
+  assert.equal(redact("token=| #".repeat(40_000)), "[REDACTED]");
+});
+
+test("URI userinfo redaction is unchanged for schemes up to 64 characters and still applies beyond", () => {
+  assert.equal(redact("dsn postgres://user:pw@db.local/app"), "dsn postgres://[REDACTED]@db.local/app");
+  assert.equal(redact("curl https://user:pw@example.com/x"), "curl [REDACTED_LOCATION]");
+  assert.equal(redact("x://a@b@c rest"), "x://[REDACTED]@c rest");
+  for (const length of [64, 100]) {
+    const scheme = "a".repeat(length);
+    assert.equal(redact(`${scheme}://user:pw@host`), `${scheme}://[REDACTED]@host`);
+  }
+  // The scheme text is kept, so where the match starts inside it does not matter.
+  const scheme = "0".repeat(70) + "+abc";
+  assert.equal(redact(`${scheme}://u@h`), `${scheme}://[REDACTED]@h`);
+});
+
+test("email redaction is unchanged, including local parts longer than 64 characters", () => {
+  assert.equal(redact("mail me@example.com now"), "mail [REDACTED_EMAIL] now");
+  assert.equal(redact("first.last+tag@sub.example.co.uk"), "[REDACTED_EMAIL]");
+  assert.equal(redact("a".repeat(64) + "@example.com"), "[REDACTED_EMAIL]");
+  assert.equal(redact("a".repeat(65) + "@example.com"), "[REDACTED_EMAIL]");
+  // Percent-encoded text glued to an address is one local part and is replaced whole.
+  assert.equal(
+    redact(
+      "GET /cb?next=%2Fapp%3Faccess_token%3DSECRET123%26state%3D" +
+        "x".repeat(60) +
+        "%26email%3Djohn@example.com",
+    ),
+    "GET /cb?next=%[REDACTED_EMAIL]",
+  );
+  // The local part starts at its first word boundary, not at the start of the run.
+  assert.equal(redact("..ab@c.com"), "..[REDACTED_EMAIL]");
+  assert.equal(redact("....@example.com"), "....@example.com");
+  assert.equal(redact("a@b.com@c.org"), "[REDACTED_EMAIL]@c.org");
+  assert.equal(redact("a@b.com.x@c.org"), "[REDACTED_EMAIL][REDACTED_EMAIL]");
+  // The domain is not bounded, so a long one is still redacted whole.
+  assert.equal(redact("me@" + "a".repeat(300) + ".com"), "[REDACTED_EMAIL]");
+});
+
+test("long runs that never complete an email address or URI userinfo are left unchanged", () => {
+  // Every character starts a word boundary, and the "@" has no dotted domain after it.
+  const local = "a.".repeat(100_000) + "@" + "b".repeat(100_000);
+  assert.equal(redact(local), local);
+  // A long dotted scheme before "://" and a long userinfo-like run with no "@".
+  const uri = "a.".repeat(50_000) + "a://" + "b".repeat(200_000);
+  assert.equal(redact(uri), uri);
+});
+
+test("a scheme-like run that the unbounded rule would not read as a scheme leaves the email rule in charge", () => {
+  // No letter of the run starts at a word boundary, so it is not a URI scheme.
+  assert.equal(redact("1".repeat(65) + "://john@example.com"), "1".repeat(65) + "://[REDACTED_EMAIL]");
+  assert.equal(redact("_" + "a".repeat(65) + "://john@example.com"), "_" + "a".repeat(65) + "://[REDACTED_EMAIL]");
+  // A letter-led scheme longer than 64 characters still has its userinfo redacted.
+  assert.equal(redact("a".repeat(100) + "://user:pw@host"), "a".repeat(100) + "://[REDACTED]@host");
+});
+
+test("an email after a non-address @ is still redacted", () => {
+  assert.equal(redact("@scope/pkg by bob@example.com"), "@scope/pkg by [REDACTED_EMAIL]");
+  assert.equal(redact("postgres://u:p@db then alice@example.com"), "postgres://[REDACTED]@db then [REDACTED_EMAIL]");
+});
+
+test("the URI and email rules give exactly the previous output, including case and scheme-like runs", () => {
+  // A frozen copy of the previous free-text rule chain (unbounded scheme, email regex).
+  const previous = (text) => text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/"'<>]*@/gi, (uri) => uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@")
+    .replace(/\b(?:bearer|basic)\s+[^\s,;"']+/gi, "[REDACTED]")
+    .replace(/\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{8,}/g, "[REDACTED]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
+    .replace(/(?:https?:\/\/|\/(?:Users|home|tmp)\/)[^\s"'<>]+/g, "[REDACTED_LOCATION]");
+  const schemes = ["http", "HTTP", "svn+ssh", "Git+SSH", "1".repeat(65), "_" + "a".repeat(65), "a".repeat(65),
+    "A".repeat(70), "a1+.-b", "9a", "-a"];
+  const suffixes = ["://u:p@h", "://John@Example.COM", "://@x", "://user@host.example.org"];
+  const cases = [];
+  for (const prefix of ["", "see ", "_"])
+    for (const scheme of schemes) for (const suffix of suffixes) cases.push(prefix + scheme + suffix);
+  cases.push(
+    "HTTP://user:pw@host",
+    "1".repeat(65) + "://John@Example.COM",
+    "@scope/pkg by bob@example.com",
+    "://user@host at the start",
+    "ends with a scheme x://",
+    "two urls: a://u@h b://v@k and c@d.io",
+    "postgres://u:p@db then alice@example.com",
+    "mail a.b+c@sub.example.co.uk now",
+    "x".repeat(70) + "://" + "y".repeat(70) + "@z.example.com",
+  );
+  for (const text of cases) assert.equal(redact(text), previous(text), JSON.stringify(text));
+});
