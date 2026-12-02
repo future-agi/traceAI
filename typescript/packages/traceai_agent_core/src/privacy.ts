@@ -15,7 +15,7 @@ export function isSensitiveField(key: string): boolean {
     )
     .replace(/[^a-z0-9]/gi, "");
   if (
-    /^(?:inputtokens|outputtokens|totaltokens|tokencount|tokenizer|publickey|nonsecretkey|max(?:input|output|completion|new)?tokens)$/i.test(
+    /^(?:inputtokens|outputtokens|totaltokens|tokencount|tokenizer|publickey|nonsecretkey)$/i.test(
       normalized,
     )
   )
@@ -97,37 +97,36 @@ function blockScalarEnd(
   }
   return end;
 }
-/** Offset just past the quote closing a value opened at `from` with `quote` at
- * escape depth `depth`, or the text length when it never closes (fail closed). */
-function closingQuoteEnd(text: string, from: number, quote: string, depth: number): number {
-  let slashes = 0;
-  for (let i = from; i < text.length; i++) {
-    const char = text[i];
-    if (char === quote && slashes % (2 * (depth + 1)) === depth) return i + 1;
-    slashes = char === "\\" ? slashes + 1 : 0;
-  }
-  return text.length;
-}
 function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /((?:^|\s)-{1,2}|^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   let result = "",
     offset = 0,
     match: RegExpExecArray | null;
   while ((match = assignment.exec(text))) {
     if (!isSensitiveField(match[3])) {
-      // Give back the separator and any whitespace after it, so the next key keeps
-      // its prefix (`service:\n  password: x`, `env:PASSWORD=x`).
+      // Give back whitespace after the separator so the next key keeps its
+      // prefix (e.g. `service:\n  password: x`).
       assignment.lastIndex =
-        match.index + match[1].length + match[2].trimEnd().length - 1;
+        match.index + match[1].length + match[2].trimEnd().length;
       continue;
     }
     let end = text.length;
     const delimiter = match[4];
     if (delimiter) {
-      end = closingQuoteEnd(text, assignment.lastIndex, delimiter.slice(-1), delimiter.length - 1);
+      const quote = delimiter.slice(-1),
+        depth = delimiter.length - 1;
+      let slashes = 0;
+      for (let i = assignment.lastIndex; i < text.length; i++) {
+        const char = text[i];
+        if (char === quote && slashes % (2 * (depth + 1)) === depth) {
+          end = i + 1;
+          break;
+        }
+        slashes = char === "\\" ? slashes + 1 : 0;
+      }
     } else {
       const remainder = text.slice(assignment.lastIndex);
       // A complete marker from an earlier pass (or from credential replacement) is
@@ -156,26 +155,9 @@ function redactAssignments(text: string): string {
       } else if (auth) end = assignment.lastIndex + auth[0].length;
       else if (marker) end = assignment.lastIndex + marker[0].length;
       else {
-        const word = /^[^\s,;"'}\]]*/.exec(remainder)?.[0] ?? "";
-        end = assignment.lastIndex + word.length;
-        // The value can itself be an assignment (`--build-secret=NPM_TOKEN="x y"`,
-        // `TOKEN=password: a b`, `--token=Authorization=Bearer x`). Its own value
-        // belongs to this one: the resume point is already past the inner key.
-        // Sticky matches read at `end` without copying the rest of the text.
-        const at = (pattern: RegExp): number => {
-          pattern.lastIndex = end;
-          return pattern.exec(text)?.[0].length ?? 0;
-        };
-        // Trailing backslashes after an inner separator give the quote's escape depth.
-        let k = word.length;
-        while (k > 0 && word[k - 1] === "\\") k--;
-        const nested = k > 0 && (word[k - 1] === ":" || word[k - 1] === "=");
-        if (nested && (text[end] === '"' || text[end] === "'"))
-          end = closingQuoteEnd(text, end + 1, text[end], word.length - k);
-        else if (word.endsWith(":") && at(/[ \t]+\S/y))
-          end += at(/[^\r\n]*/y);
-        else if (/[:=](?:Basic|Bearer|Digest|Token)$/i.test(word))
-          end += at(/\s+[^\s,;"']+/y);
+        end =
+          assignment.lastIndex +
+          (/^[^\s,;"'}\]]*/.exec(remainder)?.[0].length ?? 0);
       }
     }
     // A quoted value keeps its delimiter at the escape depth it was found at, so a
@@ -185,18 +167,12 @@ function redactAssignments(text: string): string {
       : delimiter.length === 1
         ? '"[REDACTED]"'
         : delimiter + "[REDACTED]" + delimiter;
-    // When the match starts on the last character of the previous value (see below),
-    // that character's replacement is already in `result`, and the slice is empty.
-    // An unquoted value whose key opened a string that the key itself does not close
-    // (`"msg":"password=x"`, matched from the `:`) keeps that opening quote.
-    const lead = delimiter ? "" : (/^(\\*["'])[^"'\\]*[:=]/.exec(match[2])?.[1] ?? "");
     result +=
-      text.slice(offset, match.index + match[1].length) +
-      (delimiter ? match[2] + quoted : lead + "[REDACTED]");
+      text.slice(offset, match.index) +
+      match[1] +
+      (delimiter ? match[2] + quoted : "[REDACTED]");
     offset = end;
-    // Resume on the value's last character so it can serve as the next key's prefix:
-    // `password="x"token=y` must still find `token`.
-    assignment.lastIndex = end - 1;
+    assignment.lastIndex = end;
   }
   return result + text.slice(offset);
 }
