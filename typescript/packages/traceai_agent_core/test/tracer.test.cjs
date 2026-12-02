@@ -105,7 +105,7 @@ test("a JSON list of many redacted paths is exported with its attributes while s
     tracer = c.createTurnTracer({ config: f.config });
   const list = (n) =>
     JSON.stringify(Array.from({ length: n }, (_, i) => "/Users/me/repo/f" + i + ".ts"));
-  // 2000 items are cut at the display limit after redaction; 800 items fit whole.
+  // After redaction, 2000 items pass the display limit and are cut; 800 items fit whole.
   for (const n of [2000, 800])
     tracer.startTurn({ sessionId: "paths", turnId: "paths-" + n, input: list(n) }).end();
   await tracer.shutdown();
@@ -125,6 +125,10 @@ test("a JSON list of many redacted paths is exported with its attributes while s
   // Both spans are exported with the same attributes: neither is cut down by
   // fi-core's node budget, however many secrets are registered.
   assert.equal(exported.length, 2, describe());
+  for (const span of exported) {
+    assert.ok(attrs(span)["fi.span.kind"], describe());
+    assert.notEqual(span.name, "<unknown: host-truncated>", describe());
+  }
   const counts = exported.map((span) => Object.keys(attrs(span)).length);
   assert.equal(counts[0], counts[1], describe());
   const values = exported.map((span) => attrs(span)["input.value"]);
@@ -135,8 +139,8 @@ test("a JSON list of many redacted paths is exported with its attributes while s
   // 800 items fit whole and stay one JSON list of markers.
   const whole = values.find((value) => value.startsWith("["));
   assert.deepEqual(JSON.parse(whole), Array(800).fill("[REDACTED_LOCATION]"));
-  // 2000 items are cut at the display limit; a cut JSON value is replaced by
-  // agent-core's notice rather than exported as broken JSON.
+  // 2000 items are cut at the display limit (20,000 characters); fi-core
+  // exports a cut JSON value as a notice rather than as broken JSON.
   assert.ok(values.includes("<omitted: incomplete JSON>"), describe());
 });
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {

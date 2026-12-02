@@ -1,6 +1,6 @@
 import { privacyFilter } from "../export-privacy";
 import { credentialSecrets, discoverSecrets, isRedactionMarker } from "../privacy-runtime";
-import { getRegisteredSecrets, registerSecret } from "../secrets";
+import { getRegisteredSecrets, registerSecret, seedSecrets } from "../secrets";
 
 // Bracketed markers that redaction (for example an agent host) writes in place of a hidden value. Like the placeholder, they stand
 // for a value already hidden, so they are never learned as known secrets: a learned marker would replace every later copy of it.
@@ -89,7 +89,12 @@ describe("a bracketed redaction marker is never a known secret", () => {
       "GET /callback?session=%5BREDACTED_EMAIL%5D 200",
       "https://example.invalid/callback?token=%5BREDACTED%5D&model=keep",
       "https://example.invalid/callback?session=%20%5BREDACTED_LOCATION%5D%20",
+      // A scheme word and a marker, spelled with "+" or "%20": neither spelling is learned.
+      "GET /cb?auth=Bearer+[REDACTED] 200",
+      "GET /cb?token=Bearer%20%5BREDACTED%5D 200",
     ]) expect({ text, secrets: discoverSecrets([text]) }).toEqual({ text, secrets: [] });
+    // Control: a scheme word with another value is learned in both spellings.
+    expect(discoverSecrets(["GET /cb?auth=Bearer+synthetic-token-value 200"])).toEqual(expect.arrayContaining(["Bearer+synthetic-token-value"]));
     // Control: other values in the same pairs are learned.
     expect(discoverSecrets(["GET /callback?session=synthetic-session-value 200"])).toEqual(["synthetic-session-value"]);
     expect(discoverSecrets(["https://example.invalid/callback?token=synthetic-token-value"])).toEqual(["synthetic-token-value"]);
@@ -109,6 +114,7 @@ describe("a bracketed redaction marker is never a known secret", () => {
 
   test("the process registry ignores markers, including those an earlier copy's registry holds", () => {
     for (const marker of MARKERS) for (const value of [marker, marker + "\n", quote(marker)]) registerSecret(value);
+    for (const value of ["Bearer [REDACTED]", "Token [REDACTED_EMAIL]", " basic [REDACTED]\n"]) registerSecret(value);
     registerSecret("synthetic-registered-value");
     expect(getRegisteredSecrets()).toContain("synthetic-registered-value");
     // Read on the raw holder: getRegisteredSecrets() drops markers on read, so it cannot show whether one was stored.
@@ -118,11 +124,12 @@ describe("a bracketed redaction marker is never a known secret", () => {
     // A holder installed by an earlier copy of fi-core keeps its own register() and values().
     const own = Object.getOwnPropertyDescriptor(globalThis, KEY);
     const received: unknown[] = [];
-    const held = Object.freeze(["synthetic-older-copy-value", "[REDACTED_EMAIL]"]);
+    const held = Object.freeze(["synthetic-older-copy-value", "[REDACTED_EMAIL]", "Bearer [REDACTED]", "Token [REDACTED]"]);
     try {
       Object.defineProperty(globalThis, KEY, { configurable: true, value: Object.freeze({ register(value: unknown) { received.push(value); }, values: () => held }) });
       registerSecret("[REDACTED]");
       registerSecret(" " + quote("[REDACTED_EMAIL]"));
+      registerSecret("Bearer [REDACTED]");
       registerSecret("synthetic-older-copy-other");
       expect(received).toEqual(["synthetic-older-copy-other"]);
       expect(getRegisteredSecrets()).toEqual(["synthetic-older-copy-value"]);
@@ -139,9 +146,17 @@ describe("a bracketed redaction marker is never a known secret", () => {
     for (const marker of MARKERS) for (const value of [marker, marker + "\n", " " + quote(marker)]) holder.register(value);
     holder.register("[REDACTED]");
     holder.register(" " + quote("[REDACTED_EMAIL]"));
+    holder.register("Bearer [REDACTED]");
+    holder.register("Token [REDACTED]");
     holder.register("synthetic-holder-other");
     expect(holder.values()).toEqual(expect.arrayContaining(["synthetic-holder-value", "synthetic-holder-other"]));
     expect(holder.values().filter(value => value.includes("[REDACTED"))).toEqual([]);
+  });
+
+  test("seeding from the environment skips masked credential values", () => {
+    seedSecrets({ API_TOKEN: "Bearer [REDACTED]", SERVICE_SECRET: "[REDACTED]", OTHER_TOKEN: "synthetic-seeded-value" });
+    expect(getRegisteredSecrets()).toContain("synthetic-seeded-value");
+    expect(((globalThis as any)[KEY].values() as readonly string[]).filter(value => value.includes("[REDACTED"))).toEqual([]);
   });
 
   test("a marker exported at a credential-named path does not change later markers at export", () => {

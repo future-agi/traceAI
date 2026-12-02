@@ -1,4 +1,7 @@
-import { longEnoughSecret, isCredentialName, isRedactionMarker } from "./privacy-runtime";
+import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+
+/** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
+const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
 
 /** Cross-copy protocol: keep this interface stable for embedded and installed agents. */
 interface SecretRegistry {
@@ -16,7 +19,7 @@ function registry(): SecretRegistry {
   let snapshot: readonly string[] | undefined, failed = false;
   const holder: SecretRegistry = Object.freeze({
     register(value: unknown) {
-      if (typeof value !== "string" || !longEnoughSecret(value) || value === "<redacted>" || isRedactionMarker(value)) return;
+      if (typeof value !== "string" || !longEnoughSecret(value) || value === "<redacted>" || hiddenMarker(value)) return;
       const known = lru.delete(value);
       lru.set(value, true);
       if (!known) snapshot = undefined;
@@ -34,12 +37,12 @@ function registry(): SecretRegistry {
   return holder;
 }
 /** Register an extra known credential. Non-strings, values shorter than eight characters, the placeholder and bracketed
- * redaction markers ([REDACTED], [REDACTED_EMAIL], ...) are ignored.
+ * redaction markers ([REDACTED], [REDACTED_EMAIL], ..., alone or after a scheme word such as "Bearer") are ignored.
  * Values are private, process-local, and shared by all copies of fi-core and the Node agent.
  */
 export function registerSecret(value: unknown): void {
   // Checked here too: a holder created by an earlier copy of fi-core keeps that copy's register().
-  if (isRedactionMarker(value)) return;
+  if (hiddenMarker(value)) return;
   registry().register(value);
 }
 // The last snapshot read and the same snapshot without redaction markers. A holder created by an earlier copy of fi-core can
@@ -49,7 +52,7 @@ let markerFreeFrom: readonly string[] | undefined, markerFree: readonly string[]
 export function getRegisteredSecrets(): readonly string[] {
   const values = registry().values();
   if (values !== markerFreeFrom || !Object.isFrozen(values)) {
-    markerFree = values.some(isRedactionMarker) ? Object.freeze(values.filter(value => !isRedactionMarker(value))) : values;
+    markerFree = values.some(hiddenMarker) ? Object.freeze(values.filter(value => !hiddenMarker(value))) : values;
     markerFreeFrom = values;
   }
   return markerFree;

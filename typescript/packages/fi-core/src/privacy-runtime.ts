@@ -49,7 +49,7 @@ export function isRedactionMarker(value: unknown): boolean {
 }
 /** A credential scheme word and a bracketed marker as its credential ("Bearer [REDACTED]", "Token [REDACTED]"). Like a marker it stands
  * for a value already hidden, so it is never a known secret. A first word that is not a scheme word leaves a value like any other. */
-function isSchemeMarker(value: unknown): boolean {
+export function isSchemeMarker(value: unknown): boolean {
   if (typeof value !== "string" || !value.includes("[REDACTED")) return false;
   const scheme = /^\s*(\S+)\s+/.exec(value);
   return !!scheme && /^(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)$/i.test(scheme[1]) && isRedactionMarker(value.slice(scheme[0].length));
@@ -3813,8 +3813,9 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
   const urls = (value: string) => {
     const visit = (url: string) => {
       inspect?.(url.length);
-      // A pair whose decoded value is a redaction marker is not learned in either spelling (`%5BREDACTED%5D` is one).
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
+      // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
+      // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings).
+      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {
