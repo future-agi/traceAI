@@ -11,7 +11,7 @@ All notable changes to traceAI-pinecone will be documented in this file.
 - Counts, dimensions, flags, the index name and the index host are recorded as before.
 
 ### Changed
-- The minimum `fi-instrumentation-otel` is now 1.2.2 (was 0.1.11). Hiding error details (the error status description, `exception.message` and `exception.stacktrace`) when a content hide setting is on is done by the core TraceConfig, which does it from that release on.
+- The minimum `fi-instrumentation-otel` is now 1.2.2 (was 0.1.11), and the minimum Python is 3.10: that core release does not import on Python 3.9. Hiding error details (the error status description, `exception.message` and `exception.stacktrace`) when a content hide setting is on is done by the core TraceConfig, which does it from that release on.
 
 ## [0.1.1] - 2026-10-29
 
