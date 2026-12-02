@@ -381,17 +381,8 @@ function compareCodePoints(a: string, b: string): number {
   return 0;
 }
 export const codePointLength = (value: string) => { let n = 0; for (let i = 0; i < value.length; i++) { n++; if (value.charCodeAt(i) >= 0xd800 && value.charCodeAt(i) <= 0xdbff && i + 1 < value.length && value.charCodeAt(i + 1) >= 0xdc00 && value.charCodeAt(i + 1) <= 0xdfff) i++; } return n; };
-/** The reference's minimum for a known secret: eight code points (a UTF-16 length of sixteen holds them in every case). */
+/** The reference's minimum for a known secret: eight code points (a UTF-16 length of sixteen always holds them). */
 export const longEnoughSecret = (value: string) => { const length = value.length; return length >= 16 || (length >= 8 && (typeof value !== "string" || codePointLength(value) >= 8)); };
-/** Every placeholder spelling a traceAI runtime writes in place of content: the credential placeholder and the hide-policy value, the
- * bracketed agent and SDK markers ([REDACTED], [REDACTED_SIZE_LIMIT], [image-redacted], [OMITTED], [truncated], [ERROR_DETAILS_HIDDEN],
- * ...; at most 64 characters each side of the word, so a long bracketed value is read in linear time), the angle-bracket omissions
- * (<omitted: media>, <base64 omitted>, <truncated>, ...) and the host-truncation marker, in any case. */
-const REDACTION_PLACEHOLDER = /^(?:<redacted>|__redacted__|\[[a-z0-9 _-]{0,64}(?:redacted|omitted|truncated|hidden)[a-z0-9 _-]{0,64}\]|<[a-z0-9 _-]*(?:redacted|omitted|truncated)(?:: [^<>\n]*)?>|<unknown: [^<>\n]*>)$/i;
-/** Whether a value IS a placeholder a redaction wrote: the whole value, trimmed, is exactly one placeholder. Such a value is redaction
- * output, not a credential: the secret registry does not learn it, so what one span's redaction wrote cannot make a later, unrelated
- * read hide more. A value that only contains a placeholder (a secret assembled around one) is learned and masked like any other. */
-export const isRedactionPlaceholder = (value: string) => REDACTION_PLACEHOLDER.test(value.trim());
 /** Known secrets in the reference's order: longest first (in code points), equal lengths by code point. Read once per call. */
 function longestFirst(secrets: string[]): string[] {
   const lengths = new Map<string, number>();
@@ -2128,7 +2119,7 @@ function scrubJSON(value: string, parsed: unknown, secrets: readonly string[], d
   return reuse && rendered === numericOnly ? value : rendered;
 }
 /** Walk only plain, already-materialized data. The Node S1 boundary rejects proxies before calling. */
-// ---- Shared privacy spec v6: a text that begins as a JSON object or array and is not one JSON value. ----
+// ---- Shared privacy spec v6 round 3: a text that begins as a JSON object or array and is not one JSON value. ----
 /** Where a text begins as the reference reads it (Python's str.lstrip, then byte order marks, then str.lstrip again). */
 function jsonTextStart(value: string): number {
   let i = 0;
@@ -2143,19 +2134,14 @@ const JSON_NUMBER_AT = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 /**
  * One iterative pass of the JSON reader of the reference over text from `start`: the end of the JSON value read there (or -1 when the
  * text stops being JSON before a value is complete), the positions of NaN, Infinity and -Infinity read as values, and whether an
- * object read to its end repeats a member name (names compared as JSON reads them; an object that does not close is not counted).
- * `cut` is whether a text that stops being JSON stops only because it ends: every character read is JSON, and the text is a cut prefix;
- * `cutName` is then the member name (as written, without its quotes) whose value the cut leaves out, when the cut falls between them.
+ * object read to its end repeats a member name (names compared as JSON reads them; an object that never closes is not counted).
  */
-const CUT_VALUE = /^(?:t(?:r(?:u)?)?|f(?:a(?:l(?:s)?)?)?|n(?:u(?:l)?)?|N(?:a)?|-?(?:I(?:n(?:f(?:i(?:n(?:i(?:t)?)?)?)?)?)?)?)$/;
-const CUT_NUMBER = /^(?:\.|[eE][+-]?|\.[0-9]+[eE][+-]?)$/;
-function readJSONPrefix(text: string, start: number): { end: number; repeated: boolean; constants: [number, number][]; cut?: boolean; cutName?: string } {
+function readJSONPrefix(text: string, start: number): { end: number; repeated: boolean; constants: [number, number][] } {
   const stack: ({ names: Set<string>; repeated: boolean } | undefined)[] = [], constants: [number, number][] = [];
-  let i = start, repeated = false, named: string | undefined;
+  let i = start, repeated = false;
   const space = () => { while (i < text.length && JSON_WHITESPACE.has(text[i])) i++; };
   const string = (): string | undefined => {
-    // A string: no control character below U+0020, each escape one of the JSON forms. An escape the end of the text cuts is read to
-    // that end, so the text is a cut prefix.
+    // A string: no control character below U+0020, each escape one of the JSON forms.
     const from = i++;
     while (i < text.length) {
       const c = text.charCodeAt(i);
@@ -2163,24 +2149,19 @@ function readJSONPrefix(text: string, start: number): { end: number; repeated: b
       if (c < 0x20) return undefined;
       if (c === 92) {
         const n = text[i + 1];
-        const hex = text.slice(i + 2, i + 6);
-        if (n === undefined || n === "u" && hex.length < 4 && i + 2 + hex.length === text.length && /^[0-9a-fA-F]*$/.test(hex)) { i = text.length; return undefined; }
-        if (n === "u") { if (!/^[0-9a-fA-F]{4}$/.test(hex)) return undefined; i += 6; }
-        else if ('"\\/bfnrt'.includes(n)) i += 2;
+        if (n === "u") { if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) return undefined; i += 6; }
+        else if (n !== undefined && '"\\/bfnrt'.includes(n)) i += 2;
         else return undefined;
       } else i++;
     }
     return undefined;
   };
-  // A value the end of the text cuts: a literal or a constant begun, a minus sign, or the fraction or exponent of a number begun.
-  const fail = (partial = false) => ({ end: -1, repeated, constants, cut: partial || i >= text.length, cutName: i >= text.length ? named : undefined });
-  let number = false;
+  const fail = () => ({ end: -1, repeated, constants });
   // expect: 0 a value, 1 a member name or '}', 2 ',' or the close, 3 a member name (after ',')
   let expect = 0;
   for (;;) {
     if (expect === 0) {
       if (stack.length) space();
-      if (i < text.length) named = undefined;
       const c = text[i];
       if (c === "{") { stack.push({ names: new Set(), repeated: false }); i++; space(); if (text[i] === "}") { i++; stack.pop(); expect = 2; } else expect = 3; }
       else if (c === "[") { stack.push(undefined); i++; space(); if (text[i] === "]") { i++; stack.pop(); expect = 2; } else expect = 0; continue; }
@@ -2191,15 +2172,14 @@ function readJSONPrefix(text: string, start: number): { end: number; repeated: b
         else if (text.startsWith("true", i)) { i += 4; expect = 2; }
         else if (text.startsWith("false", i)) { i += 5; expect = 2; }
         else if (text.startsWith("null", i)) { i += 4; expect = 2; }
-        else { JSON_NUMBER_AT.lastIndex = i; const m = JSON_NUMBER_AT.exec(text); if (!m) return fail(CUT_VALUE.test(text.slice(i))); i += m[0].length; expect = 2; number = true; continue; }
+        else { JSON_NUMBER_AT.lastIndex = i; const m = JSON_NUMBER_AT.exec(text); if (!m) return fail(); i += m[0].length; expect = 2; }
       }
       if (expect === 3) continue;
     }
     if (expect === 3) {
       if (text[i] !== '"') return fail();
-      const at = i, name = string();
+      const name = string();
       if (name === undefined) return fail();
-      named = text.slice(at + 1, i - 1);
       const object = stack[stack.length - 1]!;
       if (object.names.has(name)) object.repeated = true; else object.names.add(name);
       space();
@@ -2207,8 +2187,6 @@ function readJSONPrefix(text: string, start: number): { end: number; repeated: b
       i++; space(); expect = 0; continue;
     }
     // expect === 2: after a value
-    const afterNumber = number; number = false;
-    if (afterNumber && i < text.length && CUT_NUMBER.test(text.slice(i))) return fail(true);
     if (!stack.length) return { end: i, repeated, constants };
     space();
     const top = stack[stack.length - 1], c = text[i];
@@ -2217,40 +2195,6 @@ function readJSONPrefix(text: string, start: number): { end: number; repeated: b
     if (!top && c === "]") { stack.pop(); i++; expect = 2; continue; }
     return fail();
   }
-}
-/** Whether a text is a cut JSON prefix: every character is JSON and the text stops being JSON only because it ends. The placeholder
- * the pair rule writes bare in place of a value is read as a JSON value there, so a cut text it has read is read the same way again. */
-function cutJSONPrefix(text: string): boolean {
-  try { const prefix = readCutPrefix(text, 0); return prefix.end < 0 && !!prefix.cut && !prefix.repeated; } catch { return false; }
-}
-function readCutPrefix(text: string, start: number): ReturnType<typeof readJSONPrefix> {
-  return readJSONPrefix(text.includes(replacement) ? text.split(replacement).join("null") : text, start);
-}
-/** A cut text that ends with the first characters of a known secret (four or more) ends with the placeholder instead: the cut took the
- * rest of the secret, so no whole-value match can hide what the text shows of it. One prefix-function pass per secret over its own
- * characters and as many of the text's last ones: linear in the secrets' length, and charged to the budget as read. */
-function maskCutSecret(text: string, secrets: readonly string[], depth: number, budget: PrivacyBudget): string {
-  let cut = text.length, read = 0;
-  for (const secret of secrets) if (typeof secret === "string" && secret.length >= 5) read += 2 * (secret.length - 1);
-  // One node and the characters the passes read, charged before they run.
-  charge(budget, depth, read);
-  for (const secret of secrets) {
-    if (typeof secret !== "string" || secret.length < 5) continue;
-    const head = secret.slice(0, secret.length - 1), tail = text.slice(Math.max(0, text.length - head.length));
-    const fail = new Int32Array(head.length);
-    for (let i = 1, k = 0; i < head.length; i++) {
-      while (k > 0 && head[i] !== head[k]) k = fail[k - 1];
-      if (head[i] === head[k]) k++;
-      fail[i] = k;
-    }
-    let k = 0;
-    for (let i = 0; i < tail.length; i++) {
-      while (k > 0 && (k === head.length || tail[i] !== head[k])) k = fail[k - 1];
-      if (tail[i] === head[k]) k++;
-    }
-    if (k >= 4 && text.length - k < cut) cut = text.length - k;
-  }
-  return cut < text.length ? text.slice(0, cut) + replacement : text;
 }
 /** The text with each JSON string form (\uXXXX and the short forms) replaced by what it spells. */
 const JSON_SPELLING = /\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g;
@@ -2288,15 +2232,15 @@ function nameDecision(raw: string, credential: (name: string) => boolean, exclud
 }
 const countMarkers = (text: string) => text.split(replacement).length - 1;
 /**
- * Whether a text that begins as a JSON object or array and is not one JSON value is the placeholder (version 6): a text
+ * Whether a text that begins as a JSON object or array and is not one JSON value is the placeholder (version 6, round 3): a text
  * that holds NaN, Infinity or -Infinity and is one JSON value otherwise, when that reading repeats a member name or its export would
  * change it; any other text, when it repeats a member name in an object read to its end before it stops being JSON, or holds a
  * credential name as a quoted member name (read as JSON reads names) or as a pair the pair rule reads only once its JSON string
  * forms are spelled out.
  */
 /** The decisions of the NaN and infinity reading, per list of secrets: a nested JSON string that holds one is walked once, however
- * many layers above it read it again. A text the export would change is the placeholder wherever it is read again; a text it does not
- * change is read so again at the same depth or nearer the root, where the depth limit is further away. Kept to a bound of
+ * many layers above it read it again. A text the export would change is the placeholder wherever it is read again; a text it leaves
+ * unchanged is read so again at the same depth or nearer the root, where the depth limit is further away. Kept to a bound of
  * characters, then started again. */
 const constantsDecisions = new WeakMap<readonly string[], { chars: number; decided: Map<string, { changed: boolean; depth: number }> }>();
 const CONSTANTS_MEMO_CHARS = 1 << 22;
@@ -2308,17 +2252,8 @@ function unreadableJSON(value: string, start: number, secrets: readonly string[]
   const constants = prefix.end >= 0 && prefix.constants.length > 0 && [...leading].every(c => JSON_WHITESPACE.has(c)) && [...value.slice(prefix.end)].every(c => JSON_WHITESPACE.has(c));
   // A quoted member name that is a credential name, read as JSON reads names and as a name with percent forms is read once. In a
   // text that is one JSON value apart from its constants, a name of more than max_depth components exports the whole value as the
-  // placeholder, as the walk of that value does; in any other such text, this text. A text that is only a cut JSON prefix (every
-  // character is JSON and it stops because it ends, as a display limit cuts it) is read as text instead: the pair rule masks each
-  // credential member's value there, to the end of the text where the cut falls inside it, and the public members stay readable.
-  const cut = prefix.end < 0 && !prefix.repeated && value.includes(replacement) && readCutPrefix(value, start).cut ? readCutPrefix(value, start) : prefix;
-  // A member name that holds a backslash escape keeps the whole-text rule: the cut read matches names only as written (cutTextUnread).
-  if (cut.end < 0 && cut.cut && !memberNames(value).some(name => name.includes("\\"))) {
-    // The cut falls between a credential member name and its value: nothing of the value is there to mask, and the name alone keeps
-    // the whole-text rule (the reference's unreadable() reads that name).
-    try { if (cut.cutName !== undefined && nameDecision(unspell(cut.cutName), credentialName)) return true; }
-    catch { return true; }
-  } else try {
+  // placeholder, as the walk of that value does; in any other such text, this text.
+  try {
     const seen = new Set<string>();
     for (const name of memberNames(value)) {
       if (seen.has(name)) continue;
@@ -2417,13 +2352,10 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
   }
   if (typeof value === "string") {
     budget.text -= value.length; if (budget.text < 0) throw new Error("Privacy text budget");
-    // A known secret that holds the placeholder is replaced first, as written: every other read splits the text at each
-    // placeholder before it looks for a known secret, so a secret assembled around a placeholder would otherwise not match.
-    if (value.indexOf(replacement) >= 0) for (const secret of secrets) if (typeof secret === "string" && secret.length >= 8 && secret !== replacement && secret.indexOf(replacement) >= 0 && value.indexOf(secret) >= 0) value = value.split(secret).join(replacement);
     if (wholeSecret(value, secrets)) return replacement;
     const clean = replaceMedia(value, path, hints, framed, inheritedMedia, inheritedAudio, incomplete, ambiguousBase64, numbers?.payloadRole); if (clean !== undefined) return clean;
     // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
-    // a credential name (version 6); any other such text takes the text path.
+    // a credential name (version 6, round 3); any other such text takes the text path.
     const opening = jsonTextStart(value);
     if (value[opening] === "{" || value[opening] === "[") {
       let one = false;
@@ -2440,7 +2372,7 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
       if (valid) {
         const ctx = context(path, hints, inheritedMedia, inheritedAudio);
         // Source-number origins and budgets remain private to this JSON owner.
-        // Do not reprocess complete JSON as prose or match a rounded numeric alias.
+        // Never reprocess complete JSON as prose or match a rounded numeric alias.
         const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
         return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
       }
@@ -3281,7 +3213,7 @@ function partEscapeHidden(spelling: { start: Int32Array }, size: number, hidden:
  * (windowsWithin), the joined read where the same holds the other way, and otherwise the whole text is the placeholder. The alignment,
  * the subsequence tests and the window tests are linear in the text and both reads; they and the second read are not charged to the privacy budget. The joined read charges the budget; the other reads a copy of what is left. A budget the joined
  * read runs out of fails closed for this text alone: the text is read in the reference's order on the budget as it was (so the budget is
- * charged, and a text that order cannot read is refused, as the reference does) and the whole text becomes the placeholder; not the
+ * charged, and a text that order cannot read is refused, as the reference does) and the whole text becomes the placeholder; never the
  * reference's order with less hidden. A read inside another is not decided again. */
 function onlyAdds(original: string, budget: PrivacyBudget | undefined, read: (budget: PrivacyBudget | undefined) => string): string {
   if (deciding) return read(budget);
@@ -3322,9 +3254,6 @@ function onlyAdds(original: string, budget: PrivacyBudget | undefined, read: (bu
 }
 function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   if (depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
-  // A known secret that holds the placeholder is replaced first, as written: every other read splits the text at each
-  // placeholder before it looks for a known secret, so a secret assembled around a placeholder would otherwise not match.
-  if (value.indexOf(replacement) >= 0) for (const secret of secrets) if (typeof secret === "string" && secret.length >= 8 && secret !== replacement && secret.indexOf(replacement) >= 0 && value.indexOf(secret) >= 0) value = value.split(secret).join(replacement);
   if (wholeSecret(value, secrets)) return replacement;
   // A whole data URI or URL owns its delimiters, including brackets and quotes.
   if (framed) { const uri = mediaReplacement(value); if (uri !== undefined) return uri; if (isURLValue(value)) return text(value, secrets, true, incomplete || incompleteURLs); }
@@ -3399,7 +3328,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
   // beside it left as it was. So only a text that was one JSON document is read as a whole container.
   if (!nested && !(whole = !catalogued && wholeContainer(value))) {
     // The credential pair rule reads the whole text once, after the URL catalog, known secrets and value shapes, before any
-    // owner below rewrites a name or a value it must read. Known secrets outside every owner were replaced above; the
+    // owner below rewrites a name or a value it must read. Known secrets outside every owner were replaced just above; the
     // owners replace their own (a JSON owner keeps its encoding), so this pass reads none.
     if (!catalogued) [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets);
     // A known secret left to an owner is still in the text. The reference replaces every known secret before it reads a value shape or
@@ -3543,11 +3472,9 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
       const mediaFragment = [...hints.values()].some(h => h[0] || h[1]) || [...raw.matchAll(/"([^"\\]+)"\s*:/g)].some(m => incompleteMediaPath(m[1]));
       const propertyOnly = /^(\{\s*)("(?:\\.|[^"\\])*")(\s*:\s*)$/.exec(raw);
       const jsonTail = !propertyOnly && /^(?:\{\s*"|\[\s*(?:[\[{"\d-]|true\b|false\b|null\b))/.test(raw);
-      // A truncated media fragment is omitted as incomplete audio. A truncated JSON text with no media field that is a cut JSON prefix
-      // (cutJSONPrefix) is read as text one level deeper, so only its credential spans are masked; any other one is omitted as what it is.
+      // A truncated media fragment is omitted as incomplete audio; a truncated JSON text with no media field is omitted as what it is.
       if (incomplete || !propertyOnly && raw[0] === "{" && mediaFragment) out += "<omitted: incomplete audio>";
-      else if (jsonTail && !cutJSONPrefix(raw)) out += "<omitted: incomplete JSON>";
-      else if (jsonTail) out += cutJSONRead(raw, secrets, depth, budget, incomplete, incompleteURLs, payloadRole);
+      else if (jsonTail) out += "<omitted: incomplete JSON>";
       else if (propertyOnly) {
         let key: unknown;
         try { key = JSON.parse(propertyOnly[2]); } catch { out += text(raw, secrets, false, incomplete); end = owner.end; continue; }
@@ -3581,85 +3508,12 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
     end = owner.end;
   }
   // Only unowned gaps use the prose policy. Repaired JSON/quoted layers must
-  // not return through URL or bare-media scanning as one blob.
+  // never return through URL or bare-media scanning as one blob.
   out += bareGaps(value.slice(end));
   const result = whole && /^\s*[\[{]/.test(value) ? structuredText(out, {}, secrets, framed, incomplete || incompleteURLs) : out;
   // A secret that sat inside an owner was left to it; when a read of the text changed that owner, the secret is read again here.
   return ranges.length && !nested && !whole ? knownSecretText(result, secrets) : result;
 }
-/** The read of a cut JSON prefix as text one level deeper, on a budget of its own: where that read runs out of a privacy budget or
- * reaches past the depth limit, the cut text alone is omitted as incomplete JSON (no other field or call is affected). */
-function cutJSONRead(raw: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, incomplete: boolean, incompleteURLs: boolean, payloadRole: boolean): string {
-  if (depth + 1 > catalog.limits.max_depth) return "<omitted: incomplete JSON>";
-  const trial: PrivacyBudget = { nodes: budget.nodes, text: budget.text, seen: budget.seen };
-  try {
-    const body = raw.slice(1), masked = maskCutSecret(body, secrets, depth + 1, trial);
-    if (cutTextUnread(raw, body, secrets, depth + 1, trial)) {
-      budget.nodes = trial.nodes; budget.text = trial.text;
-      return "<omitted: incomplete JSON>";
-    }
-    const read = raw[0] + scrubEmbeddedText(masked, secrets, depth + 1, trial, false, incomplete, incompleteURLs, payloadRole, true);
-    budget.nodes = trial.nodes; budget.text = trial.text;
-    return read;
-  } catch (error) {
-    if (!(error instanceof Error) || !/^Privacy .*budget$/.test(error.message)) throw error;
-    charge(budget, depth);
-    return "<omitted: incomplete JSON>";
-  }
-}
-/** Whether a cut JSON prefix is omitted whole, as before the cut read: the text is not parsed, so its read matches member names and
- * known secrets only as the raw bytes spell them. That is so when (a) a member name holds a backslash escape, or a layer of JSON
- * escapes spelled out shows a credential pair the raw text does not; (b) the text read percent-decoded, or a run of it read as base64,
- * shows a known secret; (c) the text read with its JSON escapes spelled out shows more of a known secret, one that holds the
- * placeholder included. A known secret is shown whole, or as its first characters (four or more) where a read ends at the cut. */
-function cutTextUnread(raw: string, body: string, secrets: readonly string[], depth: number, budget: PrivacyBudget): boolean {
-  if (memberNames(raw).some(name => name.includes("\\"))) return true;
-  const known = secrets.filter(secret => typeof secret === "string");
-  // Known secrets hidden in a text, counting those that hold the placeholder (which every other read splits apart).
-  const hidden = (text: string) => countMarkers(knownSecretText(text, secrets)) - countMarkers(text)
-    + known.reduce((n, secret) => secret.length >= 8 && secret !== replacement && secret.includes(replacement) ? n + text.split(secret).length - 1 : n, 0);
-  const base = hidden(body);
-  let pairs: number | undefined;
-  // (a), (c): each layer of JSON escapes spelled out, an escape the cut leaves unfinished dropped.
-  const layers = [body];
-  for (let view = body, k = 0; view.includes("\\") && k < catalog.limits.max_depth; k++) {
-    const next = unspell(view.replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, ""));
-    if (next === view) break;
-    charge(budget, depth, next.length);
-    pairs ??= countMarkers(credentialPairs(body)) - countMarkers(body);
-    if (countMarkers(credentialPairs(next)) - countMarkers(next) > pairs) return true;
-    if (known.length && (hidden(next) > base || maskCutSecret(next, secrets, depth, budget) !== next)) return true;
-    layers.push(next);
-    view = next;
-  }
-  if (!known.length) return false;
-  // (b), on the text and on each of those layers: percent-decoded ('+' as written and as a space), a percent form the cut leaves
-  // unfinished dropped; and each run of base64 characters (either alphabet) read from each of its first four characters, as UTF-8.
-  // The base64 reads are joined by the placeholder (which no known-secret match crosses), charged once and read once; the reads of
-  // a run the cut ends are read for the first characters of a known secret.
-  const views: string[] = [];
-  let read = 0;
-  for (const layer of layers) {
-    if (layer.includes("%") || layer.includes("+")) for (const plus of [false, true]) {
-      const view = percentDecode(layer.replace(/%[0-9A-Fa-f]?$/, ""), plus);
-      if (view !== layer && (hidden(view) > base || maskCutSecret(view, secrets, depth, budget) !== view)) return true;
-    }
-    for (const run of layer.matchAll(/[A-Za-z0-9+/_-]{6,}/g)) for (let at = 0; at < 4; at++) {
-      const bits: number[] = []; let accumulator = 0, count = 0;
-      for (const char of run[0].slice(at)) {
-        accumulator = (accumulator << 6 | BASE64_DIGITS.indexOf(char === "-" ? "+" : char === "_" ? "/" : char)) & 0xffffff; count += 6;
-        if (count >= 8) { count -= 8; bits.push(accumulator >> count & 255); }
-      }
-      const view = UTF8.decode(new Uint8Array(bits));
-      read += view.length;
-      if (run.index! + run[0].length === layer.length && maskCutSecret(view, secrets, depth, budget) !== view) return true;
-      views.push(view);
-    }
-  }
-  if (read) charge(budget, depth, read);
-  return views.length > 0 && hidden(views.join(replacement)) > 0;
-}
-const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 /** Free-text entry point: unlike scalar values, data: prefixes do not own trailing prose. */
 export function scrubText(value: string, secrets: readonly string[] = [], depth = 0): string {
   const budget = newBudget(); charge(budget, depth, value.length);

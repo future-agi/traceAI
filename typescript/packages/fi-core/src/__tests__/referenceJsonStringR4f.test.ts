@@ -112,11 +112,10 @@ describe("known secrets inside a JSON string literal of the text, read in the te
   }
 
   // The bare leaf is a different input from the JSON string: the reference reads it with the longer secret matching first and shows
-  // the end of the shorter one ("[1,<redacted>38F54]"). The read with the pair rule's spans joined hides the whole text after "[1,", and
-  // it hides every character the reference's order hides, so it is the one exported. With the placeholder read as a value, that read
-  // is a cut JSON prefix, so its readable "[1," is kept instead of the whole text being omitted.
+  // the end of the shorter one ("[1,<redacted>38F54]"). The read with the pair rule's spans joined hides the whole text, and it hides
+  // every character the reference's order hides, so it is the one exported.
   test("the bare leaf with a longer secret holding quotes hides at least what the reference hides", () => {
-    expect(param(cases[0][1], cases[0][2], 0, true)).toBe("[1,<redacted>");
-    expect(param(cases[0][1], cases[0][2], 0, false)).toBe("[1,<redacted>");
+    expect(param(cases[0][1], cases[0][2], 0, true)).toBe("<omitted: incomplete JSON>");
+    expect(param(cases[0][1], cases[0][2], 0, false)).toBe("<omitted: incomplete JSON>");
   });
 });

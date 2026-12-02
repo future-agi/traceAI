@@ -134,8 +134,8 @@ test("I1-NUMERIC-LOSSY-ALIASES-AND-STRUCTURAL-EDITS", () => {
 test("I1-NUMERIC-MALFORMED-JSON-AND-MARKER-CONTROLS", () => {
   const secret = "14142135", known = [secret], malformed = '401 {"n":14142135';
   expect(malformed).toContain(secret);
-  // The truncated JSON text holds no media field and is a cut JSON prefix: only the registered value is replaced, stable on a re-read.
-  stableText(malformed, '401 {"n":<redacted>', known);
+  // The truncated JSON text holds no media field: it is omitted as incomplete JSON.
+  stableText(malformed, "401 <omitted: incomplete JSON>", known);
   stableText('{"city":', '{"city":', known);
   const payload = { n: 14142135, marker: "__REDACTED__", nested: JSON.stringify({ n: 14142135, marker: "__REDACTED__" }) };
   const raw = JSON.stringify(JSON.stringify(payload)), clean = wire.scrubAttribute(raw, known);

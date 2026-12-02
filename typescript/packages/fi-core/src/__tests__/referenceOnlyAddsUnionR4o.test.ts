@@ -90,9 +90,8 @@ describe("two overlapping registered values of which one runs past a replaced UR
     test(`${api}: no 4 characters of either registered value are shown`, () => {
       const output = scrub(text, secrets);
       for (const secret of secrets) expect(runsShown(output, secret)).toEqual([]);
-      // The truncated JSON text holds no media field and is a cut JSON prefix: it is read as text, and the placeholder that replaces the
-      // overlapping values runs to its end.
-      expect(output).toBe('log {"m":": https://<redacted>');
+      // The truncated JSON text holds no media field: it is omitted as incomplete JSON.
+      expect(output).toBe("log <omitted: incomplete JSON>");
     });
   }
 });
