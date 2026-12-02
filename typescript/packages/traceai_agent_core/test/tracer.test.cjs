@@ -109,10 +109,23 @@ test("a JSON list of many redacted paths is exported with its attributes while s
   for (const n of [2000, 800])
     tracer.startTurn({ sessionId: "paths", turnId: "paths-" + n, input: list(n) }).end();
   await tracer.shutdown();
-  const values = spans(f)
+  const exported = spans(f);
+  const values = exported
     .map((span) => attrs(span)["input.value"])
     .filter((value) => typeof value === "string" && value.includes("[REDACTED_LOCATION]"));
-  assert.equal(values.length, 2);
+  const describe = () =>
+    JSON.stringify(
+      exported.map((span) => {
+        const a = attrs(span), v = a["input.value"];
+        return {
+          name: span.name,
+          attributes: Object.keys(a).length,
+          status: span.status,
+          input: typeof v === "string" ? { length: v.length, head: v.slice(0, 60), tail: v.slice(-60) } : String(v),
+        };
+      }),
+    );
+  assert.equal(values.length, 2, describe());
   for (const value of values) assert.ok(!value.includes("/Users/me/"));
   const whole = values.find((value) => value.endsWith("]"));
   assert.deepEqual(JSON.parse(whole), Array(800).fill("[REDACTED_LOCATION]"));
