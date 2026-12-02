@@ -106,6 +106,21 @@ function redactAssignments(text: string): string {
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
     /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+  // Value checks are sticky and run at the value offset in the full text, so no
+  // per-match copy of the remaining text is needed.
+  const markerAt = /\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/y,
+    authAt = /(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/iy,
+    // A block scalar indicator comment is capped at 200 characters, so this check
+    // stays linear: the comment cannot be rescanned for every key inside it.
+    blockAt = /[|>][0-9+-]{0,3}[ \t]*(?:#[^\r\n\\]{0,200})?(\r?\n|(?:\\+r)?\\+n)/y,
+    longCommentAt = /[|>][0-9+-]{0,3}[ \t]*#[^\r\n\\]{201}/y,
+    structuredAt = /[{\[]/y,
+    firstLineAt = /[^\r\n]*?(\r?\n)/y,
+    plainAt = /[^\s,;"'}\]]*/y;
+  const at = (pattern: RegExp, position: number): RegExpExecArray | null => {
+    pattern.lastIndex = position;
+    return pattern.exec(text);
+  };
   let result = "",
     offset = 0,
     match: RegExpExecArray | null,
@@ -144,7 +159,7 @@ function redactAssignments(text: string): string {
         slashes = char === "\\" ? slashes + 1 : 0;
       }
     } else {
-      const remainder = text.slice(assignment.lastIndex);
+      const start = assignment.lastIndex;
       // A complete marker from an earlier pass (or from credential replacement) is
       // an already-redacted value, not an unparseable structured one. It must end at
       // a value boundary, so `[REDACTED]tail` is still treated as ambiguous.
@@ -152,34 +167,32 @@ function redactAssignments(text: string): string {
       // text: a key the scan cannot see there would otherwise be exported, and the
       // previous behaviour (omit the tail) hid it. Escaped line breaks hide lines,
       // so the check covers the rest of the text, not the rest of the line.
-      const found = /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/.exec(remainder);
+      const found = at(markerAt, start);
       const marker =
-        found && !separatorAfter(assignment.lastIndex + found[0].length) ? found : null;
-      const auth = /^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
-        remainder,
-      );
+        found && !separatorAfter(start + found[0].length) ? found : null;
+      const auth = at(authAt, start);
       // YAML block scalar (`key: |`, `key: >-`, ...): the secret is on the following
       // more-indented lines, raw or inside JSON-escaped text (`\n`).
-      const block =
-        /^[|>][0-9+-]{0,3}[ \t]*(?:#[^\r\n\\]*)?(\r?\n|(?:\\+r)?\\+n)/.exec(remainder);
-      if (block) end = blockScalarEnd(text, match.index, assignment.lastIndex, block);
-      else if (!marker && /^[{\[]/.test(remainder)) {
+      const block = at(blockAt, start);
+      if (block) end = blockScalarEnd(text, match.index, start, block);
+      else if (at(longCommentAt, start)) {
+        // An indicator comment longer than the cap is not parsed further: finding its
+        // end would rescan it for every key it contains. Fail closed and omit the
+        // rest of the text, which covers everything the scalar could hold.
+        end = text.length;
+      } else if (!marker && at(structuredAt, start)) {
         // Unparseable structured credential values are ambiguous: omit the tail.
         end = text.length;
       } else if (/:\s*$/.test(match[2])) {
         // YAML plain scalars include the entire first line, even at EOF or
         // without a folded continuation. Shell '=' assignments remain separate.
-        const firstLine = /^[^\r\n]*?(\r?\n)/.exec(remainder);
+        const firstLine = at(firstLineAt, start);
         end = firstLine
-          ? blockScalarEnd(text, match.index, assignment.lastIndex, firstLine)
+          ? blockScalarEnd(text, match.index, start, firstLine)
           : text.length;
-      } else if (auth) end = assignment.lastIndex + auth[0].length;
-      else if (marker) end = assignment.lastIndex + marker[0].length;
-      else {
-        end =
-          assignment.lastIndex +
-          (/^[^\s,;"'}\]]*/.exec(remainder)?.[0].length ?? 0);
-      }
+      } else if (auth) end = start + auth[0].length;
+      else if (marker) end = start + marker[0].length;
+      else end = start + (at(plainAt, start)?.[0].length ?? 0);
     }
     // A quoted value keeps its delimiter at the escape depth it was found at, so a
     // credential inside a JSON-encoded string leaves that string valid.
@@ -270,13 +283,68 @@ function redactEmbeddedJson(text: string, depth: number): string {
   }
   return result + text.slice(offset);
 }
+/** Replace what /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi matches, in linear
+ * time. The regex retries every word boundary in a long run of local-part
+ * characters; here each "@" is examined once. Its local part is the run of
+ * local-part characters before it (not reaching into the previous match),
+ * starting at the first word boundary in that run. */
+function redactEmails(text: string): string {
+  const domainAt = /[A-Z0-9.-]+\.[A-Z]{2,}\b/iy,
+    localChar = /[A-Z0-9._%+-]/i,
+    wordChar = /\w/;
+  let result = "",
+    offset = 0,
+    at = text.indexOf("@");
+  while (at >= 0) {
+    let runStart = at;
+    while (runStart > offset && localChar.test(text.charAt(runStart - 1)))
+      runStart--;
+    let start = -1;
+    for (let i = runStart; i < at && start < 0; i++)
+      if (
+        wordChar.test(text.charAt(i)) !==
+        (i > 0 && wordChar.test(text.charAt(i - 1)))
+      )
+        start = i;
+    domainAt.lastIndex = at + 1;
+    if (start >= 0 && domainAt.exec(text)) {
+      result += text.slice(offset, start) + "[REDACTED_EMAIL]";
+      offset = domainAt.lastIndex;
+      // The match end can itself be the next "@".
+      at = text.indexOf("@", offset);
+    } else at = text.indexOf("@", at + 1);
+  }
+  return result + text.slice(offset);
+}
 function redactText(text: string, depth = 0): string {
-  return redactAssignments(redactEmbeddedJson(text, depth))
-    // URI userinfo is credential-bearing for every scheme, including local databases.
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/"'<>]*@/gi, (uri) => uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@")
+  let out = redactAssignments(redactEmbeddedJson(text, depth));
+  // URI userinfo is credential-bearing for every scheme, including local databases.
+  // Only the userinfo is replaced, so where the match starts inside the scheme does
+  // not change the output. The scheme is bounded so each "://" is reached from a
+  // bounded number of start positions; a run of more than 64 scheme characters is
+  // matched by its 65-character tail, so its userinfo is still redacted. A tail
+  // match applies only where `\b[a-z][a-z0-9+.-]*://` (the unbounded rule) would
+  // match: some letter of the scheme run starts at a word boundary. Otherwise the
+  // text is left for the later rules, exactly as before (each run is read once).
+  if (out.includes("://"))
+    out = out.replace(
+      /(?:\b[a-z][a-z0-9+.-]{0,63}|[a-z0-9+.-]{65}):\/\/[^\s/"'<>]*@/gi,
+      (uri: string, offset: number, whole: string) => {
+        const colon = offset + uri.indexOf("://");
+        let start = offset;
+        while (start > 0 && /[a-z0-9+.-]/i.test(whole.charAt(start - 1))) start--;
+        let schemeStart = false;
+        for (let i = start; i < colon && !schemeStart; i++)
+          schemeStart =
+            /[a-z]/i.test(whole.charAt(i)) && (i === 0 || !/\w/.test(whole.charAt(i - 1)));
+        return schemeStart ? uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@" : uri;
+      },
+    );
+  out = out
     .replace(/\b(?:bearer|basic)\s+[^\s,;"']+/gi, "[REDACTED]")
-    .replace(/\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{8,}/g, "[REDACTED]")
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
+    .replace(/\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{8,}/g, "[REDACTED]");
+  out = redactEmails(out);
+  return out
     .replace(
       /(?:https?:\/\/|\/(?:Users|home|tmp)\/)[^\s"'<>]+/g,
       "[REDACTED_LOCATION]",
