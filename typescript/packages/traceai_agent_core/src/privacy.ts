@@ -183,10 +183,26 @@ function redactAssignments(text: string): string {
     }
     // A quoted value keeps its delimiter at the escape depth it was found at, so a
     // credential inside a JSON-encoded string leaves that string valid.
-    // A JSON member (`"key":` with the key quoted at the value's escape depth) gets the JSON
-    // member placeholder, as the structured path writes; other quoted forms keep `[REDACTED]`.
-    const member =
-      !!delimiter && /^(\\*)"[^"]*\1"\s*:\s*$/.test(match[2]);
+    // A JSON member gets the JSON member placeholder, as the structured path writes; other
+    // quoted forms keep `[REDACTED]`. It is a member when the key ends with a `"` at the value's
+    // escape depth followed by `:`, wherever its opening quote is (`"session token":`, or
+    // `\t\"token\":` in escaped text, where the key match starts after the opening quote).
+    // Checked from the end in one pass: no backreference, so linear in the key.
+    let member = false;
+    if (delimiter) {
+      const key = match[2];
+      let i = key.length - 1;
+      while (i >= 0 && /\s/.test(key[i])) i--;
+      if (key[i] === ":") {
+        i--;
+        while (i >= 0 && /\s/.test(key[i])) i--;
+        if (key[i] === '"') {
+          let slashes = 0;
+          for (i--; i >= 0 && key[i] === "\\"; i--) slashes++;
+          member = slashes === delimiter.length - 1;
+        }
+      }
+    }
     const placeholder = member ? JSON_MEMBER_PLACEHOLDER : "[REDACTED]";
     const quoted = !delimiter
       ? ""

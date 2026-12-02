@@ -139,7 +139,7 @@ test("fact content is structurally sanitized before the IPC display bound", () =
   );
   assert.ok(!JSON.stringify(safe).includes(marker));
   assert.match(safe.content.prompts, /public/);
-  assert.match(safe.content.prompts, /\[REDACTED\]/);
+  assert.match(safe.content.prompts, /<redacted>/);
   assert.equal(Buffer.byteLength(safe.content.prompts), 32768);
 });
 test("usage normalization never doubles inclusive cache/reasoning; missing and resets stay unknown", () => {
