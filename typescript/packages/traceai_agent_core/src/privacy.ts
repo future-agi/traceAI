@@ -35,20 +35,33 @@ export const redactValue = (value: unknown, depth = 0): unknown =>
 export function redact(text: string): string {
   return redactStructured(text) as string;
 }
+/** Name/value pairs carry the credential name as a value, not a key: container environment
+ * entries, stack parameters, tags and parameter-store entries. */
+const PAIR_NAME_FIELDS = new Set(["name", "Name", "key", "Key", "ParameterKey"]);
+const PAIR_VALUE_FIELDS = new Set(["value", "Value", "ParameterValue", "ResolvedValue"]);
 /** Check normalized keys before serialization, including nested JSON-encoded strings. */
 export function redactStructured(value: unknown, depth = 0): unknown {
   if (depth > 16) return "[REDACTED_DEPTH_LIMIT]";
   if (Array.isArray(value))
     return value.map((item) => redactStructured(item, depth + 1));
-  if (value !== null && typeof value === "object")
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value);
+    // Fail closed: any credential-named pair field redacts every pair value field.
+    const pair = entries.some(
+      ([key, item]) =>
+        PAIR_NAME_FIELDS.has(key) &&
+        typeof item === "string" &&
+        isSensitiveField(item),
+    );
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
+      entries.map(([key, item]) => [
         key,
-        isSensitiveField(key)
+        isSensitiveField(key) || (pair && PAIR_VALUE_FIELDS.has(key))
           ? JSON_MEMBER_PLACEHOLDER
           : redactStructured(item, depth + 1),
       ]),
     );
+  }
   if (typeof value === "string") {
     // Inspect complete strings before any display truncation. Refuse oversized
     // content rather than treating a truncated JSON prefix as ordinary text.
