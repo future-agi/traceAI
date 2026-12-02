@@ -223,7 +223,7 @@ def test_response_tool_calls_recorded_without_settings(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("trace_config", OUTPUT_SETTINGS)
-@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("mode", MODES_WITH_RESPONSE_TOOL_CALLS)
 def test_response_tool_calls_omitted_under_output_settings(mode, trace_config, monkeypatch):
     attributes, dumped = _run(mode, TraceConfig(**trace_config), monkeypatch)
     assert _response_tool_call_keys(attributes) == []

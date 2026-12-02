@@ -103,6 +103,15 @@ def endpoint():
             response = {"code": 3, "message": _ERROR_TEXT} if state["error"] else responses[self.path]
             self.wfile.write(json.dumps(response).encode())
 
+        def do_GET(self):
+            # fetch is the one GET route: /vectors/fetch?ids=...&namespace=...
+            requests.append((self.path, None))
+            assert self.path.startswith("/vectors/fetch?"), self.path
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"vectors": {}, "namespace": _NAMESPACE}).encode())
+
         def log_message(self, *args):
             pass
 
@@ -273,6 +282,24 @@ def test_upsert_namespace_follows_hide_inputs(make_index, in_memory_span_exporte
     span = _only_span(in_memory_span_exporter)
     assert span.name == "pinecone upsert"
     assert span.attributes["db.vector.upsert.count"] == 1
+    if _inputs_hidden(hidden):
+        assert "db.vector.namespace" not in span.attributes
+        _assert_absent(span, _NAMESPACE)
+    else:
+        assert span.attributes["db.vector.namespace"] == _NAMESPACE
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("hidden", HIDDEN)
+def test_fetch_namespace_follows_hide_inputs(make_index, endpoint, in_memory_span_exporter, source, hidden):
+    index = make_index(source, hidden)
+    index.fetch(ids=[_VECTOR_ID], namespace=_NAMESPACE)
+    assert endpoint[1][-1][0].startswith("/vectors/fetch?")
+
+    span = _only_span(in_memory_span_exporter)
+    assert span.name == "pinecone fetch"
+    # The number of ids is not content and is kept.
+    assert span.attributes["db.vector.fetch.ids_count"] == 1
     if _inputs_hidden(hidden):
         assert "db.vector.namespace" not in span.attributes
         _assert_absent(span, _NAMESPACE)
