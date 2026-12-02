@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- traceai-claude-agent-sdk now requires fi-instrumentation-otel 1.3.0 or later. Action: Upgrade fi-instrumentation-otel if your environment pins an earlier version.
+- `ClaudeAgentInstrumentor().instrument()` and `instrument_claude_agent_sdk()` accept `config`, a `TraceConfig`, like the other traceAI framework packages. With no `config`, settings are read from the environment when instrumentation starts. A `config` of another type now raises `TypeError`.
+- Spans go through traceAI's shared tracer, like the other framework packages. Its defaults apply: an inline base64 image in an attribute value is replaced, session, user and metadata values set with traceAI's context helpers are attached, `FI_PII_REDACTION` is honoured, and traceAI's suppress-tracing switch is honoured. An error status keeps the error message without a traceback or type prefix, and a status that was only a traceback has no message. A failing tool's full response is on `claude_agent.tool.output`, cut at 5,000 characters as before. Spans that end in error carry `error.type`.
+
 ## [0.1.2] - 2026-11-12
 
 ### Changed

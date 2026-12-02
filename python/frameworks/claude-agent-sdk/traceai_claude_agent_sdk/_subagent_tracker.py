@@ -202,15 +202,15 @@ class SubagentTracker:
             info.total_cost_usd += child_costs["total_cost_usd"]
 
             span.set_attribute(
-                "claude_agent.subagent.aggregated_input_tokens",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_INPUT_TOKENS,
                 info.total_input_tokens,
             )
             span.set_attribute(
-                "claude_agent.subagent.aggregated_output_tokens",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_OUTPUT_TOKENS,
                 info.total_output_tokens,
             )
             span.set_attribute(
-                "claude_agent.subagent.aggregated_cost_usd",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_COST_USD,
                 info.total_cost_usd,
             )
 

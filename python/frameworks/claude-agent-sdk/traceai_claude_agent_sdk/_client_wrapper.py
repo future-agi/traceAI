@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from fi_instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
@@ -166,12 +167,15 @@ class TurnTracker:
         return str(content)
 
 
-def inject_tracing_hooks(options: Any, tracer: trace_api.Tracer) -> None:
+def inject_tracing_hooks(
+    options: Any, tracer: trace_api.Tracer, config: TraceConfig | None = None
+) -> None:
     """Inject OpenTelemetry tracing hooks into ClaudeAgentOptions.
 
     Args:
         options: ClaudeAgentOptions instance
         tracer: OpenTelemetry tracer
+        config: TraceConfig passed on to the PostToolUse hook
     """
     if not hasattr(options, "hooks"):
         return
@@ -192,7 +196,7 @@ def inject_tracing_hooks(options: Any, tracer: trace_api.Tracer) -> None:
         from claude_agent_sdk import HookMatcher
 
         pre_hook = create_pre_tool_use_hook(tracer)
-        post_hook = create_post_tool_use_hook(tracer)
+        post_hook = create_post_tool_use_hook(tracer, config=config)
         start_hook = create_subagent_start_hook(tracer)
 
         # Insert at beginning to ensure we trace before user hooks
@@ -213,13 +217,16 @@ def inject_tracing_hooks(options: Any, tracer: trace_api.Tracer) -> None:
 
 
 def wrap_claude_sdk_client(
-    original_class: Any, tracer: trace_api.Tracer
+    original_class: Any,
+    tracer: trace_api.Tracer,
+    config: TraceConfig | None = None,
 ) -> Any:
     """Wrap ClaudeSDKClient with tracing.
 
     Args:
         original_class: The original ClaudeSDKClient class
         tracer: OpenTelemetry tracer
+        config: TraceConfig passed on to the tool hooks
 
     Returns:
         Wrapped class with tracing
@@ -232,7 +239,7 @@ def wrap_claude_sdk_client(
             # Extract options for hook injection
             options = kwargs.get("options") or (args[0] if args else None)
             if options:
-                inject_tracing_hooks(options, tracer)
+                inject_tracing_hooks(options, tracer, config=config)
 
                 # Store MCP server configs for tool attribution
                 mcp_servers = getattr(options, "mcp_servers", None)
@@ -333,7 +340,7 @@ def wrap_claude_sdk_client(
                     # Set final output
                     if collected_messages:
                         conversation_span.set_attribute(
-                            "output",
+                            ClaudeAgentAttributes.OUTPUT,
                             safe_json_serialize(collected_messages[-1]),
                         )
 
