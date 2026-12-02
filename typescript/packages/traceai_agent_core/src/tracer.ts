@@ -26,7 +26,7 @@ import {
   opaqueId,
 } from "./identity.js";
 import { normalizeUsage, type Counters, type UsagePlan } from "./usage.js";
-import { JSON_MEMBER_PLACEHOLDER, redact } from "./privacy.js";
+import { redact } from "./privacy.js";
 import { contentHash } from "./files.js";
 import { admitRecord, skillHost, skillLoadMode, slug, type SkillLoadRecord } from "./skill-contract.js";
 import { VERSION } from "./version.js";
@@ -149,11 +149,8 @@ function content(
   // redact() inspects complete structured content within its processing bound.
   // Display truncation must never remove JSON structure before that inspection.
   let clean = redact(value);
-  // This replacement runs after redaction, so nothing rewrites it later: a configured credential
-  // that is a whole JSON member value must become fi-core's placeholder, never a bracketed marker
-  // fi-core would learn as a secret at a credential-named path.
   for (const key of [credentials?.apiKey, credentials?.secretKey])
-    if (key) clean = clean.split(key).join(JSON_MEMBER_PLACEHOLDER);
+    if (key) clean = clean.split(key).join("[REDACTED]");
   return clean.slice(0, 20000);
 }
 

@@ -53,23 +53,10 @@ function event(hook, p = {}) {
   );
 }
 test("camel/snake aliases, credential redaction, content and error switches", () => {
-  // Configured credentials are replaced after redaction with the bracketed marker; the tracer
-  // redacts again and writes fi-core's placeholder for a marker that is a whole JSON member.
-  const { redact } = require("@traceai/agent-core/privacy");
-  const prompt = event("user_prompt_submit", { prompt: "known-api-value" }).input;
-  assert.equal(prompt, "[REDACTED]");
-  const member = normalizeHook(
-    {
-      hook_event_name: "PostToolUse",
-      session_id: "session-1",
-      tool_input: { session: "known-secret-value", visible: "public-sibling" },
-    },
-    config,
-  ).input;
-  assert.equal(member, '{"session":"[REDACTED]","visible":"public-sibling"}');
-  assert.equal(redact(member), '{"session":"<redacted>","visible":"public-sibling"}');
-  // Streamed chunks are joined and redacted again: the marker keeps the URI userinfo match whole.
-  assert.equal(redact("postgres://admin:" + prompt + "@db/app"), "postgres://[REDACTED]@db/app");
+  assert.equal(
+    event("user_prompt_submit", { prompt: "known-api-value" }).input,
+    "[REDACTED]",
+  );
   assert.deepEqual(event("Stop"), event("stop"));
   assert.equal(
     normalizeHook(

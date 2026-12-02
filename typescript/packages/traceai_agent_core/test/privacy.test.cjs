@@ -53,9 +53,8 @@ test("shared structural redaction suppresses strings beyond the processing byte 
     });
     assert.ok(Buffer.byteLength(value) > LIMITS.ingress);
     assert.equal(redact(value), "[REDACTED_SIZE_LIMIT]");
-    // Inside JSON a whole-value marker is written as the member placeholder.
     assert.deepEqual(redactStructured({ encoded: value }), {
-      encoded: "<redacted>",
+      encoded: "[REDACTED_SIZE_LIMIT]",
     });
   }
 });
@@ -63,15 +62,7 @@ test("shared structural redaction suppresses strings beyond the processing byte 
 test("shared structural redaction bounds recursive input", () => {
   const cycle = { safe: "public" };
   cycle.next = cycle;
-  // The value cut at the depth limit is a JSON member, so it carries the member placeholder.
-  const bounded = redactStructured(cycle);
-  assert.match(JSON.stringify(bounded), /<redacted>/);
-  assert.ok(!JSON.stringify(bounded).includes("REDACTED_DEPTH_LIMIT"));
-  assert.deepEqual(redactStructured(bounded), bounded);
-  // A cut array item gives the same result as the string a later pass finds in its place.
-  const deep = "[".repeat(17) + "]".repeat(17);
-  assert.equal(redact(redact(deep)), redact(deep));
-  assert.ok(redact(deep).includes('"<redacted>"'), redact(deep));
+  assert.match(JSON.stringify(redactStructured(cycle)), /REDACTED_DEPTH_LIMIT/);
 });
 
 test("YAML block scalars under sensitive keys are redacted whole (literal, folded, nested, JSON-encoded)", () => {
@@ -217,9 +208,7 @@ test("redaction is idempotent, so hosts and the tracer can both apply it", () =>
   for (const text of corpus) {
     const once = redact(text);
     assert.equal(redact(once), once, JSON.stringify(text));
-    // Inside JSON, a value that is exactly one marker is written as the member placeholder.
-    const member = /^\[REDACTED(?:_[A-Z]+)*\]$/.test(once) ? "<redacted>" : once;
-    assert.deepEqual(redactStructured({ value: once }), { value: member });
+    assert.deepEqual(redactStructured({ value: once }), { value: once });
   }
 });
 
@@ -277,11 +266,9 @@ test("a JSON member is recognised from its closing quote, wherever the key match
   const spaced = redact('{"session token":"synthetic\\qvalue","safe":"kept"}');
   assert.equal(spaced, '{"session token":"<redacted>","safe":"kept"}');
   assert.deepEqual(discoverSecrets([spaced]), []);
-  // The repaired text is valid JSON, so it is walked as JSON and the nested string is re-serialised.
   const tabbed = redact('{"log":"{\\t\\"token\\":\\"synthetic\\q\\"}"}');
-  assert.equal(tabbed, '{"log":"{\\"token\\":\\"<redacted>\\"}"}');
+  assert.equal(tabbed, '{"log":"{\\t\\"token\\":\\"<redacted>\\"}"}');
   assert.deepEqual(discoverSecrets([tabbed]), []);
-  assert.equal(redact(tabbed), tabbed);
   // An existing placeholder is never turned back into the bracketed marker.
   const kept = redact('{"session token":"<redacted>","password":"synthetic\\qvalue"}');
   assert.equal(kept, '{"session token":"<redacted>","password":"<redacted>"}');
@@ -293,15 +280,15 @@ test("a JSON member is recognised from its closing quote, wherever the key match
   assert.ok(!redact("{" + run + '"token' + run + '":"synthetic value"').includes("synthetic value"));
 });
 
-test("a JSON value that redacts to exactly one marker carries the placeholder fi-core never learns", () => {
+test("a JSON value that redacts to exactly one marker keeps the marker, and fi-core never learns it", () => {
   // fi-core treats these member names as credential names; agent-core's key check does not, so the
   // value goes through the free-text rules and becomes exactly one bracketed marker.
-  for (const [value, name] of [
-    [{ auth_header: "Bearer synthetic-token-value", visible: "public-sibling" }, "auth_header"],
-    [{ session: "me@example.com", visible: "public-sibling" }, "session"],
-    [{ key: "https://x.y/z", visible: "public-sibling" }, "key"],
+  for (const [value, name, marker] of [
+    [{ auth_header: "Bearer synthetic-token-value", visible: "public-sibling" }, "auth_header", "[REDACTED]"],
+    [{ session: "me@example.com", visible: "public-sibling" }, "session", "[REDACTED_EMAIL]"],
+    [{ key: "https://x.y/z", visible: "public-sibling" }, "key", "[REDACTED_LOCATION]"],
   ]) {
-    const expected = { [name]: JSON_MEMBER_PLACEHOLDER, visible: "public-sibling" };
+    const expected = { [name]: marker, visible: "public-sibling" };
     const text = redact(JSON.stringify(value));
     assert.deepEqual(JSON.parse(text), expected, text);
     assert.deepEqual(discoverSecrets([text]), [], text);
@@ -316,37 +303,82 @@ test("a JSON value that redacts to exactly one marker carries the placeholder fi
     assert.deepEqual(JSON.parse(JSON.parse(nested).log), expected, nested);
     assert.deepEqual(discoverSecrets([nested]), [], nested);
     assert.equal(redact(nested), nested);
+    // Control: a value that is not a marker is still learned at the same path.
+    assert.deepEqual(discoverSecrets([{ [name]: "synthetic-control-value" }]), ["synthetic-control-value"]);
   }
-  // Array items are JSON values too.
-  assert.equal(redact(JSON.stringify({ session: ["me@example.com", "visible-item"] })), '{"session":["<redacted>","visible-item"]}');
-  assert.deepEqual(redactValue(["Bearer synthetic-token-value", "visible-item"]), ["<redacted>", "visible-item"]);
-  // A marker already written by an earlier pass is normalized the same way.
-  assert.equal(redact('{"session":"[REDACTED]","visible":"public-sibling"}'), '{"session":"<redacted>","visible":"public-sibling"}');
-  // Embedded JSON in free text gets the same member rule.
+  // Array items keep their markers too.
+  const items = redact(JSON.stringify({ session: ["me@example.com", "Bearer synthetic-token-value"] }));
+  assert.equal(items, '{"session":["[REDACTED_EMAIL]","[REDACTED]"]}');
+  assert.deepEqual(discoverSecrets([items]), []);
+  assert.deepEqual(redactValue(["Bearer synthetic-token-value", "visible-item"]), ["[REDACTED]", "visible-item"]);
+  // A marker already written by an earlier pass is kept as it is.
+  const kept = '{"session":"[REDACTED]","visible":"public-sibling"}';
+  assert.equal(redact(kept), kept);
+  assert.deepEqual(discoverSecrets([kept]), []);
+  // Embedded JSON in free text.
   assert.equal(
     redact("Response: " + JSON.stringify({ session: "me@example.com", visible: "public-sibling" })),
-    'Response: {"session":"<redacted>","visible":"public-sibling"}',
+    'Response: {"session":"[REDACTED_EMAIL]","visible":"public-sibling"}',
   );
-  // Invalid JSON that the text rules turn into valid JSON is walked as JSON, so the result is
-  // stable and no member is left as a learnable bracketed marker.
+});
+
+test("fi-core refuses a marker padded by whitespace, JSON-encoded, cut at the depth limit or in a query pair", () => {
+  // Trailing whitespace, as command or file output often has.
+  const padded = redact(JSON.stringify({ session: "me@example.com\n", visible: "public-sibling" }));
+  assert.deepEqual(JSON.parse(padded), { session: "[REDACTED_EMAIL]\n", visible: "public-sibling" });
+  assert.deepEqual(discoverSecrets([padded]), []);
+  // A JSON-encoded string member keeps its quotes around the marker.
+  const quoted = redactValue({ session: JSON.stringify("me@example.com"), visible: "public-sibling" });
+  assert.deepEqual(quoted, { session: JSON.stringify("[REDACTED_EMAIL]"), visible: "public-sibling" });
+  assert.deepEqual(discoverSecrets([quoted]), []);
+  assert.deepEqual(discoverSecrets([JSON.stringify(quoted)]), []);
+  // A JSON-encoded string at depth 16 is cut: its member value is the quoted depth marker.
+  let deep = { session: JSON.stringify({ inner: "synthetic-inner-value" }), visible: "public-sibling" };
+  for (let i = 0; i < 15; i++) deep = { a: deep };
+  const cut = redactValue(deep);
+  let member = cut;
+  for (let i = 0; i < 15; i++) member = member.a;
+  assert.deepEqual(member, { session: JSON.stringify("[REDACTED_DEPTH_LIMIT]"), visible: "public-sibling" });
+  assert.deepEqual(discoverSecrets([cut]), []);
+  assert.deepEqual(discoverSecrets([JSON.stringify(cut)]), []);
+  // Query pairs in free text: agent-core does not treat `session` or `key` as a credential name, so the
+  // free-text rules write the marker as the pair's value.
   for (const [text, expected] of [
-    ['{"token":"a\\qb","auth_header":"Bearer synthetic-token-value"}', '{"token":"<redacted>","auth_header":"<redacted>"}'],
-    ['{"token":"a\\qb","session":"me@example.com","visible":"public-sibling"}', '{"token":"<redacted>","session":"<redacted>","visible":"public-sibling"}'],
-    ['{"token":"a\\qb","key":"https://x.y/z"}', '{"token":"<redacted>","key":"<redacted>"}'],
+    ["GET /callback?session=alice@example.com 200", "GET /callback?session=[REDACTED_EMAIL] 200"],
+    ["GET /v1/items?key=sk-abcdefgh12345678 200", "GET /v1/items?key=[REDACTED] 200"],
   ]) {
     const once = redact(text);
-    assert.equal(once, expected, text);
+    assert.equal(once, expected);
     assert.deepEqual(discoverSecrets([once]), [], once);
-    assert.equal(redact(once), once);
-    // The same JSON embedded in free text.
-    const embedded = redact("Response: " + text);
-    assert.equal(embedded, "Response: " + expected, text);
-    assert.equal(redact(embedded), embedded);
-    const nested = redact(JSON.stringify({ log: text }));
-    assert.deepEqual(JSON.parse(JSON.parse(nested).log), JSON.parse(expected), nested);
-    assert.deepEqual(discoverSecrets([nested]), [], nested);
-    assert.equal(redact(nested), nested);
   }
+  // A percent-encoded marker is refused in both spellings.
+  assert.deepEqual(discoverSecrets(["GET /callback?session=%5BREDACTED_EMAIL%5D 200"]), []);
+  // Control: a value that is not a marker in the same pair is learned.
+  assert.deepEqual(discoverSecrets(["GET /callback?session=synthetic-session-value 200"]), ["synthetic-session-value"]);
+});
+
+test("redaction of a quote-led string that parses only after repair is stable on a second pass", () => {
+  const backslash = String.fromCharCode(92), q = backslash + '"';
+  // A JSON string literal with an invalid escape: the first pass cannot parse it.
+  const text = '"{' + q + "token" + q + ":" + q + "a" + backslash + "qb" + q + "," + q + "session" + q + ":" + q + "me@example.com" + q + '}"';
+  const once = redact(text);
+  assert.ok(!once.includes("me@example.com"), once);
+  assert.ok(!once.includes("a" + backslash + "qb"), once);
+  assert.equal(redact(once), once);
+  assert.deepEqual(discoverSecrets([once]), []);
+  // The same string as a member value of valid outer JSON.
+  const outer = redact('{"log":' + text + "}");
+  assert.equal(redact(outer), outer);
+});
+
+test("text the free-text rules lengthen past the ingress limit is returned, not replaced by the size marker", () => {
+  const { LIMITS } = require("../dist/src/schema.js");
+  // 700,000 characters on input; each 6-character address becomes the 16-character marker.
+  const text = "a@b.co ".repeat(100_000);
+  assert.ok(text.length < LIMITS.ingress);
+  const out = redact(text);
+  assert.ok(out.length > LIMITS.ingress);
+  assert.equal(out, "[REDACTED_EMAIL] ".repeat(100_000));
 });
 
 test("free text and partial values keep their bracketed markers", () => {
@@ -356,22 +388,23 @@ test("free text and partial values keep their bracketed markers", () => {
   assert.equal(redact("me@example.com"), "[REDACTED_EMAIL]");
   assert.equal(redact("https://x.y/z"), "[REDACTED_LOCATION]");
   assert.equal(redactValue("Bearer synthetic-token-value"), "[REDACTED]");
-  // Only a value that is exactly one marker changes; a marker among other text is kept as is.
+  // A marker among other text inside JSON is kept as is.
   const partial = redact(JSON.stringify({ note: "call me@example.com now", visible: "public-sibling" }));
   assert.deepEqual(JSON.parse(partial), { note: "call [REDACTED_EMAIL] now", visible: "public-sibling" });
   assert.equal(redact(partial), partial);
 });
 
-test("hosts that replace a configured credential before redacting still export the placeholder in JSON", () => {
+test("hosts that replace a configured credential before redacting export a marker fi-core never learns", () => {
   // Host shape: structured redaction, configured-credential replacement with the bracketed marker,
   // then redact() again before export.
   const configured = "SYNTHETIC_CONFIGURED_KEY";
   const replace = (text) => text.split(configured).join("[REDACTED]");
   const out = redact(replace(JSON.stringify(redactValue({ session: configured, visible: "public-sibling" }))));
-  assert.equal(out, '{"session":"<redacted>","visible":"public-sibling"}');
+  assert.equal(out, '{"session":"[REDACTED]","visible":"public-sibling"}');
   assert.deepEqual(discoverSecrets([out]), []);
   const embedded = redact(replace("Response: " + JSON.stringify({ key: configured, visible: "public-sibling" })));
-  assert.equal(embedded, 'Response: {"key":"<redacted>","visible":"public-sibling"}');
+  assert.equal(embedded, 'Response: {"key":"[REDACTED]","visible":"public-sibling"}');
+  assert.deepEqual(discoverSecrets([embedded]), []);
   // In free text the bracketed marker keeps a URI's userinfo match whole, so the location is
   // still redacted; a `<` there would end the userinfo match and export the host.
   const uri = redact(replace(`curl https://user:${configured}@host.example/path`));

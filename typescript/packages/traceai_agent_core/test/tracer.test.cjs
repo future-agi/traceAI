@@ -53,27 +53,71 @@ function attrs(span) {
 }
 // First in this file on purpose: fi-core's secret registry is process-wide, so this reads it
 // before any other test here has exported content.
-test("a configured credential that is a whole JSON member value is exported as fi-core's placeholder", async (t) => {
-  const { discoverSecrets } = require("@traceai/fi-core/privacy");
+test("a bracketed marker at a credential-named path is not learned, so later markers are exported as written", async (t) => {
   const registry = () => globalThis[Symbol.for("traceai.secrets")]?.values() ?? [];
   const f = await fixture(t),
     tracer = c.createTurnTracer({ config: f.config });
-  assert.ok(!registry().includes("[REDACTED]"));
-  // fi-core treats `session` as a credential name; agent-core's key check does not, so only the
-  // configured-credential replacement after redaction rewrites this value.
-  tracer
-    .startTurn({
-      sessionId: "s",
-      turnId: "member",
-      input: JSON.stringify({ session: "test-secret", visible: "public-sibling" }),
-    })
-    .end();
+  assert.deepEqual(registry().filter((value) => /\[REDACTED/.test(value)), []);
+  // fi-core treats `session`, `key` and `auth_header` as credential names; agent-core's key check does
+  // not, so these values reach fi-core as bracketed markers: the configured credential (replaced after
+  // redaction), an address with a trailing newline, a JSON-encoded address and query-pair values.
+  const inputs = [
+    JSON.stringify({ session: "test-secret", visible: "public-sibling-1" }),
+    JSON.stringify({ session: "me@example.com\n", visible: "public-sibling-2" }),
+    JSON.stringify({ session: JSON.stringify("me@example.com"), visible: "public-sibling-3" }),
+    "GET /callback?session=alice@example.com 200",
+    "GET /v1/items?key=sk-abcdefgh12345678 200",
+    "GET /callback?session=%5BREDACTED_EMAIL%5D 200",
+    // Control: agent-core keeps this value and fi-core learns it at a credential-named path.
+    JSON.stringify({ auth_header: "synthetic-control-value-0001", visible: "public-sibling-4" }),
+  ];
+  inputs.forEach((input, i) =>
+    tracer.startTurn({ sessionId: "s", turnId: "member-" + i, input }).end(),
+  );
+  await tracer.flush();
+  const later = "note [REDACTED] and [REDACTED_EMAIL] kept";
+  tracer.startTurn({ sessionId: "s", turnId: "later", input: later }).end();
   await tracer.shutdown();
-  const text = attrs(spans(f)[0])["input.value"];
-  assert.deepEqual(JSON.parse(text), { session: "<redacted>", visible: "public-sibling" });
-  assert.deepEqual(discoverSecrets([text]), []);
-  // The export path never learned a bracketed marker as a secret.
-  assert.ok(!registry().includes("[REDACTED]"));
+  const learned = registry();
+  // Discovery ran on this export path.
+  assert.ok(learned.includes("synthetic-control-value-0001"));
+  assert.deepEqual(learned.filter((value) => /\[REDACTED|%5BREDACTED/i.test(value)), []);
+  const exported = spans(f).map((span) => attrs(span)["input.value"]);
+  assert.ok(exported.includes(later), JSON.stringify(exported));
+  assert.ok(!JSON.stringify(spans(f)).includes("test-secret"));
+  for (let i = 1; i <= 4; i++) {
+    const text = exported.find(
+      (value) => typeof value === "string" && value.includes(`public-sibling-${i}`),
+    );
+    assert.ok(text, `public-sibling-${i}`);
+  }
+  // fi-core may also replace the member at export; either way it is never the configured credential.
+  const first = JSON.parse(
+    exported.find((value) => typeof value === "string" && value.includes("public-sibling-1")),
+  );
+  assert.ok(["[REDACTED]", "<redacted>"].includes(first.session), first.session);
+});
+test("a JSON list of many redacted paths is exported with its attributes while several secrets are registered", async (t) => {
+  const { registerSecret } = require("@traceai/fi-core");
+  for (let i = 0; i < 12; i++)
+    registerSecret("synthetic-registered-value-" + String(i).padStart(4, "0"));
+  const f = await fixture(t),
+    tracer = c.createTurnTracer({ config: f.config });
+  const list = (n) =>
+    JSON.stringify(Array.from({ length: n }, (_, i) => "/Users/me/repo/f" + i + ".ts"));
+  // 2000 items are cut at the display limit after redaction; 800 items fit whole.
+  for (const n of [2000, 800])
+    tracer.startTurn({ sessionId: "paths", turnId: "paths-" + n, input: list(n) }).end();
+  await tracer.shutdown();
+  const values = spans(f)
+    .map((span) => attrs(span)["input.value"])
+    .filter((value) => typeof value === "string" && value.includes("[REDACTED_LOCATION]"));
+  assert.equal(values.length, 2);
+  for (const value of values) assert.ok(!value.includes("/Users/me/"));
+  const whole = values.find((value) => value.endsWith("]"));
+  assert.deepEqual(JSON.parse(whole), Array(800).fill("[REDACTED_LOCATION]"));
+  // The cut list is no longer one JSON value; it is still exported as text.
+  assert.ok(values.some((value) => value !== whole && value.length > 10000));
 });
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {
   const f = await fixture(t), tracer = c.createTurnTracer({config: f.config});

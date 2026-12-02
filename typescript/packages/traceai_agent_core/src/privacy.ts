@@ -26,8 +26,8 @@ export function isSensitiveField(key: string): boolean {
 }
 export const isSensitiveKey = isSensitiveField;
 /** The value written for a credential member inside JSON. It is fi-core's own placeholder, which the
- * fi-core secret registry never learns: a bracketed marker on a credential-named path would be
- * learned as a secret and could then remove whole JSON values elsewhere. Free text keeps `[REDACTED]`. */
+ * fi-core secret registry never learns (nor a bracketed marker such as `[REDACTED]`). Free text keeps
+ * `[REDACTED]`. */
 export const JSON_MEMBER_PLACEHOLDER = "<redacted>";
 export const redactValue = (value: unknown, depth = 0): unknown =>
   redactStructured(value, depth);
@@ -35,31 +35,18 @@ export const redactValue = (value: unknown, depth = 0): unknown =>
 export function redact(text: string): string {
   return redactStructured(text) as string;
 }
-/** A value that is exactly one bracketed marker, as the free-text rules and limits write it. */
-const WHOLE_MARKER = /^\[REDACTED(?:_[A-Z]+)*\]$/;
-/** A JSON value (a member value or an array item) that redacts to exactly one bracketed marker,
- * including a value cut at the depth limit, is written as the JSON member placeholder. fi-core's
- * credential names are wider than isSensitiveField (`auth_header`, `key`, `session`, ...), and
- * fi-core learns the whole value at such a path as a secret; it never learns its own placeholder.
- * A marker among other text is kept, and top-level free text keeps its bracketed markers. */
-function redactMember(item: unknown, depth: number): unknown {
-  const clean = redactStructured(item, depth);
-  return typeof clean === "string" && WHOLE_MARKER.test(clean)
-    ? JSON_MEMBER_PLACEHOLDER
-    : clean;
-}
 /** Check normalized keys before serialization, including nested JSON-encoded strings. */
 export function redactStructured(value: unknown, depth = 0): unknown {
   if (depth > 16) return "[REDACTED_DEPTH_LIMIT]";
   if (Array.isArray(value))
-    return value.map((item) => redactMember(item, depth + 1));
+    return value.map((item) => redactStructured(item, depth + 1));
   if (value !== null && typeof value === "object")
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
         isSensitiveField(key)
           ? JSON_MEMBER_PLACEHOLDER
-          : redactMember(item, depth + 1),
+          : redactStructured(item, depth + 1),
       ]),
     );
   if (typeof value === "string") {
@@ -330,12 +317,6 @@ function redactEmails(text: string): string {
   return result + text.slice(offset);
 }
 function redactText(text: string, depth = 0): string {
-  const clean = redactTextRules(text, depth);
-  // The rules can turn invalid JSON into valid JSON. Walk it as JSON once more, so a later pass
-  // gives the same result and a whole-value marker in a member becomes the placeholder.
-  return clean === text ? clean : redactEmbeddedJson(clean, depth);
-}
-function redactTextRules(text: string, depth: number): string {
   let out = redactAssignments(redactEmbeddedJson(text, depth));
   // URI userinfo is credential-bearing for every scheme, including local databases.
   // Only the userinfo is replaced, so where the match starts inside the scheme does
