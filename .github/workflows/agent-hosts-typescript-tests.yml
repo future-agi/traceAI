@@ -7,6 +7,7 @@ on:
       - 'typescript/packages/traceai_agent_core/**'
       - 'typescript/packages/traceai_claude_code/**'
       - 'typescript/packages/traceai_codex_plugin/**'
+      - 'typescript/packages/traceai_agents/**'
       - 'typescript/packages/fi-core/**'
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'typescript/pnpm-lock.yaml'
@@ -19,6 +20,7 @@ on:
       - 'typescript/packages/traceai_agent_core/**'
       - 'typescript/packages/traceai_claude_code/**'
       - 'typescript/packages/traceai_codex_plugin/**'
+      - 'typescript/packages/traceai_agents/**'
       - 'typescript/packages/fi-core/**'
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'typescript/pnpm-lock.yaml'
@@ -65,6 +67,31 @@ jobs:
       - name: Run @traceai/claude-code tests
         working-directory: typescript
         run: pnpm --filter @traceai/claude-code test
-      # The Codex plugin is built above so it compiles against this agent-core. Its test suite is
-      # not run here yet: several of its tests call the @traceai/agents CLI, which this job does not
-      # build, and two expose an over-redaction issue in agent-core privacy that is tracked separately.
+      # The Codex plugin is built above so it compiles against this agent-core. Its suite runs in the
+      # `codex` job, which also builds the @traceai/agents CLI that several of its tests call.
+
+  codex:
+    name: Codex plugin host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.4'
+      # --ignore-scripts skips every package's prepare step. A filtered recursive `run` builds
+      # the CLI's workspace dependencies in dependency order, one package at a time.
+      - name: Install and build the agents CLI and its workspace dependencies
+        working-directory: typescript
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack-bin"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" pnpm
+          export PATH="$RUNNER_TEMP/corepack-bin:$PATH"
+          echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
+          pnpm --filter '@traceai/agents...' install --frozen-lockfile --ignore-scripts
+          pnpm --filter '@traceai/agents...' --workspace-concurrency=1 run build
+      - name: Run @traceai/codex-plugin tests
+        working-directory: typescript
+        run: pnpm --filter @traceai/codex-plugin test
