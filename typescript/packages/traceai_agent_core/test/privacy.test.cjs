@@ -273,6 +273,10 @@ test("a JSON member is recognised from its closing quote, wherever the key match
   const kept = redact('{"session token":"<redacted>","password":"synthetic\\qvalue"}');
   assert.equal(kept, '{"session token":"<redacted>","password":"<redacted>"}');
   assert.deepEqual(discoverSecrets([kept]), []);
+  // A key ending in an escaped backslash still closes at the value's depth.
+  const escapedKey = redact('{"token\\\\":"synthetic\\qvalue","safe":"kept"}');
+  assert.equal(escapedKey, '{"token\\\\":"<redacted>","safe":"kept"}');
+  assert.deepEqual(discoverSecrets([escapedKey]), []);
   // A closing quote at a different escape depth from the value is not a member.
   assert.equal(redact('{"token\\":"synthetic value"'), '{"token\\":"[REDACTED]"');
   // Long backslash runs around a key are read in one pass (functional check, no timing).
