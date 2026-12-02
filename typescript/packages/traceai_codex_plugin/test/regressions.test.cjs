@@ -42,10 +42,8 @@ async function fixture(t) {
     PATH: process.env.PATH,
     HOME: home,
     CODEX_HOME: path.join(home, ".codex"),
-    // Pin config/state roots to the temp home so runner XDG values cannot leak state across tests.
-    XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_STATE_HOME: path.join(home, ".local/state"),
-    FI_AGENT_CONFIG_DIR: path.join(home, ".config/futureagi/agents"),
+    FI_AGENT_CONFIG_DIR: path.join(root, "config"),
+    XDG_STATE_HOME: path.join(root, "state"),
   };
   for (const p of [
     env.CODEX_HOME,
