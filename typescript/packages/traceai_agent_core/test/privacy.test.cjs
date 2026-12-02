@@ -375,3 +375,31 @@ test("an email after a non-address @ is still redacted", () => {
   assert.equal(redact("@scope/pkg by bob@example.com"), "@scope/pkg by [REDACTED_EMAIL]");
   assert.equal(redact("postgres://u:p@db then alice@example.com"), "postgres://[REDACTED]@db then [REDACTED_EMAIL]");
 });
+
+test("the URI and email rules give exactly the previous output, including case and scheme-like runs", () => {
+  // A frozen copy of the previous free-text rule chain (unbounded scheme, email regex).
+  const previous = (text) => text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/"'<>]*@/gi, (uri) => uri.slice(0, uri.indexOf("://") + 3) + "[REDACTED]@")
+    .replace(/\b(?:bearer|basic)\s+[^\s,;"']+/gi, "[REDACTED]")
+    .replace(/\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{8,}/g, "[REDACTED]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
+    .replace(/(?:https?:\/\/|\/(?:Users|home|tmp)\/)[^\s"'<>]+/g, "[REDACTED_LOCATION]");
+  const schemes = ["http", "HTTP", "svn+ssh", "Git+SSH", "1".repeat(65), "_" + "a".repeat(65), "a".repeat(65),
+    "A".repeat(70), "a1+.-b", "9a", "-a"];
+  const suffixes = ["://u:p@h", "://John@Example.COM", "://@x", "://user@host.example.org"];
+  const cases = [];
+  for (const prefix of ["", "see ", "_"])
+    for (const scheme of schemes) for (const suffix of suffixes) cases.push(prefix + scheme + suffix);
+  cases.push(
+    "HTTP://user:pw@host",
+    "1".repeat(65) + "://John@Example.COM",
+    "@scope/pkg by bob@example.com",
+    "://user@host at the start",
+    "ends with a scheme x://",
+    "two urls: a://u@h b://v@k and c@d.io",
+    "postgres://u:p@db then alice@example.com",
+    "mail a.b+c@sub.example.co.uk now",
+    "x".repeat(70) + "://" + "y".repeat(70) + "@z.example.com",
+  );
+  for (const text of cases) assert.equal(redact(text), previous(text), JSON.stringify(text));
+});
