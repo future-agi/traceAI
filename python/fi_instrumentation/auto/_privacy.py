@@ -21,7 +21,8 @@ link attributes, resource and instrumentation scope attributes, and tracestate e
   ``<omitted: ...>`` markers.
 - Credential-shaped values and known secrets (the Future AGI keys and the values of
   credential-named environment variables, registered when the agent starts) become ``<redacted>``
-  wherever they appear.
+  wherever they appear. A bracketed redaction marker (``[REDACTED]``, ``Bearer [REDACTED]``, ...) is
+  never a known secret.
 
 The application's own processors and exporters never see this copy. Work is bounded by the
 catalog's depth, node and text limits, and by a limit on the path of a value (its attribute key and
@@ -2125,8 +2126,70 @@ def _ordered(values: Iterable[Any]) -> Tuple[str, ...]:
                         key=lambda value: (-len(value), value)))
 
 
+# The whitespace of JavaScript's String.prototype.trim and of its \s (fi-core reads markers with them). It differs from
+# str.isspace: U+FEFF is whitespace here, U+001C to U+001F and U+0085 are not.
+_JS_SPACE = "\t\n\v\f\r " + "".join(map(chr, (0x00A0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F,
+                                                0x3000, 0xFEFF)))
+_MARKER = re.compile(r"\[REDACTED(?:_[A-Z]+)*\]")
+_MARKER_SCHEME = re.compile("[%s]*([^%s]+)[%s]+" % ((re.escape(_JS_SPACE),) * 3))
+# Matched in ASCII only, as JavaScript's i flag without the u flag matches them.
+_SCHEME_WORDS = frozenset(("bearer", "basic", "token", "digest", "negotiate", "ntlm", "aws4-hmac-sha256"))
+
+
+def _redaction_marker(value: Any) -> bool:
+    """A bracketed marker that redaction writes in place of a hidden value (``[REDACTED]``, ``[REDACTED_EMAIL]``, ...), as the
+    whole value once surrounding whitespace is trimmed, also inside JSON string literals (up to limits.max_depth + 1 of them).
+
+    Like the placeholder it is never a known secret: it stands for a value already hidden, and a registered marker would
+    replace every later copy of the marker. fi-core's isRedactionMarker, read the same way. Never raises: when the catalog
+    cannot be loaded, a marker inside a JSON string literal is not recognized (no content is sent then).
+    """
+    if type(value) is not str or "[REDACTED" not in value:
+        return False
+    text = value.strip(_JS_SPACE)
+    if text.startswith('"'):
+        try:
+            max_depth = _catalog().max_depth
+        except Exception:
+            return False
+        layer = 0
+        while text.startswith('"') and layer <= max_depth:
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return False
+            if type(parsed) is not str:
+                return False
+            text = parsed.strip(_JS_SPACE)
+            layer += 1
+    return _MARKER.fullmatch(text) is not None
+
+
+def _scheme_marker(value: Any) -> bool:
+    """A credential scheme word and a bracketed marker as its credential (``Bearer [REDACTED]``, ``Token [REDACTED]``).
+
+    Like a marker it stands for a value already hidden, so it is never a known secret; a first word that is not a scheme word
+    leaves a value like any other. fi-core's isSchemeMarker, read the same way.
+    """
+    if type(value) is not str or "[REDACTED" not in value:
+        return False
+    scheme = _MARKER_SCHEME.match(value)
+    if scheme is None:
+        return False
+    word = scheme.group(1)
+    return word.isascii() and word.lower() in _SCHEME_WORDS and _redaction_marker(value[scheme.end():])
+
+
+def _hidden_marker(value: Any) -> bool:
+    """A redaction marker, alone or after a credential scheme word: it stands for a value already hidden."""
+    return _redaction_marker(value) or _scheme_marker(value)
+
+
 class _KnownSecrets:
-    """The process-wide known secrets, replaced in every string the agent sends to Future AGI."""
+    """The process-wide known secrets, replaced in every string the agent sends to Future AGI.
+
+    Redaction markers, alone or after a scheme word, are never registered and never read back.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -2134,7 +2197,7 @@ class _KnownSecrets:
         self._snapshot: Optional[Tuple[str, ...]] = ()
 
     def register(self, value: Any) -> None:
-        if type(value) is not str or len(value) < SECRET_MIN_LENGTH or value == _REDACTED:
+        if type(value) is not str or len(value) < SECRET_MIN_LENGTH or value == _REDACTED or _hidden_marker(value):
             return
         with self._lock:
             if value in self._values:
@@ -2151,7 +2214,8 @@ class _KnownSecrets:
             with self._lock:
                 snapshot = self._snapshot
                 if snapshot is None:
-                    snapshot = self._snapshot = _ordered(self._values)
+                    snapshot = self._snapshot = _ordered(
+                        value for value in self._values if not _hidden_marker(value))
         return snapshot
 
 
@@ -2159,7 +2223,11 @@ _KNOWN = _KnownSecrets()
 
 
 def register_secret(value: Any) -> None:
-    """Redact ``value`` (at least eight characters) in everything the agent sends to Future AGI."""
+    """Redact ``value`` (at least eight characters) in everything the agent sends to Future AGI.
+
+    The placeholder and bracketed redaction markers (``[REDACTED]``, ``[REDACTED_EMAIL]``, ..., trimmed of whitespace and
+    read through JSON string literals, alone or after a scheme word such as ``Bearer``) are ignored.
+    """
     _KNOWN.register(value)
 
 

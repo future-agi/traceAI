@@ -8,6 +8,7 @@
 - `pwd`, `pass`, `passphrase`, `passwd`, `passcode` and `pin`, as a whole name or a part of one (`dbPass`, `db.pwd`, `user-pin`), are credential names in the Future AGI copy.
 - Object keys in JSON text and attribute keys go through the same rules as values in the Future AGI copy; when two keys of one object become the same, one key is kept with `<redacted>` as its value.
 - A value under a name of more than 32 components (its path, an object key, a name in its text, or another attribute name of the same object) is sent to Future AGI as `<redacted>`.
+- A bracketed redaction marker (`[REDACTED]`, `[REDACTED_EMAIL]`, `[REDACTED_LOCATION]`, ...) is never a known secret, as in the TypeScript agent: a Future AGI key or a credential-named environment value that is such a marker, alone, padded with whitespace, inside JSON string literals or after a scheme word (`Bearer [REDACTED]`, `Token [REDACTED]`), is not treated as a known secret. Other copies of the marker in the Future AGI copy are no longer replaced with `<redacted>`. A value with other text around the marker (`x[REDACTED]`, `[REDACTED] tail`) is registered as before.
 
 ## [1.5.2] - 2026-11-20
 
