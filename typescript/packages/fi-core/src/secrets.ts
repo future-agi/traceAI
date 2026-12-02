@@ -1,4 +1,7 @@
-import { longEnoughSecret, isCredentialName } from "./privacy-runtime";
+import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+
+/** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
+const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
 
 /** Cross-copy protocol: keep this interface stable for embedded and installed agents. */
 interface SecretRegistry {
@@ -16,7 +19,7 @@ function registry(): SecretRegistry {
   let snapshot: readonly string[] | undefined, failed = false;
   const holder: SecretRegistry = Object.freeze({
     register(value: unknown) {
-      if (typeof value !== "string" || !longEnoughSecret(value) || value === "<redacted>") return;
+      if (typeof value !== "string" || !longEnoughSecret(value) || value === "<redacted>" || hiddenMarker(value)) return;
       const known = lru.delete(value);
       lru.set(value, true);
       if (!known) snapshot = undefined;
@@ -33,12 +36,27 @@ function registry(): SecretRegistry {
   Object.defineProperty(root, KEY, { value: holder, configurable: true });
   return holder;
 }
-/** Register an extra known credential. Non-strings and values shorter than eight characters are ignored.
+/** Register an extra known credential. Non-strings, values shorter than eight characters, the placeholder and bracketed
+ * redaction markers ([REDACTED], [REDACTED_EMAIL], ..., alone or after a scheme word such as "Bearer") are ignored.
  * Values are private, process-local, and shared by all copies of fi-core and the Node agent.
  */
-export function registerSecret(value: unknown): void { registry().register(value); }
+export function registerSecret(value: unknown): void {
+  // Checked here too: a holder created by an earlier copy of fi-core keeps that copy's register().
+  if (hiddenMarker(value)) return;
+  registry().register(value);
+}
+// The last snapshot read and the same snapshot without redaction markers. A holder created by an earlier copy of fi-core can
+// still hold one; a snapshot without any is returned as it is, so callers that key work on the snapshot keep that identity.
+let markerFreeFrom: readonly string[] | undefined, markerFree: readonly string[] = [];
 /** @internal Export-boundary snapshot; never include it in diagnostics or errors. */
-export function getRegisteredSecrets(): readonly string[] { return registry().values(); }
+export function getRegisteredSecrets(): readonly string[] {
+  const values = registry().values();
+  if (values !== markerFreeFrom || !Object.isFrozen(values)) {
+    markerFree = values.some(hiddenMarker) ? Object.freeze(values.filter(value => !hiddenMarker(value))) : values;
+    markerFreeFrom = values;
+  }
+  return markerFree;
+}
 /** @internal Irrecoverable transport discovery failure: future FI exports retain only identity/timing. */
 export function markSecretDiscoveryFailed(): void {
   const holder = registry();

@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Changed
+- Secret discovery and the process secret registry no longer learn a bracketed redaction marker (`[REDACTED]`, `[REDACTED_EMAIL]`, ...) as a secret, as they already do not learn `<redacted>`. This covers a marker padded by whitespace, one inside JSON string literals, a query-pair value (raw or percent-encoded) and the credential half of an authorization value. Before, a marker that an agent host wrote at a credential-named path was learned, and every later copy of it in exported text was replaced with `<redacted>`. A value that holds other text besides a marker is learned as before.
 - A `skill.load` from a coding-agent host can carry `fi.skill.load.via` `host.claude-code` or `host.codex` and `fi.skill.load.evidence` `agent_read`. These values now keep runtime export priority, as the other listed values do. Any other value is still refused.
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.
 - Exported text is read in one order: URL and data URI tokens, then registered secrets (longest first, equal lengths by code point), then credential value shapes once over the assembled text, then the credential pair rule.
