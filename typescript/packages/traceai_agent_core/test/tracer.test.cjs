@@ -110,9 +110,6 @@ test("a JSON list of many redacted paths is exported with its attributes while s
     tracer.startTurn({ sessionId: "paths", turnId: "paths-" + n, input: list(n) }).end();
   await tracer.shutdown();
   const exported = spans(f);
-  const values = exported
-    .map((span) => attrs(span)["input.value"])
-    .filter((value) => typeof value === "string" && value.includes("[REDACTED_LOCATION]"));
   const describe = () =>
     JSON.stringify(
       exported.map((span) => {
@@ -125,12 +122,22 @@ test("a JSON list of many redacted paths is exported with its attributes while s
         };
       }),
     );
-  assert.equal(values.length, 2, describe());
-  for (const value of values) assert.ok(!value.includes("/Users/me/"));
-  const whole = values.find((value) => value.endsWith("]"));
+  // Both spans are exported with the same attributes: neither is cut down by
+  // fi-core's node budget, however many secrets are registered.
+  assert.equal(exported.length, 2, describe());
+  const counts = exported.map((span) => Object.keys(attrs(span)).length);
+  assert.equal(counts[0], counts[1], describe());
+  const values = exported.map((span) => attrs(span)["input.value"]);
+  for (const value of values) {
+    assert.equal(typeof value, "string", describe());
+    assert.ok(!value.includes("/Users/me/"), describe());
+  }
+  // 800 items fit whole and stay one JSON list of markers.
+  const whole = values.find((value) => value.startsWith("["));
   assert.deepEqual(JSON.parse(whole), Array(800).fill("[REDACTED_LOCATION]"));
-  // The cut list is no longer one JSON value; it is still exported as text.
-  assert.ok(values.some((value) => value !== whole && value.length > 10000));
+  // 2000 items are cut at the display limit; a cut JSON value is replaced by
+  // agent-core's notice rather than exported as broken JSON.
+  assert.ok(values.includes("<omitted: incomplete JSON>"), describe());
 });
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {
   const f = await fixture(t), tracer = c.createTurnTracer({config: f.config});
