@@ -39,12 +39,15 @@ export function redact(text: string): string {
  * entries, stack parameters, tags and parameter-store entries. */
 const PAIR_NAME_FIELDS = new Set(["name", "Name", "key", "Key", "ParameterKey", "OutputKey"]);
 const PAIR_VALUE_FIELDS = new Set(["value", "Value", "ParameterValue", "ResolvedValue", "OutputValue"]);
-/** A pair name for a token count, limit or tokenizer (max_tokens, gen_ai.usage.input_tokens,
- * llm.token_count.prompt): it names a number, not a credential. */
-const TOKEN_USAGE_NAME =
-  /(?:input|output|prompt|completion|total|cached|cacheread|cachewrite|cachecreation|reasoning|max|num)tokens$|tokencount|tokenusage|tokenizer/i;
+/** Token-count, limit and tokenizer phrases (max_tokens, gen_ai.usage.input_tokens, llm.token_count.prompt):
+ * they name a number or a tokenizer, not a credential. */
+const TOKEN_USAGE_PHRASE =
+  /(?:input|output|prompt|completion|total|cached|cacheread|cachewrite|cachecreation|reasoning|max|num)tokens|tokencount|tokenusage|tokenizer/gi;
+/** A pair name is a credential name when it still is one once its token-usage phrases are taken out, so
+ * `max_tokens` is not one and `TOKENIZER_API_KEY` or `secret_max_tokens` still is. */
 function credentialPairName(name: string): boolean {
-  return isSensitiveField(name) && !TOKEN_USAGE_NAME.test(name.replace(/[^a-z0-9]/gi, ""));
+  if (!isSensitiveField(name)) return false;
+  return isSensitiveField(name.replace(/[^a-z0-9]/gi, "").replace(TOKEN_USAGE_PHRASE, ""));
 }
 /** Check normalized keys before serialization, including nested JSON-encoded strings. */
 export function redactStructured(value: unknown, depth = 0): unknown {

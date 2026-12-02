@@ -506,10 +506,21 @@ test("name/value pairs without a credential name, or without a value, are unchan
     { key: "llm.token_count.prompt", value: 7 },
     { Name: "completion_tokens", Value: "34" },
     { OutputKey: "TokenizerName", OutputValue: "cl100k_base" },
+    { name: "TOKEN_COUNT", value: 9 },
   ]) {
     assert.deepEqual(redactValue(pair), pair);
     assert.equal(redact(JSON.stringify(pair)), JSON.stringify(pair));
     assert.equal(redact("Response: " + JSON.stringify(pair)), "Response: " + JSON.stringify(pair));
+  }
+});
+
+test("a credential name that also holds a token-usage phrase is still a credential name", () => {
+  for (const name of ["TOKENIZER_API_KEY", "HF_TOKENIZER_AUTH_TOKEN", "TOKENIZER_SECRET", "TOKENCOUNT_SECRET", "TOKENUSAGE_SECRET", "secret_max_tokens", "api_key_input_tokens"]) {
+    const pair = { name, value: PAIR_SECRET + "usage", note: "visible-sibling" };
+    const expected = { name, value: JSON_MEMBER_PLACEHOLDER, note: "visible-sibling" };
+    assert.deepEqual(redactValue(pair), expected, name);
+    assert.ok(!redact(JSON.stringify(pair)).includes(PAIR_SECRET), name);
+    assert.ok(!redact("Response: " + JSON.stringify({ env: [pair] })).includes(PAIR_SECRET), name);
   }
 });
 
