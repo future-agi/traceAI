@@ -101,16 +101,16 @@ function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /((?:^|\s)-{1,2}|^|[^a-z0-9_.\\-]|\\[nrt])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   let result = "",
     offset = 0,
     match: RegExpExecArray | null;
   while ((match = assignment.exec(text))) {
     if (!isSensitiveField(match[3])) {
-      // Give back whitespace after the separator so the next key keeps its
-      // prefix (e.g. `service:\n  password: x`).
+      // Give back the separator and any whitespace after it, so the next key keeps
+      // its prefix (`service:\n  password: x`, `env:PASSWORD=x`).
       assignment.lastIndex =
-        match.index + match[1].length + match[2].trimEnd().length;
+        match.index + match[1].length + match[2].trimEnd().length - 1;
       continue;
     }
     let end = text.length;
@@ -129,6 +129,11 @@ function redactAssignments(text: string): string {
       }
     } else {
       const remainder = text.slice(assignment.lastIndex);
+      // A complete marker from an earlier pass (or from credential replacement) is
+      // an already-redacted value, not an unparseable structured one. It must end at
+      // a value boundary, so `[REDACTED]tail` is still treated as ambiguous.
+      const marker =
+        /^\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/.exec(remainder);
       const auth = /^(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+/i.exec(
         remainder,
       );
@@ -137,7 +142,7 @@ function redactAssignments(text: string): string {
       const block =
         /^[|>][0-9+-]{0,3}[ \t]*(?:#[^\r\n\\]*)?(\r?\n|(?:\\+r)?\\+n)/.exec(remainder);
       if (block) end = blockScalarEnd(text, match.index, assignment.lastIndex, block);
-      else if (/^[{\[]/.test(remainder)) {
+      else if (!marker && /^[{\[]/.test(remainder)) {
         // Unparseable structured credential values are ambiguous: omit the tail.
         end = text.length;
       } else if (/:\s*$/.test(match[2])) {
@@ -148,18 +153,29 @@ function redactAssignments(text: string): string {
           ? blockScalarEnd(text, match.index, assignment.lastIndex, firstLine)
           : text.length;
       } else if (auth) end = assignment.lastIndex + auth[0].length;
+      else if (marker) end = assignment.lastIndex + marker[0].length;
       else {
         end =
           assignment.lastIndex +
           (/^[^\s,;"'}\]]*/.exec(remainder)?.[0].length ?? 0);
       }
     }
+    // A quoted value keeps its delimiter at the escape depth it was found at, so a
+    // credential inside a JSON-encoded string leaves that string valid.
+    const quoted = !delimiter
+      ? ""
+      : delimiter.length === 1
+        ? '"[REDACTED]"'
+        : delimiter + "[REDACTED]" + delimiter;
+    // When the match starts on the last character of the previous value (see below),
+    // that character's replacement is already in `result`, and the slice is empty.
     result +=
-      text.slice(offset, match.index) +
-      match[1] +
-      (delimiter ? match[2] + '"[REDACTED]"' : "[REDACTED]");
+      text.slice(offset, match.index + match[1].length) +
+      (delimiter ? match[2] + quoted : "[REDACTED]");
     offset = end;
-    assignment.lastIndex = end;
+    // Resume on the value's last character so it can serve as the next key's prefix:
+    // `password="x"token=y` must still find `token`.
+    assignment.lastIndex = end - 1;
   }
   return result + text.slice(offset);
 }
