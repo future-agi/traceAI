@@ -29,7 +29,7 @@ license = "Apache-2.0"
 
 [tool.poetry.dependencies]
 python = ">3.9,<3.14"
-fi-instrumentation-otel = ">=0.1.11"
+fi-instrumentation-otel = ">=1.2.2"
 pinecone = ">=3.0.0"
 wrapt = ">=1.0.0"
 

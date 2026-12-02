@@ -9,7 +9,9 @@ All notable changes to traceAI-pinecone will be documented in this file.
 - With any of `hide_inputs`, `hide_input_text`, `hide_input_messages` or `hide_input_images` on, caller-supplied values are no longer recorded: `db.vector.update.id`, `db.vector.namespace` and `db.vector.query.filter` (query, delete, describe_index_stats). A metadata filter is free-form JSON from the caller and can hold text, so the text and message settings omit it too. This is the same rule as traceai-marqo and traceai-elasticsearch.
 - With any of `hide_outputs`, `hide_output_text` or `hide_output_messages` on, `db.vector.results.ids` and `db.vector.results.scores` are no longer recorded on query spans.
 - Counts, dimensions, flags, the index name and the index host are recorded as before.
-- Hiding error details (the error status description, `exception.message` and `exception.stacktrace`) when a content hide setting is on is done by the core TraceConfig and needs `fi-instrumentation-otel` 1.2.0 or later. The declared minimum is still `>=0.1.11`; with an older core those error details are recorded.
+
+### Changed
+- The minimum `fi-instrumentation-otel` is now 1.2.2 (was 0.1.11). Hiding error details (the error status description, `exception.message` and `exception.stacktrace`) when a content hide setting is on is done by the core TraceConfig, which does it from that release on.
 
 ## [0.1.1] - 2026-10-29
 
