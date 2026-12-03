@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo unshare --net -- bash -c 'ip link set lo up; exec "$@"' bash \
             env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 \
-            python -m pytest python/frameworks/openai/tests/test_baseten_provider.py \
+            python -m pytest -o faulthandler_timeout=240 python/frameworks/openai/tests/test_baseten_provider.py \
             python/frameworks/openai/tests/test_openai_compatible_spans.py \
             python/frameworks/openai/tests/test_stream_lifecycle.py \
             python/frameworks/openai/tests/test_stream_context_manager.py \
@@ -61,5 +61,5 @@ jobs:
           sudo unshare --net -- bash -c 'ip link set lo up; exec "$@"' bash \
             env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 \
             PYTHONPATH="python/examples/baseten/src:python/tests" \
-            python -m pytest python/examples/baseten/tests \
+            python -m pytest -o faulthandler_timeout=240 python/examples/baseten/tests \
             --noconftest -p no:cacheprovider -o addopts='' -q

@@ -79,7 +79,7 @@ jobs:
           sudo --preserve-env=FI_BASE_URL,FI_GRPC_URL unshare --net bash -c '
             set -e
             ip link set lo up
-            "$1" -I -m pytest \
+            "$1" -I -m pytest -o faulthandler_timeout=240 \
               python/frameworks/parallel/tests python/frameworks/openai/tests \
               -q -p no:cacheprovider
           ' _ "$PWD/.parallel-test-venv/bin/python"
