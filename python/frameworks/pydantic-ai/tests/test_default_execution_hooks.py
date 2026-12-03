@@ -7,17 +7,21 @@ No provider, credentials, native instrument_all setting, or network is used.
 
 import asyncio
 import inspect
+import logging
 import sys
 from contextlib import asynccontextmanager
+from importlib import metadata as std_metadata
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from opentelemetry import trace
+from opentelemetry.instrumentation import dependencies as otel_dependencies
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from traceai_pydantic_ai import PydanticAIInstrumentor
+from traceai_pydantic_ai import _instrumentor as tracer_module
 
 
 @pytest.fixture(params=["modern", "legacy"])
@@ -374,3 +378,92 @@ def test_stream_manager_can_enter_and_exit_in_different_tasks(sdk, failure):
         assert span.attributes["pydantic_ai.error.message"] == str(error)
     else:
         assert span.attributes["gen_ai.usage.total_tokens"] == 3
+
+
+def _seen_installed(monkeypatch, versions):
+    # Each caller catches only its own lookup's exception class, and
+    # OpenTelemetry's may be the importlib_metadata backport's, not stdlib's.
+    def otel_version(name):
+        if name in versions:
+            return versions[name]
+        raise otel_dependencies.PackageNotFoundError(name)
+
+    def tracer_version(name):
+        if name in versions:
+            return versions[name]
+        raise std_metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(otel_dependencies, "version", otel_version)
+    # A tracer that never looks a package up has no such name; without
+    # raising=False its rows would error in set-up instead of failing.
+    monkeypatch.setattr(tracer_module, "_installed_version", tracer_version, raising=False)
+
+
+def _real_check(sdk, monkeypatch):
+    # The fixture skips the dependency check; these tests need the class's own answer.
+    monkeypatch.delattr(sdk.instrumentor, "instrumentation_dependencies")
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [
+        {"pydantic-ai-slim": "2.61.0"},
+        {"pydantic-ai-slim": "2.61.0", "pydantic-ai": "2.61.0"},
+        {"pydantic-ai-slim": "0.0.6a1"},
+        {"pydantic-ai": "0.0.5"},
+    ],
+    ids=["slim-only", "slim-and-full", "slim-first-release", "full-0.0.5-without-slim"],
+)
+def test_the_switch_on_turns_tracing_on_when_either_package_is_installed(sdk, monkeypatch, versions):
+    _real_check(sdk, monkeypatch)
+    _seen_installed(monkeypatch, versions)
+    calls = []
+
+    def local_tool(value):
+        calls.append(value)
+        return {"answer": 7}
+
+    model = sdk.LocalModel()
+    agent = sdk.Agent(model, local_tool)
+    sdk.enable()
+    agent.run_sync("use tool")
+    assert sdk.instrumentor.is_instrumented_by_opentelemetry is True
+    assert calls == [7]
+    runs, tools, _models = execution_spans(sdk)
+    assert len(runs) == 1
+    assert len(tools) == 1
+    assert tools[0].attributes["pydantic_ai.tool.name"] == "local_tool"
+    assert tools[0].attributes["pydantic_ai.tool.args"] == '{"value": 7}'
+    assert tools[0].attributes["pydantic_ai.tool.result"] == '{"answer": 7}'
+
+
+def test_the_switch_on_leaves_tracing_off_with_neither_package_and_quotes_todays_line(sdk, monkeypatch, caplog):
+    _real_check(sdk, monkeypatch)
+    _seen_installed(monkeypatch, {})
+    calls = []
+
+    def local_tool(value):
+        calls.append(value)
+        return {"answer": 7}
+
+    model = sdk.LocalModel()
+    agent = sdk.Agent(model, local_tool)
+    with caplog.at_level(logging.ERROR, logger="opentelemetry.instrumentation.instrumentor"):
+        sdk.enable()
+    assert sdk.instrumentor.is_instrumented_by_opentelemetry is False
+    agent.run_sync("use tool")
+    assert calls == [7]
+    assert sdk.exporter.get_finished_spans() == ()
+    messages = [r.getMessage() for r in caplog.records if r.name == "opentelemetry.instrumentation.instrumentor"]
+    assert len(messages) == 1
+    # OpenTelemetry has reworded this message across releases; only the quoted requirement is stable.
+    assert '"pydantic-ai >= 0.0.1"' in messages[0]
+    assert "pydantic-ai-slim" not in messages[0]
+
+
+def test_the_needed_package_is_read_when_asked_not_at_import(sdk, monkeypatch):
+    _real_check(sdk, monkeypatch)
+    _seen_installed(monkeypatch, {"pydantic-ai-slim": "2.61.0"})
+    assert tuple(sdk.instrumentor.instrumentation_dependencies()) == ("pydantic-ai-slim >= 0.0.6a1",)
+    _seen_installed(monkeypatch, {"pydantic-ai": "2.61.0"})
+    assert tuple(sdk.instrumentor.instrumentation_dependencies()) == ("pydantic-ai >= 0.0.1",)

@@ -1,0 +1,53 @@
+name: Pydantic AI tracing
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - python/frameworks/pydantic-ai/**
+      - python/fi_instrumentation/**
+      - python/pyproject.toml
+      - .github/workflows/pydantic-ai-tests.yml
+  push:
+    branches: [dev, main]
+    paths:
+      - python/frameworks/pydantic-ai/**
+      - python/fi_instrumentation/**
+      - python/pyproject.toml
+      - .github/workflows/pydantic-ai-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: ${{ matrix.install }} / Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tracer must switch on with only pydantic-ai-slim installed. python-tests.yml
+        # covers the full package, so these rows install slim alone, at the pinned reference
+        # and at the latest.
+        include:
+          - install: "pydantic-ai-slim==2.61.0"
+            python: "3.11"
+          - install: "pydantic-ai-slim"
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies
+        # ./python is this repo's fi-instrumentation-otel, so the tests run on the core
+        # in the same commit rather than the one on PyPI.
+        run: |
+          python -m pip install ./python ./python/frameworks/pydantic-ai "${{ matrix.install }}" 'pytest>=8' 'pytest-asyncio>=0.23' pytest-socket
+      - name: Test on the real library with sockets blocked except loopback
+        run: |
+          python -m pytest python/frameworks/pydantic-ai/tests -q -o addopts='' --disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1
