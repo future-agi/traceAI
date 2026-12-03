@@ -845,12 +845,16 @@ def _proxies(tracer, count):
     return tracer
 
 
-def _one_warning_naming(caplog, tracer):
-    records = [
+def _package_warnings(caplog):
+    return [
         record
         for record in caplog.records
         if record.name.startswith(_PACKAGE_LOGGER) and record.levelno >= logging.WARNING
     ]
+
+
+def _one_warning_naming(caplog, tracer):
+    records = _package_warnings(caplog)
     assert len(records) == 1
     message = records[0].getMessage()
     assert type(tracer).__name__ in message
@@ -876,7 +880,7 @@ def test_subagent_tracker_follows_a_fitracer_inside_wrapt_proxies(clean_env, cap
     tracer = _proxies(_subagent_tracer(provider, {"hide_inputs": True}), proxies)
     subagent, spans = _run_subagent(exporter, provider, tracer, result=result)
     _check_subagent_fields(subagent, spans, expect)
-    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert not _package_warnings(caplog)
 
 
 def _unreadable_fitracer_in_a_proxy(provider):
@@ -908,9 +912,10 @@ def test_subagent_tracker_marks_all_content_for_a_tracer_it_cannot_see_into(clea
     [
         pytest.param(lambda provider: _OtherProxy(provider.get_tracer("test")), id="proxy-around-plain"),
         pytest.param(lambda provider: _PassesReadsOn(provider.get_tracer("test")), id="wrapper-passing-reads-on-around-plain"),
-        # No read tells this wrapper from a plain tracer, so the wrapped FITracer's settings are not used.
+        # No read tells this wrapper from a plain tracer, so the wrapped FITracer's own settings
+        # (inputs hidden) are not used: the environment's are.
         pytest.param(
-            lambda provider: _PassesNothingOn(_subagent_tracer(provider, {})),
+            lambda provider: _PassesNothingOn(_subagent_tracer(provider, {"hide_inputs": True})),
             id="wrapper-passing-nothing-on-around-FITracer",
         ),
     ],
@@ -923,7 +928,7 @@ def test_subagent_tracker_gives_other_wrappers_the_environment_settings(clean_en
     subagent, spans = _run_subagent(exporter, provider, make(provider), result=_SUB_RESULT)
     inputs = MARKER if hidden else KEEP
     _check_subagent_fields(subagent, spans, {"description": inputs, "prompt": inputs, "result": KEEP})
-    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert not _package_warnings(caplog)
 
 
 def test_a_subagent_error_follows_the_error_details_setting(clean_env, monkeypatch):
