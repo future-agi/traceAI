@@ -21,6 +21,8 @@ import logging
 from importlib import import_module
 from typing import Any, Collection
 
+from fi_instrumentation import FITracer
+from fi_instrumentation.instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from wrapt import wrap_function_wrapper
@@ -72,10 +74,15 @@ class PineconeInstrumentor(BaseInstrumentor):
         if not (tracer_provider := kwargs.get("tracer_provider")):
             tracer_provider = trace_api.get_tracer_provider()
 
-        tracer = trace_api.get_tracer(
-            __name__,
-            __version__,
-            tracer_provider,
+        # The FI tracer applies the TraceConfig (hide settings, error-detail
+        # handling, PII redaction) to every attribute, event and status. The
+        # wrappers also receive the config so they can omit the
+        # Pinecone-specific inputs and outputs that the shared mask does not
+        # know about.
+        config = kwargs.get("config") or TraceConfig()
+        tracer = FITracer(
+            trace_api.get_tracer(__name__, __version__, tracer_provider),
+            config=config,
         )
 
         pinecone = import_module(_MODULE)
@@ -100,32 +107,32 @@ class PineconeInstrumentor(BaseInstrumentor):
         wrap_function_wrapper(
             module=index_class,
             name="query",
-            wrapper=QueryWrapper(tracer=tracer),
+            wrapper=QueryWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
             module=index_class,
             name="upsert",
-            wrapper=UpsertWrapper(tracer=tracer),
+            wrapper=UpsertWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
             module=index_class,
             name="delete",
-            wrapper=DeleteWrapper(tracer=tracer),
+            wrapper=DeleteWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
             module=index_class,
             name="fetch",
-            wrapper=FetchWrapper(tracer=tracer),
+            wrapper=FetchWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
             module=index_class,
             name="update",
-            wrapper=UpdateWrapper(tracer=tracer),
+            wrapper=UpdateWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
             module=index_class,
             name="describe_index_stats",
-            wrapper=DescribeIndexStatsWrapper(tracer=tracer),
+            wrapper=DescribeIndexStatsWrapper(tracer=tracer, config=config),
         )
 
         logger.debug("Pinecone instrumentation enabled")
