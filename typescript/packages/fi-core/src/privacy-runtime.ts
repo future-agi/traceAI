@@ -54,6 +54,28 @@ export function isSchemeMarker(value: unknown): boolean {
   const scheme = /^\s*(\S+)\s+/.exec(value);
   return !!scheme && /^(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)$/i.test(scheme[1]) && isRedactionMarker(value.slice(scheme[0].length));
 }
+/** A query value that stands for a value already hidden though it is not a whole marker: a marker, alone or after a scheme word, that
+ * prose punctuation, Markdown code or emphasis marks, or whitespace follows (`[REDACTED],` or `[REDACTED_EMAIL].` where a sentence goes on after the URL), or the start of
+ * one that a capped text cuts before its closing bracket (`[REDACTE`, `[REDACTED_EM`, and `[REDACTED%5` from `%5BREDACTED%5`). Any other
+ * text before or after a marker (`[REDACTED]x`, `[REDACTED],x`, `x[REDACTED]`) leaves a value like any other. */
+function isTrailedOrCutQueryMarker(value: string): boolean {
+  if (!value.includes("[")) return false;
+  // The trailing punctuation, Markdown code and emphasis marks ("`" and "*") and whitespace, read back from the end once. The marker's
+  // own closing bracket is read with it, so the marker is the text through the first character read.
+  let end = value.length;
+  while (end > 0 && (`,.;:!?)]}'"*`.includes(value[end - 1]) || value[end - 1] === "`" || value[end - 1].trim() === "")) end--;
+  if (end < value.length && value[end] === "]") {
+    // Through the closing bracket, and through a JSON string's closing quote right after it (`"[REDACTED]",`).
+    for (const cut of value[end + 1] === '"' ? [end + 1, end + 2] : [end + 1])
+      if (isRedactionMarker(value.slice(0, cut)) || isSchemeMarker(value.slice(0, cut))) return true;
+  }
+  // A cut marker, alone or after a scheme word: the first word is a scheme word where it is one before a whole marker.
+  const text = value.trimStart();
+  let space = 0;
+  while (space < text.length && text[space].trim() !== "") space++;
+  const rest = space < text.length && isSchemeMarker(text.slice(0, space) + " [REDACTED]") ? text.slice(space).trimStart() : text;
+  return /^\[(?:R(?:E(?:D(?:A(?:C(?:T(?:E(?:D(?:_[A-Z]+)*(?:_|%5?)?)?)?)?)?)?)?)?)?$/.test(rest);
+}
 const media = catalog.media, mime = media.mime_siblings, audio = media.audio;
 // Names repeat across spans and recognition passes. Bound both cardinality and
 // string length; never retain an arbitrarily large user value in this memo.
@@ -3814,8 +3836,9 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
     const visit = (url: string) => {
       inspect?.(url.length);
       // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
-      // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings).
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
+      // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings), nor one whose marker prose punctuation follows or a capped text
+      // cuts (`[REDACTED],` and `%5BREDACTE` at the end of the text).
+      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {

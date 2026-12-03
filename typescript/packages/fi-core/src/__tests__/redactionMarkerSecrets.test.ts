@@ -79,6 +79,9 @@ describe("a bracketed redaction marker is never a known secret", () => {
       // Controls: a scheme word with another credential, and a first word that is not a scheme word, are learned whole.
       expect(discoverSecrets([{ [name]: "Token synthetic-session-value" }])).toEqual(["Token synthetic-session-value"]);
       expect(discoverSecrets([{ [name]: "synthetic-word [REDACTED]" }])).toEqual(["synthetic-word [REDACTED]"]);
+      // A scheme word followed by more than a whole marker reaches the remainder check and is learned whole.
+      for (const value of ["Bearer [REDACTED] tail", "Bearer x[REDACTED]", "Bearer Bearer [REDACTED]", "Token sk-live-[REDACTED]-9f3c", "Token " + quote("[REDACTED] tail")])
+        expect({ name, value, secrets: discoverSecrets([{ [name]: value }]) }).toEqual({ name, value, secrets: [value] });
     }
   });
 
@@ -98,6 +101,87 @@ describe("a bracketed redaction marker is never a known secret", () => {
     // Control: other values in the same pairs are learned.
     expect(discoverSecrets(["GET /callback?session=synthetic-session-value 200"])).toEqual(["synthetic-session-value"]);
     expect(discoverSecrets(["https://example.invalid/callback?token=synthetic-token-value"])).toEqual(["synthetic-token-value"]);
+  });
+
+  test("query pairs whose marker prose punctuation follows are refused, raw or percent-encoded", () => {
+    for (const text of [
+      "GET /cb?key=[REDACTED], then",
+      "GET /callback?session=[REDACTED_EMAIL]. Then",
+      "see /cb?key=[REDACTED]; and",
+      "(see /cb?token=[REDACTED_LOCATION]) for",
+      "GET /cb?key=[REDACTED]?! ok",
+      "GET /cb?key=[REDACTED]]: ok",
+      "https://example.invalid/cb?token=%5BREDACTED%5D%2C&model=keep",
+      "https://example.invalid/cb?session=%5BREDACTED_EMAIL%5D.",
+      "https://example.invalid/cb?session=%5BREDACTED%5D%20%2E%20",
+      // A scheme word and a marker that punctuation follows.
+      "GET /cb?auth=Bearer+[REDACTED], then",
+      "GET /cb?token=Bearer%20%5BREDACTED%5D. Then",
+      // Markdown code and emphasis marks around a URL, alone or with punctuation after them.
+      "`https://example.invalid/cb?key=[REDACTED]`",
+      "see `https://example.invalid/cb?key=[REDACTED]`. Then",
+      "**https://example.invalid/cb?session=[REDACTED_EMAIL]** ok",
+      "*https://example.invalid/cb?token=[REDACTED_LOCATION]*, then",
+      "https://example.invalid/cb?token=%5BREDACTED%5D%60",
+      "https://example.invalid/cb?token=%5BREDACTED%5D%2A%2A",
+      "`https://example.invalid/cb?auth=Bearer+[REDACTED]`",
+      // Quotes and a closing brace after a URL, as in quoted prose or a Python-style dict.
+      "{'url': 'https://example.invalid/cb?key=[REDACTED]'}",
+      "see 'https://example.invalid/cb?key=[REDACTED]', then",
+      "https://example.invalid/cb?token=%5BREDACTED%5D%22",
+      // A JSON-quoted marker that punctuation follows, read through its closing quote.
+      "https://example.invalid/cb?key=%22%5BREDACTED%5D%22%2C",
+      "https://example.invalid/cb?key=%22%5BREDACTED_EMAIL%5D%22.",
+    ]) expect({ text, secrets: discoverSecrets([text]) }).toEqual({ text, secrets: [] });
+    // Control: a quoted value with other text before its closing quote is still learned.
+    expect(discoverSecrets(["https://example.invalid/cb?key=%22%5BREDACTED%5Dx%22%2C"])).not.toEqual([]);
+  });
+
+  test("query pairs whose marker a capped text cuts before its closing bracket are refused, raw or percent-encoded", () => {
+    for (const text of [
+      "GET /cb?key=[REDACTE",
+      "GET /cb?key=[REDACTED",
+      "GET /cb?session=[REDACTED_",
+      "GET /cb?session=[REDACTED_EM",
+      "GET /cb?session=[REDACTED_SIZE_LI",
+      "GET /cb?key=%5BREDAC",
+      "GET /cb?key=%5BREDACTE",
+      "GET /cb?key=%5BREDACTED",
+      "GET /cb?session=%5BREDACTED_EMAI",
+      // Cut inside the closing bracket's escape.
+      "GET /cb?key=%5BREDACTED%5",
+      "GET /cb?key=%5BREDACTED%",
+      "https://example.invalid/cb?model=keep&token=%5BREDACTED_EMAIL%5",
+      // A scheme word and a cut marker.
+      "GET /cb?auth=Bearer+[REDACTE",
+      "GET /cb?auth=Bearer%20%5BREDACTED_EM",
+    ]) expect({ text, secrets: discoverSecrets([text]) }).toEqual({ text, secrets: [] });
+  });
+
+  test("query values with other text around a marker or a bracket are still learned", () => {
+    for (const [text, secrets] of [
+      // Text after the closing bracket that is not punctuation, or punctuation with text after it: a value like any other, as at any
+      // other credential-named path. Learning it replaces only later copies of the whole value, never a bare marker.
+      ["GET /cb?key=[REDACTED]x 200", ["[REDACTED]x"]],
+      ["GET /cb?key=[REDACTED],x 200", ["[REDACTED],x"]],
+      ["GET /cb?key=[REDACTED]-synthetic 200", ["[REDACTED]-synthetic"]],
+      ["GET /cb?key=[REDACTED]`x 200", ["[REDACTED]`x"]],
+      ["GET /cb?key=[REDACTED]**x 200", ["[REDACTED]**x"]],
+      ["GET /cb?key=synthetic-value` 200", ["synthetic-value`"]],
+      ["GET /cb?key=x[REDACTED] 200", ["x[REDACTED]"]],
+      ["GET /cb?key=x[REDACTED], then", ["x[REDACTED],"]],
+      // Bracket text that is not a marker, with or without punctuation after it.
+      ["GET /cb?key=synthetic[1]value 200", ["synthetic[1]value"]],
+      ["GET /cb?key=synthetic-value[1]. Then", ["synthetic-value[1]."]],
+      ["GET /cb?key=[synthetic-value]. Then", ["[synthetic-value]."]],
+      ["GET /cb?key=[REDACTEDX], then", ["[REDACTEDX],"]],
+      ["GET /cb?key=[redacted-value 200", ["[redacted-value"]],
+      ["GET /cb?key=[REDACTED_email 200", ["[REDACTED_email"]],
+      // A first word that is not a scheme word, before a cut marker.
+      ["GET /cb?auth=synthetic+[REDACTE", ["synthetic+[REDACTE", "synthetic [REDACTE"]],
+      // A scheme word before bracket text that is not the start of a marker.
+      ["GET /cb?auth=Bearer+[synthetic-value", ["Bearer+[synthetic-value", "Bearer [synthetic-value"]],
+    ] as [string, string[]][]) expect({ text, secrets: discoverSecrets([text]) }).toEqual({ text, secrets });
   });
 
   test("credential headers and configured values never yield a marker", () => {
@@ -169,5 +253,21 @@ describe("a bracketed redaction marker is never a known secret", () => {
     expect(((globalThis as any)[KEY].values() as readonly string[]).filter(value => value.includes("[REDACTED"))).toEqual([]);
     const later = filter.span(fixture({ "input.value": "note [REDACTED] and [REDACTED_EMAIL] kept" }));
     expect(later.attributes["input.value"]).toBe("note [REDACTED] and [REDACTED_EMAIL] kept");
+  });
+
+  test("a punctuated or cut marker in an exported query pair does not change later markers at export", () => {
+    const filter = privacyFilter();
+    filter.span(fixture({ "input.value": "GET /cb?key=[REDACTED], then GET /cb?session=[REDACTED_EMAIL]. Done" }));
+    filter.span(fixture({ "input.value": "GET /cb?key=[REDACTE" }));
+    filter.span(fixture({ "input.value": "GET /cb?token=%5BREDACTED" }));
+    filter.span(fixture({ "input.value": "see `https://example.invalid/cb?key=[REDACTED]` and **https://example.invalid/cb?token=[REDACTED_EMAIL]**" }));
+    filter.span(fixture({ "input.value": JSON.stringify({ auth_header: "synthetic-control-value-0003", visible: "public-sibling" }) }));
+    // Discovery ran on this export path.
+    expect(getRegisteredSecrets()).toContain("synthetic-control-value-0003");
+    expect(((globalThis as any)[KEY].values() as readonly string[]).filter(value => value.includes("[REDACT") || value.includes("%5BREDACT"))).toEqual([]);
+    const later = filter.span(fixture({ "input.value": "note [REDACTED], [REDACTED_EMAIL]. and [REDACTED] kept" }));
+    expect(later.attributes["input.value"]).toBe("note [REDACTED], [REDACTED_EMAIL]. and [REDACTED] kept");
+    const marked = filter.span(fixture({ "input.value": "note `[REDACTED]` and **[REDACTED_EMAIL]** kept" }));
+    expect(marked.attributes["input.value"]).toBe("note `[REDACTED]` and **[REDACTED_EMAIL]** kept");
   });
 });
