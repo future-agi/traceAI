@@ -158,9 +158,18 @@ _CLASSES = {
 }
 _CLASSIFIED = frozenset().union(*_CLASSES.values())
 
-# (file, literal) pairs that are not span keys: hook registry keys, the instrument() kwargs,
-# and plain dicts the package returns or serializes as a value.
+# (file, key) pairs that are not span keys: hook registry keys, the instrument() kwargs,
+# plain dicts the package returns or serializes as a value, and (as <expression>) stores
+# into the package's own lookup tables of spans, launches, sessions and servers.
 _NON_SPAN_KEYS = frozenset({
+    ("_hooks.py", "<agent_id>"),
+    ("_hooks.py", "<tool_use_id>"),
+    ("_hooks.py", "<:>"),
+    ("_mcp_tracker.py", "<name>"),
+    ("_mcp_tracker.py", "<tool_name>"),
+    ("_session_tracker.py", "<session_id>"),
+    ("_session_tracker.py", "<new_session_id>"),
+    ("_subagent_tracker.py", "<tool_use_id>"),
     ("_client_wrapper.py", "PreToolUse"),
     ("_client_wrapper.py", "PostToolUse"),
     ("_client_wrapper.py", "role"),
@@ -607,11 +616,37 @@ def _literal_keys(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_attribute":
             yield node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "key"), None)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+            yield from node.args
+            for keyword in node.keywords:
+                yield ast.Constant(keyword.arg) if keyword.arg else None
         elif isinstance(node, ast.Dict):
             # Covers set_attributes, add_event and record_exception dicts and attributes= dicts.
             yield from node.keys
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
             yield node.slice
+
+
+def _is_named_constant(key):
+    return (
+        isinstance(key, ast.Attribute)
+        and isinstance(key.value, ast.Name)
+        and key.value.id == "ClaudeAgentAttributes"
+    )
+
+
+def _unnamed_keys(source, filename):
+    # A string literal is reported as its value; any other expression as <its source>,
+    # and a ** unpacking (a key of None) as <**>.
+    found = set()
+    for key in _literal_keys(ast.parse(source)):
+        if _is_named_constant(key):
+            continue
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            found.add((filename, key.value))
+        else:
+            found.add((filename, "<**>" if key is None else f"<{ast.unparse(key)}>"))
+    return found
 
 
 def test_span_keys_are_named_constants():
@@ -621,11 +656,30 @@ def test_span_keys_are_named_constants():
         if path.name == "_attributes.py":
             continue
         scanned.add(path.name)
-        for key in _literal_keys(ast.parse(path.read_text())):
-            if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                found.add((path.name, key.value))
+        found |= _unnamed_keys(path.read_text(), path.name)
     assert {"_client_wrapper.py", "_hooks.py", "_instrumentor.py"} <= scanned
     assert sorted(found - _NON_SPAN_KEYS) == []
+
+
+def test_the_key_scan_flags_every_key_that_is_not_a_named_constant():
+    source = (
+        "KEY = 'prompt'\n"
+        "span.set_attribute(KEY, v)\n"
+        "span.set_attribute(f'claude_agent.{name}', v)\n"
+        "span.set_attribute('claude_agent.' + 'x', v)\n"
+        "span.set_attributes(dict(prompt=v))\n"
+        "span.set_attributes({**extra})\n"
+        "span.set_attribute('literal', v)\n"
+        "span.set_attribute(ClaudeAgentAttributes.AGENT_PROMPT, v)\n"
+    )
+    assert _unnamed_keys(source, "example.py") == {
+        ("example.py", "<KEY>"),
+        ("example.py", "<f'claude_agent.{name}'>"),
+        ("example.py", "<'claude_agent.' + 'x'>"),
+        ("example.py", "prompt"),
+        ("example.py", "<**>"),
+        ("example.py", "literal"),
+    }
 
 
 def test_every_exported_key_is_a_classified_constant(harness):
