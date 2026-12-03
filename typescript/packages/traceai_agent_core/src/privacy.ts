@@ -35,20 +35,69 @@ export const redactValue = (value: unknown, depth = 0): unknown =>
 export function redact(text: string): string {
   return redactStructured(text) as string;
 }
+/** Name/value pairs carry the credential name as a value, not a key: container environment
+ * entries, stack parameters, tags and parameter-store entries. */
+const PAIR_NAME_FIELDS = new Set(["name", "Name", "key", "Key", "ParameterKey", "OutputKey"]);
+const PAIR_VALUE_FIELDS = new Set(["value", "Value", "ParameterValue", "ResolvedValue", "OutputValue"]);
+/** One word of a token-count, limit or tokenizer name (maxtokens, tokencount, tokenizer). */
+const TOKEN_USAGE_WORD =
+  /^(?:(?:input|output|prompt|completion|total|cached|cacheread|cachewrite|cachecreation|reasoning|max|num)tokens|tokencount|tokenusage|tokenizer)$/;
+/** Words that, followed by `tokens`, name a token count or limit (max_tokens, input_tokens). */
+const TOKEN_USAGE_LEAD = new Set(["input", "output", "prompt", "completion", "total", "cached", "reasoning", "max", "num"]);
+/** The words of a name: split at separators and at camelCase boundaries, lowercased. */
+function nameWords(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+/** A pair name is a credential name when it still is one once its token-usage words are taken out, matched
+ * as whole words of the name: `max_tokens` and `gen_ai.usage.input_tokens` are not credential names, while
+ * `TOKENIZER_API_KEY`, `secret_max_tokens` and `MAX_TOKEN_SECRET` still are. */
+function credentialPairName(name: string): boolean {
+  if (!isSensitiveField(name)) return false;
+  const words = nameWords(name);
+  const rest: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i], next = words[i + 1];
+    if (TOKEN_USAGE_WORD.test(word)) continue;
+    if ((TOKEN_USAGE_LEAD.has(word) && next === "tokens") || (word === "token" && (next === "count" || next === "usage"))) {
+      i++;
+      continue;
+    }
+    if (word === "cache" && (next === "read" || next === "write" || next === "creation") && words[i + 2] === "tokens") {
+      i += 2;
+      continue;
+    }
+    rest.push(word);
+  }
+  return isSensitiveField(rest.join("_"));
+}
 /** Check normalized keys before serialization, including nested JSON-encoded strings. */
 export function redactStructured(value: unknown, depth = 0): unknown {
   if (depth > 16) return "[REDACTED_DEPTH_LIMIT]";
   if (Array.isArray(value))
     return value.map((item) => redactStructured(item, depth + 1));
-  if (value !== null && typeof value === "object")
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value);
+    // Fail closed: any credential-named pair field redacts every pair value field.
+    const pair = entries.some(
+      ([key, item]) =>
+        PAIR_NAME_FIELDS.has(key) &&
+        typeof item === "string" &&
+        credentialPairName(item),
+    );
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
+      entries.map(([key, item]) => [
         key,
-        isSensitiveField(key)
+        isSensitiveField(key) || (pair && PAIR_VALUE_FIELDS.has(key))
           ? JSON_MEMBER_PLACEHOLDER
           : redactStructured(item, depth + 1),
       ]),
     );
+  }
   if (typeof value === "string") {
     // Inspect complete strings before any display truncation. Refuse oversized
     // content rather than treating a truncated JSON prefix as ordinary text.

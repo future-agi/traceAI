@@ -538,3 +538,142 @@ test("the URI and email rules give exactly the previous output, including case a
   );
   for (const text of cases) assert.equal(redact(text), previous(text), JSON.stringify(text));
 });
+
+// A credential carried as a name/value pair: the credential name is a value, not a key.
+const PAIR_SECRET = "SYNTHETIC_PAIR_VALUE_";
+const pairShapes = [
+  { label: "container environment entry (name/value)", nameField: "name", name: "DB_PASSWORD", valueField: "value" },
+  { label: "task definition environment entry (Name/Value)", nameField: "Name", name: "DB_PASSWORD", valueField: "Value" },
+  { label: "stack parameter (ParameterKey/ParameterValue)", nameField: "ParameterKey", name: "DbPassword", valueField: "ParameterValue" },
+  { label: "key/value entry", nameField: "key", name: "API_TOKEN", valueField: "value" },
+  { label: "tag or parameter-store entry (Key/Value)", nameField: "Key", name: "api_key", valueField: "Value" },
+  { label: "stack output (OutputKey/OutputValue)", nameField: "OutputKey", name: "DbPassword", valueField: "OutputValue" },
+];
+pairShapes.forEach((shape, i) => {
+  test(`a credential name carried as a value redacts its pair value: ${shape.label}`, () => {
+    const secret = PAIR_SECRET + i;
+    const pair = { [shape.nameField]: shape.name, [shape.valueField]: secret, note: "visible-sibling" };
+    // Exact structured output: only the value member changes.
+    assert.deepEqual(redactValue(pair), {
+      [shape.nameField]: shape.name,
+      [shape.valueField]: JSON_MEMBER_PLACEHOLDER,
+      note: "visible-sibling",
+    });
+    const variants = [
+      pair,
+      [pair],
+      { env: [pair], region: "visible-region" },
+      { log: JSON.stringify(pair), region: "visible-region" },
+      { log: JSON.stringify({ env: [pair] }), region: "visible-region" },
+    ];
+    for (const variant of variants) {
+      const structured = redactValue(variant);
+      assert.deepEqual(redactValue(structured), structured);
+      const outputs = [
+        JSON.stringify(structured),
+        redact(JSON.stringify(variant)),
+        redact("Response: " + JSON.stringify(variant)),
+      ];
+      for (const out of outputs) {
+        assert.ok(!out.includes(PAIR_SECRET), out);
+        assert.ok(out.includes(shape.name), out);
+        assert.ok(out.includes("visible-sibling"), out);
+        assert.ok(out.includes(JSON_MEMBER_PLACEHOLDER), out);
+        if (variant !== pair && !Array.isArray(variant)) assert.ok(out.includes("visible-region"), out);
+        assert.equal(redact(out), out);
+      }
+      // fi-core learns nothing from the redacted output: not the value, not the placeholder.
+      // fi-core treats a member named `key` as a credential, so it may learn the pair name itself
+      // (over-redaction, never a leak); nothing else.
+      for (const source of [structured, ...outputs]) {
+        const learned = discoverSecrets([source]);
+        assert.deepEqual(learned.filter((item) => item !== shape.name), [], JSON.stringify(learned));
+        if (!/key/i.test(shape.nameField)) assert.deepEqual(learned, []);
+      }
+    }
+  });
+});
+
+test("a credential-named pair redacts its value whatever the value's type", () => {
+  for (const value of [{ nested: PAIR_SECRET + "object" }, [PAIR_SECRET + "array"], 12345678, true]) {
+    const pair = { name: "DB_PASSWORD", value, note: "visible-sibling" };
+    const expected = { name: "DB_PASSWORD", value: JSON_MEMBER_PLACEHOLDER, note: "visible-sibling" };
+    assert.deepEqual(redactValue(pair), expected);
+    assert.equal(redact(JSON.stringify(pair)), JSON.stringify(expected));
+    assert.equal(redact("Response: " + JSON.stringify(pair)), "Response: " + JSON.stringify(expected));
+  }
+});
+
+test("any credential-named pair field redacts every pair value field", () => {
+  const pair = {
+    name: "region",
+    Key: "API_TOKEN",
+    value: PAIR_SECRET + "lower",
+    Value: PAIR_SECRET + "upper",
+    note: "visible-sibling",
+  };
+  const expected = {
+    name: "region",
+    Key: "API_TOKEN",
+    value: JSON_MEMBER_PLACEHOLDER,
+    Value: JSON_MEMBER_PLACEHOLDER,
+    note: "visible-sibling",
+  };
+  assert.deepEqual(redactValue(pair), expected);
+  assert.equal(redact(JSON.stringify(pair)), JSON.stringify(expected));
+  assert.equal(redact(redact(JSON.stringify(pair))), redact(JSON.stringify(pair)));
+});
+
+test("name/value pairs without a credential name, or without a value, are unchanged", () => {
+  // Guards: these pass before and after the pair rule; they pin what it must not touch.
+  for (const pair of [
+    { name: "region", value: "us-east-1" },
+    { Name: "LOG_LEVEL", Value: "debug" },
+    { ParameterKey: "InstanceType", ParameterValue: "t3.micro" },
+    { Key: "team", Value: "platform" },
+    { name: "DB_PASSWORD" },
+    { value: "x" },
+    { name: 12345678, value: "x" },
+    { env: [{ name: "region", value: "us-east-1" }] },
+    // Token counts and limits are not credentials, whatever their spelling.
+    { name: "max_tokens", value: 4096 },
+    { name: "gen_ai.usage.input_tokens", value: 12 },
+    { key: "llm.token_count.prompt", value: 7 },
+    { Name: "completion_tokens", Value: "34" },
+    { OutputKey: "TokenizerName", OutputValue: "cl100k_base" },
+    { name: "TOKEN_COUNT", value: 9 },
+    { name: "MaxTokens", value: 1024 },
+    { Key: "cache_read_tokens", Value: 5 },
+    { key: "usage.cachedTokens", value: 3 },
+  ]) {
+    assert.deepEqual(redactValue(pair), pair);
+    assert.equal(redact(JSON.stringify(pair)), JSON.stringify(pair));
+    assert.equal(redact("Response: " + JSON.stringify(pair)), "Response: " + JSON.stringify(pair));
+  }
+});
+
+test("a credential name that also holds a token-usage phrase is still a credential name", () => {
+  for (const name of [
+    "TOKENIZER_API_KEY", "HF_TOKENIZER_AUTH_TOKEN", "TOKENIZER_SECRET", "TOKENCOUNT_SECRET", "TOKENUSAGE_SECRET",
+    "secret_max_tokens", "api_key_input_tokens",
+    // A token-usage phrase is matched on whole words: the plural must not borrow the next word's first letter.
+    "MAX_TOKEN_SECRET", "INPUT_TOKEN_SECRET", "CACHED_TOKEN_SECRET", "cachedTokenSecret", "maxTokenSecret",
+    "OUTPUT_TOKEN_SIGNING_KEY", "num_tokens_secret",
+  ]) {
+    const pair = { name, value: PAIR_SECRET + "usage", note: "visible-sibling" };
+    const expected = { name, value: JSON_MEMBER_PLACEHOLDER, note: "visible-sibling" };
+    assert.deepEqual(redactValue(pair), expected, name);
+    assert.ok(!redact(JSON.stringify(pair)).includes(PAIR_SECRET), name);
+    assert.ok(!redact("Response: " + JSON.stringify({ env: [pair] })).includes(PAIR_SECRET), name);
+  }
+});
+
+test("a stack parameter's resolved value is redacted with its parameter value", () => {
+  const parameter = { ParameterKey: "DbPassword", ParameterValue: "****", ResolvedValue: "synthetic-resolved-secret" };
+  const out = redactValue({ Parameters: [parameter] });
+  assert.deepEqual(out, { Parameters: [{ ParameterKey: "DbPassword", ParameterValue: "<redacted>", ResolvedValue: "<redacted>" }] });
+  assert.ok(!redact(JSON.stringify({ Parameters: [parameter] })).includes("synthetic-resolved-secret"));
+  // A non-credential parameter keeps its resolved value.
+  const plain = { ParameterKey: "InstanceType", ParameterValue: "t3.micro", ResolvedValue: "t3.micro" };
+  assert.deepEqual(redactValue(plain), plain);
+});
