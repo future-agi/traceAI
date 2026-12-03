@@ -498,3 +498,109 @@ def test_resource_scope_and_tracestate_are_masked_on_the_copy_only():
     # A resource with nothing to mask is passed on as it is.
     plain = _span({}, resource=Resource({"service.name": "checkout"}))
     assert _privacy.sanitize_span(plain).resource is plain.resource
+
+
+# Bracketed markers that redaction (for example an agent host) writes in place of a hidden value. Like the placeholder, they
+# stand for a value already hidden, so they are never known secrets: a registered marker would replace every later copy of it.
+# The same reading as fi-core's isRedactionMarker and isSchemeMarker (TypeScript).
+MARKERS = ("[REDACTED]", "[REDACTED_EMAIL]", "[REDACTED_LOCATION]", "[REDACTED_SIZE_LIMIT]", "[REDACTED_DEPTH_LIMIT]")
+
+
+def _marker_forms(marker):
+    """A whole marker, trimmed of whitespace as JavaScript trims it and read through JSON string literals."""
+    return (marker, " " + marker, marker + "\n", "\t" + marker + " \r\n", json.dumps(marker),
+            json.dumps(json.dumps(marker)), " " + json.dumps(marker + "\n") + " ", chr(0xFEFF) + marker)
+
+
+def test_a_redaction_marker_is_never_registered_as_a_known_secret(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_KNOWN", _privacy._KnownSecrets())
+    for marker in MARKERS:
+        for value in _marker_forms(marker):
+            _privacy.register_secret(value)
+    # A credential scheme word with a marker as its credential.
+    for value in ("Bearer [REDACTED]", "Basic [REDACTED]\n", " Bearer [REDACTED]", "Token [REDACTED_EMAIL]",
+                  " basic [REDACTED]\n", "token " + json.dumps("[REDACTED_EMAIL]"), "Digest " + json.dumps("[REDACTED]"),
+                  "NTLM [REDACTED_LOCATION]", "AWS4-HMAC-SHA256 [REDACTED]", "negotiate\t[REDACTED]"):
+        _privacy.register_secret(value)
+    # Read on the store itself: the snapshot also leaves markers out, so it cannot show whether one was stored.
+    assert list(_privacy._KNOWN._values) == []
+    assert _privacy._KNOWN.snapshot() == ()
+
+
+def test_a_value_that_is_not_a_whole_marker_is_still_registered(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_KNOWN", _privacy._KnownSecrets())
+    values = (
+        # Text around a marker, other bracket text, and JSON that does not parse.
+        "[REDACTED] tail", "x[REDACTED]", "x [REDACTED]", "[REDACTED]x", "[REDACTED][REDACTED]", "[REDACTEDX]", "[redacted]",
+        "[REDACTED_email]", "[REDACTED_]", "[[REDACTED]]", json.dumps("[REDACTED] tail"), '"[REDACTED]',
+        # A first word that is not a scheme word, and a scheme word with another credential.
+        "synthetic-word [REDACTED]", "Token synthetic-session-value", "Bearer synthetic-token-value",
+        "synthetic-registered-value",
+        # A scheme word followed by more than a whole marker reaches the remainder check and is still registered.
+        "Bearer [REDACTED] tail", "Bearer x[REDACTED]", "Bearer Bearer [REDACTED]", "Token sk-live-[REDACTED]-9f3c",
+        "Token " + json.dumps("[REDACTED] tail"),
+        # Characters str.strip and re.I read differently from JavaScript: U+001F and U+0085 are not trimmed, and the
+        # Kelvin sign is no k.
+        chr(0x1F) + "[REDACTED]", chr(0x85) + "[REDACTED]", "To" + chr(0x212A) + "en [REDACTED]",
+    )
+    for value in values:
+        _privacy.register_secret(value)
+    assert set(_privacy._KNOWN.snapshot()) == set(values)
+
+
+def test_a_marker_is_read_through_at_most_max_depth_plus_one_json_string_literals(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_KNOWN", _privacy._KnownSecrets())
+    monkeypatch.setattr(_privacy._catalog(), "max_depth", 1)
+    two = json.dumps(json.dumps("[REDACTED]"))
+    three = json.dumps(two)
+    _privacy.register_secret(two)
+    _privacy.register_secret(three)
+    # Two layers are read with max_depth 1; a third is not read, so that value is registered like any other.
+    assert _privacy._KNOWN.snapshot() == (three,)
+
+
+def test_seeding_from_the_environment_skips_masked_credential_values(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_KNOWN", _privacy._KnownSecrets())
+    monkeypatch.setattr(_privacy.os, "environ", {
+        "A_API_TOKEN": "Bearer [REDACTED]",
+        "M_API_TOKEN": json.dumps("[REDACTED_EMAIL]"),
+        "Z_API_TOKEN": " [REDACTED]\n",
+        "B_API_TOKEN": "SYNTHETIC_ENV_SEEDED_1202",
+    })
+    _privacy.seed_known_secrets("[REDACTED]", "SYNTHETIC_SECRET_KEY_1202")
+    assert [value for value in _privacy._KNOWN._values if "[REDACTED" in value] == []
+    assert set(_privacy._KNOWN.snapshot()) == {"SYNTHETIC_ENV_SEEDED_1202", "SYNTHETIC_SECRET_KEY_1202"}
+
+
+def test_a_marker_already_in_the_store_is_not_read_back():
+    from fi_instrumentation.auto import _privacy
+
+    known = _privacy._KnownSecrets()
+    for value in ("[REDACTED]", "Bearer [REDACTED_EMAIL]", json.dumps("[REDACTED]"), "SYNTHETIC_HELD_VALUE_1202"):
+        known._values[value] = None
+    known._snapshot = None
+    assert known.snapshot() == ("SYNTHETIC_HELD_VALUE_1202",)
+
+
+def test_a_marker_given_for_registration_does_not_change_later_markers_at_export(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_KNOWN", _privacy._KnownSecrets())
+    for value in ("[REDACTED]", "[REDACTED_EMAIL]\n", "Bearer [REDACTED]"):
+        _privacy.register_secret(value)
+    _privacy.register_secret("SYNTHETIC_CONTROL_VALUE_1202")
+    copy = _privacy.sanitize_span(_span({"input.value": "note [REDACTED] and [REDACTED_EMAIL] kept",
+                                         "output.value": "echo SYNTHETIC_CONTROL_VALUE_1202"}))
+    assert copy.attributes["input.value"] == "note [REDACTED] and [REDACTED_EMAIL] kept"
+    assert "SYNTHETIC_CONTROL_VALUE_1202" not in copy.attributes["output.value"]
+    # Secrets passed to scrub are used as given: only the process registry refuses markers.
+    clean = _privacy.scrub("note [REDACTED] kept", "input.value", None, ("[REDACTED]",))
+    assert "[REDACTED]" not in clean and "<redacted>" in clean
