@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import wrapt
 from fi_instrumentation import FITracer, TraceConfig
 from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry.sdk.trace import TracerProvider
@@ -803,6 +804,126 @@ def test_subagent_tracker_marks_all_content_when_a_fitracer_config_cannot_be_rea
     assert "0x" not in message
     for _, value in _SUB_FIELDS.values():
         assert value not in message
+
+
+class _OtherProxy(wrapt.ObjectProxy):
+    """A tracer proxy from outside traceAI."""
+
+
+class _PassesReadsOn:
+    """Not a proxy: its own span methods, every other read passed on to the tracer it holds."""
+
+    def __init__(self, tracer):
+        self._held = tracer
+
+    def start_span(self, *args, **kwargs):
+        return self._held.start_span(*args, **kwargs)
+
+    def start_as_current_span(self, *args, **kwargs):
+        return self._held.start_as_current_span(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._held, name)
+
+
+class _PassesNothingOn:
+    """Not a proxy: its own span methods and nothing else."""
+
+    def __init__(self, tracer):
+        self._held = tracer
+
+    def start_span(self, *args, **kwargs):
+        return self._held.start_span(*args, **kwargs)
+
+    def start_as_current_span(self, *args, **kwargs):
+        return self._held.start_as_current_span(*args, **kwargs)
+
+
+def _proxies(tracer, count):
+    for _ in range(count):
+        tracer = _OtherProxy(tracer)
+    return tracer
+
+
+def _one_warning_naming(caplog, tracer):
+    records = [
+        record
+        for record in caplog.records
+        if record.name.startswith(_PACKAGE_LOGGER) and record.levelno >= logging.WARNING
+    ]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert type(tracer).__name__ in message
+    assert "0x" not in message
+    for _, value in _SUB_FIELDS.values():
+        assert value not in message
+
+
+@pytest.mark.parametrize(
+    "proxies, result, expect",
+    [
+        pytest.param(1, None, {"description": MARKER, "prompt": MARKER}, id="one-proxy"),
+        pytest.param(2, None, {"description": MARKER, "prompt": MARKER}, id="two-proxies"),
+        pytest.param(
+            1, _SUB_RESULT, {"description": MARKER, "prompt": MARKER, "result": KEEP},
+            id="one-proxy-output-kept",
+        ),
+    ],
+)
+def test_subagent_tracker_follows_a_fitracer_inside_wrapt_proxies(clean_env, caplog, proxies, result, expect):
+    caplog.set_level(logging.DEBUG, logger=_PACKAGE_LOGGER)
+    exporter, provider = _new_exporter()
+    tracer = _proxies(_subagent_tracer(provider, {"hide_inputs": True}), proxies)
+    subagent, spans = _run_subagent(exporter, provider, tracer, result=result)
+    _check_subagent_fields(subagent, spans, expect)
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def _unreadable_fitracer_in_a_proxy(provider):
+    inner = _subagent_tracer(provider, {})
+    del inner._self_config
+    return _OtherProxy(inner)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_unreadable_fitracer_in_a_proxy, id="proxy-around-unreadable-FITracer"),
+        pytest.param(lambda provider: _proxies(_subagent_tracer(provider, {}), 64), id="chain-past-the-bound"),
+        pytest.param(lambda provider: _PassesReadsOn(_subagent_tracer(provider, {})), id="wrapper-passing-reads-on"),
+    ],
+)
+def test_subagent_tracker_marks_all_content_for_a_tracer_it_cannot_see_into(clean_env, caplog, make):
+    caplog.set_level(logging.DEBUG, logger=_PACKAGE_LOGGER)
+    exporter, provider = _new_exporter()
+    tracer = make(provider)
+    subagent, spans = _run_subagent(exporter, provider, tracer, result=_SUB_RESULT)
+    _check_subagent_fields(subagent, spans, dict.fromkeys(_SUB_FIELDS, MARKER))
+    _one_warning_naming(caplog, tracer)
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["FI_HIDE_INPUTS", "no-setting"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda provider: _OtherProxy(provider.get_tracer("test")), id="proxy-around-plain"),
+        pytest.param(lambda provider: _PassesReadsOn(provider.get_tracer("test")), id="wrapper-passing-reads-on-around-plain"),
+        # No read tells this wrapper from a plain tracer, so the wrapped FITracer's settings are not used.
+        pytest.param(
+            lambda provider: _PassesNothingOn(_subagent_tracer(provider, {})),
+            id="wrapper-passing-nothing-on-around-FITracer",
+        ),
+    ],
+)
+def test_subagent_tracker_gives_other_wrappers_the_environment_settings(clean_env, monkeypatch, caplog, make, hidden):
+    caplog.set_level(logging.DEBUG, logger=_PACKAGE_LOGGER)
+    if hidden:
+        monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+    exporter, provider = _new_exporter()
+    subagent, spans = _run_subagent(exporter, provider, make(provider), result=_SUB_RESULT)
+    inputs = MARKER if hidden else KEEP
+    _check_subagent_fields(subagent, spans, {"description": inputs, "prompt": inputs, "result": KEEP})
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 def test_a_subagent_error_follows_the_error_details_setting(clean_env, monkeypatch):
