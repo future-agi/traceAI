@@ -85,39 +85,81 @@ def _settings_of(tracer: FITracer) -> _ClaudeAgentTraceConfig | None:
     return None
 
 
+# The most wrapt proxies looked through to find a FITracer.
+_MAX_TRACER_LINKS = 8
+
+# What _fitracer_in returns when it meets no FITracer.
+_PLAIN = object()
+_HIDDEN = object()
+
+
+def _fitracer_in(tracer: trace_api.Tracer) -> object:
+    """Return the first FITracer met from the outside of ``tracer``, or what it is instead.
+
+    A wrapt proxy is looked through by its own ``__wrapped__``. Any other object
+    that has no ``__wrapped__`` is a plain tracer (``_PLAIN``). One that has a
+    ``__wrapped__`` cannot be looked into, and neither can a chain longer than
+    ``_MAX_TRACER_LINKS`` (``_HIDDEN``). An error while reading a link is raised.
+    """
+    link = tracer
+    followed = 0
+    while True:
+        if isinstance(link, FITracer):
+            return link
+        if not isinstance(link, wrapt.ObjectProxy):
+            return _HIDDEN if hasattr(link, "__wrapped__") else _PLAIN
+        if followed == _MAX_TRACER_LINKS:
+            return _HIDDEN
+        link = object.__getattribute__(link, "__wrapped__")
+        followed += 1
+
+
+def _all_hidden() -> _ClaudeAgentTraceConfig:
+    return _ClaudeAgentTraceConfig(
+        TraceConfig(
+            hide_llm_invocation_parameters=True,
+            hide_inputs=True,
+            hide_outputs=True,
+            hide_input_messages=True,
+            hide_output_messages=True,
+            hide_input_images=True,
+            hide_input_text=True,
+            hide_output_text=True,
+            hide_embedding_vectors=True,
+            hide_error_details=True,
+        )
+    )
+
+
 def subagent_tracer(tracer: trace_api.Tracer) -> FITracer:
     """Return the FITracer that SubagentTracker starts its spans on.
 
-    For a FITracer, its own TraceConfig is used through this package's key map,
-    over the first tracer under it that is not a FITracer. If that TraceConfig
-    cannot be read, a warning naming the tracer's type is logged and every
-    content setting and the error details setting are turned on. Any other tracer
-    gets a TraceConfig read from the environment now.
+    Which settings apply depends on the tracer it is given:
+
+    - a FITracer, or a wrapt proxy around one: that FITracer's own TraceConfig,
+      through this package's key map, with spans started on the first tracer
+      under it that is not a FITracer;
+    - a FITracer whose TraceConfig cannot be read, a wrapper that is not a wrapt
+      proxy but has a ``__wrapped__``, or a chain of more than
+      ``_MAX_TRACER_LINKS`` proxies: every content setting and the error details
+      setting on, and one warning naming the given tracer's type;
+    - any other tracer: a TraceConfig read from the environment now. This
+      includes a wrapper with no ``__wrapped__`` around a FITracer.
     """
-    if not isinstance(tracer, FITracer):
+    found = _fitracer_in(tracer)
+    if found is _PLAIN:
         return shared_tracer(tracer, TraceConfig())
-    config = _settings_of(tracer)
+    config = None if found is _HIDDEN else _settings_of(found)
     if config is None:
         logger.warning(
             "SubagentTracker could not read the TraceConfig of the %s it was given; "
             "its spans record no content and no error details.",
             type(tracer).__name__,
         )
-        config = _ClaudeAgentTraceConfig(
-            TraceConfig(
-                hide_llm_invocation_parameters=True,
-                hide_inputs=True,
-                hide_outputs=True,
-                hide_input_messages=True,
-                hide_output_messages=True,
-                hide_input_images=True,
-                hide_input_text=True,
-                hide_output_text=True,
-                hide_embedding_vectors=True,
-                hide_error_details=True,
-            )
-        )
-    inner = tracer
+        config = _all_hidden()
+        if found is _HIDDEN:
+            return FITracer(tracer, config=config)
+    inner = found
     while isinstance(inner, FITracer):
         inner = inner.__wrapped__
     return FITracer(inner, config=config)
