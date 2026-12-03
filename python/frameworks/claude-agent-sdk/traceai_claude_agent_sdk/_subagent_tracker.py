@@ -15,6 +15,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from ._attributes import ClaudeAgentAttributes, ClaudeAgentSpanKind
+from ._privacy import subagent_tracer
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +68,14 @@ class SubagentTracker:
     def __init__(self, tracer: trace_api.Tracer):
         """Initialize the subagent tracker.
 
+        Spans are started on ``subagent_tracer(tracer)``, a FITracer that
+        applies the TraceConfig of ``tracer`` (or, for a tracer that is not a
+        FITracer, one read from the environment now) to this package's keys.
+
         Args:
             tracer: OpenTelemetry tracer for creating spans
         """
-        self.tracer = tracer
+        self.tracer = subagent_tracer(tracer)
         self._active_subagents: Dict[str, SubagentInfo] = {}
         self._completed_subagents: Dict[str, SubagentInfo] = {}
 
@@ -202,15 +207,15 @@ class SubagentTracker:
             info.total_cost_usd += child_costs["total_cost_usd"]
 
             span.set_attribute(
-                "claude_agent.subagent.aggregated_input_tokens",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_INPUT_TOKENS,
                 info.total_input_tokens,
             )
             span.set_attribute(
-                "claude_agent.subagent.aggregated_output_tokens",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_OUTPUT_TOKENS,
                 info.total_output_tokens,
             )
             span.set_attribute(
-                "claude_agent.subagent.aggregated_cost_usd",
+                ClaudeAgentAttributes.SUBAGENT_AGGREGATED_COST_USD,
                 info.total_cost_usd,
             )
 

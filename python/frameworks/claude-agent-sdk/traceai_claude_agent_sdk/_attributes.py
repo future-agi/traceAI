@@ -72,6 +72,9 @@ class ClaudeAgentAttributes:
     SUBAGENT_PROMPT = "claude_agent.subagent.prompt"
     SUBAGENT_TOOLS = "claude_agent.subagent.tools"
     PARENT_TOOL_USE_ID = "claude_agent.parent_tool_use_id"
+    SUBAGENT_AGGREGATED_INPUT_TOKENS = "claude_agent.subagent.aggregated_input_tokens"
+    SUBAGENT_AGGREGATED_OUTPUT_TOKENS = "claude_agent.subagent.aggregated_output_tokens"
+    SUBAGENT_AGGREGATED_COST_USD = "claude_agent.subagent.aggregated_cost_usd"
 
     # =========================================================================
     # Message Attributes
@@ -89,6 +92,10 @@ class ClaudeAgentAttributes:
     MCP_SERVER_COMMAND = "claude_agent.mcp.server_command"
     MCP_SERVER_ARGS = "claude_agent.mcp.server_args"
     MCP_TOOL_COUNT = "claude_agent.mcp.tool_count"
+    MCP_TOOL_NAME = "claude_agent.mcp.tool_name"
+    MCP_SERVERS = "claude_agent.mcp.servers"
+    MCP_SERVER_COUNT = "claude_agent.mcp.server_count"
+    MCP_DISCOVERED_TOOLS = "claude_agent.mcp.discovered_tools"
 
     # =========================================================================
     # Session Attributes
@@ -98,6 +105,15 @@ class ClaudeAgentAttributes:
     SESSION_IS_RESUMED = "claude_agent.session.is_resumed"
     SESSION_PREVIOUS_ID = "claude_agent.session.previous_id"
     SESSION_FORK_FROM = "claude_agent.session.fork_from"
+    SESSION_PREVIOUS_TRACE_ID = "claude_agent.session.previous_trace_id"
+    SESSION_PREVIOUS_SPAN_ID = "claude_agent.session.previous_span_id"
+    SESSION_FORK_SOURCE_TRACE_ID = "claude_agent.session.fork_source_trace_id"
+    SESSION_FORK_SOURCE_SPAN_ID = "claude_agent.session.fork_source_span_id"
+    SESSION_TOTAL_QUERIES = "claude_agent.session.total_queries"
+    SESSION_TOTAL_INPUT_TOKENS = "claude_agent.session.total_input_tokens"
+    SESSION_TOTAL_OUTPUT_TOKENS = "claude_agent.session.total_output_tokens"
+    SESSION_TOTAL_COST_USD = "claude_agent.session.total_cost_usd"
+    SESSION_TOTAL_TURNS = "claude_agent.session.total_turns"
 
     # =========================================================================
     # Usage/Cost Attributes (GenAI Semantic Conventions)
@@ -134,6 +150,19 @@ class ClaudeAgentAttributes:
     HOOK_MATCHER = "claude_agent.hook.matcher"
     HOOK_BLOCKED = "claude_agent.hook.blocked"
     HOOK_MODIFIED = "claude_agent.hook.modified"
+
+    # =========================================================================
+    # Conversation Output
+    # =========================================================================
+    OUTPUT = "output"  # The conversation's last message
+
+    # =========================================================================
+    # Event Attributes (tool_start and tool_complete events)
+    # =========================================================================
+    EVENT_TOOL_NAME = "tool_name"
+    EVENT_TOOL_USE_ID = "tool_use_id"
+    EVENT_DURATION_MS = "duration_ms"
+    EVENT_IS_ERROR = "is_error"
 
 
 # Built-in tool names
