@@ -132,6 +132,31 @@ func TestEscapedFragmentInProseIsDecoded(t *testing.T) {
 	}
 }
 
+// A fragment opened by an escaped quote that already holds a placeholder keeps its rewrite when the walk hid more: the placeholder
+// the pair rule wrote, or one already in the text, does not make the fragment's rewrite droppable. Both rows tell the classifier
+// apart from "the decoded fragment contains a placeholder", which would export the escaped secret.
+func TestEscapedFragmentAfterPlaceholderIsRewritten(t *testing.T) {
+	secrets := []string{"PLNTq7Zr4kXw9/zz"}
+	var cases []pairRuleCase
+	for _, framed := range []bool{true, false} {
+		cases = append(cases,
+			pairRuleCase{name: "after a redacted pair", value: `"log password=\\\"TAILA\\\" note={\\\"k\\\": \\\"PLNTq7Zr4kXw9\\/zz\\\"}"`, expected: `"log password=\\\"<redacted>\\\" note={\\\"k\\\": \\\"<redacted>\\\"}\""`, secrets: secrets, framed: framed},
+			pairRuleCase{name: "after a literal placeholder", value: `"log \\\"<redacted> PLNTq7Zr4kXw9\\/zz\\\" end"`, expected: `"log \\\"<redacted> <redacted>\\\" end\""`, secrets: secrets, framed: framed},
+		)
+	}
+	runPairRuleCases(t, cases)
+	for _, c := range cases {
+		var value string
+		if err := json.Unmarshal([]byte(c.value), &value); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := privacyWalk(value, "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, c.framed).(string)
+		if strings.Contains(got, "PLNTq7Zr4kXw9") {
+			t.Fatalf("%s framed=%v: escaped registered secret exported: %q", c.name, c.framed, got)
+		}
+	}
+}
+
 // Rule group 6: map keys go through the export text rules; keys that collide after scrubbing keep one key whose value is the placeholder.
 func TestPairRuleMapKeys(t *testing.T) {
 	runPairRuleCases(t, []pairRuleCase{
