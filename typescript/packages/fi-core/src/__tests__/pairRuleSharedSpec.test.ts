@@ -103,7 +103,9 @@ describe("9 performance: the pair rule and the URL catalog stay linear", () => {
     ["names past their window before '='", fill("x".repeat(200) + "=" + "w".repeat(12) + " "), false, "w".repeat(12)],
     ["--name and line breaks", fill("--token\n" + "w".repeat(12) + " "), false, "w".repeat(12)],
     ["path segment and fragment pairs in a whole URL value", fill(";a=1;password=" + "w".repeat(12), "https://example.invalid/p"), true, "w".repeat(12)],
-    ["quoted values in prose", fill('password="' + "w".repeat(12) + '" '), false, "w".repeat(12)],
+    // Apostrophes: each double-quoted value would also be a JSON string owner in prose, and tens of thousands of those end at the
+    // structure budget before the pair rule is timed.
+    ["quoted values in prose", fill("password='" + "w".repeat(12) + "' "), false, "w".repeat(12)],
   ];
   // A text whose passes rewrite it is read again by the owner scan; past limits.max_text_chars in total that fails closed
   // with the text budget error (the export boundary keeps no part of the value), as before this rule.

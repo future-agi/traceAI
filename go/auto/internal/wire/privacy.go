@@ -161,6 +161,17 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 		if s[i] != '"' {
 			continue
 		}
+		// A quote after an odd run of backslashes is an escaped quote (\"), written inside prose or inside a string one level up:
+		// it opens no JSON string token here. The pair rule already read it (a quoted value spelled \"...\" ends at its closing
+		// \"), and reading it as a token would cut a string out between two escaped quotes. Each backslash run before a quote is
+		// read once, so the scan stays linear.
+		slashes := 0
+		for i-1-slashes >= 0 && s[i-1-slashes] == '\\' {
+			slashes++
+		}
+		if slashes%2 == 1 {
+			continue
+		}
 		end := stringEnd(s, i)
 		var token string
 		complete := json.Unmarshal([]byte(s[i:end]), &token) == nil

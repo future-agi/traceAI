@@ -97,7 +97,7 @@ public class PairRuleSharedSpecTests : InitIsolation
 
     [Theory]
     [InlineData(Framed, "out.text", "say \"password\": \"TAILV x\" rest", "say \"password\": \"<redacted>\" rest")]
-    [InlineData(Framed, "out.text", "say password: 'TAILV x' rest here", "say password: <redacted>")]
+    [InlineData(Framed, "out.text", "say password: 'TAILV x' rest here", "say password: '<redacted>' rest here")]
     [InlineData(Free, "out.text", "say \\\"password\\\": \\\"TAILV x\\\" rest", "say \\\"password\\\": \\\"<redacted>\\\" rest")]
     [InlineData(Free, "out.text", "say &quot;password&quot;: &quot;TAILV x&quot; rest", "say &quot;password&quot;: &quot;<redacted>&quot; rest")]
     [InlineData(Framed, "out.text", "x \"token\": 12345, y", "x \"token\": \"<redacted>\", y")]
