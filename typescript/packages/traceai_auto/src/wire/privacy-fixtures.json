@@ -120161,7 +120161,7 @@
         "path": "",
         "value": "log \"password\"=\"TAILV\" then more"
       },
-      "expected": "log \"password\"=<redacted>"
+      "expected": "log \"password\"=\"<redacted>\" then more"
     },
     {
       "name": "pair-rule-1e-quoted-eq-quoted-value-json",
@@ -120177,7 +120177,7 @@
         }
       },
       "expected": {
-        "message": "log \"password\"=<redacted>"
+        "message": "log \"password\"=\"<redacted>\" then more"
       }
     },
     {
@@ -121139,6 +121139,435 @@
       "expected": {
         "message": "log --password %20<redacted> then more"
       }
+    },
+    {
+      "name": "pair-rule-quoted-end-two-pairs-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log PASSWORD=\"TAILA\" TOKEN=\"TAILB\" visible-marker"
+      },
+      "expected": "log PASSWORD=\"<redacted>\" TOKEN=\"<redacted>\" visible-marker"
+    },
+    {
+      "name": "pair-rule-quoted-end-two-pairs-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log PASSWORD=\"TAILA\" TOKEN=\"TAILB\" visible-marker"
+        }
+      },
+      "expected": {
+        "message": "log PASSWORD=\"<redacted>\" TOKEN=\"<redacted>\" visible-marker"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-apostrophes-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password='TAILA' token='TAILB' visible-marker"
+      },
+      "expected": "log password='<redacted>' token='<redacted>' visible-marker"
+    },
+    {
+      "name": "pair-rule-quoted-end-apostrophes-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password='TAILA' token='TAILB' visible-marker"
+        }
+      },
+      "expected": {
+        "message": "log password='<redacted>' token='<redacted>' visible-marker"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-comma-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\", then more"
+      },
+      "expected": "log password=\"<redacted>\", then more"
+    },
+    {
+      "name": "pair-rule-quoted-end-comma-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\", then more"
+        }
+      },
+      "expected": {
+        "message": "log password=\"<redacted>\", then more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-semicolon-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\"; then more"
+      },
+      "expected": "log password=\"<redacted>\"; then more"
+    },
+    {
+      "name": "pair-rule-quoted-end-semicolon-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\"; then more"
+        }
+      },
+      "expected": {
+        "message": "log password=\"<redacted>\"; then more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-tab-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\"\tthen more"
+      },
+      "expected": "log password=\"<redacted>\"\tthen more"
+    },
+    {
+      "name": "pair-rule-quoted-end-tab-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\"\tthen more"
+        }
+      },
+      "expected": {
+        "message": "log password=\"<redacted>\"\tthen more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-line-break-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\"\nthen more"
+      },
+      "expected": "log password=\"<redacted>\"\nthen more"
+    },
+    {
+      "name": "pair-rule-quoted-end-line-break-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\"\nthen more"
+        }
+      },
+      "expected": {
+        "message": "log password=\"<redacted>\"\nthen more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-end-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\""
+      },
+      "expected": "log password=\"<redacted>\""
+    },
+    {
+      "name": "pair-rule-quoted-end-end-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\""
+        }
+      },
+      "expected": {
+        "message": "log password=\"<redacted>\""
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-colon-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password: \"TAILA\" then more"
+      },
+      "expected": "log password: \"<redacted>\" then more"
+    },
+    {
+      "name": "pair-rule-quoted-end-colon-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password: \"TAILA\" then more"
+        }
+      },
+      "expected": {
+        "message": "log password: \"<redacted>\" then more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-escaped-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\\\"TAILA\\\" token=\\\"TAILB\\\" then more"
+      },
+      "expected": "log password=\\\"<redacted>\\\" token=\\\"<redacted>\\\" then more"
+    },
+    {
+      "name": "pair-rule-quoted-end-escaped-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\\\"TAILA\\\" token=\\\"TAILB\\\" then more"
+        }
+      },
+      "expected": {
+        "message": "log password=\\\"<redacted>\\\" token=\\\"<redacted>\\\" then more"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-escaped-end-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\\\"TAILA\\\""
+      },
+      "expected": "log password=\\\"<redacted>\\\""
+    },
+    {
+      "name": "pair-rule-quoted-end-escaped-end-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\\\"TAILA\\\""
+        }
+      },
+      "expected": {
+        "message": "log password=\\\"<redacted>\\\""
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-glued-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\"TAILB then more"
+      },
+      "expected": "log password=<redacted>"
+    },
+    {
+      "name": "pair-rule-quoted-end-glued-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\"TAILB then more"
+        }
+      },
+      "expected": {
+        "message": "log password=<redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-nbsp-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=\"TAILA\" then more"
+      },
+      "expected": "log password=<redacted>"
+    },
+    {
+      "name": "pair-rule-quoted-end-nbsp-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=\"TAILA\" then more"
+        }
+      },
+      "expected": {
+        "message": "log password=<redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-unquoted-prose",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password=TAILA token=\"TAILB\" then more"
+      },
+      "expected": "log password=<redacted>"
+    },
+    {
+      "name": "pair-rule-quoted-end-unquoted-json",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password=TAILA token=\"TAILB\" then more"
+        }
+      },
+      "expected": {
+        "message": "log password=<redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-quoted-end-json-document-attribute",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "input.value",
+        "value": "{\"message\": \"log password=\\\"TAILA\\\" then more\", \"model\": \"keep\"}"
+      },
+      "expected": "{\"message\":\"log password=\\\"<redacted>\\\" then more\",\"model\":\"keep\"}"
+    },
+    {
+      "name": "pair-rule-quoted-end-json-document-end-attribute",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "input.value",
+        "value": "{\"message\": \"log password=\\\"TAILA\\\"\", \"model\": \"keep\"}"
+      },
+      "expected": "{\"message\":\"log password=\\\"<redacted>\\\"\",\"model\":\"keep\"}"
+    },
+    {
+      "name": "pair-rule-quoted-end-json-document-escaped-attribute",
+      "covers": [
+        "quoted-value-end",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "input.value",
+        "value": "{\"message\": \"log password=\\\\\\\"TAILA\\\\\\\" then more\", \"model\": \"keep\"}"
+      },
+      "expected": "{\"message\":\"log password=\\\\\\\"<redacted>\\\\\\\" then more\",\"model\":\"keep\"}"
     }
   ]
 }

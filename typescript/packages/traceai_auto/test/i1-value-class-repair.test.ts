@@ -239,7 +239,8 @@ test("I1-URL-COMPONENT-PRIVACY-WITHOUT-NORMALIZATION", () => {
   // The placeholder is written bare, and the value runs to its true end (shared privacy spec v4).
   stableText(`token=https://abcdef.invalid/#fragment?token=${secret}`, "token=<redacted>");
   stableText('password={"city":"Oslo"} after', "password=<redacted>");
-  stableText('prefix token="https://abcdef.invalid/p" suffix', "prefix token=<redacted>");
+  // A quoted value followed by a space ends at its closing quote and keeps its quotes.
+  stableText('prefix token="https://abcdef.invalid/p" suffix', 'prefix token="<redacted>" suffix');
 });
 
 test.each(["iVBORw0KGgoAAAANSUhEUg==", "/9j/4AAQ", "_9j_4AAQ", "//4AAAAA"])

@@ -152,7 +152,49 @@ internal static partial class PrivacyCatalog
         }
         return true;
     }
-    /// <summary>The true end of a name=value value: a pair boundary with no bracket open, or the end of the text.</summary>
+    /// <summary>The end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is followed
+    /// by space (JavaSpace), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same mark (a
+    /// backslash escapes the next character); one opened by an escaped quote (\") closes at the first escaped quote that no inner
+    /// backslash escapes, as EscapedStringEnd reads it. An unclosed value, or a closing quote followed by anything else, gives -1.</summary>
+    private static int QuotedValueEnd(string text,int start)
+    {
+        int length=text.Length,close=-1;
+        if(StartsAt(text,start,EscapedQuote))
+        {
+            int i=start+2; bool inner=false;
+            while(i<length&&close<0)
+            {
+                if(text[i]=='\\'&&i+1<length)
+                {
+                    char outer=text[i+1]; i+=2;
+                    if(inner) inner=false;
+                    else if(outer=='\\') inner=true;
+                    else if(outer=='"') close=i;
+                }
+                else { i++; inner=false; }
+            }
+        }
+        else if(start>=0&&start<length&&(text[start] is '"' or '\''))
+        {
+            char mark=text[start]; int i=start+1;
+            while(i<length&&text[i]!=mark) i+=text[i]=='\\'?2:1;
+            if(i<length) close=i+1;
+        }
+        if(close<0||(close<length&&!JavaSpace(text[close])&&text[close] is not (',' or ';'))) return -1;
+        return close;
+    }
+    /// <summary>The replacement of the name=value value text[value..stop]: a quoted value that ends at its closing quote
+    /// (QuotedValueEnd) keeps its quote spelling around the placeholder, so that the export reads the same when it is read again; any
+    /// other value is the placeholder alone.</summary>
+    private static string QuotedPlaceholder(string text,int value,int stop,string placeholder)
+    {
+        if(QuotedValueEnd(text,value)!=stop) return placeholder;
+        string mark=StartsAt(text,value,EscapedQuote)?EscapedQuote:text[value].ToString();
+        return mark+placeholder+mark;
+    }
+    /// <summary>The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A quoted value ends
+    /// at its closing quote when QuotedValueEnd says so; else a value opened by a quote or an apostrophe is read to its closing quote
+    /// and then on like any other.</summary>
     private static int PairValueEnd(string text,int start)
     {
         int length=text.Length;
@@ -164,6 +206,8 @@ internal static partial class PrivacyCatalog
             int close=text.IndexOf("-----",endLine+8,StringComparison.Ordinal);
             return close<0?length:close+5;
         }
+        int quoted=QuotedValueEnd(text,start);
+        if(quoted>=0) return quoted;
         char first=text[start]; int i=start;
         if(first is '"' or '\'')
         {
@@ -603,7 +647,11 @@ internal static partial class PrivacyCatalog
                 string name=QuotedPair(JsonName(text,i)!.Value).Name;
                 start=value;
                 stop=EqualsValueEnd(i,size,name);
-                if(!ListHeaders.Contains(Normalize(name))) stop=ConsumedEnd(text,value,stop,Decide);
+                if(!ListHeaders.Contains(Normalize(name)))
+                {
+                    stop=ConsumedEnd(text,value,stop,Decide);
+                    replacement=QuotedPlaceholder(text,value,stop,Redacted);
+                }
             }
             else if(c is '=' or ':'||(c=='%'&&EncodedEquals(text,i+1)))
             {
@@ -620,7 +668,12 @@ internal static partial class PrivacyCatalog
                         stop=value;
                         while(stop<length&&text[stop] is not ('\n' or '\r')) stop++;
                     }
-                    else stop=ConsumedEnd(text,value,PairValueEnd(text,value),Decide);
+                    else
+                    {
+                        // A quoted value that ends at its closing quote keeps its quotes.
+                        stop=ConsumedEnd(text,value,PairValueEnd(text,value),Decide);
+                        replacement=QuotedPlaceholder(text,value,stop,Redacted);
+                    }
                 }
             }
             else if(c=='-'&&(i==0||Space(text[i-1])||EncodedSpaceWidth(text,i,0)!=0)&&FlagDashes(text,i)!=0)

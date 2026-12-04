@@ -47,6 +47,20 @@ public class PairRuleSharedSpecTests : InitIsolation
     [InlineData(Free, "out", "@json:{\"msg\": \"api_key: TAILV z\", \"keep\": [\"one password=TAILX end\", 2]}", "@json:{\"msg\": \"api_key: <redacted>\", \"keep\": [\"one password=<redacted>\", 2]}")]
     public void PairRuleGroup1_CredentialPairValueRunsToTrueEnd(string site, string path, string input, string expected) => Check(site, path, input, expected);
 
+    // A quoted value ends at its closing quote when space, ',', ';' or the end of the text follows it, and keeps its quotes; anything
+    // else after the closing quote, and an unquoted value, runs on to the true end.
+    [Theory]
+    [InlineData(Free, "out.text", "log PASSWORD=\"TAILA\" TOKEN=\"TAILB\" visible-marker", "log PASSWORD=\"<redacted>\" TOKEN=\"<redacted>\" visible-marker")]
+    [InlineData(Framed, "out.text", "log password='TAILA', then more", "log password='<redacted>', then more")]
+    [InlineData(Free, "out.text", "log password: \"TAILA\"; then more", "log password: \"<redacted>\"; then more")]
+    [InlineData(Framed, "out.text", "log password=\"TAILA\"", "log password=\"<redacted>\"")]
+    [InlineData(Free, "out.text", "log password=\\\"TAILA\\\" then more", "log password=\\\"<redacted>\\\" then more")]
+    [InlineData(Framed, "out.text", "{\"msg\": \"log password=\\\"TAILA\\\"\", \"n\": 1}", "{\"msg\":\"log password=\\\"<redacted>\\\"\",\"n\":1}")]
+    [InlineData(Free, "out.text", "log password=\"TAILA\"TAILB then more", "log password=<redacted>")]
+    [InlineData(Framed, "out.text", "log password=\"TAILA\" then more", "log password=<redacted>")]
+    [InlineData(Free, "out.text", "log password=TAILA token=\"TAILB\" then more", "log password=<redacted>")]
+    public void PairRuleQuotedValueEndsAtItsClosingQuote(string site, string path, string input, string expected) => Check(site, path, input, expected);
+
     [Theory]
     [InlineData(Framed, "http.url", "https://h.invalid/a/note password=TAILV more/b?x=1", "https://h.invalid/a/note password=<redacted>")]
     [InlineData(Framed, "http.url", "https://h.invalid/p#the password=TAILV tail words", "https://h.invalid/p#the password=<redacted>")]
@@ -83,7 +97,7 @@ public class PairRuleSharedSpecTests : InitIsolation
 
     [Theory]
     [InlineData(Framed, "out.text", "say \"password\": \"TAILV x\" rest", "say \"password\": \"<redacted>\" rest")]
-    [InlineData(Framed, "out.text", "say password: 'TAILV x' rest here", "say password: <redacted>")]
+    [InlineData(Framed, "out.text", "say password: 'TAILV x' rest here", "say password: '<redacted>' rest here")]
     [InlineData(Free, "out.text", "say \\\"password\\\": \\\"TAILV x\\\" rest", "say \\\"password\\\": \\\"<redacted>\\\" rest")]
     [InlineData(Free, "out.text", "say &quot;password&quot;: &quot;TAILV x&quot; rest", "say &quot;password&quot;: &quot;<redacted>&quot; rest")]
     [InlineData(Framed, "out.text", "x \"token\": 12345, y", "x \"token\": \"<redacted>\", y")]

@@ -109,6 +109,29 @@ class SharedPairRuleGroupsTest {
         group("15 data URI continuation lines", List.of("data-uri-continuation"), List.of());
     }
 
+    /** A quoted value ends at its closing quote when space, ',', ';' or the end of the text follows it, and keeps its quotes; anything
+     *  else after the closing quote, and an unquoted value, runs on to the true end. Each output reads the same when it is read again. */
+    @Test void group16QuotedValueEnd() throws Exception {
+        group("16 quoted value end", List.of("quoted-value-end"), List.of());
+        String r = CredentialPairs.REDACTED;
+        Map<String, String> cases = new LinkedHashMap<>();
+        cases.put("PASSWORD=\"a\" TOKEN=\"b\" visible-marker", "PASSWORD=\"" + r + "\" TOKEN=\"" + r + "\" visible-marker");
+        cases.put("password='a', then more", "password='" + r + "', then more");
+        cases.put("password: \"a\"; then more", "password: \"" + r + "\"; then more");
+        cases.put("password=\"a\"", "password=\"" + r + "\"");
+        cases.put("\"password\"=\"a\" then more", "\"password\"=\"" + r + "\" then more");
+        cases.put("password=\\\"a\\\" then more", "password=\\\"" + r + "\\\" then more");
+        cases.put("password=\"a\"b then more", "password=" + r);
+        cases.put("password=\"a\" then more", "password=" + r);
+        cases.put("password=a token=\"b\" then more", "password=" + r);
+        List<String> failures = new ArrayList<>();
+        for (Map.Entry<String, String> c : cases.entrySet()) {
+            String out = CredentialPairs.redactCredentialPairs(c.getKey()), again = CredentialPairs.redactCredentialPairs(out);
+            if (!c.getValue().equals(out) || !out.equals(again)) failures.add(c.getKey() + " -> " + out + " -> " + again);
+        }
+        assertTrue(failures.isEmpty(), String.join("\n", failures));
+    }
+
     /**
      * Group 9: the pair rule and the free-text export are linear on adversarial inputs. Each unit is repeated to 1.6M characters; the
      * pair rule over it must finish under the bound, and it must replace a value exactly where the shared reference does (its timing
@@ -123,6 +146,7 @@ class SharedPairRuleGroupsTest {
         {"quoted-eq", "\"token\"=v ", true}, {"quoted-eq-control", "\"model\"=v ", false}, {"quoted-eq-encoded", "'pwd'%3Dv, ", true},
         {"word-separators", "--token a=b:c%3Dd ", true}, {"questions", "a?b?c?d?e?f?g?h?i?j=", false}, {"equals", "=".repeat(64) + " ", false},
         {"long-names", "x".repeat(300) + "=v ", true},
+        {"quoted-values", "password=\"v\" ", true}, {"escaped-values", "token=\\\"v\\\"x ", true},
     };
 
     static String repeat(String unit) {

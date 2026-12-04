@@ -44,6 +44,11 @@ JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\
 # name: value, "name": value or --name value runs to the true end of its value and becomes the placeholder. The value end, the name
 # predicate and the name caps follow that source; the rule is written here from the ruling, never from Java output.
 #
+# A quoted name=value or name: value value (opened by a quote, an apostrophe or an escaped quote \") ends at its closing quote when
+# that quote is followed by space, ',', ';' or the end of the text (quoted_value_end): the whole quoted string is hidden and its
+# quotes stay around the placeholder. Any other value, a quoted one whose closing quote is followed by anything else included, runs
+# on as before.
+#
 # Space, for word and value ends, is Java's Character.isWhitespace: U+0009-U+000D, U+001C-U+001F and every Unicode space, line or
 # paragraph separator (Zs, Zl, Zp) except the no-break spaces U+00A0, U+2007 and U+202F. U+0085 is not space. The next-pair look
 # for an equals sign that is padding uses Java's \s, which is ASCII only: U+0020 and U+0009-U+000D. Positions and the bounded windows
@@ -138,9 +143,51 @@ def next_pair(text, start, spaced):
                 or (length - rest <= 2 and text[rest:] in JAVA_FINAL_TERMINATORS))
 
 
+def quoted_value_end(text, start):
+    """The end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is followed by space
+    (java_space), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same mark (a backslash
+    escapes the next character); one opened by an escaped quote (\\") closes at the first escaped quote that no inner backslash
+    escapes, as escaped_string_end reads it. An unclosed value, or a closing quote followed by anything else, gives -1. One forward
+    read."""
+    length, close = len(text), -1
+    if text.startswith(ESCAPED_QUOTE, start):
+        i, inner = start + 2, False
+        while i < length and close < 0:
+            if text[i] == "\\" and i + 1 < length:
+                outer, i = text[i + 1], i + 2
+                if inner:
+                    inner = False
+                elif outer == "\\":
+                    inner = True
+                elif outer == '"':
+                    close = i
+            else:
+                i, inner = i + 1, False
+    elif start < length and text[start] in "\"'":
+        i = start + 1
+        while i < length and text[i] != text[start]:
+            i += 2 if text[i] == "\\" else 1
+        if i < length:
+            close = i + 1
+    if close < 0 or (close < length and not java_space(text[close]) and text[close] not in ",;"):
+        return -1
+    return close
+
+
+def quoted_placeholder(text, value, stop, placeholder):
+    """The replacement of the name=value value text[value:stop]: a quoted value that ends at its closing quote (quoted_value_end)
+    keeps its quote spelling around the placeholder, so that the export reads the same when it is read again; any other value is the
+    placeholder alone."""
+    if quoted_value_end(text, value) != stop:
+        return placeholder
+    mark = ESCAPED_QUOTE if text.startswith(ESCAPED_QUOTE, value) else text[value]
+    return mark + placeholder + mark
+
+
 def pair_value_end(text, start):
     """The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
-    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other."""
+    private key header runs to the key's end line. A quoted value ends at its closing quote when quoted_value_end says so; else a
+    value opened by a quote or an apostrophe is read to its closing quote and then on like any other."""
     length = len(text)
     if start >= length:
         return length
@@ -150,6 +197,9 @@ def pair_value_end(text, start):
             return length
         close = text.find("-----", end + 8)
         return length if close < 0 else close + 5
+    quoted = quoted_value_end(text, start)
+    if quoted >= 0:
+        return quoted
     first, i = text[start], start
     if first in "\"'":
         i = start + 1
@@ -1430,8 +1480,9 @@ class Reference:
     def credential_pairs(self, text, skip=()):
         """Replace the value of every credential-named pair with the placeholder, in one left-to-right pass linear in the text.
 
-        name=value / name: value: the value runs to its true end (pair_value_end); for the list headers cookie, set-cookie,
-        authorization and proxy-authorization it is the rest of the line. "name": value follows the JSON quoted-name ruling
+        name=value / name: value: the value runs to its true end (pair_value_end); a quoted value that ends at its closing quote
+        (quoted_value_end) becomes the placeholder inside its quotes; for the list headers cookie, set-cookie, authorization and
+        proxy-authorization it is the rest of the line. "name": value follows the JSON quoted-name ruling
         (json_value_end) and becomes a quoted placeholder, the name quoted with a quote, an apostrophe, an escaped quote (\\"name\\")
         or &quot;. --name value takes the next word (a quoted word to its closing quote). The user information of
         scheme://user:password@host is replaced. A placeholder already in the value is no exception.
@@ -1610,6 +1661,7 @@ class Reference:
                 stop = equals_value_end(i, size, name)
                 if normalize(name) not in PAIR_LIST_HEADERS:
                     stop = consumed_end(text, value, stop, decide)
+                    replacement = quoted_placeholder(text, value, stop, redacted)
             elif c in "=:" or (c == "%" and text[i + 1:i + 3] in ENCODED_EQUALS):
                 # The separator: '=', ':', or '=' percent-encoded (%3D or %3d). The gap before it is read back whole.
                 size = 1 if c in "=:" else 3
@@ -1628,8 +1680,10 @@ class Reference:
                         while stop < length and text[stop] not in "\n\r":
                             stop += 1
                     else:
-                        # The value runs to its true end; a separator at the end of it is read too (I1, general invariant).
+                        # The value runs to its true end; a separator at the end of it is read too (I1, general invariant). A quoted
+                        # value that ends at its closing quote keeps its quotes.
                         stop = consumed_end(text, value, pair_value_end(text, value), decide)
+                        replacement = quoted_placeholder(text, value, stop, redacted)
             elif c == "-" and (i == 0 or text[i - 1].isspace() or encoded_space_width(text, i, 0)) and flag_dashes(text, i):
                 # A --name, or (phase 1e r2) a single-dash flag with a full credential name: -password, never -p or a cluster -abc
                 # that is no credential name.
@@ -3216,7 +3270,8 @@ def golden_cases(catalog):
             ("space-gap", 'log "password" =TAILV then more', 'log "password" =' + redacted),
             ("tab-gap", 'log "password"\t=TAILV then more', 'log "password"\t=' + redacted),
             ("model-tab-gap", 'log "model"\t=keep then more', 'log "model"\t=' + redacted),
-            ("quoted-value", 'log "password"="TAILV" then more', 'log "password"=' + redacted),
+            # A quoted value followed by space ends at its closing quote (quoted_value_end) and keeps its quotes.
+            ("quoted-value", 'log "password"="TAILV" then more', 'log "password"="' + redacted + '" then more'),
             ("list-header", 'log "cookie"=a=1; b=TAILX\nthen more', 'log "cookie"=' + redacted + "\nthen more"),
             ("escaped-name", 'log "user%5Bpassword%5D"=TAILV then more', 'log "user%5Bpassword%5D"=' + redacted)):
         prose_pair("pair-rule-1e-quoted-eq-" + label, text, clean, covers)
@@ -3271,6 +3326,39 @@ def golden_cases(catalog):
             ("before-flag", "log --password %0D --token TAILX", "log --password " + redacted + " --token " + redacted),
             ("encoded-space", "log --password %20TAILX then more", "log --password %20" + redacted + " then more")):
         prose_pair("pair-rule-1e-i5-" + label, text, clean, covers)
+
+    # Quoted values: a name=value or name: value value opened by a quote, an apostrophe or an escaped quote (\") ends at its closing
+    # quote when space, ',', ';' or the end of the text follows it; the quotes stay around the placeholder. A closing quote followed
+    # by anything else (no-break space included), and an unquoted value, keep the run-on to the true end.
+    covers = ["quoted-value-end", "credential-pair-rule"]
+    for label, text, clean in (
+            ("two-pairs", 'log PASSWORD="TAILA" TOKEN="TAILB" visible-marker',
+             'log PASSWORD="' + redacted + '" TOKEN="' + redacted + '" visible-marker'),
+            ("apostrophes", "log password='TAILA' token='TAILB' visible-marker",
+             "log password='" + redacted + "' token='" + redacted + "' visible-marker"),
+            ("comma", 'log password="TAILA", then more', 'log password="' + redacted + '", then more'),
+            ("semicolon", 'log password="TAILA"; then more', 'log password="' + redacted + '"; then more'),
+            ("tab", 'log password="TAILA"\tthen more', 'log password="' + redacted + '"\tthen more'),
+            ("line-break", 'log password="TAILA"\nthen more', 'log password="' + redacted + '"\nthen more'),
+            ("end", 'log password="TAILA"', 'log password="' + redacted + '"'),
+            ("colon", 'log password: "TAILA" then more', 'log password: "' + redacted + '" then more'),
+            ("escaped", "log password=" + escaped + "TAILA" + escaped + " token=" + escaped + "TAILB" + escaped + " then more",
+             "log password=" + escaped + redacted + escaped + " token=" + escaped + redacted + escaped + " then more"),
+            ("escaped-end", "log password=" + escaped + "TAILA" + escaped, "log password=" + escaped + redacted + escaped),
+            ("glued", 'log password="TAILA"TAILB then more', "log password=" + redacted),
+            ("nbsp", 'log password="TAILA" then more', "log password=" + redacted),
+            ("unquoted", 'log password=TAILA token="TAILB" then more', "log password=" + redacted)):
+        prose_pair("pair-rule-quoted-end-" + label, text, clean, covers)
+    # A JSON document: its string is read as the leaf it encodes, so the rest of the document is kept; with the value spelled with
+    # escaped quotes inside the leaf too.
+    for label, value, clean in (
+            ("json-document", '{"message": "log password=\\"TAILA\\" then more", "model": "keep"}',
+             '{"message":"log password=\\"' + redacted + '\\" then more","model":"keep"}'),
+            ("json-document-end", '{"message": "log password=\\"TAILA\\"", "model": "keep"}',
+             '{"message":"log password=\\"' + redacted + '\\"","model":"keep"}'),
+            ("json-document-escaped", '{"message": "log password=\\\\\\"TAILA\\\\\\" then more", "model": "keep"}',
+             '{"message":"log password=\\\\\\"' + redacted + '\\\\\\" then more","model":"keep"}')):
+        add("pair-rule-quoted-end-" + label + "-attribute", "attribute_keys", value, clean, "input.value", covers)
     return cases
 
 
@@ -3303,7 +3391,7 @@ def check_cases(reference, cases):
                      "json-quoted-name-ruling", "url-path-pairs", "whole-url-pair-rule", "map-keys", "name-path-budget",
                      "bounded-names", "quoted-name-spellings", "pair-name-gaps", "omission-spans", "url-path-every-pair",
                      "credential-like-host", "encoded-name-read-back", "dashes-gap-whitespace", "dashes-colon-value",
-                     "encoded-gaps"})
+                     "encoded-gaps", "quoted-value-end"})
     required.update("vocabulary:" + word for word in reference.credentials["vocabulary"]["words"])
     required.update("seed:" + name for name in reference.credentials["seed_names"])
     required.update("seed:" + name for item in reference.credentials["missed_name_sources"] for name in item["names"])

@@ -911,6 +911,40 @@ function nextPair(text: string, start: number, spaced: boolean): boolean {
   const rest = i + 1;
   return !(rest >= length || PAIR_PADDING_FOLLOWERS.has(text[rest]) || (length - rest <= 2 && JAVA_FINAL_TERMINATORS.has(text.slice(rest))));
 }
+/** The end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is followed by space
+ * (javaSpace), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same mark (a backslash
+ * escapes the next character); one opened by an escaped quote (\") closes at the first escaped quote that no inner backslash
+ * escapes, as escapedStringEnd reads it. An unclosed value, or a closing quote followed by anything else, gives -1. One forward read. */
+function quotedValueEnd(text: string, start: number): number {
+  const length = text.length;
+  let close = -1;
+  if (text.startsWith(ESCAPED_QUOTE, start)) {
+    let i = start + 2, inner = false;
+    while (i < length && close < 0) {
+      if (text[i] === "\\" && i + 1 < length) {
+        const outer = text[i + 1];
+        i += 2;
+        if (inner) inner = false;
+        else if (outer === "\\") inner = true;
+        else if (outer === '"') close = i;
+      } else { i++; inner = false; }
+    }
+  } else if (start < length && (text[start] === '"' || text[start] === "'")) {
+    const mark = text[start];
+    let i = start + 1;
+    while (i < length && text[i] !== mark) i += text[i] === "\\" ? 2 : 1;
+    if (i < length) close = i + 1;
+  }
+  if (close < 0 || (close < length && !javaSpace(text[close]) && text[close] !== "," && text[close] !== ";")) return -1;
+  return close;
+}
+/** The replacement of the name=value value text[value, stop): a quoted value that ends at its closing quote (quotedValueEnd) keeps its
+ * quote spelling around the placeholder, so that the export reads the same when it is read again; any other value is the placeholder. */
+function quotedPlaceholder(text: string, value: number, stop: number, placeholder: string): string {
+  if (quotedValueEnd(text, value) !== stop) return placeholder;
+  const mark = text.startsWith(ESCAPED_QUOTE, value) ? ESCAPED_QUOTE : text[value];
+  return mark + placeholder + mark;
+}
 function pairValueEnd(text: string, start: number): number {
   const length = text.length;
   if (start >= length) return length;
@@ -920,6 +954,8 @@ function pairValueEnd(text: string, start: number): number {
     const close = text.indexOf("-----", end + 8);
     return close < 0 ? length : close + 5;
   }
+  const quoted = quotedValueEnd(text, start);
+  if (quoted >= 0) return quoted;
   const first = text[start];
   let i = start;
   if (first === '"' || first === "'") {
@@ -1472,7 +1508,10 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       const name = quotedPair(jsonName(text, i)!)[1];
       start = value;
       stop = equalsValueEnd(i, size, name);
-      if (!listHeader(name)) stop = consumedEnd(text, value, stop, valueEndFor);
+      if (!listHeader(name)) {
+        stop = consumedEnd(text, value, stop, valueEndFor);
+        placeholder = quotedPlaceholder(text, value, stop, replacement);
+      }
     } else if (c === "=" || c === ":" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) {
       const size = c === "%" ? 3 : 1;
       const [pair, name, overflow] = separatorPair(text, i, copied, credential, owned);
@@ -1484,7 +1523,11 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
         if (!overflow && listHeader(name)) {
           stop = value;
           while (stop < length && text[stop] !== "\n" && text[stop] !== "\r") stop++;
-        } else stop = consumedEnd(text, value, pairValueEnd(text, value), valueEndFor);
+        } else {
+          // A quoted value that ends at its closing quote keeps its quotes.
+          stop = consumedEnd(text, value, pairValueEnd(text, value), valueEndFor);
+          placeholder = quotedPlaceholder(text, value, stop, replacement);
+        }
       }
     } else if (c === "-" && (i === 0 || pySpace(text[i - 1]) || encodedSpaceWidth(text, i, 0)) && flagDashes(text, i)) {
       const dashes = flagDashes(text, i);
@@ -1883,9 +1926,18 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       // The pair's context: the spaces before its value, then its name and separator (the word before them).
       let context = start;
       while (context > 0 && start - context < 8 && pySpace(text[context - 1])) context--;
+      const separator = context - 1;
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
-      if (cutIn(name, to) || crosses(name, from, to)) add(from, to);
+      if (!(cutIn(name, to) || crosses(name, from, to))) continue;
+      // A name=value value that ends at its closing quote (quotedValueEnd) is forced without its quotes: the pair rule that reads the
+      // union afterwards then still reads a quoted value there and ends it at that quote, as the read with no registered value does.
+      // A bare placeholder in its place would be read as an unquoted value and run on to the end of the text. A value after a quoted
+      // name and ':' (the JSON quoted-name ruling) is forced as before.
+      const mark = quotedValueEnd(text, start) === end && !(text[separator] === ":" && jsonName(text, separator) !== undefined)
+        ? (text.startsWith(ESCAPED_QUOTE, start) ? ESCAPED_QUOTE.length : 1) : 0;
+      if (mark) add(back(start + mark, false, layers.length), back(end - mark, true, layers.length));
+      else add(from, to);
     }
   }
   return result.sort((a, b) => a.start - b.start);
