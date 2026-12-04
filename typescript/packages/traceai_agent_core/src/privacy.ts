@@ -29,11 +29,15 @@ export const isSensitiveKey = isSensitiveField;
  * fi-core secret registry never learns (nor a bracketed marker such as `[REDACTED]`). Free text keeps
  * `[REDACTED]`. */
 export const JSON_MEMBER_PLACEHOLDER = "<redacted>";
-export const redactValue = (value: unknown, depth = 0): unknown =>
-  redactStructured(value, depth);
+export const redactValue = (value: unknown, depth = 0): unknown => {
+  const out = redactStructured(value, depth);
+  // The credential-flag pass reads only the finished top-level text: run inside the recursion, it
+  // would hand rewritten fragments to the outer rules.
+  return depth === 0 && typeof out === "string" ? redactCredentialFlags(out) : out;
+};
 /** Defense in depth for content-on-by-default. Structure-only omits content entirely. */
 export function redact(text: string): string {
-  return redactStructured(text) as string;
+  return redactCredentialFlags(redactStructured(text) as string);
 }
 /** Name/value pairs carry the credential name as a value, not a key: container environment
  * entries, stack parameters, tags and parameter-store entries. */
@@ -367,21 +371,20 @@ function redactEmails(text: string): string {
   }
   return result + text.slice(offset);
 }
-/** Whether redactText applies the credential-flag pass (off only in redactWithoutCredentialFlags). */
-let credentialFlags = true;
 /**
  * A credential flag in free text with an unquoted single-token value: `--password X`,
  * `--password=X`, `--token:X`, `-token X`, also right after a quote, a comma or an escape
  * (`cmd "--password=X"`, `a,--token=X`, `a\n--password=X`). Only that token becomes
- * `[REDACTED]`. It runs after every other free-text rule, so it only adds redaction: a value that
- * is quoted, holds `=`, `:`, a bracket or a backslash, continues onto another line, or is the next
- * flag is left exactly as the other rules leave it. One forward pass: the value class stops at the
- * first boundary, so nothing is rescanned.
+ * `[REDACTED]`. It runs once, on the finished top-level text (redact and redactValue), never inside
+ * the recursion, so every other rule reads exactly the text it reads without this pass and it only
+ * adds redaction: a value that is quoted, holds `=`, `:`, a bracket or a backslash, continues onto
+ * another line, or is the next flag is left exactly as the other rules leave it. One forward pass:
+ * the value class stops at the first boundary, so nothing is rescanned.
  */
 function redactCredentialFlags(text: string): string {
   if (!text.includes("-")) return text;
   return text.replace(
-    /(^|[\s"',]|\\[nrt"'])(-{1,3})([a-z][a-z0-9_.-]{0,63})(?:([=:])|([ \t]+)(?![ \t-]))([^\s"',;]+)/gi,
+    /(^|[\s"',]|\\[nrt"'])(-{1,3})([a-z][a-z0-9_.-]{0,63})(?:([=:])|([ \t]+)(?![ \t-]))([^\s"',;\\]+)/gi,
     (
       whole: string,
       lead: string,
@@ -390,23 +393,23 @@ function redactCredentialFlags(text: string): string {
       separator: string | undefined,
       blanks: string | undefined,
       value: string,
+      offset: number,
+      input: string,
     ) => {
       if (!isSensitiveField(name)) return whole;
       // The value must be one plain token: anything else stays with the other rules.
-      if (/[=:\\[\]<>{}()`]/.test(value)) return whole;
+      if (/[=:\[\]<>{}()`]/.test(value) || value === "^" || value === "$") return whole;
+      // A token cut short by a comma or semicolon that runs on, or by a quote inside a word
+      // (`Pa,X`, `ab"X"`, `$'X'`), is only part of the value: leave it to the other rules.
+      const after = input.charAt(offset + whole.length),
+        next = input.charAt(offset + whole.length + 1);
+      if ((after === "," || after === ";") && next !== "" && !/\s/.test(next)) return whole;
+      if ((after === '"' || after === "'") && /[\w$]/.test(next)) return whole;
       return lead + dashes + name + (separator ?? blanks) + "[REDACTED]";
     },
   );
 }
-/** redact without the credential-flag pass, so tests can compare the two (never for export). */
-export function redactWithoutCredentialFlags(text: string): string {
-  credentialFlags = false;
-  try {
-    return redact(text);
-  } finally {
-    credentialFlags = true;
-  }
-}
+
 function redactText(text: string, depth = 0): string {
   let out = redactAssignments(redactEmbeddedJson(text, depth));
   // URI userinfo is credential-bearing for every scheme, including local databases.
@@ -439,7 +442,7 @@ function redactText(text: string, depth = 0): string {
     /(?:https?:\/\/|\/(?:Users|home|tmp)\/)[^\s"'<>]+/g,
     "[REDACTED_LOCATION]",
   );
-  return credentialFlags ? redactCredentialFlags(out) : out;
+  return out;
 }
 function usage(u: Usage): Usage {
   return {
