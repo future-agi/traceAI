@@ -319,9 +319,51 @@ def _next_pair(text, start, spaced):
                 or (length - rest <= 2 and text[rest:] in _JAVA_FINAL_TERMINATORS))
 
 
+def _quoted_value_end(text, start):
+    """The end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is followed by space
+    (_java_space), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same mark (a backslash
+    escapes the next character); one opened by an escaped quote (\\") closes at the first escaped quote that no inner backslash
+    escapes, as _escaped_string_end reads it. An unclosed value, or a closing quote followed by anything else, gives -1. One forward
+    read."""
+    length, close = len(text), -1
+    if text.startswith(_ESCAPED_QUOTE, start):
+        i, inner = start + 2, False
+        while i < length and close < 0:
+            if text[i] == "\\" and i + 1 < length:
+                outer, i = text[i + 1], i + 2
+                if inner:
+                    inner = False
+                elif outer == "\\":
+                    inner = True
+                elif outer == '"':
+                    close = i
+            else:
+                i, inner = i + 1, False
+    elif start < length and text[start] in "\"'":
+        i = start + 1
+        while i < length and text[i] != text[start]:
+            i += 2 if text[i] == "\\" else 1
+        if i < length:
+            close = i + 1
+    if close < 0 or (close < length and not _java_space(text[close]) and text[close] not in ",;"):
+        return -1
+    return close
+
+
+def _quoted_placeholder(text, value, stop, placeholder):
+    """The replacement of the name=value value text[value:stop]: a quoted value that ends at its closing quote (_quoted_value_end)
+    keeps its quote spelling around the placeholder, so that the export reads the same when it is read again; any other value is the
+    placeholder alone."""
+    if _quoted_value_end(text, value) != stop:
+        return placeholder
+    mark = _ESCAPED_QUOTE if text.startswith(_ESCAPED_QUOTE, value) else text[value]
+    return mark + placeholder + mark
+
+
 def _pair_value_end(text, start):
     """The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
-    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other."""
+    private key header runs to the key's end line. A quoted value ends at its closing quote when _quoted_value_end says so; else a
+    value opened by a quote or an apostrophe is read to its closing quote and then on like any other."""
     length = len(text)
     if start >= length:
         return length
@@ -331,6 +373,9 @@ def _pair_value_end(text, start):
             return length
         close = text.find("-----", end + 8)
         return length if close < 0 else close + 5
+    quoted = _quoted_value_end(text, start)
+    if quoted >= 0:
+        return quoted
     first, i = text[start], start
     if first in "\"'":
         i = start + 1
@@ -1659,6 +1704,7 @@ class _Catalog:
                 stop = equals_value_end(i, size, name)
                 if _normalize(name) not in _PAIR_LIST_HEADERS:
                     stop = _consumed_end(text, value, stop, decide)
+                    replacement = _quoted_placeholder(text, value, stop, redacted)
             elif c in "=:" or (c == "%" and text[i + 1:i + 3] in _ENCODED_EQUALS):
                 # The separator: '=', ':', or '=' percent-encoded (%3D or %3d). The gap before it is read back whole.
                 size = 1 if c in "=:" else 3
@@ -1677,8 +1723,10 @@ class _Catalog:
                         while stop < length and text[stop] not in "\n\r":
                             stop += 1
                     else:
-                        # The value runs to its true end; a separator at the end of it is read too (I1, general invariant).
+                        # The value runs to its true end; a separator at the end of it is read too (I1, general invariant). A quoted
+                        # value that ends at its closing quote keeps its quotes.
                         stop = _consumed_end(text, value, _pair_value_end(text, value), decide)
+                        replacement = _quoted_placeholder(text, value, stop, redacted)
             elif c == "-" and (i == 0 or text[i - 1].isspace() or _encoded_space_width(text, i, 0)) and _flag_dashes(text, i):
                 # A --name, or (phase 1e r2) a single-dash flag with a full credential name: -password, never -p or a cluster -abc
                 # that is no credential name.

@@ -1670,7 +1670,8 @@ class PairRule1eR2Tests(unittest.TestCase):
         self.prose('log "password" =TAILV then more', 'log "password" =' + R)
         self.prose('log "password"\t=TAILV then more', 'log "password"\t=' + R)
         self.prose('log "model"\t=keep then more', 'log "model"\t=' + R)
-        self.prose('log "password"="TAILV" then more', 'log "password"=' + R)
+        # A quoted value followed by space ends at its closing quote and keeps its quotes (PairRuleQuotedEndTests).
+        self.prose('log "password"="TAILV" then more', 'log "password"="' + R + '" then more')
         self.prose('log "cookie"=a=1; b=TAILX\nthen more', 'log "cookie"=' + R + "\nthen more")
         self.prose('log "user%5Bpassword%5D"=TAILV then more', 'log "user%5Bpassword%5D"=' + R)
         self.assertEqual('"password"=' + R, self.reference.credential_pairs('"password"=TAILV then more'))
@@ -1740,11 +1741,12 @@ class PairRule1eR2Tests(unittest.TestCase):
                 if not line.startswith("#")]
         rows = [(inputs, expected, json.loads(name)) for inputs, expected, name in rows]
         base = {name: (inputs, expected) for inputs, expected, name in rows}
-        self.assertEqual((7569, 7887, 7887), (len(base), len(self.rows), len(self.bundle)), "rows, and no duplicate name")
+        # The quoted value end appends its cases after these 7887 (PairRuleQuotedEndTests pins them).
+        self.assertEqual((7569, len(self.rows)), (len(base), len(self.bundle)), "rows, and no duplicate name")
         self.assertEqual(("3b0746756525b422c3243db4dde258a29b62e567", 7569, 7887), (diff["base"], diff["base_case_count"], diff["case_count"]))
         names = list(self.bundle)
         self.assertEqual([name for _, _, name in rows], names[:7569], "base cases keep their order and none is removed")
-        self.assertEqual(diff["added"], names[7569:])
+        self.assertEqual(diff["added"], names[7569:7887])
         self.assertEqual(diff["added"], [case["name"] for case in self.data["new_cases"]])
         self.assertEqual(diff["added"], targets["added"])
         changed_inputs = [name for name, (inputs, _) in base.items()
@@ -1795,6 +1797,90 @@ class PairRule1eR2Tests(unittest.TestCase):
     def test_new_cases_are_generated_with_their_literal_expectation(self):
         new = self.data["new_cases"]
         self.assertEqual(318, len(new))
+        # The quoted value end changes exactly two of these cases (notes/pair-rule-quoted-end-cases.json, "changed").
+        later = json.loads((self.NOTES / "pair-rule-quoted-end-cases.json").read_text(encoding="utf-8"))["changed"]
+        self.assertEqual(["pair-rule-1e-quoted-eq-quoted-value-json", "pair-rule-1e-quoted-eq-quoted-value-prose"], sorted(later))
+        missing, mismatched, overridden = [], [], []
+        for case in new:
+            expected = case["expected"]
+            if case["name"] in later:
+                self.assertEqual(expected, later[case["name"]]["base_expected"])
+                expected = later[case["name"]]["expected"]
+                overridden.append(case["name"])
+            actual = self.bundle.get(case["name"])
+            if actual is None or actual["input"] != {"site": case["site"], "path": case["path"], "value": case["value"]}:
+                missing.append(case["name"])
+            elif actual["expected"] != expected:
+                mismatched.append(case["name"])
+            if self.reference.scrub(case["value"], case["path"], framed=case["site"] != "free_text_urls") != expected:
+                mismatched.append(case["name"] + " (reference)")
+        self.assertEqual(([], []), (missing[:5], mismatched[:5]), f"{len(missing)} missing, {len(mismatched)} mismatched")
+        self.assertEqual(sorted(later), sorted(overridden))
+
+
+class PairRuleQuotedEndTests(unittest.TestCase):
+    """The quoted value end: a name=value or name: value value opened by a quote, an apostrophe or an escaped quote (\\") ends at its
+    closing quote when space, ',', ';' or the end of the text follows it, and keeps its quotes around the placeholder; any other value
+    runs on to its true end. notes/pair-rule-quoted-end-cases.json holds every added case and the two changed ones."""
+    NOTES = SPEC / "notes"
+    R = "<redacted>"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = json.loads((SPEC / "privacy.json").read_text())
+        cls.reference = generator.Reference(cls.catalog)
+        cls.rows = json.loads((SPEC / "privacy-fixtures.json").read_text())["cases"]
+        cls.bundle = {case["name"]: case for case in cls.rows}
+        cls.data = json.loads((cls.NOTES / "pair-rule-quoted-end-cases.json").read_text(encoding="utf-8"))
+
+    def pairs(self, text, expected):
+        """The pair rule over text, and again over its output (the export reads the same when it is read again)."""
+        with self.subTest(text=text):
+            self.assertEqual(expected, self.reference.credential_pairs(text))
+            self.assertEqual(expected, self.reference.credential_pairs(expected))
+
+    def test_value_end(self):
+        end = generator.quoted_value_end
+        self.assertEqual(7, end('a="xyz" b', 2))
+        self.assertEqual(7, end("a='xyz',b", 2))
+        self.assertEqual(7, end('a="xyz";b', 2))
+        self.assertEqual(7, end('a="xyz"\tb', 2))
+        self.assertEqual(7, end('a="xyz"', 2))
+        self.assertEqual(9, end('a=\\"xyz\\" b', 2))
+        self.assertEqual(9, end('a="x\\"yz" b', 2), "a backslash escapes the next character")
+        self.assertEqual(-1, end('a="xyz"b', 2), "a closing quote followed by another character")
+        self.assertEqual(-1, end('a="xyz" b', 2), "no-break space is not space")
+        self.assertEqual(-1, end('a="xyz b', 2), "no closing quote")
+        self.assertEqual(-1, end("a=xyz b", 2), "not quoted")
+        self.assertEqual(7, generator.pair_value_end('a="xyz" b=c', 2))
+        self.assertEqual(10, generator.pair_value_end('a="xyz"b c', 2), "run-on to the end of the text")
+
+    def test_quoted_value_keeps_the_text_after_it(self):
+        R = self.R
+        self.pairs('PASSWORD="a" TOKEN="b" visible-marker', 'PASSWORD="' + R + '" TOKEN="' + R + '" visible-marker')
+        self.pairs("password='a', then more", "password='" + R + "', then more")
+        self.pairs('password="a"; then more', 'password="' + R + '"; then more')
+        self.pairs('password="a"', 'password="' + R + '"')
+        self.pairs('password = "a" then more', 'password = "' + R + '" then more')
+        self.pairs('"password"="a" then more', '"password"="' + R + '" then more')
+        self.pairs('password=\\"a\\" then more', 'password=\\"' + R + '\\" then more')
+
+    def test_other_values_run_on(self):
+        R = self.R
+        self.pairs('password="a"b then more', "password=" + R)
+        self.pairs('password="a" then more', "password=" + R)
+        self.pairs('password="a then more', "password=" + R)
+        self.pairs('password=a token="b" then more', "password=" + R)
+        self.pairs('log "cookie"="a" then more', 'log "cookie"=' + R)
+
+    def test_bundle_appends_the_literal_cases(self):
+        names = list(self.bundle)
+        self.assertEqual(len(self.rows), len(self.bundle), "no duplicate name")
+        self.assertEqual([case["name"] for case in self.data["new_cases"]], names[7887:])
+
+    def test_new_cases_are_generated_with_their_literal_expectation(self):
+        new = self.data["new_cases"]
+        self.assertEqual(29, len(new))
         missing, mismatched = [], []
         for case in new:
             actual = self.bundle.get(case["name"])
@@ -1804,7 +1890,14 @@ class PairRule1eR2Tests(unittest.TestCase):
                 mismatched.append(case["name"])
             if self.reference.scrub(case["value"], case["path"], framed=case["site"] != "free_text_urls") != case["expected"]:
                 mismatched.append(case["name"] + " (reference)")
-        self.assertEqual(([], []), (missing[:5], mismatched[:5]), f"{len(missing)} missing, {len(mismatched)} mismatched")
+        self.assertEqual(([], []), (missing, mismatched))
+
+    def test_changed_cases(self):
+        for name, change in self.data["changed"].items():
+            with self.subTest(case=name):
+                self.assertEqual(change["input"], self.bundle[name]["input"])
+                self.assertEqual(change["expected"], self.bundle[name]["expected"])
+                self.assertTrue(PairRuleTests.more_redacted(change["input"]["value"], change["expected"]))
 
 
 class SharedCopyTests(unittest.TestCase):

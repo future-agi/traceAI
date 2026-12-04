@@ -90,6 +90,26 @@ func TestPairRuleJSONQuotedNames(t *testing.T) {
 	})
 }
 
+// A quoted name=value or name: value value ends at its closing quote when space, ',', ';' or the end of the text follows it, and
+// keeps its quotes; anything else after the closing quote, and an unquoted value, runs on to the true end.
+func TestPairRuleQuotedValueEnd(t *testing.T) {
+	var cases []pairRuleCase
+	for _, framed := range []bool{true, false} {
+		cases = append(cases,
+			pairRuleCase{name: "two pairs", value: `"log PASSWORD=\"TAILA\" TOKEN=\"TAILB\" visible-marker"`, expected: `"log PASSWORD=\"<redacted>\" TOKEN=\"<redacted>\" visible-marker"`, framed: framed},
+			pairRuleCase{name: "apostrophes then comma", value: `"log password='TAILA', then more"`, expected: `"log password='<redacted>', then more"`, framed: framed},
+			pairRuleCase{name: "colon then semicolon", value: `"log password: \"TAILA\"; then more"`, expected: `"log password: \"<redacted>\"; then more"`, framed: framed},
+			pairRuleCase{name: "end of the text", value: `"log password=\"TAILA\""`, expected: `"log password=\"<redacted>\""`, framed: framed},
+			pairRuleCase{name: "escaped quotes", value: `"log password=\\\"TAILA\\\" then more"`, expected: `"log password=\\\"<redacted>\\\" then more"`, framed: framed},
+			pairRuleCase{name: "glued", value: `"log password=\"TAILA\"TAILB then more"`, expected: `"log password=<redacted>"`, framed: framed},
+			pairRuleCase{name: "no-break space", value: `"log password=\"TAILA\" then more"`, expected: `"log password=<redacted>"`, framed: framed},
+			pairRuleCase{name: "unquoted", value: `"log password=TAILA token=\"TAILB\" then more"`, expected: `"log password=<redacted>"`, framed: framed},
+		)
+	}
+	cases = append(cases, pairRuleCase{name: "structured", value: `"{\"msg\": \"log password=\\\"TAILA\\\"\", \"n\": 1}"`, expected: `"{\"msg\":\"log password=\\\"<redacted>\\\"\",\"n\":1}"`, framed: true})
+	runPairRuleCases(t, cases)
+}
+
 // Rule group 6: map keys go through the export text rules; keys that collide after scrubbing keep one key whose value is the placeholder.
 func TestPairRuleMapKeys(t *testing.T) {
 	runPairRuleCases(t, []pairRuleCase{

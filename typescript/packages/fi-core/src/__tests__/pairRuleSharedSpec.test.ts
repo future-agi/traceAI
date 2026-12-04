@@ -45,6 +45,7 @@ const GROUPS: [string, (covers: string[]) => boolean][] = [
   ["13 --name and single-dash flags: gaps, line breaks and encoded controls", c => c.some(tag => tag.startsWith("dashes-") || tag === "single-dash-flags")],
   ["14 quoted names with '=' or %3D are pairs", c => c.includes("quoted-name-equals")],
   ["15 data URIs: a continuation line needs trailing base64 padding", c => c.includes("data-uri-continuation")],
+  ["16 quoted values end at their closing quote before space, ',', ';' or the end", c => c.includes("quoted-value-end")],
 ];
 
 describe("shared privacy spec v4, per rule group", () => {
@@ -58,6 +59,26 @@ describe("shared privacy spec v4, per rule group", () => {
     const { count, failed } = failures(() => true);
     expect(count).toBe(bundle.cases.length);
     expect(failed).toEqual([]);
+  });
+});
+
+describe("16 a quoted value ends at its closing quote", () => {
+  // Space, ',', ';' or the end of the text after the closing quote ends the value, which keeps its quotes; anything else after
+  // it, and an unquoted value, runs on to the true end. Each output reads the same when it is read again.
+  const cases: [string, string][] = [
+    ['log PASSWORD="TAILA" TOKEN="TAILB" visible-marker', 'log PASSWORD="<redacted>" TOKEN="<redacted>" visible-marker'],
+    ["log password='TAILA', then more", "log password='<redacted>', then more"],
+    ['log password: "TAILA"; then more', 'log password: "<redacted>"; then more'],
+    ['log password="TAILA"', 'log password="<redacted>"'],
+    ['log password=\\"TAILA\\" then more', 'log password=\\"<redacted>\\" then more'],
+    ['log password="TAILA"TAILB then more', "log password=<redacted>"],
+    ['log password="TAILA" then more', "log password=<redacted>"],
+    ['log password=TAILA token="TAILB" then more', "log password=<redacted>"],
+  ];
+  const prose = (text: string) => scrubValue(text, [], "", 0, false, undefined, indexPrivacyHints([]), false);
+  test.each(cases)("%j", (input, expected) => {
+    expect(prose(input)).toBe(expected);
+    expect(prose(expected)).toBe(expected);
   });
 });
 
@@ -82,6 +103,7 @@ describe("9 performance: the pair rule and the URL catalog stay linear", () => {
     ["names past their window before '='", fill("x".repeat(200) + "=" + "w".repeat(12) + " "), false, "w".repeat(12)],
     ["--name and line breaks", fill("--token\n" + "w".repeat(12) + " "), false, "w".repeat(12)],
     ["path segment and fragment pairs in a whole URL value", fill(";a=1;password=" + "w".repeat(12), "https://example.invalid/p"), true, "w".repeat(12)],
+    ["quoted values in prose", fill('password="' + "w".repeat(12) + '" '), false, "w".repeat(12)],
   ];
   // A text whose passes rewrite it is read again by the owner scan; past limits.max_text_chars in total that fails closed
   // with the text budget error (the export boundary keeps no part of the value), as before this rule.
