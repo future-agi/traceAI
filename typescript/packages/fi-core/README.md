@@ -571,7 +571,9 @@ plus the resumed and forked-from session ids `claude_agent.resume_session_id`,
 as application spans that `@traceai/auto` forwards, keep the credential name rule
 for these keys, so a session-named value on them is exported as `<redacted>`.
 Their values are still never registered as secrets, so an FI span with the same
-session id keeps it.
+session id keeps it. On FI tracer spans the session id also appears as
+`gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
+the span's `session.id` is exported as that `session.id` is.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,
