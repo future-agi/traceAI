@@ -22,10 +22,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   plan:
     name: Recipe plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -98,6 +103,7 @@ jobs:
     if: always()
     needs: [plan, recipe]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Require every planned recipe contract
         env:
