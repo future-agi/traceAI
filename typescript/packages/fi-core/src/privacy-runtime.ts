@@ -1926,9 +1926,18 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       // The pair's context: the spaces before its value, then its name and separator (the word before them).
       let context = start;
       while (context > 0 && start - context < 8 && pySpace(text[context - 1])) context--;
+      const separator = context - 1;
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
-      if (cutIn(name, to) || crosses(name, from, to)) add(from, to);
+      if (!(cutIn(name, to) || crosses(name, from, to))) continue;
+      // A name=value value that ends at its closing quote (quotedValueEnd) is forced without its quotes: the pair rule that reads the
+      // union afterwards then still reads a quoted value there and ends it at that quote, as the read with no registered value does.
+      // A bare placeholder in its place would be read as an unquoted value and run on to the end of the text. A value after a quoted
+      // name and ':' (the JSON quoted-name ruling) is forced as before.
+      const mark = quotedValueEnd(text, start) === end && !(text[separator] === ":" && jsonName(text, separator) !== undefined)
+        ? (text.startsWith(ESCAPED_QUOTE, start) ? ESCAPED_QUOTE.length : 1) : 0;
+      if (mark) add(back(start + mark, false, layers.length), back(end - mark, true, layers.length));
+      else add(from, to);
     }
   }
   return result.sort((a, b) => a.start - b.start);
@@ -1989,13 +1998,32 @@ function catalogPairs(value: string, secrets: readonly string[], owned: Span[] |
 function movedSpans(spans: readonly Span[], edits: readonly SourceRange[]): Span[] {
   const moved: Span[] = [];
   let shift = 0, k = 0;
+  // A union placeholder that holds a forced span stays marked as one when it moves (see scrubWrittenSpans).
+  const move = (span: Span): Span => span.forced
+    ? { start: span.start + shift, end: span.end + shift, omission: span.omission, forced: true }
+    : { start: span.start + shift, end: span.end + shift, omission: span.omission };
   for (const edit of edits) {
-    while (k < spans.length && spans[k].end <= edit.start) { moved.push({ start: spans[k].start + shift, end: spans[k].end + shift, omission: spans[k].omission }); k++; }
+    while (k < spans.length && spans[k].end <= edit.start) { moved.push(move(spans[k])); k++; }
     while (k < spans.length && spans[k].start < edit.end) k++;
     shift += (edit.text ?? replacement).length - (edit.end - edit.start);
   }
-  for (; k < spans.length; k++) moved.push({ start: spans[k].start + shift, end: spans[k].end + shift, omission: spans[k].omission });
+  for (; k < spans.length; k++) moved.push(move(spans[k]));
   return moved;
+}
+/** The placeholders the scrub wrote in a text, for the second known-secret scan of embeddedText: the known secrets it replaced (`edited`)
+ * and the union placeholders that hold a forced span (`owned`, spanUnion and movedSpans keep them marked), merged by start in one pass.
+ * As in the first scan, such a placeholder and the gap it ends are not charged: a text with many forced unions and one secret left
+ * outside them is read within the budget it was read in before that secret was replaced. Both lists are sorted and disjoint. */
+function scrubWrittenSpans(edited: readonly SourceRange[], owned: readonly Span[] | undefined): SourceRange[] {
+  const forced = owned ? owned.filter(span => span.forced) : [];
+  if (!forced.length) return edited as SourceRange[];
+  const merged: SourceRange[] = [];
+  let a = 0, b = 0;
+  while (a < edited.length || b < forced.length) {
+    if (b >= forced.length || a < edited.length && edited[a].start <= forced[b].start) merged.push(edited[a++]);
+    else { merged.push({ start: forced[b].start, end: forced[b].end }); b++; }
+  }
+  return merged;
 }
 // ---- End of the shared privacy spec v4 section. ----
 export interface PrivacyBudget { nodes: number; text: number; seen: WeakSet<object> }
@@ -3423,7 +3451,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
     // The placeholders this scrub wrote are not charged by this second scan; one forward pass over the sorted edits keeps the secrets
     // that no edit touches.
     let edit = 0;
-    const left = ranges.length ? scanned(budget, () => knownSecretRanges(value, secrets, depth, budget, edited)).filter(range => {
+    const left = ranges.length ? scanned(budget, () => knownSecretRanges(value, secrets, depth, budget, scrubWrittenSpans(edited, owned))).filter(range => {
       while (edit < edited.length && edited[edit].end <= range.start) edit++;
       return !(edit < edited.length && edited[edit].start < range.end);
     }) : [];

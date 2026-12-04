@@ -203,8 +203,6 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
     const cases = familyR4t();
     expect(cases.length).toBe(23040);
     const above: number[] = [], invalid: number[] = [];
-    // The first rows above scrubValue, written out whole so that a failure shows both outputs and the windows only scrubAttribute shows.
-    const detail: unknown[] = [];
     for (const c of cases) {
       const attr = scrubAttribute(c.input, c.registered), value = scrubValue(c.input, c.registered);
       let kind = "text";
@@ -212,13 +210,9 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
       if (kind === "string" && !isJSONString(attr)) invalid.push(c.id);
       if (wholeValue(value)) continue;
       const values = plants(c.input), shown = windowsShown(value, values);
-      const extra = [...windowsShown(attr, values)].filter(window => !shown.has(window));
-      if (extra.length) {
-        above.push(c.id);
-        if (detail.length < 3) detail.push({ id: c.id, cls: c.cls, input: c.input, registered: c.registered, attr, value, extra: extra.sort() });
-      }
+      if ([...windowsShown(attr, values)].some(window => !shown.has(window))) above.push(c.id);
     }
-    expect({ above: above.length, invalid: invalid.length, firstAbove: above.slice(0, 5), detail }).toEqual({ above: 0, invalid: 0, firstAbove: [], detail: [] });
+    expect({ above: above.length, invalid: invalid.length, firstAbove: above.slice(0, 5) }).toEqual({ above: 0, invalid: 0, firstAbove: [] });
   }, 300000);
 });
 
