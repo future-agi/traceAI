@@ -91,6 +91,7 @@ jobs:
           name: csharp-tests-otel-${{ matrix.otel }}
           path: TestResults/*.trx
           if-no-files-found: warn
+          retention-days: 1
 
   startup-hook-linux:
     name: Startup hook / Linux / .NET 8 and 10
@@ -131,3 +132,4 @@ jobs:
           name: csharp-startup-hook-linux
           path: TestResults/*.trx
           if-no-files-found: warn
+          retention-days: 1

@@ -70,3 +70,4 @@ jobs:
           name: watsonx-${{ matrix.name }}
           path: java/traceai-java-watsonx/target/surefire-reports/
           if-no-files-found: warn
+          retention-days: 1
