@@ -161,17 +161,6 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 		if s[i] != '"' {
 			continue
 		}
-		// A quote after an odd run of backslashes is an escaped quote (\"), written inside prose or inside a string one level up:
-		// it opens no JSON string token here. The pair rule already read it (a quoted value spelled \"...\" ends at its closing
-		// \"), and reading it as a token would cut a string out between two escaped quotes. Each backslash run before a quote is
-		// read once, so the scan stays linear.
-		slashes := 0
-		for i-1-slashes >= 0 && s[i-1-slashes] == '\\' {
-			slashes++
-		}
-		if slashes%2 == 1 {
-			continue
-		}
 		end := stringEnd(s, i)
 		var token string
 		complete := json.Unmarshal([]byte(s[i:end]), &token) == nil
@@ -220,7 +209,12 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 		if token, ok = privacyStringToken(raw, budget.cutText); !ok {
 			break
 		}
-		if scrubbed := privacyWalk(token, key, secrets, budget, depth+1, mediaHint{}, nil, true).(string); scrubbed != token {
+		// A token opened by an escaped quote (\" in prose, or in a string one level up) is decoded and walked like any other, so a
+		// known secret, a URL userinfo or media written with escapes is still hidden. Its rewrite is kept only where the walk hid a
+		// character: a walk that only inserted placeholders read pieces cut out between escaped quotes the pair rule already wrote
+		// (\"<redacted>\" ends a quoted value, and the piece between two of them can end at a pair with no value).
+		if scrubbed := privacyWalk(token, key, secrets, budget, depth+1, mediaHint{}, nil, true).(string); scrubbed != token &&
+			!(escapedQuoteAt(s, start) && onlyPlaceholdersAdded(token, scrubbed)) {
 			out.WriteString(s[last:start])
 			out.WriteString(dump(scrubbed))
 			last = stop
@@ -232,6 +226,21 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 	}
 	out.WriteString(s[last:])
 	return out.String()
+}
+
+// escapedQuoteAt reports a quote at k after an odd run of backslashes (an escaped quote). Only the run right before k is read.
+func escapedQuoteAt(s string, k int) bool {
+	slashes := 0
+	for k-1-slashes >= 0 && s[k-1-slashes] == '\\' {
+		slashes++
+	}
+	return slashes%2 == 1
+}
+
+// onlyPlaceholdersAdded reports that scrubbed is token with credential placeholders inserted and nothing else changed: no character
+// of token is hidden. Linear.
+func onlyPlaceholdersAdded(token, scrubbed string) bool {
+	return strings.ReplaceAll(scrubbed, CredentialRedacted, "") == strings.ReplaceAll(token, CredentialRedacted, "")
 }
 
 // Only walk already-parsed JSON/native form values. Credential ancestry is kept

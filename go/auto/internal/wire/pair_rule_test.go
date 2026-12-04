@@ -101,6 +101,8 @@ func TestPairRuleQuotedValueEnd(t *testing.T) {
 			pairRuleCase{name: "colon then semicolon", value: `"log password: \"TAILA\"; then more"`, expected: `"log password: \"<redacted>\"; then more"`, framed: framed},
 			pairRuleCase{name: "end of the text", value: `"log password=\"TAILA\""`, expected: `"log password=\"<redacted>\""`, framed: framed},
 			pairRuleCase{name: "escaped quotes", value: `"log password=\\\"TAILA\\\" then more"`, expected: `"log password=\\\"<redacted>\\\" then more"`, framed: framed},
+			// The decode of the text between two escaped quotes adds nothing to placeholders the pair rule already wrote.
+			pairRuleCase{name: "escaped quotes, two pairs", value: `"log password=\\\"TAILA\\\" token=\\\"TAILB\\\" then more"`, expected: `"log password=\\\"<redacted>\\\" token=\\\"<redacted>\\\" then more"`, framed: framed},
 			pairRuleCase{name: "glued", value: `"log password=\"TAILA\"TAILB then more"`, expected: `"log password=<redacted>"`, framed: framed},
 			pairRuleCase{name: "no-break space", value: `"log password=\"TAILA\" then more"`, expected: `"log password=<redacted>"`, framed: framed},
 			pairRuleCase{name: "unquoted", value: `"log password=TAILA token=\"TAILB\" then more"`, expected: `"log password=<redacted>"`, framed: framed},
@@ -108,6 +110,26 @@ func TestPairRuleQuotedValueEnd(t *testing.T) {
 	}
 	cases = append(cases, pairRuleCase{name: "structured", value: `"{\"msg\": \"log password=\\\"TAILA\\\"\", \"n\": 1}"`, expected: `"{\"msg\":\"log password=\\\"<redacted>\\\"\",\"n\":1}"`, framed: true})
 	runPairRuleCases(t, cases)
+}
+
+// A string token opened by an escaped quote in prose (escaped JSON written into a message) is still decoded and walked: a registered
+// secret written with JSON escapes and a URL userinfo with escaped slashes are hidden, though the text rule cannot read either.
+func TestEscapedFragmentInProseIsDecoded(t *testing.T) {
+	for _, framed := range []bool{true, false} {
+		secret := "PLNTq7Zr4kXw9/zz"
+		got, _ := privacyWalk(`upstream said {\"note\": \"PLNTq7Zr4kXw9\/zz\"} retrying`, "", []string{secret}, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if strings.Contains(got, "PLNTq7Zr4kXw9") || !strings.Contains(got, CredentialRedacted) {
+			t.Fatalf("framed=%v: escaped registered secret exported: %q", framed, got)
+		}
+		got, _ = privacyWalk(`log {\"url\": \"https:\/\/alice:hunter2@h.example\/x\"} more`, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if strings.Contains(got, "hunter2") || strings.Contains(got, "alice") {
+			t.Fatalf("framed=%v: escaped URL userinfo exported: %q", framed, got)
+		}
+		got, _ = privacyWalk(`log \"https:\/\/u:pw@h.example\/p\" end`, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if strings.Contains(got, ":pw@") {
+			t.Fatalf("framed=%v: escaped URL userinfo exported: %q", framed, got)
+		}
+	}
 }
 
 // Rule group 6: map keys go through the export text rules; keys that collide after scrubbing keep one key whose value is the placeholder.

@@ -1848,6 +1848,7 @@ class PairRuleQuotedEndTests(unittest.TestCase):
         self.assertEqual(7, end('a="xyz"', 2))
         self.assertEqual(9, end('a=\\"xyz\\" b', 2))
         self.assertEqual(9, end('a="x\\"yz" b', 2), "a backslash escapes the next character")
+        self.assertEqual(13, end('a=\\"x\\\\\\" y\\" b', 2), "an escaped quote that an inner backslash escapes does not close")
         self.assertEqual(-1, end('a="xyz"b', 2), "a closing quote followed by another character")
         self.assertEqual(-1, end('a="xyz" b', 2), "no-break space is not space")
         self.assertEqual(-1, end('a="xyz b', 2), "no closing quote")
