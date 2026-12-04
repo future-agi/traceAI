@@ -15,8 +15,13 @@ const userinfoSecrets = ["alid/?token=V&safe=https://u:PLNTxPLNTxPLNTxPLNTx"];
 // Many forced pieces: a pair whose name a registered value takes out precedes a key the value shapes hide in either read; one pair at
 // the start makes the two reads disagree both ways; a long run of 's' is shown by both reads.
 const pieceSeed = '": pwd="MKE58F711" end';
+// The same seed with its closing quote glued to the next word: a quoted value followed by anything but a space, ',', ';' or the end
+// runs on to the true end of the text, so the many pieces after it stay one forced read up to 1.28M characters. With the quote
+// followed by a space the value ends there, and the thousands of pieces after it are read one by one: past the structure budget at
+// 1.28M, where the text fails closed (see the crossing texts below), which a timing test cannot measure.
+const runOnSeed = '": pwd="MKE58F711"end';
 const manyPieces = (length: number) => {
-  let text = pieceSeed + "\n\n" + ("s".repeat(63) + " ").repeat(Math.floor(length / 128)) + "\n\ncfg ";
+  let text = runOnSeed + "\n\n" + ("s".repeat(63) + " ").repeat(Math.floor(length / 128)) + "\n\ncfg ";
   for (let i = 0; text.length < length; i++) text += "PLNTpre password=sk-" + i.toString(36).padStart(4, "0") + "q".repeat(16) + " ";
   return text;
 };
@@ -111,8 +116,9 @@ describe("which read is kept when the two reads disagree both ways", () => {
     for (const length of [4_000, 16_000, 64_000]) {
       const output = run(manyLengths(length), pieceSecrets) as string;
       const cut = output.indexOf("\n\ncfg ") + "\n\ncfg ".length, head = output.slice(0, cut), tail = output.slice(cut);
-      // Only the seed's '": ', the value's closing quote, " end" and "cfg " can show before the pieces.
-      expect(head).toBe('": <redacted>" end\n\ncfg ');
+      // The union hides the seed's '": ', the registered 'pwd="MKE58F7' and the rest of the quoted value; its closing quote, " end"
+      // and "cfg " show before the pieces.
+      expect(head).toBe('<redacted>" end\n\ncfg ');
       expect(tail).toMatch(/^<redacted>word=<redacted>word=<redacted>word=/);
       expect(tail.split("<redacted>word=").join("")).toBe("<redacted>");
     }
