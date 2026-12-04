@@ -1,3 +1,7 @@
+## [Unreleased]
+### Changed
+- When the Agents SDK records an error on a top-level span of a trace, as it does for a failed run (`Error in agent run` on the task span), the trace's root span has status `ERROR`, with the error message as its description. The error `data` is not copied to the root span, and the description follows `hideErrorDetails` like other error spans. A failed nested span, such as a tool call the agent recovers from, leaves the root span `OK`.
+
 ## [0.2.1] - 2026-10-26
 ### Fix
 - A failed span's status description is now the error message only. It was `"<message>: <data>"`, where `data` (e.g. a tool's error text) can quote content and printed as `[object Object]` for objects. `data` now goes to `exception.message` on an exception event, which is dropped when error details are hidden.
