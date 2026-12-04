@@ -88,6 +88,23 @@ describe("PII redaction of events, exceptions and the status", () => {
       expect(event?.attributes).toEqual({ "retry.reason": "rate limited for <EMAIL_ADDRESS>", "retry.attempt": 2 });
     });
 
+    it("keeps correlation IDs on span, event and link attributes", () => {
+      const tracer = tracerWith(config);
+      const parent = tracer.startSpan("parent");
+      const ids = { "session.id": "4111111111111111", "user.id.0": "4111111111111111" };
+      const span = tracer.startSpan("llm", {
+        attributes: ids,
+        links: [{ context: parent.spanContext(), attributes: ids }],
+      });
+      span.addEvent("retry", { ...ids, "retry.reason": "card 4111111111111111" });
+      span.end();
+      const recorded = onlySpan();
+      expect(recorded.attributes).toMatchObject(ids);
+      expect(recorded.links[0].attributes).toMatchObject(ids);
+      expect(recorded.events[0].attributes).toEqual({ ...ids, "retry.reason": "card <CREDIT_CARD>" });
+      parent.end();
+    });
+
     it("a thrown string is redacted", () => {
       const span = tracerWith(config).startSpan("llm");
       span.recordException(`no account for ${EMAIL}`);

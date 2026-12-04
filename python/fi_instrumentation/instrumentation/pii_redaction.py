@@ -121,13 +121,18 @@ _CREDIT_CARD_RE = re.compile(
 )
 
 # Do not match the last ten/eleven digits of a longer identifier. A negative
-# word lookbehind also keeps the full leading '+'/'(' in a telephone match;
-# placing a word boundary before those non-word characters would leave them.
-# A JSON escape before the number (backslash followed by n, t or r) also starts a
-# match, so a phone after a newline in serialized metadata or messages is found.
+# word lookbehind also keeps the full leading '+'/'(' in a telephone match.
+# A JSON escape also starts a match in serialized metadata or messages.
 _PHONE_RE = re.compile(
     r"(?:(?<!\w)|(?<=\\[ntr]))"
-    r"(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}\b"
+    r"(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\w)"
+)
+
+# A plus-prefixed phone can overlap a card or dotted IP candidate. Match the
+# whole phone before those passes, but don't change the order for bare numbers.
+# Single separators are internal; punctuation or repeated spaces delimit it.
+_INTERNATIONAL_PHONE_RE = re.compile(
+    r"(?:(?<!\w)|(?<=\\[ntr]))\+[1-9](?:[ .-]?\d){6,14}(?!\w|[ .-]\d)"
 )
 
 _IP_RE = re.compile(
@@ -185,22 +190,33 @@ def _is_card_like(candidate: str) -> bool:
     return _luhn_ok(digits)
 
 
-def _redact_credit_cards(text: str) -> str:
-    """Replace card-shaped, Luhn-valid candidates, leaving other numbers intact."""
-    def replace(match: re.Match[str]) -> str:
-        candidate = match.group(0)
-        if _is_card_like(candidate):
-            return "<CREDIT_CARD>"
-        # A valid 16-digit card may be followed by a separate short number
-        # (or the area code of a phone). Trying the longer candidate must not
-        # remove the existing protection for that complete 16-digit card.
-        if re.fullmatch(r"\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}", candidate):
-            prefix = candidate[:19]
-            if _is_card_like(prefix):
-                return "<CREDIT_CARD>" + candidate[19:]
-        return candidate
+_CARD_GROUP_SEPARATOR_RE = re.compile(r"[ -]+(?=\d)")
 
-    return _CREDIT_CARD_RE.sub(replace, text)
+
+def _redact_credit_cards(text: str) -> str:
+    """Retry at each digit-group start when a greedy candidate is rejected."""
+    parts = []
+    copied_until = search_from = 0
+    while (match := _CREDIT_CARD_RE.search(text, search_from)) is not None:
+        candidate = match.group(0)
+        search_from = match.end()
+        length = len(candidate) if _is_card_like(candidate) else 0
+        if not length:
+            # Try shorter whole-group prefixes before moving to the next start.
+            separators = list(_CARD_GROUP_SEPARATOR_RE.finditer(candidate))
+            for separator in reversed(separators):
+                if _is_card_like(candidate[:separator.start()]):
+                    length = separator.start()
+                    break
+            if not length and separators:
+                search_from = match.start() + separators[0].end()
+        if length:
+            parts.extend((text[copied_until:match.start()], "<CREDIT_CARD>"))
+            copied_until = search_from = match.start() + length
+    if not parts:
+        return text
+    parts.append(text[copied_until:])
+    return "".join(parts)
 
 
 # Exempt the correlation identifier fields from issue #195, not an allowlist
@@ -236,6 +252,8 @@ def redact_pii_in_string(text: str) -> str:
         return text
     if "@" in text:
         text = _redact_email_addresses(text)
+    if "+" in text:
+        text = _INTERNATIONAL_PHONE_RE.sub("<PHONE_NUMBER>", text)
     for pattern, replacement in _PII_PATTERNS:
         if pattern is _CREDIT_CARD_RE:
             text = _redact_credit_cards(text)
