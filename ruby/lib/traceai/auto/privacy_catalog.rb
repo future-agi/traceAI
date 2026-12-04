@@ -617,55 +617,7 @@ module TraceAI
           (length - rest <= 2 && JAVA_FINAL_TERMINATORS.include?(sub(t, rest, length))))
       end
 
-      # The end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is followed by
-      # space (JAVA_SPACE), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same mark (a
-      # backslash escapes the next character); one opened by an escaped quote (\") closes at the first escaped quote that no inner
-      # backslash escapes, as escaped_string_end reads it. An unclosed value, or a closing quote followed by anything else, gives -1.
-      def quoted_value_end(t, start)
-        length = t.length
-        closing = -1
-        if starts?(t, ESCAPED_QUOTE, start)
-          i = start + 2
-          inner = false
-          while i < length && closing.negative?
-            if t[i] == '\\' && i + 1 < length
-              outer = t[i + 1]
-              i += 2
-              if inner
-                inner = false
-              elsif outer == '\\'
-                inner = true
-              elsif outer == '"'
-                closing = i
-              end
-            else
-              i += 1
-              inner = false
-            end
-          end
-        elsif start >= 0 && start < length && (t[start] == '"' || t[start] == "'")
-          mark = t[start]
-          i = start + 1
-          i += (t[i] == '\\' ? 2 : 1) while i < length && t[i] != mark
-          closing = i + 1 if i < length
-        end
-        return -1 if closing.negative?
-        return -1 if closing < length && !JAVA_SPACE.key?(t[closing]) && t[closing] != ',' && t[closing] != ';'
-        closing
-      end
-
-      # The replacement of the name=value value t[value...stop]: a quoted value that ends at its closing quote (quoted_value_end)
-      # keeps its quote spelling around the placeholder, so that the export reads the same when it is read again; any other value is
-      # the placeholder alone.
-      def quoted_placeholder(t, value, stop, placeholder)
-        return placeholder unless quoted_value_end(t, value) == stop
-        mark = starts?(t, ESCAPED_QUOTE, value) ? ESCAPED_QUOTE : t[value]
-        mark + placeholder + mark
-      end
-
-      # The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A quoted value ends at its
-      # closing quote when quoted_value_end says so; else a value opened by a quote or an apostrophe is read to its closing quote
-      # and then on like any other.
+      # The true end of a name=value value: a pair boundary with no bracket open, or the end of the text.
       def pair_value_end(t, start)
         length = t.length
         return length if start >= length
@@ -675,8 +627,6 @@ module TraceAI
           close = find(t, '-----', stop + 8)
           return close.negative? ? length : close + 5
         end
-        quoted = quoted_value_end(t, start)
-        return quoted unless quoted.negative?
         first = t[start]
         i = start
         if first == '"' || first == "'"
@@ -1286,10 +1236,7 @@ module TraceAI
             name = quoted_pair.call(json_name(t, i))[1]
             start = value
             stop = equals_value_end.call(i, size, name)
-            unless PAIR_LIST_HEADERS.key?(normalize(name))
-              stop = consumed_end(t, value, stop, decide)
-              replacement = quoted_placeholder(t, value, stop, REDACTED)
-            end
+            stop = consumed_end(t, value, stop, decide) unless PAIR_LIST_HEADERS.key?(normalize(name))
           elsif char == '=' || char == ':' || encoded_equals?(t, i)
             size = char == '=' || char == ':' ? 1 : 3
             pair, name, overflow = separator_pair(t, i, size, copied, credential)
@@ -1306,9 +1253,7 @@ module TraceAI
                 stop = value
                 stop += 1 while stop < length && t[stop] != "\n" && t[stop] != "\r"
               else
-                # A quoted value that ends at its closing quote keeps its quotes.
                 stop = consumed_end(t, value, pair_value_end(t, value), decide)
-                replacement = quoted_placeholder(t, value, stop, REDACTED)
               end
             end
           elsif char == '-' && flag_dashes(t, i).positive? && (i.zero? || space?(t[i - 1]) || encoded_space_width(t, i, 0).positive?)

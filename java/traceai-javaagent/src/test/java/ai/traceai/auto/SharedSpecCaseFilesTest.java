@@ -7,13 +7,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The shared spec's case files of phases 1b, 1c, 1d and 1e r2 and of the quoted value end (spec/auto-instrumentation/notes): every
- * case input is exported by the agent and compared byte for byte with the bundle's expected value for that case. A case file's own
- * expected value is the bundle's, except where a later file's "changed" list gives the new one.
+ * The shared spec's case files of phases 1b, 1c, 1d and 1e r2 (spec/auto-instrumentation/notes): every case input is exported by
+ * the agent and compared byte for byte with the bundle's expected value for that case. A case file's own expected value is the
+ * bundle's, except where a later phase's "changed" list gives the new one.
  */
 class SharedSpecCaseFilesTest {
     static final List<String> FILES = List.of("pair-rule-1b-cases-1122.json", "pair-rule-1c-cases-1122.json", "pair-rule-1d-cases-1122.json",
-        "pair-rule-1e-r2-cases-1122.json", "pair-rule-quoted-end-cases.json");
+        "pair-rule-1e-r2-cases-1122.json");
 
     @Test void everyCaseInputOfThePhaseCaseFilesIsExportedAsTheBundleExpects() throws Exception {
         Map<String, Object> bundle = new HashMap<>();

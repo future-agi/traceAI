@@ -254,66 +254,8 @@ func nextPair(t []rune, start int, spaced bool) bool {
 	return true
 }
 
-// quotedValueEnd is the end of a quoted value that starts at start, or -1: the index after its closing quote when that quote is
-// followed by space (javaSpace), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the same
-// mark (a backslash escapes the next character); one opened by an escaped quote (\") closes at the first escaped quote that no
-// inner backslash escapes, as escapedStringEnd reads it. An unclosed value, or a closing quote followed by anything else, gives -1.
-func quotedValueEnd(t []rune, start int) int {
-	length, closing := len(t), -1
-	if runesAt(t, start, escapedQuote) {
-		i, inner := start+2, false
-		for i < length && closing < 0 {
-			if t[i] == '\\' && i+1 < length {
-				outer := t[i+1]
-				i += 2
-				if inner {
-					inner = false
-				} else if outer == '\\' {
-					inner = true
-				} else if outer == '"' {
-					closing = i
-				}
-			} else {
-				i++
-				inner = false
-			}
-		}
-	} else if start >= 0 && start < length && (t[start] == '"' || t[start] == '\'') {
-		mark, i := t[start], start+1
-		for i < length && t[i] != mark {
-			if t[i] == '\\' {
-				i += 2
-			} else {
-				i++
-			}
-		}
-		if i < length {
-			closing = i + 1
-		}
-	}
-	if closing < 0 || (closing < length && !javaSpace(t[closing]) && t[closing] != ',' && t[closing] != ';') {
-		return -1
-	}
-	return closing
-}
-
-// quotedPlaceholder is the replacement of the name=value value t[value:stop]: a quoted value that ends at its closing quote
-// (quotedValueEnd) keeps its quote spelling around the placeholder, so that the export reads the same when it is read again; any
-// other value is the placeholder alone.
-func quotedPlaceholder(t []rune, value, stop int, placeholder string) string {
-	if quotedValueEnd(t, value) != stop {
-		return placeholder
-	}
-	mark := string(t[value])
-	if runesAt(t, value, escapedQuote) {
-		mark = escapedQuote
-	}
-	return mark + placeholder + mark
-}
-
 // pairValueEnd is the true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that
-// starts with a private key header runs to the key's end line. A quoted value ends at its closing quote when quotedValueEnd says
-// so; else a value opened by a quote or an apostrophe is read to its closing quote and then on.
+// starts with a private key header runs to the key's end line; a quoted value is read to its closing quote and then on.
 func pairValueEnd(t []rune, start int) int {
 	length := len(t)
 	if start >= length {
@@ -329,9 +271,6 @@ func pairValueEnd(t []rune, start int) int {
 			return length
 		}
 		return closing + 5
-	}
-	if quoted := quotedValueEnd(t, start); quoted >= 0 {
-		return quoted
 	}
 	first, i := t[start], start
 	if first == '"' || first == '\'' {
@@ -1143,7 +1082,6 @@ func credentialPairs(s string, skip []pairSpan) string {
 			stop = p.equalsValueEnd(i, size, name)
 			if !pairListHeaders[privacyRules.normalize(name)] {
 				stop = consumedEnd(t, value, stop, p.decide)
-				replacement = quotedPlaceholder(t, value, stop, CredentialRedacted)
 			}
 		case c == '=' || c == ':' || encodedEquals(t, i):
 			// The separator: '=', ':', or %3D (%3d). The gap before it is read back whole.
@@ -1165,9 +1103,7 @@ func credentialPairs(s string, skip []pairSpan) string {
 				if !overflow && pairListHeaders[privacyRules.normalize(name)] {
 					stop = lineEnd(t, value)
 				} else {
-					// A quoted value that ends at its closing quote keeps its quotes.
 					stop = consumedEnd(t, value, pairValueEnd(t, value), p.decide)
-					replacement = quotedPlaceholder(t, value, stop, CredentialRedacted)
 				}
 			}
 		case c == '-' && (i == 0 || pySpace(t[i-1]) || encodedSpaceWidth(t, i, 0) > 0) && flagDashes(t, i) > 0:

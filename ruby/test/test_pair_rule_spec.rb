@@ -127,19 +127,6 @@ class PairRuleSpecTest < Minitest::Test
     assert_equal "&quot;password&quot;=#{R}", prose("&quot;password&quot;=#{V} keep")
   end
 
-  # A quoted value ends at its closing quote when space, ',', ';' or the end of the text follows it, and keeps its quotes;
-  # anything else after the closing quote, and an unquoted value, runs on to the true end.
-  def test_group_16_quoted_values_end_at_their_closing_quote
-    assert_equal %(log PASSWORD="#{R}" TOKEN="#{R}" visible-marker), prose(%(log PASSWORD="#{V}" TOKEN="#{V}" visible-marker))
-    assert_equal "log password='#{R}', then more", prose("log password='#{V}', then more")
-    assert_equal %(log password: "#{R}"; then more), prose(%(log password: "#{V}"; then more))
-    assert_equal %(log password="#{R}"), prose(%(log password="#{V}"))
-    assert_equal %(log password=\\"#{R}\\" then more), prose(%(log password=\\"#{V}\\" then more))
-    assert_equal "log password=#{R}", prose(%(log password="#{V}"tail then more))
-    assert_equal "log password=#{R}", prose(%(log password="#{V}" then more))
-    assert_equal "log password=#{R}", prose(%(log password=#{V} token="x" then more))
-  end
-
   # The spec's patterns read `\s`, `\b` and case-insensitive letters as Python does over str.
   def test_value_shapes_read_whitespace_boundaries_and_case_as_the_spec
     assert_equal R, prose("Bearer \u001cabcdefgh1234")
