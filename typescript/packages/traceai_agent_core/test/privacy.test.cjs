@@ -677,3 +677,90 @@ test("a stack parameter's resolved value is redacted with its parameter value", 
   const plain = { ParameterKey: "InstanceType", ParameterValue: "t3.micro", ResolvedValue: "t3.micro" };
   assert.deepEqual(redactValue(plain), plain);
 });
+
+// Credential flags in free text: only an unquoted single-token value is redacted, after every
+// other rule, so the result is never less redacted than without the flag pass.
+// redactStructured is the same pipeline without the flag pass, which runs only on top-level text.
+const redactWithoutCredentialFlags = (text) => redactStructured(text);
+
+test("a credential flag's unquoted single-token value is redacted", () => {
+  const cases = [
+    ["mysql --password hunter2 --host db", "mysql --password [REDACTED] --host db"],
+    ["--token abc", "--token [REDACTED]"],
+    ["run -token abc next", "run -token [REDACTED] next"],
+    ["run --password=hunter2", "run --password=[REDACTED]"],
+    ["run --token:abc", "run --token:[REDACTED]"],
+    ['cmd "--password=hunter2"', 'cmd "--password=[REDACTED]"'],
+    ["a,--token=abc", "a,--token=[REDACTED]"],
+    ["a\\n--password=hunter2", "a\\n--password=[REDACTED]"],
+    ["---password=hunter2", "---password=[REDACTED]"],
+    // An escape ends a value, and the flag after it is still read.
+    ["mysql --user root\\n--password=hunter2", "mysql --user root\\n--password=[REDACTED]"],
+    ['sh -c \\"mysql --password=hunter2\\"', 'sh -c \\"mysql --password=[REDACTED]\\"'],
+    // Not credential flags, or no value: unchanged.
+    ["ssh -p 2222 host", "ssh -p 2222 host"],
+    ["mysql --password --user root", "mysql --password --user root"],
+    ["login --password --token abc", "login --password --token [REDACTED]"],
+    ["make --jobs 4", "make --jobs 4"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(redact(input), expected, input);
+    assert.equal(redact(redact(input)), redact(input), `twice: ${input}`);
+  }
+});
+
+// Inputs from the earlier, broader attempt's reviews. Each shape is outside the narrow rule, so
+// the output must be exactly what the other rules give on their own.
+const OUT_OF_SCOPE = [
+  'cmd = "mysql --password=" + pw\napi_key = "SYNTHETIC_A"',
+  "x = \"it's\"; cmd = 'mysql --token=' + t; api_key = 'SYNTHETIC_B'",
+  'tool --token=api_key="SYNTHETIC_C\nSYNTHETIC_D"',
+  "docker build --build-arg PRIVATE_KEY='SYNTHETIC_E\nSYNTHETIC_F'",
+  "tool --token-type Bearer\npassword: SYNTHETIC_I",
+  'mysql --password "SYNTHETIC_K" --host db',
+  "mysql --password='SYNTHETIC_L'",
+  "echo \"don't\"; mysql --password='SYNTHETIC_M'",
+  "docker login --password \\\n  SYNTHETIC_N",
+  "MYSQL_OPTS=--password=SYNTHETIC_O",
+  "kubectl create secret --from-literal=password=SYNTHETIC_P",
+  "--api-key: SYNTHETIC_Q",
+  // A token cut short by a comma, semicolon or a quote inside the word, or a lone ^ or $.
+  "mysql --password Pa,SYNTHETIC_R --host db",
+  '--password ab"SYNTHETIC_S"',
+  "--password $'SYNTHETIC_T'",
+  "--password ^\nSYNTHETIC_U",
+];
+
+test("shapes outside the narrow flag rule are left exactly as the other rules leave them", () => {
+  for (const input of OUT_OF_SCOPE)
+    assert.equal(redact(input), redactWithoutCredentialFlags(input), input);
+});
+
+test("the flag pass never exports a value the other rules hide", () => {
+  const corpus = [
+    ...OUT_OF_SCOPE,
+    '--token password = "SYNTHETIC_G\nSYNTHETIC_H"',
+    "--token x,pwd\n= SYNTHETIC_J",
+    "mysql --password SYNTHETIC_R --host db",
+    "run --password=SYNTHETIC_S and --token:SYNTHETIC_T",
+    'cmd "--password=SYNTHETIC_U", a,--token=SYNTHETIC_V',
+    "Authorization: Bearer SYNTHETIC_W --token SYNTHETIC_X",
+    '{"note": "run --password SYNTHETIC_Y", "password": "SYNTHETIC_Z"}',
+    // Embedded JSON in free text: the outer rules must read the fragment as they do without the pass.
+    'token=[REDACTED] ["run --password a%3Db"] SYNTHETIC_TAIL',
+    'token=[REDACTED] ["run --cookie sid%3Dabc"] mysql --password "SYNTHETIC_Q"',
+    "SECRET_CONFIG='{\"cmd\":\"login --password SYNTHETIC_A\",\"note\":\"don\\u0027t\",\"extra\":\"SYNTHETIC_Z\"}'",
+    '    {"cmd": "mysql --password SYNTHETIC_A",\n"ok": true} api_key: |\n  SYNTHETIC_Z',
+    // An escape ends a value: the flag after it is still read.
+    "mysql --user root\\n--password=SYNTHETIC_X",
+    'sh -c \\"mysql --password=SYNTHETIC_W\\"',
+  ];
+  for (const input of corpus) {
+    const base = redactWithoutCredentialFlags(input),
+      out = redact(input);
+    for (const secret of input.match(/SYNTHETIC_[A-Z]/g) ?? []) {
+      if (!base.includes(secret))
+        assert.ok(!out.includes(secret), `${secret} exported for: ${input}`);
+    }
+  }
+});
