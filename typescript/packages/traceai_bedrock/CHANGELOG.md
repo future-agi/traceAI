@@ -1,3 +1,9 @@
+## Unreleased
+
+### Changed
+- Bedrock Agents: an `InvokeAgent` / `InvokeInlineAgent` completion stream that is dropped before it ends, without `return()`, has its AGENT span ended best-effort on garbage collection as UNSET with `fi.stream.consumed=false`. When some events were read, the span also gets `fi.stream.partial=true`, and step spans that are still open end first. No timer runs and nothing is read ahead.
+- Bedrock Agents: a code-interpreter execution error and a `failureTrace` step set status ERROR with no status description and a stable `error.type`: `CodeInterpreterExecutionError`, or the failure code (`AgentFailure` when there is none). The error or failure text is recorded in `output.value`, where the hide settings apply.
+
 ## [0.2.1] - 2026-11-19
 
 ### Changed
