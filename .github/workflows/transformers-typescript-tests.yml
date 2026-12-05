@@ -78,3 +78,4 @@ jobs:
         with:
           name: transformers-fixtures-${{ matrix.transformers }}-${{ matrix.node }}
           path: ${{ runner.temp }}/fixtures/manifest.json
+          retention-days: 1

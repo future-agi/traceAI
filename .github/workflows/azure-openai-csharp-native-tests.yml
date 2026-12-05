@@ -74,3 +74,4 @@ jobs:
         with:
           name: azure-csharp-${{ matrix.framework }}-wire
           path: ${{ runner.temp }}/azure-csharp-wire
+          retention-days: 1

@@ -53,6 +53,7 @@ jobs:
         with:
           name: arconia-${{ matrix.arconia }}-test-reports
           path: java/examples/arconia-example/target/surefire-reports/
+          retention-days: 1
 
   anthropic-wrapper:
     name: Anthropic wrapper contract (${{ matrix.anthropic }})
@@ -78,6 +79,7 @@ jobs:
         with:
           name: anthropic-wrapper-${{ matrix.anthropic }}
           path: java/traceai-java-anthropic/target/surefire-reports/
+          retention-days: 1
 
   core-lifecycle:
     name: Core lifecycle (Java ${{ matrix.java }}, OTel ${{ matrix.otel }})
@@ -105,6 +107,7 @@ jobs:
           name: core-lifecycle-java-${{ matrix.java }}-otel-${{ matrix.otel }}
           path: java/traceai-java-core/target/surefire-reports/
           if-no-files-found: warn
+          retention-days: 1
 
   azure-search-compatibility:
     name: Azure Search SDK ${{ matrix.azure-search-version }}
@@ -163,6 +166,7 @@ jobs:
         with:
           name: anthropic-native-${{ matrix.anthropic }}-otel-${{ matrix.otel }}
           path: java/examples/anthropic-native-example/target/surefire-reports/
+          retention-days: 1
   reactor-java17:
     # The SDK modules target Java 17. traceai-java-quarkus-langchain4j requires
     # Java 21, so it is built by the Java 21 job below.
@@ -189,6 +193,7 @@ jobs:
           name: java17-test-reports
           path: java/**/target/surefire-reports/
           if-no-files-found: warn
+          retention-days: 1
   verify:
     name: Build, test, and validate Central artifacts
     runs-on: ubuntu-latest
@@ -234,3 +239,4 @@ jobs:
           name: java-test-reports
           path: java/**/target/surefire-reports/
           if-no-files-found: warn
+          retention-days: 1

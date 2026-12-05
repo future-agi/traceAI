@@ -150,9 +150,16 @@ class RubyWorkflowTests(unittest.TestCase):
         self.assertIn('include: ${{ fromJson(needs.plan.outputs.ruby) }}', self.build)
         self.assertIn('working-directory: ${{ matrix.dir }}', self.build)
         build = next(step for step in self.build.split('      - ') if 'gem build ' in step)
+        verify = next(step for step in self.build.split('      - ') if 'id: verify' in step)
         upload = next(step for step in self.build.split('      - ') if 'actions/upload-artifact@' in step)
-        for step in (build, upload):
+        for step in (build, verify):
             self.assertIn("if: '!matrix.registry_published'", step)
+        # Only a gem that installed with its packaged files is handed to the publish job.
+        self.assertIn('gem install --local --ignore-dependencies', verify)
+        self.assertIn('Gem::Package.new(ARGV[0]).spec', verify)
+        self.assertIn('echo "verified=true" >> "$GITHUB_OUTPUT"', verify)
+        self.assertIn("if: steps.verify.outputs.verified == 'true'", upload)
+        self.assertIn('retention-days: 1', upload)
         self.assertIn('name: ${{ matrix.tag }}', upload)
         self.assertIn('path: ${{ runner.temp }}/dist/*.gem', upload)
         self.assertIn('if-no-files-found: error', upload)

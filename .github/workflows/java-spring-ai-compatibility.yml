@@ -70,3 +70,4 @@ jobs:
           path: |
             java/traceai-spring-ai/target/surefire-reports/
             java/compatibility/spring-ai/target/surefire-reports/
+          retention-days: 1
