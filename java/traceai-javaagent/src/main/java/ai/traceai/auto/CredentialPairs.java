@@ -147,47 +147,8 @@ final class CredentialPairs {
         return true;
     }
 
-    /** The end of a quoted value that starts at {@code start}, or -1: the index after its closing quote when that quote is followed by
-     *  space ({@link Character#isWhitespace}), ',', ';' or the end of the text. A value opened by a quote or an apostrophe closes at the
-     *  same mark (a backslash escapes the next character); one opened by an escaped quote (\") closes at the first escaped quote that
-     *  no inner backslash escapes, as {@link #escapedStringEnd} reads it. An unclosed value, or a closing quote followed by anything
-     *  else, gives -1. One forward read. */
-    static int quotedValueEnd(String text, int start) {
-        int length = text.length(), close = -1;
-        if (text.startsWith(ESCAPED_QUOTE, start)) {
-            int i = start + 2;
-            boolean inner = false;
-            while (i < length && close < 0) {
-                if (text.charAt(i) == '\\' && i + 1 < length) {
-                    char outer = text.charAt(i + 1);
-                    i += 2;
-                    if (inner) inner = false;
-                    else if (outer == '\\') inner = true;
-                    else if (outer == '"') close = i;
-                } else { i++; inner = false; }
-            }
-        } else if (start >= 0 && start < length && (text.charAt(start) == '"' || text.charAt(start) == '\'')) {
-            char mark = text.charAt(start);
-            int i = start + 1;
-            while (i < length && text.charAt(i) != mark) i += text.charAt(i) == '\\' ? 2 : 1;
-            if (i < length) close = i + 1;
-        }
-        if (close < 0 || close < length && !Character.isWhitespace(text.charAt(close)) && text.charAt(close) != ',' && text.charAt(close) != ';') return -1;
-        return close;
-    }
-
-    /** The replacement of the name=value value from {@code value} to {@code stop}: a quoted value that ends at its closing quote
-     *  ({@link #quotedValueEnd}) keeps its quote spelling around the placeholder, so that the export reads the same when it is read
-     *  again; any other value is the placeholder alone. */
-    static String quotedPlaceholder(String text, int value, int stop, String placeholder) {
-        if (quotedValueEnd(text, value) != stop) return placeholder;
-        String mark = text.startsWith(ESCAPED_QUOTE, value) ? ESCAPED_QUOTE : String.valueOf(text.charAt(value));
-        return mark + placeholder + mark;
-    }
-
     /** The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
-     *  private key header runs to the key's end line. A quoted value ends at its closing quote when {@link #quotedValueEnd} says so;
-     *  else a value opened by a quote or an apostrophe is read to its closing quote and then on like any other. */
+     *  private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other. */
     static int pairValueEnd(String text, int start) {
         int length = text.length();
         if (start >= length) return length;
@@ -197,8 +158,6 @@ final class CredentialPairs {
             int close = text.indexOf("-----", end + 8);
             return close < 0 ? length : close + 5;
         }
-        int quoted = quotedValueEnd(text, start);
-        if (quoted >= 0) return quoted;
         char first = text.charAt(start);
         int i = start;
         if (first == '"' || first == '\'') {
@@ -691,10 +650,7 @@ final class CredentialPairs {
                     String name = quotedPair(jsonName(text, i)).name();
                     start = value;
                     stop = equalsValueEnd(i, size, name);
-                    if (!listHeader(name)) {
-                        stop = consumedEnd(text, value, stop, decideEnd);
-                        replacement = quotedPlaceholder(text, value, stop, REDACTED);
-                    }
+                    if (!listHeader(name)) stop = consumedEnd(text, value, stop, decideEnd);
                 } else if (c == '=' || c == ':' || c == '%' && encodedEquals(text, i)) {
                     // The separator: '=', ':', or '=' percent-encoded. The gap before it is read back whole.
                     int size = c == '%' ? 3 : 1;
@@ -707,11 +663,7 @@ final class CredentialPairs {
                         if (!sp.overflow() && listHeader(sp.name())) {
                             stop = value;
                             while (stop < length && text.charAt(stop) != '\n' && text.charAt(stop) != '\r') stop++;
-                        } else {
-                            // A quoted value that ends at its closing quote keeps its quotes.
-                            stop = consumedEnd(text, value, pairValueEnd(text, value), decideEnd);
-                            replacement = quotedPlaceholder(text, value, stop, REDACTED);
-                        }
+                        } else stop = consumedEnd(text, value, pairValueEnd(text, value), decideEnd);
                     }
                 } else if (c == '-' && (i == 0 || pySpace(text.charAt(i - 1)) || encodedSpaceWidth(text, i, 0) != 0) && flagDashes(text, i) != 0) {
                     // A --name, or a single-dash flag with a full credential name (never -p or a cluster that is no credential name).

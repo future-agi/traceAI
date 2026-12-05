@@ -66,17 +66,16 @@ public class PrivacyCatalogTests : InitIsolation
         }
         Assert.True(failures.Count==0,$"{failures.Count}/{cases.Count} failures\n"+string.Join('\n',failures.Take(30)));
     }
-    /// <summary>Every case input of the phase 1b, 1c, 1d and 1e r2 case files and of the quoted value end case file
-    /// (spec/auto-instrumentation/notes) gives the case's expected text byte for byte (objects compared as the reference writes JSON,
-    /// key order included). A later file's "changed" entry supersedes the expectation of the same-named earlier case.</summary>
+    /// <summary>Every case input of the phase 1b, 1c, 1d and 1e r2 case files (spec/auto-instrumentation/notes) gives the case's
+    /// expected text byte for byte (objects compared as the reference writes JSON, key order included). A later file's "changed"
+    /// entry supersedes the expectation of the same-named earlier case.</summary>
     [Fact]
     public void EveryPairRuleNotesCasePassesByteForByte()
     {
         var expected=new Dictionary<string,(JsonNode Input,JsonNode? Expected)>(StringComparer.Ordinal); var order=new List<string>();
-        foreach(string notes in new[] { "pair-rule-1b-cases-1122.json","pair-rule-1c-cases-1122.json","pair-rule-1d-cases-1122.json",
-                     "pair-rule-1e-r2-cases-1122.json","pair-rule-quoted-end-cases.json" })
+        foreach(string phase in new[] { "1b","1c","1d","1e-r2" })
         {
-            var file=JsonNode.Parse(File.ReadAllText(Path.Combine(WireFixtureTests.Repo,"spec/auto-instrumentation/notes",notes)))!;
+            var file=JsonNode.Parse(File.ReadAllText(Path.Combine(WireFixtureTests.Repo,"spec/auto-instrumentation/notes",$"pair-rule-{phase}-cases-1122.json")))!;
             foreach(var item in file["new_cases"]!.AsArray())
             {
                 string name=item!["name"]!.GetValue<string>();

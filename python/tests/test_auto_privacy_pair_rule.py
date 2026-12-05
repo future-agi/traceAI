@@ -44,32 +44,6 @@ def test_pair_rule_to_true_value_end(value, path, framed, secrets, expected):
 
 
 @pytest.mark.parametrize(PARAMS, [
-        ('log PASSWORD="SYNTHETIC_PRIVATE_1122" TOKEN="SYNTHETIC_PRIVATE_1122" visible-marker', '', False, (),
-         'log PASSWORD="<redacted>" TOKEN="<redacted>" visible-marker'),
-        ("log password='SYNTHETIC_PRIVATE_1122', then more", '', False, (),
-         "log password='<redacted>', then more"),
-        ('log password: "SYNTHETIC_PRIVATE_1122"; then more', '', False, (),
-         'log password: "<redacted>"; then more'),
-        ('log password="SYNTHETIC_PRIVATE_1122"', '', False, (),
-         'log password="<redacted>"'),
-        ('log password=\\"SYNTHETIC_PRIVATE_1122\\" then more', '', False, (),
-         'log password=\\"<redacted>\\" then more'),
-        ('{"msg": "log password=\\"SYNTHETIC_PRIVATE_1122\\"", "n": 1}', 'input.value', True, (),
-         '{"msg":"log password=\\"<redacted>\\"","n":1}'),
-        ('log password="SYNTHETIC_PRIVATE_1122"tail then more', '', False, (),
-         'log password=<redacted>'),
-        ('log password="SYNTHETIC_PRIVATE_1122" then more', '', False, (),
-         'log password=<redacted>'),
-        ('log password=SYNTHETIC_PRIVATE_1122 token="x" then more', '', False, (),
-         'log password=<redacted>'),
-])
-def test_quoted_value_ends_at_its_closing_quote(value, path, framed, secrets, expected):
-    """A quoted value ends at its closing quote when space, ',', ';' or the end of the text follows it, and keeps its quotes;
-    anything else after the closing quote, and an unquoted value, runs on to the true end."""
-    _check(value, path, framed, secrets, expected)
-
-
-@pytest.mark.parametrize(PARAMS, [
         ('https://example.test/a/b?next=password%3DSYNTHETIC_PRIVATE_1122', '', True, (),
          'https://example.test/a/b?next=password%3D<redacted>'),
         ('https://example.test/?q=x&redirect=https://example.test/?password=SYNTHETIC_PRIVATE_1122', '', True, (),
@@ -237,8 +211,6 @@ ADVERSARIAL_TEXT_UNITS = {
     "single_dash": "-token v ",
     "word_separators": "--token a=b:c%3Dd ",
     "quoted_equals": '"model"=v ',
-    "quoted_values": 'password="v" ',
-    "escaped_values": 'token=\\"v\\"x ',
 }
 
 

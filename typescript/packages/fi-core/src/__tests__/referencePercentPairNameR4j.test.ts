@@ -94,7 +94,7 @@ const CONTEXT: [unknown, string[], string, unknown][] = [
   ["tok%65n=PLNTq7Zr4kXw9\nname=bob", [], "", "tok%65n=<redacted>\nname=bob"],
   ["first tok%65n=PLNTq7Zr4kXw9 then s%65cret=PLNTk3Vb8mQz5", [], "", "first tok%65n=<redacted>"],
   ["tok%65n=PLNTq7Zr4kXw9&tok%65n=PLNTk3Vb8mQz5", [], "", "tok%65n=<redacted>"],
-  ["tok%65n=\"PLNTq7Zr4kXw9 more\" end", [], "", "tok%65n=\"<redacted>\" end"],
+  ["tok%65n=\"PLNTq7Zr4kXw9 more\" end", [], "", "tok%65n=<redacted>"],
   ["GET /p?q=1 tok%65n=PLNTq7Zr4kXw9", [], "", "GET /p?q=1 tok%65n=<redacted>"],
   ["see https://h.example/p?a=1&s%65cret=PLNTq7Zr4kXw9 now", [], "", "see https://h.example/p?a=1&s%65cret=<redacted>"],
   ["\"tok%65n\": \"PLNTq7Zr4kXw9\"", [], "", "\"tok%65n\": \"<redacted>\""],
