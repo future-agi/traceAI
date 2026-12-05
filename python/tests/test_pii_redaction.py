@@ -1,5 +1,8 @@
 """PR244/#195 controls reconciled with dev's whole-span redaction pipeline."""
 
+import json
+from pathlib import Path
+
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -13,6 +16,20 @@ from fi_instrumentation.instrumentation.pii_redaction import (
     redact_pii_in_string,
     redact_pii_in_value,
 )
+
+CARD_AND_ID_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / "spec/pii-redaction/card-and-ids.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", CARD_AND_ID_CASES, ids=[case["name"] for case in CARD_AND_ID_CASES]
+)
+def test_card_and_identifier_policy_parity(clean_env, case):
+    config = TraceConfig(pii_redaction=True)
+    assert config.mask(case["key"], case["input"]) == case["expected"]
 
 
 EMAIL = "jane@example.com"
