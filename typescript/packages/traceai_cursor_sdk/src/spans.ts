@@ -617,6 +617,8 @@ export class RunTracer {
     const attributes: Attributes = { [S.FI_SPAN_KIND]: kind, [S.GEN_AI_SPAN_KIND]: kind };
     if (this.agentId) {
       attributes[C.AGENT_ID] = this.agentId;
+      // The run's conversation id, also when an app session sets session.id.
+      attributes[S.CONVERSATION_ID] = this.agentId;
       if (!this.appSetSession) attributes[S.SESSION_ID] = this.agentId;
     }
     if (this.runId) attributes[C.RUN_ID] = this.runId;

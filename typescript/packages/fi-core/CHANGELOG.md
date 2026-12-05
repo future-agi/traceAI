@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+- Spans started by the FI tracer that have `session.id` when they start also carry `gen_ai.conversation.id` with the same value, unless the span sets it, so traces can be grouped by conversation.
+- On spans not made by an FI tracer, a `gen_ai.conversation.id` equal to the span's `session.id` is exported as that `session.id` is.
+
 ### Changed
 - Secret discovery and the process secret registry no longer learn a bracketed redaction marker (`[REDACTED]`, `[REDACTED_EMAIL]`, ...) as a secret, as they already do not learn `<redacted>`. This covers a marker padded by whitespace, one inside JSON string literals, a query-pair value (raw or percent-encoded) and the credential half of an authorization value. Before, a marker that an agent host wrote at a credential-named path was learned, and every later copy of it in exported text was replaced with `<redacted>`. A value that holds other text besides a marker is learned as before.
 - A `skill.load` from a coding-agent host can carry `fi.skill.load.via` `host.claude-code` or `host.codex` and `fi.skill.load.evidence` `agent_read`. These values now keep runtime export priority, as the other listed values do. Any other value is still refused.
