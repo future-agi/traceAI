@@ -388,6 +388,83 @@ describe("FITracingProcessor", () => {
       );
     });
 
+    it("marks root span ERROR when a top-level span fails", () => {
+      const trace = { traceId: "test-trace-root-error", name: "Failing Run" };
+      processor.onTraceStart(trace);
+
+      const agentSpan = {
+        spanId: "span-root-error-agent",
+        traceId: "test-trace-root-error",
+        startedAt: new Date().toISOString(),
+        spanData: { type: "agent", name: "assistant" },
+        error: { message: "Error in agent run", data: "secret" },
+      };
+      processor.onSpanStart(agentSpan);
+      processor.onSpanEnd(agentSpan);
+      processor.onTraceEnd(trace);
+
+      const root = memoryExporter
+        .getFinishedSpans()
+        .find((s) => s.name === "Failing Run");
+      expect(root?.status.code).toBe(2); // SpanStatusCode.ERROR
+      expect(root?.status.message).toBe("Error in agent run");
+      expect(JSON.stringify(root?.status)).not.toContain("secret");
+      expect(root?.events).toEqual([]);
+    });
+
+    it("keeps root OK when only a nested span fails", () => {
+      const trace = { traceId: "test-trace-root-ok", name: "Recovered Run" };
+      processor.onTraceStart(trace);
+
+      const agentSpan = {
+        spanId: "span-root-ok-agent",
+        traceId: "test-trace-root-ok",
+        startedAt: new Date().toISOString(),
+        spanData: { type: "agent", name: "assistant" },
+      };
+      const toolSpan = {
+        spanId: "span-root-ok-tool",
+        traceId: "test-trace-root-ok",
+        parentId: "span-root-ok-agent",
+        startedAt: new Date().toISOString(),
+        spanData: { type: "function", name: "lookup" },
+        error: { message: "Error running tool", data: "secret" },
+      };
+      processor.onSpanStart(agentSpan);
+      processor.onSpanStart(toolSpan);
+      processor.onSpanEnd(toolSpan);
+      processor.onSpanEnd(agentSpan);
+      processor.onTraceEnd(trace);
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.find((s) => s.name === "Recovered Run")?.status.code).toBe(1); // OK
+      expect(spans.find((s) => s.name === "lookup")?.status.code).toBe(2); // ERROR
+    });
+
+    it("clears the trace error when the trace ends", () => {
+      const run = (spanId: string, error?: { message: string }) => {
+        const trace = { traceId: "test-trace-reused", name: "Reused Run" };
+        processor.onTraceStart(trace);
+        const agentSpan = {
+          spanId,
+          traceId: "test-trace-reused",
+          startedAt: new Date().toISOString(),
+          spanData: { type: "agent", name: "assistant" },
+          ...(error ? { error } : {}),
+        };
+        processor.onSpanStart(agentSpan);
+        processor.onSpanEnd(agentSpan);
+        processor.onTraceEnd(trace);
+      };
+      run("span-reused-1", { message: "Error in agent run" });
+      run("span-reused-2");
+
+      const roots = memoryExporter
+        .getFinishedSpans()
+        .filter((s) => s.name === "Reused Run");
+      expect(roots.map((s) => s.status.code)).toEqual([2, 1]);
+    });
+
     it("should hide error details when inputs are hidden", () => {
       const hiddenExporter = new InMemorySpanExporter();
       const hiddenProvider = new BasicTracerProvider({
@@ -419,6 +496,11 @@ describe("FITracingProcessor", () => {
         "exception.type": "AgentSpanError",
       });
       expect(JSON.stringify(span.events)).not.toContain("secret prompt text");
+      // The failed span is top-level, so the root is ERROR, with no description when hidden
+      const root = hiddenExporter
+        .getFinishedSpans()
+        .find((s) => s.name === "Hidden Trace");
+      expect(root?.status).toEqual({ code: 2 });
     });
   });
 
