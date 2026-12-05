@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Added
+- Tool spans can carry the model's tool call id as `gen_ai.tool.call.id`. `FITracer.tool(tool_call_id_arg=...)` reads it from the named argument of the decorated function (sync, async and generator tools), `FiSpan.set_tool(..., tool_call_id=...)` and `FiSpan.set_tool_call_id(...)` set it on a tool span, and `get_tool_attributes` accepts `tool_call_id`. A missing, empty or non-string value is skipped.
+
 ### Changed
 - Zero-code tracing turns on the `promptflow` integration when `promptflow.tracing` is first imported, so an application that installs `promptflow-core` or `promptflow-tracing` without the full `promptflow` package is traced.
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.

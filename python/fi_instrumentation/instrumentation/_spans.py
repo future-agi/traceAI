@@ -386,6 +386,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         name: str,
         description: Optional[str] = None,
         parameters: Union[str, Dict[str, Any]],
+        tool_call_id: Optional[str] = None,
     ) -> None:
         if self._self_span_kind != TOOL:
             raise ValueError("Cannot set tool attributes on a non-tool span")
@@ -394,8 +395,15 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id=tool_call_id,
             )
         )
+
+    def set_tool_call_id(self, tool_call_id: str) -> None:
+        if self._self_span_kind != TOOL:
+            raise ValueError("Cannot set tool attributes on a non-tool span")
+        if isinstance(tool_call_id, str) and tool_call_id:
+            self.set_attribute(GEN_AI_TOOL_CALL_ID, tool_call_id)
 
 
 # span kinds
@@ -403,3 +411,4 @@ TOOL = FiSpanKindValues.TOOL.value
 
 # span attributes
 GEN_AI_SPAN_KIND = SpanAttributes.GEN_AI_SPAN_KIND
+GEN_AI_TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID
