@@ -911,13 +911,12 @@ function nextPair(text: string, start: number, spaced: boolean): boolean {
   const rest = i + 1;
   return !(rest >= length || PAIR_PADDING_FOLLOWERS.has(text[rest]) || (length - rest <= 2 && JAVA_FINAL_TERMINATORS.has(text.slice(rest))));
 }
-function pairValueEnd(text: string, start: number): number {
-  const length = text.length;
+function pairValueEnd(text: string, start: number, length = text.length): number {
   if (start >= length) return length;
   if (text.startsWith("-----BEGIN", start)) {
-    const end = text.indexOf("-----END", start);
+    const end = find(text, "-----END", start, length);
     if (end < 0) return length;
-    const close = text.indexOf("-----", end + 8);
+    const close = find(text, "-----", end + 8, length);
     return close < 0 ? length : close + 5;
   }
   const first = text[start];
@@ -1098,23 +1097,50 @@ function separatorAt(text: string, k: number): number {
   if (c === "=" || (c === ":" && !text.startsWith("//", k + 1))) return 1;
   return c === "%" && ENCODED_EQUALS.has(text.slice(k + 1, k + 3)) ? 3 : 0;
 }
-function separatorValueEnd(text: string, k: number, size: number): number {
+/** the width of a JSON-escaped '=' or ':' that starts at i, else 0: a run of one or more backslashes (JSON escaping at any
+ * depth), then the plain text "u003" and one of d, D, a or A. The width covers the whole run and those 5 characters. Unlike ':', no
+ * "//" after it is excluded. Only the escaped sweep (credentialPairs with `escaped`) reads it; separatorAt is unchanged. */
+function escapedSeparatorWidth(text: string, i: number): number {
+  let j = i;
+  while (j < text.length && text[j] === "\\") j++;
+  if (j === i || !text.startsWith("u003", j)) return 0;
+  const last = text[j + 4];
+  return last === "d" || last === "D" || last === "a" || last === "A" ? j - i + 5 : 0;
+}
+/** Whether a literal '=' or ':' at i is the separator of a piece a decoder wrote back: up to 8 spaces after it, then the placeholder,
+ * then a run of zero or more backslashes and a '"' (the piece's restored close quote). A second walk reads that literal separator and
+ * its value runs on past the close quote; the emit sweep (credentialPairs with `pieces`) reads it as a separator of width 1, so the
+ * first export already masks to that value end, without decoding again. Each placeholder is read from at most one i, so the
+ * backslash runs stay linear in total. The same test as the Go export (decodedPiecePair). */
+function decodedPiecePair(text: string, i: number): boolean {
+  if (text[i] !== "=" && text[i] !== ":") return false;
+  let start = i + 1;
+  while (start < text.length && start - i - 1 < 8 && text[start] === " ") start++;
+  if (!text.startsWith(replacement, start)) return false;
+  let quote = start + replacement.length;
+  while (quote < text.length && text[quote] === "\\") quote++;
+  return quote < text.length && text[quote] === '"';
+}
+function separatorValueEnd(text: string, k: number, size: number, limit: number): number {
   let value = k + size;
-  while (value < text.length && value - k - size < 8 && text[value] === " ") value++;
+  while (value < limit && value - k - size < 8 && text[value] === " ") value++;
   const [name, held] = wideName(text, k, 0);
   if (held ? listHeader(text.slice(name, k)) : PAIR_LIST_HEADERS.has(normalizePrivacyName(text.slice(name, k)))) {
-    while (value < text.length && text[value] !== "\n" && text[value] !== "\r") value++;
+    while (value < limit && text[value] !== "\n" && text[value] !== "\r") value++;
     return value;
   }
-  return pairValueEnd(text, value);
+  return pairValueEnd(text, value, limit);
 }
-function consumedEnd(text: string, start: number, stop: number, valueEndFor: (k: number, size: number, floor: number) => number): number {
+function consumedEnd(text: string, start: number, stop: number, valueEndFor: (k: number, size: number, floor: number, readEnd: boolean, limit: number) => number, limit = text.length): number {
   while (stop > start) {
+    // A sweep cut is a hard stop. At the real end BASE still decides a
+    // trailing separator: its name read can exhaust the path budget.
+    if (limit < text.length && stop >= limit) return limit;
     let size: number;
     if ((text[stop - 1] === "=" || text[stop - 1] === ":") && separatorAt(text, stop - 1)) size = 1;
     else if (stop - 3 >= start && separatorAt(text, stop - 3) === 3) size = 3;
     else return stop;
-    const end = valueEndFor(stop - size, size, start);
+    const end = valueEndFor(stop - size, size, start, true, limit);
     if (end <= stop) return stop;
     stop = end;
   }
@@ -1184,21 +1210,26 @@ function jsonName(text: string, colon: number): QuotedName | undefined {
   if (opening >= 0) return [opening, quote, close, !readableGap(text, end, colon)];
   return floor > 0 ? [-1, quote, close, true] : undefined;
 }
-function jsonStringEnd(text: string, start: number): number {
+function jsonStringEnd(text: string, start: number, limit: number): number {
   const quote = text[start];
-  for (let i = start + 1; i < text.length;) {
+  for (let i = start + 1; i < limit;) {
     if (text[i] === "\\") { i += 2; continue; }
     if (text[i] === quote) return i + 1;
     i++;
   }
-  return text.length;
+  return limit;
 }
-function jsonMemberBoundary(text: string, end: number): boolean {
-  while (end < text.length && javaSpace(text[end])) end++;
-  return end >= text.length || text[end] === "," || text[end] === "}" || text[end] === "]";
+function memberBoundary(text: string) {
+  let from = -1, until = -1;
+  return (end: number) => {
+    if (end < from || end > until) {
+      from = until = end;
+      while (until < text.length && javaSpace(text[until])) until++;
+    }
+    return until === text.length || text[until] === "," || text[until] === "}" || text[until] === "]";
+  };
 }
-function escapedStringEnd(text: string, start: number): number {
-  const length = text.length;
+function escapedStringEnd(text: string, start: number, length: number): number {
   let i = start + ESCAPED_QUOTE.length, innerEscape = false;
   while (i < length) {
     if (text[i] === "\\" && i + 1 < length) {
@@ -1211,8 +1242,8 @@ function escapedStringEnd(text: string, start: number): number {
   }
   return length;
 }
-function entityStringEnd(text: string, start: number): number {
-  const length = text.length, size = ENTITY_QUOTE.length;
+function entityStringEnd(text: string, start: number, length: number): number {
+  const size = ENTITY_QUOTE.length;
   let i = start + size;
   while (i < length) {
     if (text[i] === "\\") i += 1 + (text.startsWith(ENTITY_QUOTE, i + 1) ? size : 1);
@@ -1221,16 +1252,16 @@ function entityStringEnd(text: string, start: number): number {
   }
   return length;
 }
-function jsonValueEnd(text: string, start: number, listHeader = false, quote = '"'): number {
-  const length = text.length;
-  if (start >= length) return start;
-  if (quote === ENTITY_QUOTE && text.startsWith(ENTITY_QUOTE, start)) return entityStringEnd(text, start);
-  if (quote === ESCAPED_QUOTE && text.startsWith(ESCAPED_QUOTE, start)) return escapedStringEnd(text, start);
+function jsonValueEnd(text: string, start: number, listHeader: boolean, quote: string, length: number, boundary: (end: number) => boolean): number {
+  if (start >= length) return length;
+  if (quote === ENTITY_QUOTE && text.startsWith(ENTITY_QUOTE, start)) return Math.min(length, entityStringEnd(text, start, length));
+  if (quote === ESCAPED_QUOTE && text.startsWith(ESCAPED_QUOTE, start)) return escapedStringEnd(text, start, length);
   const first = text[start];
-  if (first === '"' || first === "'") return jsonStringEnd(text, start);
+  if (first === '"' || first === "'") return jsonStringEnd(text, start, length);
   let end = start;
   while (end < length && JSON_SCALAR_CHARS.has(text[end])) end++;
-  if ((end >= length || ",}] \t\r\n".includes(text[end])) && jsonMemberBoundary(text, end)) {
+  if (end === length) return length;
+  if (",}] \t\r\n".includes(text[end]) && boundary(end)) {
     const scalar = text.slice(start, end);
     if (scalar === "true" || scalar === "false" || scalar === "null" || JSON_NUMBER.test(scalar)) return end;
   }
@@ -1238,7 +1269,7 @@ function jsonValueEnd(text: string, start: number, listHeader = false, quote = '
     while (start < length && text[start] !== "\n" && text[start] !== "\r") start++;
     return start;
   }
-  return pairValueEnd(text, start);
+  return pairValueEnd(text, start, length);
 }
 /** The catalog's value shapes as read at a --name's value start: a leading word boundary is dropped (sticky). */
 const wordShapes = catalog.credentials.value_shapes.map(shape => {
@@ -1334,12 +1365,48 @@ interface Span { start: number; end: number; omission: boolean; /** A union plac
 /** A catalog edit: the original characters [from, to) were written as the text [start, end) of the rewrite. `whole` marks the userinfo
  * edit and a data URI's omission: what a registered secret runs on into past them is read as the reference reads it. */
 interface Edit { from: number; to: number; start: number; end: number; whole?: boolean; limit?: number }
+/** the omission marker the sweep never writes over: "<omitted", with no colon, so the bare cycle marker counts too. */
+const OMITTED_MARK = "<omitted";
 /** The credential pair rule: replace the value of every credential-named (or undecided) pair with the placeholder, in one
  * left-to-right pass linear in the text. skip holds the spans the catalog itself replaced in a whole URL value, by position; ownedSpans
- * the spans the catalog wrote in the text, by position (see catalogOwned). */
-function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = []): string {
+ * the spans the catalog wrote in the text, by position (see catalogOwned). With `escaped` (the final export sweep) every base
+ * branch is off: only a JSON-escaped '=' or ':' (escapedSeparatorWidth) is read, through the quoted '='
+ * branch where quotedEquals holds and the separator branch otherwise, with its width as the separator size, and the sweep's end rule
+ * (sweepBound) limits the scan before it starts. `document` is read by the sweep only: the text is the final text of a value parsed as a JSON object or
+ * array, so a value stops at the close of its enclosing JSON string and a separator inside an object key is not read. `pieces` is read by
+ * the sweep only (never for a map key): a literal separator that decodedPiecePair accepts is read too, as a separator of width 1. */
+function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = [], escaped = false, document = false, window?: (size: number) => void, pieces = false): string {
   const length = text.length, out: string[] = [], known = new Map<string, boolean>(), owned = catalogOwned(text, ownedSpans);
   let copied = 0, i = 0, dashesColon = -1;
+  // Cache the next omission marker and enclosing JSON string close. Both cursors only advance.
+  let nextMark = -1, closeFrom = Infinity, closeAt = -1, closeKey = false;
+  // The close of the JSON string that holds `begin` (closeKey: whether that string is an object key). Read from begin, a backslash steps
+  // over the character after it and the first other '"' is the close (the end of the text when there is none); the string is a key when
+  // optional JSON whitespace and ':' follow its close. A later begin inside the last scan gives the same close (a value start never
+  // follows a backslash, so both reads step alike from it), so that scan is reused.
+  const documentClose = (begin: number): number => {
+    if (!(closeFrom <= begin && begin <= closeAt && text[begin - 1] !== "\\")) {
+      let k = begin;
+      while (k < length && text[k] !== '"') k += text[k] === "\\" ? 2 : 1;
+      closeFrom = begin; closeAt = Math.min(k, length); closeKey = false;
+      if (closeAt < length) {
+        let after = closeAt + 1;
+        while (after < length && (text[after] === " " || text[after] === "\t" || text[after] === "\n" || text[after] === "\r")) after++;
+        closeKey = after < length && text[after] === ":";
+      }
+    }
+    return closeAt;
+  };
+  // Exclusive scan bound, or -1 for a document key or marker-start value (no value read).
+  const sweepBound = (begin: number): number => {
+    const close = document ? documentClose(begin) : length;
+    if (closeKey) return -1;
+    if (nextMark < begin) {
+      nextMark = text.indexOf(OMITTED_MARK, begin);
+      if (nextMark < 0) nextMark = Infinity;
+    }
+    return nextMark === begin ? -1 : Math.min(close, nextMark);
+  };
   // The '://' userinfo lookup reads the word after each '://' (no further than 1024 characters) for its last '@'. Both answers
   // come from state kept across '://' marks: the end of the current run of non-space characters, and every '@' position, so
   // the work for the whole text stays linear.
@@ -1378,16 +1445,17 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
     // Version 5: a quoted name is also read once.
     return [overflow || credential(name) || (escaped !== undefined && (escaped[1] || credential(escaped[0]))) || opening >= 0 && nameDecision(name, credential), name];
   };
-  const equalsValueEnd = (k: number, size: number, name: string) => {
+  const boundary = memberBoundary(text);
+  const equalsValueEnd = (k: number, size: number, name: string, limit: number) => {
     let value = k + size;
-    while (value < length && value - k - size < 8 && text[value] === " ") value++;
+    while (value < limit && value - k - size < 8 && text[value] === " ") value++;
     if (listHeader(name)) {
-      while (value < length && text[value] !== "\n" && text[value] !== "\r") value++;
+      while (value < limit && text[value] !== "\n" && text[value] !== "\r") value++;
       return value;
     }
-    return pairValueEnd(text, value);
+    return pairValueEnd(text, value, limit);
   };
-  const valueEndFor = (k: number, size: number, floor: number, readEnd = true): number => {
+  const valueEndFor = (k: number, size: number, floor: number, readEnd = true, limit = length): number => {
     const quoted = jsonName(text, k);
     if (quoted !== undefined && quoted[0] >= floor) {
       const [pair, name] = quotedPair(quoted);
@@ -1395,13 +1463,13 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
         if (!pair) return -1;
         if (!readEnd) return k;
         let value = k + 1;
-        while (value < length && javaSpace(text[value])) value++;
-        return jsonValueEnd(text, value, listHeader(name), quoted[1]);
+        while (value < limit && javaSpace(text[value])) value++;
+        return jsonValueEnd(text, value, listHeader(name), quoted[1], limit, boundary);
       }
-      if (pair) return readEnd ? equalsValueEnd(k, size, name) : k;
+      if (pair) return readEnd ? equalsValueEnd(k, size, name, limit) : k;
     }
     if (!separatorPair(text, k, floor, credential, owned)[0]) return -1;
-    return readEnd ? separatorValueEnd(text, k, size) : k;
+    return readEnd ? separatorValueEnd(text, k, size, limit) : k;
   };
   const quotedEquals = (k: number) => {
     const quoted = k > 0 ? jsonName(text, k) : undefined;
@@ -1437,8 +1505,16 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
   };
   while (i < length) {
     const c = text[i];
+    // The escaped sweep reads only a JSON-escaped separator, and with `pieces` a decoded piece's literal separator (decodedPiecePair, width
+    // 1; the two never start at the same i); any other position is passed over, a backslash run whole (linear). Where one is read, c is a
+    // backslash, '=' or ':'. The base JSON ':' branch is off in the sweep, so only the quoted '=' and separator branches below can fire.
+    const sweep = escaped ? escapedSeparatorWidth(text, i) || (pieces && decodedPiecePair(text, i) ? 1 : 0) : 0;
+    if (escaped && !sweep) {
+      if (c === "\\") { while (i < length && text[i] === "\\") i++; } else i++;
+      continue;
+    }
     let start = -1, stop = -1, placeholder = replacement, userinfo = false;
-    const quoted = c === ":" && i > 0 ? jsonName(text, i) : undefined;
+    const quoted = !escaped && c === ":" && i > 0 ? jsonName(text, i) : undefined;
     if (quoted !== undefined) {
       const [pair, name] = quotedPair(quoted);
       if (pair) {
@@ -1446,12 +1522,12 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
         while (value < length && javaSpace(text[value])) value++;
         if (skip.length && skipped(value) >= 0) { i = Math.max(skipped(value), i + 1); continue; }
         const header = listHeader(name);
-        let end = jsonValueEnd(text, value, header, quoted[1]);
+        let end = jsonValueEnd(text, value, header, quoted[1], length, boundary);
         if (!header) end = consumedEnd(text, value, end, valueEndFor);
         if (end > value) { start = value; stop = end; placeholder = quoted[1] + replacement + quoted[1]; }
       }
       if (start < 0) { i++; continue; }
-    } else if (c === ":" && text.startsWith("//", i + 1) && i !== dashesColon) {
+    } else if (!escaped && c === ":" && text.startsWith("//", i + 1) && i !== dashesColon) {
       const limit = Math.min(length, i + 3 + 512);
       let end = i + 3;
       while (end < limit && !"/?# \t\r\n".includes(text[end])) end++;
@@ -1464,27 +1540,33 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       }
       if (at < i + 3) { i += 3; continue; }
       start = i + 3; stop = at; userinfo = true;
-    } else if ((c === "=" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) && quotedEquals(i)) {
-      const size = c === "=" ? 1 : 3;
+    } else if ((sweep || c === "=" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) && quotedEquals(i)) {
+      const size = sweep || (c === "=" ? 1 : 3);
       let value = i + size;
       while (value < length && value - i - size < 8 && text[value] === " ") value++;
       if (skip.length && skipped(value) >= 0) { i = Math.max(skipped(value), i + 1); continue; }
       const name = quotedPair(jsonName(text, i)!)[1];
       start = value;
-      stop = equalsValueEnd(i, size, name);
-      if (!listHeader(name)) stop = consumedEnd(text, value, stop, valueEndFor);
-    } else if (c === "=" || c === ":" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) {
-      const size = c === "%" ? 3 : 1;
+      const limit = sweep ? sweepBound(start) : length;
+      if (limit < 0) { i += sweep; continue; }
+      window?.(limit - start);
+      stop = equalsValueEnd(i, size, name, limit);
+      if (!listHeader(name)) stop = consumedEnd(text, value, stop, valueEndFor, limit);
+    } else if (sweep || c === "=" || c === ":" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) {
+      const size = sweep || (c === "%" ? 3 : 1);
       const [pair, name, overflow] = separatorPair(text, i, copied, credential, owned);
       if (pair) {
         let value = i + size;
         while (value < length && value - i - size < 8 && text[value] === " ") value++;
         if (skip.length && skipped(value) >= 0) { i = Math.max(skipped(value), i + 1); continue; }
         start = value;
+        const limit = sweep ? sweepBound(start) : length;
+        if (limit < 0) { i += sweep; continue; }
+        window?.(limit - start);
         if (!overflow && listHeader(name)) {
           stop = value;
-          while (stop < length && text[stop] !== "\n" && text[stop] !== "\r") stop++;
-        } else stop = consumedEnd(text, value, pairValueEnd(text, value), valueEndFor);
+          while (stop < limit && text[stop] !== "\n" && text[stop] !== "\r") stop++;
+        } else stop = consumedEnd(text, value, pairValueEnd(text, value, limit), valueEndFor, limit);
       }
     } else if (c === "-" && (i === 0 || pySpace(text[i - 1]) || encodedSpaceWidth(text, i, 0)) && flagDashes(text, i)) {
       const dashes = flagDashes(text, i);
@@ -1554,12 +1636,54 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       i = Math.max(stop, i + 1);
       continue;
     }
-    i++;
+    // An escaped separator that is no pair is passed over whole: from inside its backslash run no name is read (the character before
+    // is a backslash), so this is what one step at a time reads, without reading the run again from each of its backslashes.
+    i += sweep || 1;
   }
   if (!out.length) return text;
   out.push(text.slice(copied));
   return out.join("");
 }
+/** Sweep only the final materialized export. Capture, SDK budgets, and projection all see base text. */
+export function emitString(text: string, mode: "value" | "attribute" | "key" = "value", window?: (size: number) => void): string {
+  // A decoded piece's literal separator can stand with no backslash in the text: the placeholder, then the piece's close quote. A map key
+  // reads only the escaped separators, as the Go export does (ExportKey).
+  const pieces = mode !== "key";
+  if (!text.includes("\\") && !(pieces && text.includes(replacement + '"'))) return text;
+  return pathBudgeted(() => credentialPairs(text, [], undefined, [], true, pieces && jsonDocument(text, mode === "attribute"), window, pieces));
+}
+/** Whether a text is one JSON object or array (with `strings`, also one JSON string): the texts the exit sweep reads in document mode. */
+function jsonDocument(value: string, strings = false): boolean {
+  if (typeof value !== "string" || !/^\s*[\[{"]/.test(value)) return false;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed !== null && typeof parsed === "object" || strings && typeof parsed === "string";
+  } catch { return false; }
+}
+/** Map only over the data-only value that survived the base export decisions. */
+export function emitValue(value: any, unchangedKeys?: Set<string>): any {
+  if (typeof value === "string") return emitString(value);
+  if (Array.isArray(value)) {
+    const items = value.map(item => emitValue(item));
+    return items.every((item, i) => Object.is(item, value[i])) ? value : items;
+  }
+  if (!value || typeof value !== "object") return value;
+  const result = Object.create(null);
+  for (const [key, item] of Object.entries(value)) {
+    const name = emitString(key, "key");
+    if (Object.prototype.hasOwnProperty.call(result, name)) {
+      result[name] = replacement;
+      unchangedKeys?.delete(name);
+    } else {
+      result[name] = emitValue(item);
+      if (name === key && Object.is(result[name], item)) unchangedKeys?.add(key);
+    }
+  }
+  return result;
+}
+export const exportValue = (...args: Parameters<typeof scrubValue>) => emitValue(scrubValue(...args));
+export const exportText = (...args: Parameters<typeof scrubText>) => emitString(scrubText(...args));
+export const exportAttribute = (...args: Parameters<typeof scrubAttribute>) => emitString(scrubAttribute(...args), "attribute");
 /** An output text built from kept and replaced pieces, recording by position every span the catalog replaced. */
 class Rewrite {
   parts: string[] = []; spans: Span[] = []; edits: Edit[] = []; length = 0; source = 0;

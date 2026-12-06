@@ -26,11 +26,11 @@ func runPairRuleCases(t *testing.T, cases []pairRuleCase) {
 			if err := json.Unmarshal([]byte(c.expected), &expected); err != nil {
 				t.Fatal(err)
 			}
-			got := privacyWalk(value, c.path, c.secrets, newPrivacyBudget(), 0, mediaHint{}, nil, c.framed)
+			got := privacyExportWalk(value, c.path, c.secrets, newPrivacyBudget(), 0, mediaHint{}, nil, c.framed)
 			if !reflect.DeepEqual(got, expected) {
 				t.Fatalf("got %s; want %s", dump(got), dump(expected))
 			}
-			again := privacyWalk(got, c.path, c.secrets, newPrivacyBudget(), 0, mediaHint{}, nil, c.framed)
+			again := privacyExportWalk(got, c.path, c.secrets, newPrivacyBudget(), 0, mediaHint{}, nil, c.framed)
 			if !reflect.DeepEqual(again, got) {
 				t.Fatalf("not idempotent: %s -> %s", dump(got), dump(again))
 			}
@@ -216,4 +216,324 @@ func TestPairRuleKeyBlockEndsBeforeFinalNewline(t *testing.T) {
 		)
 	}
 	runPairRuleCases(t, cases)
+}
+
+// The JSON unicode escapes of '=' and ':' in each hex case, built from one backslash so that no escape is written in the source.
+const (
+	testBackslash  = "\\"
+	testEscEquals  = testBackslash + "u003d"
+	testEscEQUALS  = testBackslash + "u003D"
+	testEscColon   = testBackslash + "u003a"
+	testEscCOLON   = testBackslash + "u003A"
+	testEscapedQut = testBackslash + `"`
+)
+
+const escapedRowPrefix = "pair-rule-escaped-sep-"
+
+// Read the authored rows rather than keeping a second set of language overrides here.
+func escapedSeparatorRows(t *testing.T) map[string]privacyFixture {
+	t.Helper()
+	rows := make(map[string]privacyFixture)
+	for _, f := range readPrivacyFixtures(t) {
+		if label, ok := strings.CutPrefix(f.Name, escapedRowPrefix); ok {
+			rows[label] = f
+		}
+	}
+	if len(rows) != 30 {
+		t.Fatalf("want 15 prose/json pairs; got %d cases (regenerate and sync the bundle)", len(rows))
+	}
+	return rows
+}
+
+func TestPairRuleEscapedSeparator(t *testing.T) {
+	var cases []pairRuleCase
+	for label, f := range escapedSeparatorRows(t) {
+		control := strings.HasPrefix(label, "control-")
+		if control != reflect.DeepEqual(f.Input.Value, f.Expected) || !control && strings.Contains(dump(f.Expected), "TAIL") {
+			t.Fatalf("%s is not authored as a control or a redaction", f.Name)
+		}
+		cases = append(cases, pairRuleCase{name: f.Name, value: dump(f.Input.Value), expected: dump(f.goExpected()), path: f.Input.Path, framed: f.Input.Site != "free_text_urls"})
+	}
+	runPairRuleCases(t, cases)
+}
+
+// Pin the bytes before and after emit independently of the fixture overrides.
+// In a document only the piece tail disappears, not the enclosing JSON syntax.
+func TestPairRuleEscapedSeparatorBaseFloor(t *testing.T) {
+	rows := escapedSeparatorRows(t)
+	q, r := testEscapedQut, CredentialRedacted
+	equals := "cfg " + q + "password=" + r
+	colon := "log " + q + "note token:" + r
+	name := "log " + q + "password" + q + testEscEquals
+	fragment := "x " + q + "pre " + q + " token=" + r
+	doc := `{"m":"cfg ` + strings.Repeat(testBackslash, 3) + `"password=` + r
+	const tail = `" TAILV`
+	for _, c := range []struct{ label, base, clean string }{
+		{"quoted-equals", equals + tail, equals},
+		{"quoted-equals-upper", equals + tail, equals},
+		{"quoted-colon", colon + tail, colon},
+		{"quoted-colon-upper", colon + tail, colon},
+		{"quoted-name", name + "TAILV then more", name + r},
+		{"fragment", fragment + q + `TAILV end"`, fragment},
+		{"json-in-json", doc + q + ` TAILV"}`, doc + `"}`},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			for _, site := range []string{"prose", "json"} {
+				t.Run(site, func(t *testing.T) {
+					f, ok := rows[c.label+"-"+site]
+					if !ok {
+						t.Fatal("missing fixture")
+					}
+					var base, want any = c.base, c.clean
+					if site == "json" {
+						base, want = map[string]any{"message": c.base}, map[string]any{"message": c.clean}
+					}
+					if override, ok := f.ExpectedByLanguage["go"]; !ok || !reflect.DeepEqual(override, want) {
+						t.Errorf("Go fixture expectation: got %s; want %s", dump(override), dump(want))
+					}
+					framed := f.Input.Site != "free_text_urls"
+					if got := privacyWalk(f.Input.Value, f.Input.Path, nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed); !reflect.DeepEqual(got, base) {
+						t.Errorf("before emit: got %s; BASE %s", dump(got), dump(base))
+					}
+					got := privacyExportWalk(f.Input.Value, f.Input.Path, nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed)
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("after emit: got %s; want %s", dump(got), dump(want))
+					}
+				})
+			}
+		})
+	}
+}
+
+// Reconcile the decoded piece at emit, not by walking the document a second
+// time: keep the next pair, non-credential names, JSON keys and number spellings.
+func TestEmitDecodedPieceBoundaries(t *testing.T) {
+	const r = CredentialRedacted
+	control := `log "model=` + r + `" outside`
+	const member = `"token=<redacted>\" key"`
+	doc := `[{"n":NaN,"big":1e999,` + member + `:"token:` + r
+	for _, c := range []struct{ base, want string }{
+		{control, control},
+		{`log "token=` + r + `" tail, model=keep`, `log "token=` + r + `, model=keep`},
+		{doc + `\" tail"}]`, doc + `"}]`},
+	} {
+		if got := ExportString(c.base); got != c.want {
+			t.Errorf("emit(%q) = %q; want %q", c.base, got, c.want)
+		}
+	}
+}
+
+// A captured fragment passes through both BASE walks before emit. In
+// particular the capture step must not change which quotes the second
+// decoder pairs up. Check the value on the outgoing side of both walks.
+func TestPrivacyEscapedSeparatorTwoPasses(t *testing.T) {
+	type twoPassCase struct{ name, in string }
+	cases := []twoPassCase{
+		{
+			"rf cut json, value after the escaped quote",
+			`{"note": "cfg \" token` + testBackslash + testEscEquals + testEscapedQut + `SECRETVALUE` + testEscapedQut + ` end`,
+		},
+		{
+			"rf cut json, name right after the escaped quote",
+			`{"cmd": "run \"token` + testBackslash + testEscEquals + testEscapedQut + `SECRETVALUE end`,
+		},
+		{
+			"cut json, value after the escaped quote",
+			`{"note": "cfg \" token` + testEscEquals + testEscapedQut + `SECRETVALUE\" end`,
+		},
+		{
+			"cut json, name right after the escaped quote",
+			`{"cmd": "run \"token` + testEscEquals + testEscapedQut + `SECRETVALUE end`,
+		},
+	}
+	for label, row := range escapedSeparatorRows(t) {
+		if name, ok := strings.CutSuffix(label, "-prose"); ok && !strings.HasPrefix(name, "control-") {
+			cases = append(cases, twoPassCase{name, row.Input.Value.(string)})
+		}
+	}
+	for _, c := range cases {
+		check := func(t *testing.T, outgoing string) {
+			t.Helper()
+			got := ExportString(outgoing)
+			if strings.Contains(got, "SECRETVALUE") || strings.Contains(got, "TAIL") {
+				t.Fatalf("wire export exposes a fragment: %q", got)
+			}
+			if again := ExportString(PrivacyAttributeStringWithMasker("note", got, nil)); again != got {
+				t.Fatalf("another export changed the wire output: %q -> %q", got, again)
+			}
+		}
+		t.Run(c.name+"/attribute", func(t *testing.T) {
+			first := PrivacyAttributeString("note", c.in, nil)
+			check(t, PrivacyAttributeStringWithMasker("note", first, nil))
+		})
+		t.Run(c.name+"/attributes", func(t *testing.T) {
+			first := PrivacyValue(map[string]any{"note": c.in}, "", nil, nil).(map[string]any)["note"].(string)
+			second := PrivacyValueWithMasker(map[string]any{"note": first}, "", nil, nil).(map[string]any)["note"].(string)
+			check(t, second)
+		})
+	}
+}
+
+// The escaped separator is a run of one or more backslashes, u and 003d, 003D, 003a or 003A; its width covers the run.
+func TestEscapedSeparatorWidth(t *testing.T) {
+	for _, c := range []struct {
+		text      string
+		at, width int
+	}{
+		{"a" + testEscEquals + "b", 1, 6},
+		{"a" + testEscEQUALS + "b", 1, 6},
+		{"a" + testEscColon + "b", 1, 6},
+		{"a" + testEscCOLON + "b", 1, 6},
+		{"a" + testBackslash + testEscEquals, 1, 7},
+		{"a" + testBackslash + testBackslash + testEscEquals, 1, 8},
+		{"a" + testEscEquals, 0, 0},
+		{"a" + testBackslash + "u003b", 1, 0},
+		{"a" + testBackslash + "U003d", 1, 0},
+		{"a" + testBackslash + "u003", 1, 0},
+		{"a" + testBackslash + "u0030", 1, 0},
+		{"u003d", 0, 0},
+	} {
+		if got := escapedSeparatorWidth([]rune(c.text), c.at); got != c.width {
+			t.Errorf("%q at %d: got %d; want %d", c.text, c.at, got, c.width)
+		}
+	}
+}
+
+// A sweep that swallows a quote must not change the piece decoder's pairing:
+// it runs only after the decoder has hidden the escaped URL's user information.
+func TestPrivacyEscapedSeparatorAfterPieceDecoder(t *testing.T) {
+	in := `"a token` + testEscEquals + ` abc", b=1, "https:\/\/u:PWVALUE@h.invalid"`
+	for _, framed := range []bool{true, false} {
+		base := privacyWalk(in, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if strings.Contains(base, "PWVALUE") {
+			t.Fatalf("framed %v: base walk exports the user information: %q", framed, base)
+		}
+		got := privacyExportWalk(in, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if strings.Contains(got, "PWVALUE") || strings.Contains(got, "abc") {
+			t.Fatalf("framed %v: exports a value the base walk hides: %q", framed, got)
+		}
+		if got != ExportString(base) {
+			t.Fatalf("framed %v: did not emit the decoder's result", framed)
+		}
+	}
+}
+
+// When no leaf changes during the base pass, the raw JSON preserves both the word boundary after the AWS key ID
+// and the spelling of a registered secret that spans two members. After those matches, the sweep hides the escaped
+// pair's value within its JSON string. The result is valid JSON and a second pass leaves it unchanged.
+func TestPrivacyEscapedSeparatorAfterSecretsAndShapes(t *testing.T) {
+	escaped := testBackslash + testBackslash + "u003d"
+	secret := `SEC12345", "y": "RET67890`
+	for _, c := range []struct {
+		name, in string
+		secrets  []string
+		hidden   []string
+	}{
+		{
+			"aws key id next to a backslash",
+			`{"a": "AKIAIOSFODNN7EXAMPLE` + testBackslash + `u00e9", "b": "log password` + escaped + `TAILV"}`,
+			nil,
+			[]string{"AKIAIOSFODNN7EXAMPLE", "TAILV"},
+		},
+		{
+			"secret across two members",
+			`{"b": "log password` + escaped + `X", "x": "SEC12345", "y": "RET67890"}`,
+			[]string{secret},
+			[]string{"SEC12345", "RET67890", escaped + "X"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := ExportString(PrivacyAttributeString("note", c.in, c.secrets))
+			for _, part := range c.hidden {
+				if strings.Contains(first, part) {
+					t.Fatalf("exports %q: %q", part, first)
+				}
+			}
+			if !json.Valid([]byte(first)) {
+				t.Fatalf("not valid JSON: %q", first)
+			}
+			if second := ExportString(PrivacyAttributeString("note", first, c.secrets)); second != first {
+				t.Fatalf("second pass changed the text: %q -> %q", first, second)
+			}
+		})
+	}
+}
+
+// When no BASE leaf changes, keep the raw document spelling; sweep its
+// strings at emit rather than triggering a JSON re-dump during the walk.
+func TestPrivacyEscapedSeparatorInnerLeaf(t *testing.T) {
+	escaped := testBackslash + testBackslash + "u003d"
+	spaced := `{"b": "log password` + escaped + `X", "n": "keep"}`
+	for _, framed := range []bool{true, false} {
+		want := `{"b": "log password` + escaped + CredentialRedacted + `", "n": "keep"}`
+		got := privacyExportWalk(spaced, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
+		if got != want {
+			t.Fatalf("framed %v: got %q; want %q", framed, got, want)
+		}
+		if again := privacyExportWalk(got, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string); again != got {
+			t.Fatalf("framed %v: not idempotent: %q -> %q", framed, got, again)
+		}
+	}
+}
+
+// The sweep has no stop at the placeholder. A value after an escaped separator that starts with or runs
+// into the placeholder (from a known secret or a value shape) is replaced to its end, the placeholder with it, as the reference
+// does. An omission marker is never written over or split: a value that starts at one writes nothing, and one that reaches one
+// stops right before it.
+func TestEscapedPairsPlaceholderAndMarkers(t *testing.T) {
+	r := CredentialRedacted
+	marker := "<omitted: 12 base64 chars>"
+	for _, c := range []struct{ in, want string }{
+		{"log password" + testEscEquals + r + " tail", "log password" + testEscEquals + r},
+		{"log password" + testEscEquals + r, "log password" + testEscEquals + r},
+		{"log password" + testEscEquals + " " + r + " SECRETTAIL more", "log password" + testEscEquals + " " + r},
+		{"password" + testEscEquals + " " + marker, "password" + testEscEquals + " " + marker},
+		{"password" + testEscEquals + " abc " + marker + " tail", "password" + testEscEquals + " " + r + marker + " tail"},
+	} {
+		got := escapedPairs(c.in, false)
+		if got != c.want {
+			t.Errorf("escapedPairs(%q) = %q; want %q", c.in, got, c.want)
+		}
+		if again := escapedPairs(got, false); again != got {
+			t.Errorf("not idempotent: %q -> %q", got, again)
+		}
+	}
+	// Through a real export: the sk- value shape writes the placeholder first, then the final sweep reads past it.
+	in := "log password" + testEscEquals + " sk-" + strings.Repeat("a", 24) + " SECRETTAIL more"
+	want := "log password" + testEscEquals + " " + r
+	first := ExportString(PrivacyString(in, nil))
+	if first != want {
+		t.Fatalf("export: got %q; want %q", first, want)
+	}
+	if second := ExportString(PrivacyString(first, nil)); second != first {
+		t.Fatalf("second pass changed the text: %q -> %q", first, second)
+	}
+}
+
+// The document sweep: a value stops at the close quote of the JSON string it lies in, an object key is never written, a marker
+// that starts a value is kept, and the output is valid JSON with the same keys; a second sweep changes nothing.
+func TestEscapedPairsDocument(t *testing.T) {
+	escaped := testBackslash + testBackslash + "u003d"
+	for _, c := range []struct{ name, in, want string }{
+		{"member", `{"m":"log password` + escaped + `TAILV","n":"keep"}`, `{"m":"log password` + escaped + CredentialRedacted + `","n":"keep"}`},
+		{"key", `{"a":"x","password` + escaped + `K":1}`, `{"a":"x","password` + escaped + `K":1}`},
+		{"marker", `{"m":"password` + escaped + `<omitted: 12 base64 chars>"}`, `{"m":"password` + escaped + `<omitted: 12 base64 chars>"}`},
+	} {
+		got := escapedPairs(c.in, true)
+		if got != c.want {
+			t.Errorf("%s: got %q; want %q", c.name, got, c.want)
+		}
+		var in, out map[string]any
+		if json.Unmarshal([]byte(got), &out) != nil || json.Unmarshal([]byte(c.in), &in) != nil || len(in) != len(out) {
+			t.Errorf("%s: not valid JSON with the same keys: %q", c.name, got)
+		}
+		for key := range in {
+			if _, ok := out[key]; !ok {
+				t.Errorf("%s: key %q lost: %q", c.name, key, got)
+			}
+		}
+		if again := escapedPairs(got, true); again != got {
+			t.Errorf("%s: not idempotent: %q -> %q", c.name, got, again)
+		}
+	}
 }

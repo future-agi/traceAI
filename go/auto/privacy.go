@@ -960,5 +960,88 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 	}
 	attrs := s.attrs(span.Attributes(), false, 0, 0)
 	attrs, events = capAfterReplacement(span, attrs, events, valueLimit)
-	return privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())}
+	return emitSpan(privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())})
+}
+
+// All inputs are detached, already masked export values. No capture, budget,
+// truncation or policy decision may depend on the spelling emitted here.
+func emitSpan(s privateSpan) privateSpan {
+	s.name = wire.ExportString(s.name)
+	s.status.Description = wire.ExportString(s.status.Description)
+	s.attrs = emitAttrs(s.attrs)
+	for i := range s.events {
+		e := &s.events[i]
+		e.Name, e.Attributes = wire.ExportString(e.Name), emitAttrs(e.Attributes)
+	}
+	for i := range s.links {
+		l := &s.links[i]
+		l.SpanContext, l.Attributes = emitContext(l.SpanContext), emitAttrs(l.Attributes)
+	}
+	s.ctx, s.parent = emitContext(s.ctx), emitContext(s.parent)
+	if s.res != nil {
+		s.res = resource.NewWithAttributes(wire.ExportString(s.res.SchemaURL()), emitAttrs(s.res.Attributes())...)
+	}
+	s.scope.Name, s.scope.Version, s.scope.SchemaURL = wire.ExportString(s.scope.Name), wire.ExportString(s.scope.Version), wire.ExportString(s.scope.SchemaURL)
+	s.scope.Attributes = attribute.NewSet(emitAttrs(s.scope.Attributes.ToSlice())...)
+	return s
+}
+
+func emitAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
+	if len(attrs) == 0 {
+		return attrs
+	}
+	out := make([]attribute.KeyValue, 0, len(attrs))
+	seen := make(map[attribute.Key]int, len(attrs))
+	for _, kv := range attrs {
+		kv.Key = attribute.Key(wire.ExportKey(string(kv.Key)))
+		if index, exists := seen[kv.Key]; exists {
+			out[index].Value = attribute.StringValue(wire.CredentialRedacted)
+			continue
+		}
+		kv.Value = emitValue(kv.Value)
+		seen[kv.Key] = len(out)
+		out = append(out, kv)
+	}
+	return out
+}
+
+func emitValue(v attribute.Value) attribute.Value {
+	switch v.Type() {
+	case attribute.STRING:
+		return attribute.StringValue(wire.ExportString(v.AsString()))
+	case attribute.STRINGSLICE:
+		values := append([]string(nil), v.AsStringSlice()...)
+		for i := range values {
+			values[i] = wire.ExportString(values[i])
+		}
+		return attribute.StringSliceValue(values)
+	case attribute.SLICE:
+		values := append([]attribute.Value(nil), v.AsSlice()...)
+		for i := range values {
+			values[i] = emitValue(values[i])
+		}
+		return attribute.SliceValue(values...)
+	case attribute.MAP:
+		return attribute.MapValue(emitAttrs(v.AsMap())...)
+	default:
+		return v
+	}
+}
+
+func emitContext(ctx trace.SpanContext) trace.SpanContext {
+	// Start from BASE's surviving members, in order. Insert prepends, so
+	// rebuild in reverse. A value that becomes invalid is dropped, not repaired.
+	var members [][2]string
+	ctx.TraceState().Walk(func(k, v string) bool {
+		// Both halves of a tracestate member are prose, never JSON documents.
+		members = append(members, [2]string{wire.ExportKey(k), wire.ExportKey(v)})
+		return true
+	})
+	var state trace.TraceState
+	for i := len(members) - 1; i >= 0; i-- {
+		if next, err := state.Insert(members[i][0], members[i][1]); err == nil {
+			state = next
+		}
+	}
+	return ctx.WithTraceState(state)
 }

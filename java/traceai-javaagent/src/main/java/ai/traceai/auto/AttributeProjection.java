@@ -45,7 +45,7 @@ final class AttributeProjection {
             source.remove(WireCore.WHOLE_RESPONSE);
             if (TraceAIAuto.hidesContent(config)) { source.remove("output.value"); source.remove("output.mime_type"); }
         }
-        WirePrivacy privacy = ExportPrivacy.privacy(config); Map<String, Object> clean = new TreeMap<>();
+        WirePrivacy privacy = WirePrivacy.capture(config); Map<String, Object> clean = new TreeMap<>();
         try {
             WirePrivacy.Scope scope = privacy.scope(source, "", WirePrivacy.Scope.EMPTY);
             for (var e : source.entrySet()) if (!TraceAIAuto.hidden(e.getKey(), e.getValue(), match, config)) {

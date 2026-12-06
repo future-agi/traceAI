@@ -11,8 +11,11 @@ final class WirePrivacy {
         "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet", "java.util.Arrays$ArrayList", "java.util.Collections$CopiesList",
         "java.util.Collections$EmptyList", "java.util.Collections$EmptyMap", "java.util.Collections$EmptySet", "java.util.Collections$SingletonList", "java.util.Collections$SingletonMap", "java.util.Collections$SingletonSet");
     private final KnownSecrets.Snapshot secrets;
-    private final boolean hideImages;
+    private final boolean hideImages, emit;
     private int nodes, characters;
+    /** how deep the walk is inside a parsed JSON string (its leaves and keys) or a JSON fragment in prose. Those texts are
+     *  written into the string that holds them, and only that final string is swept ({@link CredentialPairs#sweep}). */
+    private int inner;
     boolean failed;
     record Scope(Map<String, PrivacyCatalog.Hint> hints, Set<String> imageParents) {
         static final Scope EMPTY = new Scope(Map.of(), Set.of());
@@ -23,8 +26,15 @@ final class WirePrivacy {
         if (config != null) config.credentialValues.forEach(KnownSecrets.PROCESS::register);
         secrets = KnownSecrets.PROCESS.snapshot();
         hideImages = config != null && config.hides("FI_HIDE_INPUT_IMAGES");
+        emit = false;
     }
-    WirePrivacy(KnownSecrets.Snapshot secrets, boolean hideImages) { this.secrets = secrets; this.hideImages = hideImages; }
+    WirePrivacy(KnownSecrets.Snapshot secrets, boolean hideImages) { this(secrets, hideImages, true); }
+    private WirePrivacy(KnownSecrets.Snapshot secrets, boolean hideImages, boolean emit) {
+        this.secrets = secrets; this.hideImages = hideImages; this.emit = emit;
+    }
+    static WirePrivacy capture(AutoConfig config) {
+        return new WirePrivacy(KnownSecrets.PROCESS.snapshot(), config.hides("FI_HIDE_INPUT_IMAGES"), false);
+    }
     /** The session id set through ContextAttributes.usingSession, as written on the agent's own spans. */
     static final String SESSION_ID = "session.id";
     /**
@@ -33,7 +43,7 @@ final class WirePrivacy {
      * credentials and media inside the value are still removed.
      */
     synchronized String sessionValue(String value) {
-        nodes = 0; characters = 0;
+        nodes = 0; characters = 0; inner = 0;
         try { return string(value, "", 0, Scope.EMPTY, false, false, true); }
         catch (Throwable ignored) { failed = true; return "<redacted>"; }
     }
@@ -41,7 +51,7 @@ final class WirePrivacy {
     Object clean(Object value) { return clean("", value); }
     Object clean(String key, Object value) { return clean(key, value, Scope.EMPTY, true); }
     synchronized Object clean(String key, Object value, Scope scope, boolean framed) {
-        nodes = 0; characters = 0;
+        nodes = 0; characters = 0; inner = 0;
         try { return clean(value, key, 0, scope, false, false, framed); }
         catch (Throwable ignored) { failed = true; return "<redacted>"; }
     }
@@ -143,23 +153,42 @@ final class WirePrivacy {
             Object json = WireCore.parse(text);
             if (json instanceof Map || json instanceof List) {
                 var context = CATALOG.context(key, media, audio, scope.hints);
-                Object scrubbed = clean(json, "", depth + 1, Scope.EMPTY, context.media(), context.audio(), true);
+                Object scrubbed;
+                inner++;
+                try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, context.media(), context.audio(), true); }
+                finally { inner--; }
                 String sanitized = WireCore.dump(scrubbed);
                 if (!WireCore.dump(json).equals(sanitized)) text = rawLineSeparators(sanitized);
             } else return "<redacted>";
         } else text = fields(embedded(text, depth));
         // The pair rule is not run over the re-dumped JSON of a structured string: each leaf string of that JSON has been through it
         // already, and a second pass can run on across later fields.
-        if (!structured && framed && CATALOG.wholeUrl(text)) return wholeUrl(text);
-        return credentialText(CATALOG.text(text, framed), !structured);
+        if (!structured && framed && CATALOG.wholeUrl(text)) return swept(wholeUrl(text), true);
+        return swept(credentialText(CATALOG.text(text, framed), !structured), true);
+    }
+    /** a final string (one not inside a parsed JSON string or a JSON fragment in prose) is swept once, after every other step;
+     *  an inner one is written into the string that holds it, which is swept as a whole. */
+    private String swept(String text, boolean allowDocument) {
+        if (!emit || inner > 0 || text.indexOf('\\') < 0) return text;
+        boolean document = false;
+        if (allowDocument) {
+            String trimmed = text.stripLeading();
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                if (!boundedJson(text)) return "<redacted>";
+                Object parsed = WireCore.parse(text);
+                document = parsed instanceof Map || parsed instanceof List;
+            }
+        }
+        return CredentialPairs.sweep(text, document);
     }
     /** A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or media
-     *  value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. */
+     *  value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key is then swept,
+     *  before the collision check. */
     private String mapKey(String name) {
         String media = CATALOG.mediaString(name, "", false, false, Map.of(), true);
         if (media != null) return media;
-        if (CATALOG.wholeUrl(name)) return wholeUrl(name);
-        return credentialText(CATALOG.text(name, true), true);
+        if (CATALOG.wholeUrl(name)) return swept(wholeUrl(name), false);
+        return swept(credentialText(CATALOG.text(name, true), true), false);
     }
     /**
      * A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value shapes
@@ -277,7 +306,11 @@ final class WirePrivacy {
             else if ((c == '}' || c == ']') && --nesting == 0) {
                 String fragment = text.substring(start, i + 1); Object json = WireCore.parse(fragment);
                 if (json instanceof Map || json instanceof List) {
-                    String sanitized = WireCore.dump(clean(json, "", depth + 1, Scope.EMPTY, false, false, true));
+                    Object scrubbed;
+                    inner++;
+                    try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, false, false, true); }
+                    finally { inner--; }
+                    String sanitized = WireCore.dump(scrubbed);
                     if (!WireCore.dump(json).equals(sanitized)) { result.append(text, copied, start).append(sanitized); copied = i + 1; }
                 }
                 start = -1;

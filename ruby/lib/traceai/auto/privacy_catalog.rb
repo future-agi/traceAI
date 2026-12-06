@@ -618,25 +618,28 @@ module TraceAI
       end
 
       # The true end of a name=value value: a pair boundary with no bracket open, or the end of the text.
-      def pair_value_end(t, start)
-        length = t.length
-        return length if start >= length
+      #
+      # limit (the escaped-separator sweep, the sweep's linear bound): the read never scans past limit, and returns min(true end, limit). Every scan
+      # goes forward and returns limit when it reaches limit with no return; a lookahead (next_pair?) still reads the whole text.
+      # With limit = t.length (the default, and every base-pass call) the read is the read without a limit.
+      def pair_value_end(t, start, limit = t.length)
+        return limit if start >= limit
         if starts?(t, '-----BEGIN', start)
-          stop = find(t, '-----END', start)
-          return length if stop.negative?
-          close = find(t, '-----', stop + 8)
-          return close.negative? ? length : close + 5
+          stop = find(t, '-----END', start, limit)
+          return limit if stop.negative?
+          close = find(t, '-----', stop + 8, limit)
+          return close.negative? ? limit : close + 5
         end
         first = t[start]
         i = start
         if first == '"' || first == "'"
           i = start + 1
-          i += (t[i] == '\\' ? 2 : 1) while i < length && t[i] != first
-          return length if i >= length
+          i += (t[i] == '\\' ? 2 : 1) while i < limit && t[i] != first
+          return limit if i >= limit
           i += 1
         end
         depth = 0
-        while i < length
+        while i < limit
           char = t[i]
           if OPEN_BRACKETS.key?(char)
             depth += 1
@@ -648,7 +651,7 @@ module TraceAI
           end
           i += 1
         end
-        length
+        limit
       end
 
       # The width of the encoded whitespace (a percent escape or a JSON string escape) that ends at stop, or 0.
@@ -817,22 +820,43 @@ module TraceAI
         encoded_equals?(t, k) ? 3 : 0
       end
 
-      def separator_value_end(t, k, size)
+      # the last character of a JSON-escaped '=' or ':' (after its backslash run and "u003"), any hex case.
+      ESCAPED_SEPARATOR_TAILS = set_of('dDaA')
+
+      # the width of a JSON-escaped '=' or ':' that starts at i, or 0. The separator is a run of one or more backslashes
+      # (JSON escaping at any nesting depth) followed by the five characters "u003" and d, D, a or A; the width is the run and those
+      # five characters. Only the sweep reads it (sweep, run on each final exported string); separator_at, line_starts_pair?,
+      # dashes_separator?, data_uri_end and consumed_end never do. Unlike ':', an escaped ':' before "//" is a separator too (it can
+      # only over-redact).
+      def escaped_separator_width(t, i)
+        j = i
+        j += 1 while j < t.length && t[j] == '\\'
+        return 0 unless j > i && t[j] == 'u' && t[j + 1] == '0' && t[j + 2] == '0' && t[j + 3] == '3' &&
+                        ESCAPED_SEPARATOR_TAILS.key?(t[j + 4])
+        j - i + 5
+      end
+
+      # limit: see pair_value_end (min(value end, limit)).
+      def separator_value_end(t, k, size, limit = t.length)
         value = k + size
         value += 1 while value < t.length && value - k - size < 8 && t[value] == ' '
         name = k
         name -= 1 while name.positive? && k - name < NAME_CAP && PAIR_NAME_CHARS.key?(t[name - 1])
         if PAIR_LIST_HEADERS.key?(normalize(sub(t, name, k)))
-          value += 1 while value < t.length && t[value] != "\n" && t[value] != "\r"
-          return value
+          value += 1 while value < limit && t[value] != "\n" && t[value] != "\r"
+          return [value, limit].min
         end
-        pair_value_end(t, value)
+        pair_value_end(t, value, limit)
       end
 
       # No rule leaves an '=', ':' or %3D unread at the end of the text it consumed: while t[start...stop] ends at a separator
       # that is a credential or undecided pair, the replacement runs on to that pair's value end.
-      def consumed_end(t, start, stop, decide)
+      # limit (the escaped-separator sweep, the sweep's linear bound): the result is min(consumed end, limit). Once stop reaches a limit below the
+      # text's length the read stops there, and each pair end decide reads is itself bounded by limit. With limit = t.length (the
+      # default, and every base-pass call) the read is the read without a limit.
+      def consumed_end(t, start, stop, decide, limit = t.length)
         while stop > start
+          return limit if limit < t.length && stop >= limit
           if (t[stop - 1] == '=' || t[stop - 1] == ':') && separator_at(t, stop - 1).positive?
             size = 1
           elsif stop - 3 >= start && separator_at(t, stop - 3) == 3
@@ -840,7 +864,7 @@ module TraceAI
           else
             return stop
           end
-          stop_at = decide.call(stop - size, size, start, true)
+          stop_at = decide.call(stop - size, size, start, true, limit)
           return stop if stop_at <= stop
           stop = stop_at
         end
@@ -901,10 +925,11 @@ module TraceAI
         floor.positive? ? [-1, quote, close, true] : nil
       end
 
-      def json_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def json_string_end(t, start, limit = t.length)
         quote = t[start]
         i = start + 1
-        while i < t.length
+        while i < limit
           if t[i] == '\\'
             i += 2
             next
@@ -912,19 +937,28 @@ module TraceAI
           return i + 1 if t[i] == quote
           i += 1
         end
-        t.length
+        limit
       end
 
-      def json_member_boundary?(t, stop)
-        stop += 1 while stop < t.length && JAVA_SPACE.key?(t[stop])
+      # memo (the escaped-separator sweep, the sweep only): [from, stop] of the last JSON whitespace run read, so a run is read once however many
+      # values end before it.
+      def json_member_boundary?(t, stop, memo = nil)
+        if memo && memo[0] <= stop && stop <= memo[1]
+          stop = memo[1]
+        else
+          from = stop
+          stop += 1 while stop < t.length && JAVA_SPACE.key?(t[stop])
+          memo[0], memo[1] = from, stop if memo
+        end
         stop >= t.length || JSON_MEMBER_ENDS.key?(t[stop])
       end
 
-      def escaped_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def escaped_string_end(t, start, limit = t.length)
         length = t.length
         i = start + ESCAPED_QUOTE.length
         inner_escape = false
-        while i < length
+        while i < limit
           if t[i] == '\\' && i + 1 < length
             outer = t[i + 1]
             i += 2
@@ -933,50 +967,55 @@ module TraceAI
             elsif outer == '\\'
               inner_escape = true
             elsif outer == '"'
-              return i
+              return [i, limit].min
             end
           else
             i += 1
             inner_escape = false
           end
         end
-        length
+        limit
       end
 
-      def entity_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def entity_string_end(t, start, limit = t.length)
         size = ENTITY_QUOTE.length
         i = start + size
-        while i < t.length
+        while i < limit
           if t[i] == '\\'
             i += 1 + (starts?(t, ENTITY_QUOTE, i + 1) ? size : 1)
           elsif starts?(t, ENTITY_QUOTE, i)
-            return i + size
+            return [i + size, limit].min
           else
             i += 1
           end
         end
-        t.length
+        limit
       end
 
       # The end of the value of a quoted credential name: (a) a quoted string at its closing quote, (b) a number, true,
       # false or null before ',', '}', ']' or the end, (c) anything else to the true value end (the line end for a list header).
-      def json_value_end(t, start, list_header = false, quote = '"')
+      # limit and memo (the escaped-separator sweep, the sweep's linear bound): see pair_value_end and json_member_boundary?. A scalar run that
+      # reaches a limit below the text's length gives limit: its characters are no line break, quote, bracket, break or
+      # space, so no case can end the value before limit.
+      def json_value_end(t, start, list_header = false, quote = '"', limit = t.length, memo = nil)
         length = t.length
-        return start if start >= length
-        return entity_string_end(t, start) if quote == ENTITY_QUOTE && starts?(t, ENTITY_QUOTE, start)
-        return escaped_string_end(t, start) if quote == ESCAPED_QUOTE && starts?(t, ESCAPED_QUOTE, start)
-        return json_string_end(t, start) if t[start] == '"' || t[start] == "'"
+        return [start, limit].min if start >= length || start >= limit
+        return entity_string_end(t, start, limit) if quote == ENTITY_QUOTE && starts?(t, ENTITY_QUOTE, start)
+        return escaped_string_end(t, start, limit) if quote == ESCAPED_QUOTE && starts?(t, ESCAPED_QUOTE, start)
+        return json_string_end(t, start, limit) if t[start] == '"' || t[start] == "'"
         stop = start
-        stop += 1 while stop < length && JSON_SCALAR_CHARS.key?(t[stop])
-        if (stop >= length || JSON_SCALAR_ENDS.key?(t[stop])) && json_member_boundary?(t, stop)
+        stop += 1 while stop < limit && JSON_SCALAR_CHARS.key?(t[stop])
+        return limit if limit < length && stop >= limit
+        if (stop >= length || JSON_SCALAR_ENDS.key?(t[stop])) && json_member_boundary?(t, stop, memo)
           scalar = sub(t, start, stop)
           return stop if %w[true false null].include?(scalar) || JSON_NUMBER.match?(scalar)
         end
         if list_header
-          start += 1 while start < length && t[start] != "\n" && t[start] != "\r"
+          start += 1 while start < limit && t[start] != "\n" && t[start] != "\r"
           return start
         end
-        pair_value_end(t, start)
+        pair_value_end(t, start, limit)
       end
 
       # A credential name for the pair rule, with the command-line and bracket spellings undone first.
@@ -1058,8 +1097,37 @@ module TraceAI
       # placeholder; so does the user information of scheme://user:password@host. skip holds the spans [start, stop,
       # omission] the URL catalog replaced in a whole URL value: a pair whose value starts in a placeholder span is left as
       # the catalog wrote it; an omission span shields nothing.
+      #
+      # The pair rule is the base pass alone, as at base. The escaped separators are read by the sweep (sweep), which
+      # runs once on each final exported string after every other export step (Privacy.emit), never inside the pair rule.
       PAIR_TRIGGERS = /[:=%-]/
+      # The sweep's triggers: every backslash (a write can leave the read inside a backslash run, as the reference reads it).
+      SWEEP_TRIGGERS = /\\/
+      # The marker the sweep never writes over or splits: an omission marker ('<omitted', no colon). A sweep value that would
+      # reach one stops right before it, and one that starts at one is not written. There is no stop at the placeholder: a
+      # value that starts at or runs into '<redacted>' is replaced, the placeholder with it.
+      SWEEP_MARKERS = /<omitted/
+      # JSON whitespace, read after the close quote of the JSON string a document sweep value lies in.
+      SWEEP_JSON_SPACES = set_of(" \t\n\r")
       def pair_rule(text, skip = [])
+        pair_pass(text, skip, false)
+      end
+
+      # the sweep of one final exported string, after every base step: a JSON-escaped separator (a backslash run and
+      # u003d, u003D, u003a or u003A: escaped_separator_width) is read as a pair separator, so one pass hides the value of a
+      # credential pair written with an escaped '=' or ':'. It only replaces spans of its input with the placeholder, never
+      # touching an omission marker, so its output hides at least what its input hides. document is true when the string is
+      # the final text of a value parsed as a JSON object or array: each value then stops at the close quote of the JSON string
+      # it lies in, and a JSON string that is an object key is not written, so the document stays valid JSON with the same keys.
+      def sweep(text, document = false)
+        pair_pass(text, [], true, document)
+      end
+
+      # One pass of the pair rule. sweep is false for the base pass (pair_rule). sweep is true for the sweep (the escaped-separator sweep, see
+      # sweep): every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is
+      # a credential or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D, and
+      # its value end is read up to the sweep's end rule (sweep_bound), computed first.
+      def pair_pass(text, skip, sweep, document = false)
         t = text.chars
         length = t.length
         out = nil
@@ -1086,16 +1154,19 @@ module TraceAI
           escaped = opening >= 0 ? escaped_name(letters, plain, letters.length, 0) : nil
           [(overflow || credential.call(name) || (!escaped.nil? && (escaped[1] || credential.call(escaped[0])))) ? true : false, name]
         end
-        equals_value_end = lambda do |k, size, name|
+        # limit (the escaped-separator sweep, the sweep's linear bound; see pair_value_end): each value end below is min(value end, limit). The base
+        # pass calls them without one (limit = length), which is the read without a limit.
+        member_memo = sweep ? [-1, -1] : nil
+        equals_value_end = lambda do |k, size, name, limit = length|
           value = k + size
           value += 1 while value < length && value - k - size < 8 && t[value] == ' '
           if PAIR_LIST_HEADERS.key?(normalize(name))
-            value += 1 while value < length && t[value] != "\n" && t[value] != "\r"
-            next value
+            value += 1 while value < limit && t[value] != "\n" && t[value] != "\r"
+            next [value, limit].min
           end
-          pair_value_end(t, value)
+          pair_value_end(t, value, limit)
         end
-        decide = lambda do |k, size, floor, read_end|
+        decide = lambda do |k, size, floor, read_end, limit = length|
           quoted = json_name(t, k)
           if quoted && quoted[0] >= floor
             pair, name = quoted_pair.call(quoted)
@@ -1103,13 +1174,13 @@ module TraceAI
               next -1 unless pair
               next k unless read_end
               value = k + 1
-              value += 1 while value < length && JAVA_SPACE.key?(t[value])
-              next json_value_end(t, value, PAIR_LIST_HEADERS.key?(normalize(name)), quoted[1])
+              value += 1 while value < limit && JAVA_SPACE.key?(t[value])
+              next json_value_end(t, value, PAIR_LIST_HEADERS.key?(normalize(name)), quoted[1], limit, member_memo)
             end
-            next(read_end ? equals_value_end.call(k, size, name) : k) if pair
+            next(read_end ? equals_value_end.call(k, size, name, limit) : k) if pair
           end
           next -1 unless separator_pair(t, k, size, floor, credential)[0]
-          read_end ? separator_value_end(t, k, size) : k
+          read_end ? separator_value_end(t, k, size, limit) : k
         end
         quoted_equals = lambda do |k|
           quoted = k.positive? ? json_name(t, k) : nil
@@ -1157,19 +1228,78 @@ module TraceAI
           consumed_end(t, from, value_end, decide)
         end
 
-        # Only ':', '=', '%' and '-' start a branch; the read jumps from one to the next.
+        # The sweep's end rule, as a bound computed before any value end is read: the bound of a sweep value that
+        # starts at `from`, or -1 when nothing is written. (a) document only: the value stops at the close quote of the JSON
+        # string it lies in (the first '"' from `from` with no backslash escaping it); when that string is an object key (JSON
+        # whitespace and ':' after the close), nothing is written. (b) the value stops right before the first omission marker at
+        # or after `from` (SWEEP_MARKERS), and nothing is written when a marker starts it. (c) there is no stop at the
+        # placeholder. The value end is then read with this bound as its limit (pair_value_end), which gives min(value end,
+        # bound): the end the rule gave when it cut the whole value end back, without reading past the bound. A skipped value is
+        # not read at all.
+        #
+        # Linear: the marker positions are found once and read with a forward pointer (value starts only grow); a close quote
+        # (and whether its string is a key) found from one value start is reused for every later start up to it, so close scans
+        # are disjoint; a written value's reads stay inside [start, bound] and the read goes on after it.
+        sweep_marks = nil
+        mark_at = 0
+        close_from = close_at = -1
+        close_key = false
+        sweep_bound = lambda do |from|
+          bound = length
+          if document
+            unless close_from >= 0 && from >= close_from && from <= close_at
+              close = from
+              close += t[close] == '\\' ? 2 : 1 while close < length && t[close] != '"'
+              close_from = from
+              close_at = [close, length].min
+              close_key = false
+              if close_at < length
+                after = close_at + 1
+                after += 1 while after < length && SWEEP_JSON_SPACES.key?(t[after])
+                close_key = after < length && t[after] == ':'
+              end
+            end
+            next -1 if close_key
+            bound = close_at
+          end
+          unless sweep_marks
+            sweep_marks = []
+            if ascii
+              text.scan(SWEEP_MARKERS) { sweep_marks << $~.byteoffset(0)[0] }
+            else
+              char_index = offset_maps(text)[1]
+              text.scan(SWEEP_MARKERS) { sweep_marks << char_index[$~.byteoffset(0)[0]] }
+            end
+          end
+          mark_at += 1 while mark_at < sweep_marks.length && sweep_marks[mark_at] < from
+          if mark_at < sweep_marks.length
+            next -1 if sweep_marks[mark_at] == from
+            bound = sweep_marks[mark_at] if sweep_marks[mark_at] < bound
+          end
+          bound
+        end
+
+        # Only ':', '=', '%' and '-' start a branch; the read jumps from one to the next. In the sweep only a backslash does.
         triggers = []
+        pattern = sweep ? SWEEP_TRIGGERS : PAIR_TRIGGERS
         if ascii
-          text.scan(PAIR_TRIGGERS) { triggers << $~.byteoffset(0)[0] }
+          text.scan(pattern) { triggers << $~.byteoffset(0)[0] }
         else
           to_char = offset_maps(text)[1]
-          text.scan(PAIR_TRIGGERS) { triggers << to_char[$~.byteoffset(0)[0]] }
+          text.scan(pattern) { triggers << to_char[$~.byteoffset(0)[0]] }
         end
         trigger = 0
         while i < length
           trigger += 1 while trigger < triggers.length && triggers[trigger] < i
           break if trigger >= triggers.length
           i = triggers[trigger]
+          # The sweep reads JSON-escaped separators only. A backslash run with none is passed whole, so each run is
+          # read once. At an escaped separator the character is a backslash, so no base branch below can fire.
+          sweep_width = sweep ? escaped_separator_width(t, i) : 0
+          if sweep && sweep_width.zero?
+            i += 1 while i < length && t[i] == '\\'
+            next
+          end
           char = t[i]
           start = stop = -1
           replacement = REDACTED
@@ -1255,6 +1385,48 @@ module TraceAI
               else
                 stop = consumed_end(t, value, pair_value_end(t, value), decide)
               end
+            end
+          elsif sweep_width.positive? && quoted_equals.call(i)
+            # The sweep: an escaped '=' or ':' after a quoted name that is a credential or undecided pair, read as the
+            # quoted '=' / %3D branch reads its separator, with the escaped separator's width.
+            value = i + sweep_width
+            value += 1 while value < length && value - i - sweep_width < 8 && t[value] == ' '
+            # The sweep's end rule first (the document close quote and key skip, and never over an omission marker): a skipped
+            # value is not read, and a written one is read up to the bound only.
+            bound = sweep_bound.call(value)
+            if bound.negative?
+              i += sweep_width
+              next
+            end
+            name = quoted_pair.call(json_name(t, i))[1]
+            start = value
+            stop = equals_value_end.call(i, sweep_width, name, bound)
+            stop = consumed_end(t, value, stop, decide, bound) unless PAIR_LIST_HEADERS.key?(normalize(name))
+          elsif sweep_width.positive?
+            # The sweep: an escaped '=' or ':' read as the separator branch reads '=', ':' or %3D, with the escaped
+            # separator's width; the name is read back from the start of the backslash run.
+            pair, name, overflow = separator_pair(t, i, sweep_width, copied, credential)
+            unless pair
+              # No position inside the run or its five characters can write (a later backslash in the run has a backslash before
+              # it, so it has neither a quoted name nor a name to read back): pass them whole.
+              i += sweep_width
+              next
+            end
+            value = i + sweep_width
+            value += 1 while value < length && value - i - sweep_width < 8 && t[value] == ' '
+            # The sweep's end rule first (see the branch above): the value end is read up to the bound only.
+            bound = sweep_bound.call(value)
+            if bound.negative?
+              i += sweep_width
+              next
+            end
+            start = value
+            if !overflow && PAIR_LIST_HEADERS.key?(normalize(name))
+              stop = value
+              stop += 1 while stop < bound && t[stop] != "\n" && t[stop] != "\r"
+              stop = bound if stop > bound
+            else
+              stop = consumed_end(t, value, pair_value_end(t, value, bound), decide, bound)
             end
           elsif char == '-' && flag_dashes(t, i).positive? && (i.zero? || space?(t[i - 1]) || encoded_space_width(t, i, 0).positive?)
             # A --name, or a single-dash flag with a full credential name (never -p or a cluster that is no credential name).
@@ -1821,7 +1993,7 @@ module TraceAI
       # Every exported string: the URL catalog and data URIs, then known secrets, then value shapes, then the pair rule.
       # structured: the text is the re-dumped JSON of a structured string, whose leaf strings already went through the pair
       # rule one by one; it is not read again. A whole URL value at a framed site keeps, by position, the spans the catalog
-      # replaced; the pair rule skips only those.
+      # replaced; the pair rule skips only those. The result is BASE's; Privacy.emit sweeps each final exported string after the export (sweep).
       def clean_string(value, secrets, budget = Budget.new, framed = true, structured = false)
         budget.spend(value.bytesize)
         # The span has used all the matching work it may: nothing more of it is read.

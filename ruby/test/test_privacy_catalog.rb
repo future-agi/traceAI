@@ -21,10 +21,11 @@ class PrivacyCatalogTest < Minitest::Test
       input = fixture.fetch('input')
       begin
         hints = P.index_hints(input.fetch('siblings', {}))
-        actual = P.scrub(input['value'], input.fetch('known_secrets', []), input['path'], 0, P::Budget.new, false, false, hints, input['site'] != 'free_text_urls')
+        # The export entry: the BASE walk, then the emit step that sweeps each exported string.
+        actual = P.export_value(input['value'], input.fetch('known_secrets', []), input['path'], 0, P::Budget.new, false, false, hints, input['site'] != 'free_text_urls')
         if actual == fixture['expected']
           assert_equal fixture['expected'], actual, fixture['name']
-          again = P.scrub(actual, input.fetch('known_secrets', []), input['path'], 0, P::Budget.new, false, false, hints, input['site'] != 'free_text_urls')
+          again = P.export_value(actual, input.fetch('known_secrets', []), input['path'], 0, P::Budget.new, false, false, hints, input['site'] != 'free_text_urls')
           failures << "#{fixture['name']}: sanitizer is not idempotent" unless again == actual
         else
           failures << "#{fixture['name']}: expected #{fixture['expected'].inspect}, got #{actual.inspect}"

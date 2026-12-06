@@ -1105,47 +1105,7 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 		}
 		return out
 	case string:
-		if !budget.take(len(x), depth) {
-			panic("traceai privacy text budget")
-		}
-		// Preserve the cut before JSON/credential rewriting changes its length.
-		// Descendant tokens inherit it, but unrelated sibling values do not.
-		previousCut := budget.cutText
-		budget.cutText = previousCut || budget.degraded && budget.risk.Truncated != nil && budget.risk.Truncated(x)
-		defer func() { budget.cutText = previousCut }()
-		if replacement, ok := mediaString(x, path, inherited, hints, framed); ok {
-			return replacement
-		}
-		if budget.failClosedString(x, path, budget.cutText) {
-			return failClosedReplacement(x)
-		}
-		trim := strings.TrimSpace(x)
-		if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
-			if parsed, order, ok := parseStructured(x); ok {
-				context, _ := mediaContext(path, inherited, hints)
-				clean := privacyWalk(parsed, path, secrets, budget, depth+1, context, hints, true)
-				if !reflect.DeepEqual(parsed, clean) {
-					x = exportJSON(clean, order, func(key string) string { return privacyMapKey(key, secrets, budget) })
-				}
-				// Each leaf string went through the pair rule on its own; the
-				// re-dumped JSON is not read by it again.
-				_, object := parsed.(map[string]any)
-				_, array := parsed.([]any)
-				return budget.text(x, secrets, framed, object || array)
-			}
-		}
-		// The shared text rule reads the text as it is; JSON string tokens of
-		// unparseable (for example cut) JSON are then decoded and walked on their
-		// own, which catches escaped URLs and media the text rule cannot read.
-		text := privacyText(x, secrets, framed, false, budget.cutText, budget.mask)
-		text = partialPrivacy(text, secrets, budget, depth+1)
-		if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
-			text = failClosedPartial(text, path, budget)
-		}
-		if budget.cutText {
-			text = truncatedPrivacyText(text)
-		}
-		return text
+		return privacyStringWalk(x, path, secrets, budget, depth, inherited, hints, framed)
 	case nil:
 		return nil
 	case bool, float64, int, int64, json.Number:
@@ -1157,6 +1117,50 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 	default:
 		return fmt.Sprintf("%T", value)
 	}
+}
+
+func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) string {
+	if !budget.take(len(x), depth) {
+		panic("traceai privacy text budget")
+	}
+	// Preserve the cut before JSON/credential rewriting changes its length.
+	// Descendant tokens inherit it, but unrelated sibling values do not.
+	previousCut := budget.cutText
+	budget.cutText = previousCut || budget.degraded && budget.risk.Truncated != nil && budget.risk.Truncated(x)
+	defer func() { budget.cutText = previousCut }()
+	if replacement, ok := mediaString(x, path, inherited, hints, framed); ok {
+		return replacement
+	}
+	if budget.failClosedString(x, path, budget.cutText) {
+		return failClosedReplacement(x)
+	}
+	trim := strings.TrimSpace(x)
+	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
+		if parsed, order, ok := parseStructured(x); ok {
+			context, _ := mediaContext(path, inherited, hints)
+			clean := privacyWalk(parsed, path, secrets, budget, depth+1, context, hints, true)
+			if !reflect.DeepEqual(parsed, clean) {
+				x = exportJSON(clean, order, func(key string) string { return privacyMapKey(key, secrets, budget) })
+			}
+			// Each leaf string went through the pair rule on its own; the
+			// re-dumped JSON is not read by it again.
+			_, object := parsed.(map[string]any)
+			_, array := parsed.([]any)
+			return budget.text(x, secrets, framed, object || array)
+		}
+	}
+	// The shared text rule reads the text as it is; JSON string tokens of
+	// unparseable (for example cut) JSON are then decoded and walked on their
+	// own, which catches escaped URLs and media the text rule cannot read.
+	text := privacyText(x, secrets, framed, false, budget.cutText, budget.mask)
+	text = partialPrivacy(text, secrets, budget, depth+1)
+	if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
+		text = failClosedPartial(text, path, budget)
+	}
+	if budget.cutText {
+		text = truncatedPrivacyText(text)
+	}
+	return text
 }
 
 // shapeSpaces is the reference's whitespace (Python's str.isspace) as the body of an RE2 character class.

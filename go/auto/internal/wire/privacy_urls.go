@@ -838,7 +838,8 @@ func runeSpans(value string, spans []pairSpan) []pairSpan {
 // privacyText is the export text rule of one string: the URL catalog and data URIs, known secrets (the listed values, then the
 // registered masker), the catalog's value shapes, then the credential pair rule. The pair rule does not read the re-dumped JSON of
 // a structured string (each of its leaf strings went through the rule on its own). For a whole URL value at a framed site, the
-// pair rule reads the URL text and skips only the spans the catalog itself replaced, recorded by position.
+// pair rule reads the URL text and skips only the spans the catalog itself replaced, recorded by position. The pair rule is the
+// base pass alone; the escaped-separator sweep runs only on the finished export view.
 func privacyText(s string, secrets []string, framed, structured, cut bool, mask func(string) string) string {
 	ordered := orderedSecrets(secrets)
 	if !(framed && isURLValue(s)) {
@@ -857,7 +858,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, mask 
 		if structured {
 			return s
 		}
-		return credentialPairs(s, nil)
+		return basePairs(s, nil)
 	}
 	value, spans := framedURL(s, cut)
 	for _, secret := range ordered {
@@ -882,7 +883,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, mask 
 	for k := range privacyRules.shapes {
 		value, spans = replaceRuns(value, shapeRuns(k, value), spans)
 	}
-	return credentialPairs(value, runeSpans(value, spans))
+	return basePairs(value, runeSpans(value, spans))
 }
 
 // querySecrets uses the same framing/name decoding as export-time URL handling.

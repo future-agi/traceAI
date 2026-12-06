@@ -138,28 +138,32 @@ def next_pair(text, start, spaced):
                 or (length - rest <= 2 and text[rest:] in JAVA_FINAL_TERMINATORS))
 
 
-def pair_value_end(text, start):
+def pair_value_end(text, start, limit=None):
     """The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
-    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other."""
+    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other.
+
+    limit (the sweep's bound; the end of the text when None) ends the read: the result is min(true end, limit). The scan
+    never moves past limit; only the bounded look-ahead (next_pair) reads past it, so the result before limit is the unbounded one."""
     length = len(text)
-    if start >= length:
-        return length
+    limit = length if limit is None else limit
+    if start >= limit:
+        return limit
     if text.startswith("-----BEGIN", start):
-        end = text.find("-----END", start)
+        end = text.find("-----END", start, limit)
         if end < 0:
-            return length
-        close = text.find("-----", end + 8)
-        return length if close < 0 else close + 5
+            return limit
+        close = text.find("-----", end + 8, limit)
+        return limit if close < 0 else close + 5
     first, i = text[start], start
     if first in "\"'":
         i = start + 1
-        while i < length and text[i] != first:
+        while i < limit and text[i] != first:
             i += 2 if text[i] == "\\" else 1
-        if i >= length:
-            return length
+        if i >= limit:
+            return limit
         i += 1
     depth = 0
-    while i < length:
+    while i < limit:
         c = text[i]
         if c in "([{":
             depth += 1
@@ -171,7 +175,7 @@ def pair_value_end(text, start):
             if c == " " and next_pair(text, i + 1, False):
                 return i
         i += 1
-    return length
+    return limit
 
 
 def encoded_space_width(text, end, floor):
@@ -351,9 +355,29 @@ def separator_at(text, k):
     return 3 if c == "%" and text[k + 1:k + 3] in ENCODED_EQUALS else 0
 
 
-def separator_value_end(text, k, size):
+# the JSON escapes of '=' and ':' after their backslash run, any hex case. The pair rule's sweep reads them as separators.
+ESCAPED_SEPARATOR_TAILS = ("d", "D", "a", "A")
+
+
+def escaped_separator_width(text, i):
+    """the width of a JSON-escaped '=' or ':' that starts at i, or 0. The separator is a run of one or more backslashes (JSON
+    escaping at any nesting depth) followed by the five characters u003d, u003D, u003a or u003A; the width is the run and those five
+    characters. Only the sweep reads it (Reference.sweep, run once on each final exported string); separator_at, line_starts_pair,
+    dashes_separator, data_uri_end and consumed_end never do. Unlike ':', an escaped ':' before "//" is a separator too (it can only
+    over-redact)."""
+    j = i
+    while j < len(text) and text[j] == "\\":
+        j += 1
+    if j > i and text[j:j + 4] == "u003" and text[j + 4:j + 5] in ESCAPED_SEPARATOR_TAILS:
+        return j - i + 5
+    return 0
+
+
+def separator_value_end(text, k, size, limit=None):
     """The true end of the value of the pair whose separator (of size) is at k, as the separator branch reads it: up to 8 spaces after
-    the separator, then pair_value_end, or the line end after a list header name (read back over name characters)."""
+    the separator, then pair_value_end, or the line end after a list header name (read back over name characters). With a limit (the
+    sweep's bound) the result is min(true end, limit) and no scan moves past limit."""
+    limit = len(text) if limit is None else limit
     value = k + size
     while value < len(text) and value - k - size < 8 and text[value] == " ":
         value += 1
@@ -361,24 +385,32 @@ def separator_value_end(text, k, size):
     while name > 0 and k - name < NAME_CAP and text[name - 1] in PAIR_NAME_CHARS:
         name -= 1
     if normalize(text[name:k]) in PAIR_LIST_HEADERS:
-        while value < len(text) and text[value] not in "\n\r":
+        while value < limit and text[value] not in "\n\r":
             value += 1
-        return value
-    return pair_value_end(text, value)
+        return min(value, limit)
+    return pair_value_end(text, value, limit)
 
 
-def consumed_end(text, start, stop, decide):
+def consumed_end(text, start, stop, decide, limit=None):
     """Phase 1e, I1 (general invariant): no rule leaves an '=', ':' or %3D unread at the end of the text it consumed. While
     text[start:stop] ends at a separator that is a credential or undecided pair (decide(k, size, floor) gives that pair's value end,
-    or -1), the replacement runs on to that pair's value end. Each step moves forward."""
+    or -1), the replacement runs on to that pair's value end. Each step moves forward.
+
+    A limit below the end of the text (the sweep's bound) ends the read once the replacement reaches it: every later step
+    would only move on past it, so the result is min(unbounded end, limit), and each decide reads with the same limit. With no limit
+    (the base pass) every step is taken as before, the last decide at the end of the text included."""
+    length = len(text)
+    limit = length if limit is None else limit
     while stop > start:
+        if limit < length and stop >= limit:
+            return limit
         if text[stop - 1] in "=:" and separator_at(text, stop - 1):
             size = 1
         elif stop - 3 >= start and separator_at(text, stop - 3) == 3:
             size = 3
         else:
             return stop
-        end = decide(stop - size, size, start)
+        end = decide(stop - size, size, start, limit=limit)
         if end <= stop:
             return stop
         stop = end
@@ -463,18 +495,20 @@ def json_name(text, colon):
     return (-1, quote, close, True) if floor > 0 else None
 
 
-def json_string_end(text, start):
-    """The index after a quoted string that starts at start (a backslash escapes the next character), or the end of the text."""
+def json_string_end(text, start, limit=None):
+    """The index after a quoted string that starts at start (a backslash escapes the next character), or the end of the text. With a
+    limit (the sweep's bound) the result is min(that index, limit) and the scan stops at limit."""
+    limit = len(text) if limit is None else limit
     quote = text[start]
     i = start + 1
-    while i < len(text):
+    while i < limit:
         if text[i] == "\\":
             i += 2
             continue
         if text[i] == quote:
             return i + 1
         i += 1
-    return len(text)
+    return limit
 
 
 def json_member_boundary(text, end):
@@ -484,12 +518,14 @@ def json_member_boundary(text, end):
     return end >= len(text) or text[end] in ",}]"
 
 
-def escaped_string_end(text, start):
+def escaped_string_end(text, start, limit=None):
     """The index after an escaped JSON string inside a JSON string (\\"...\\") that starts at start, or the end of the text. The text is
     read one escape level down: \\\\ is a backslash of the inner string, which escapes the inner character after it, and the first \\"
-    that no inner backslash escapes closes the string."""
+    that no inner backslash escapes closes the string. With a limit (the sweep's bound) the result is min(that index,
+    limit) and the scan stops at limit."""
     length, i, inner_escape = len(text), start + len(ESCAPED_QUOTE), False
-    while i < length:
+    limit = length if limit is None else limit
+    while i < limit:
         if text[i] == "\\" and i + 1 < length:
             outer, i = text[i + 1], i + 2
             if inner_escape:
@@ -497,58 +533,68 @@ def escaped_string_end(text, start):
             elif outer == "\\":
                 inner_escape = True
             elif outer == '"':
-                return i
+                return min(i, limit)
         else:
             i += 1
             inner_escape = False
-    return length
+    return limit
 
 
-def entity_string_end(text, start):
+def entity_string_end(text, start, limit=None):
     """The index after a string quoted with &quot; that starts at start (a backslash escapes the next character or &quot;), or the end
-    of the text."""
+    of the text. With a limit (the sweep's bound) the result is min(that index, limit) and the scan stops at limit."""
     length, i, size = len(text), start + len(ENTITY_QUOTE), len(ENTITY_QUOTE)
-    while i < length:
+    limit = length if limit is None else limit
+    while i < limit:
         if text[i] == "\\":
             i += 1 + (size if text.startswith(ENTITY_QUOTE, i + 1) else 1)
         elif text.startswith(ENTITY_QUOTE, i):
-            return i + size
+            return min(i + size, limit)
         else:
             i += 1
-    return length
+    return limit
 
 
-def json_value_end(text, start, list_header=False, quote='"'):
+def json_value_end(text, start, list_header=False, quote='"', limit=None):
     """The end of the value of a quoted credential name (the JSON quoted-name ruling).
 
     (a) A quoted string ends at its closing quote; under a name quoted with &quot; or with an escaped quote (\\"), a value that opens
     with the same spelling is a string that it closes. (b) A number, true, false or null ends there only when optional space and then
     ',', '}', ']' or the end of the text follow it. (c) Anything else (an object or array included) is prose: the value runs to its
-    true end, as for name=value, which for a list header (cookie, set-cookie, authorization, proxy-authorization) is the line end."""
+    true end, as for name=value, which for a list header (cookie, set-cookie, authorization, proxy-authorization) is the line end.
+
+    With a limit (the sweep's bound) the result is min(that end, limit) and no scan moves past limit."""
     length = len(text)
     if start >= length:
         return start
+    limit = length if limit is None else limit
+    if start >= limit:
+        return limit
     if quote == ENTITY_QUOTE and text.startswith(ENTITY_QUOTE, start):
-        return entity_string_end(text, start)
+        return entity_string_end(text, start, limit)
     if quote == ESCAPED_QUOTE and text.startswith(ESCAPED_QUOTE, start):
-        return escaped_string_end(text, start)
+        return escaped_string_end(text, start, limit)
     first = text[start]
     if first in "\"'":
-        return json_string_end(text, start)
+        return json_string_end(text, start, limit)
     # The scalar is read only over characters a number or literal can hold, so the probe never runs past this pair's value; Java's
     # scalar runs to the next of ',', '}', ']', space, tab, CR or LF, so anything else after the run makes it no JSON scalar.
     end = start
-    while end < length and text[end] in JSON_SCALAR_CHARS:
+    while end < limit and text[end] in JSON_SCALAR_CHARS:
         end += 1
+    if end >= limit:
+        # The run reaches the limit (with no limit, the end of the text): every reading below ends at or past it, since a scalar
+        # character is no line break and no pair_value_end boundary.
+        return limit
     if (end >= length or text[end] in ",}] \t\r\n") and json_member_boundary(text, end):
         scalar = text[start:end]
         if scalar in ("true", "false", "null") or JSON_NUMBER.match(scalar):
             return end
     if list_header:
-        while start < length and text[start] not in "\n\r":
+        while start < limit and text[start] not in "\n\r":
             start += 1
         return start
-    return pair_value_end(text, start)
+    return pair_value_end(text, start, limit)
 
 
 def privacy_catalog():
@@ -1445,7 +1491,28 @@ class Reference:
         in one is replaced to its true end.
 
         The separator of name=value is '=', ':' or %3D (%3d). The gap between a name and its separator is read back whole; one that
-        is not readable (readable_gap) leaves the name undecided, and its pair is replaced."""
+        is not readable (readable_gap) leaves the name undecided, and its pair is replaced.
+
+        This is the base pass alone. JSON-escaped separators are read by sweep, which runs once on each final exported
+        string after every other step (scrub), never inside this rule."""
+        return self._pairs(text, skip, False)
+
+    def sweep(self, text, document=False):
+        """hide the value of a credential pair written with a JSON-escaped '=' or ':' (a backslash run and u003d, u003D, u003a
+        or u003A: escaped_separator_width). It runs once on each final exported string, after every other step, so every step before
+        it reads exactly the text it reads without it, and it only replaces spans of its input with the placeholder: the result never
+        hides less than without it. document is true for the final text of a value parsed as a JSON object or array: a value then
+        stops at the close of its enclosing JSON string, and a separator inside an object key is not read (the document stays valid
+        JSON with the same keys). A value never touches an omission marker: one that starts at a marker writes nothing, and one that
+        runs into a marker stops before it. A value that starts at or runs into a placeholder is replaced (the placeholder with it)."""
+        return self._pairs(text, (), True, document)
+
+    def _pairs(self, text, skip, escaped, document=False):
+        """One pass of the pair rule. escaped is false for the base pass (credential_pairs). escaped is true for the sweep:
+        every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is a credential
+        or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D. The sweep's end rule
+        (sweep_bound) is computed before the value is read: it skips the pair, or gives the bound every value-end read then stops at,
+        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep)."""
         length, out, copied, known, i = len(text), [], 0, {}, 0
         # The ':' that follows a --name and its gap: the pair's separator, never the start of "://" user information.
         dashes_colon = -1
@@ -1462,6 +1529,62 @@ class Reference:
             k = bisect.bisect_right(starts, position) - 1
             return skip[k][1] if k >= 0 and position < skip[k][1] else -1
 
+        # The sweep's end rule. The positions of the omission markers are found once, on the first sweep value, and read
+        # with a forward pointer (mark_at); the last scan for the close of an enclosing JSON string is kept (close_from, close_at,
+        # close_key), so the rule stays linear.
+        marks, mark_at = None, 0
+        close_from, close_at, close_key = length + 1, -1, False
+
+        def document_close(begin):
+            """The close of the JSON string that holds begin, and whether that string is an object key. Read from begin, a backslash
+            steps over the character after it and the first other '"' is the close (the end of the text when there is none); the
+            string is a key when optional JSON whitespace and ':' follow its close. A later begin inside the last scan gives the same
+            close (a value start never follows a backslash, so both reads step alike from it), so that scan is reused."""
+            nonlocal close_from, close_at, close_key
+            if not (close_from <= begin <= close_at and text[begin - 1] != "\\"):
+                k = begin
+                while k < length and text[k] != '"':
+                    k += 2 if text[k] == "\\" else 1
+                close_from, close_at, close_key = begin, min(k, length), False
+                if close_at < length:
+                    after = close_at + 1
+                    while after < length and text[after] in " \t\n\r":
+                        after += 1
+                    close_key = after < length and text[after] == ":"
+            return close_at, close_key
+
+        def sweep_bound(begin):
+            """The bound of a sweep value that starts at begin, or -1 when nothing is written; computed before any read of the value.
+            In a document the value stops at the close of its JSON string, and a separator in an object key (the close is followed by
+            optional JSON whitespace and ':') writes nothing. A value never touches an omission marker ("<omitted", with no colon, so a
+            bare "<omitted>" counts too): one that starts at a marker writes nothing; one that runs into a marker stops before it. There
+            is no stop at a placeholder: a value that starts at or runs into one is replaced, the placeholder with it. Every value-end
+            read of the pair then runs with this bound as its limit, which gives min(true end, bound): exactly the end the rule cuts
+            the true end back to, with no read past the bound (the skip decisions read nothing of the value)."""
+            nonlocal marks, mark_at
+            bound = length
+            if document:
+                close, key = document_close(begin)
+                if key:
+                    return -1
+                bound = close
+            if marks is None:
+                marks, found = [], text.find("<omitted")
+                while found >= 0:
+                    marks.append(found)
+                    found = text.find("<omitted", found + 1)
+            # The value starts strictly increase over one pass (each starts after the separator it follows, past the last write), so the
+            # pointer only moves forward; a start before the last one (never taken) would be found again by bisection.
+            if mark_at > 0 and marks[mark_at - 1] >= begin:
+                mark_at = bisect.bisect_left(marks, begin)
+            while mark_at < len(marks) and marks[mark_at] < begin:
+                mark_at += 1
+            if mark_at < len(marks):
+                if marks[mark_at] == begin:
+                    return -1
+                bound = min(bound, marks[mark_at])
+            return bound
+
         def quoted_pair(quoted):
             """Whether the quoted name of json_name's result is a credential or undecided pair, and the name: a name past its window is
             not read (undecided); a name that ends at a percent escape is decoded once (I2), undecided when a %XX remains or it
@@ -1474,23 +1597,26 @@ class Reference:
             escaped = escaped_name(name, plain, len(name), 0) if opening >= 0 else None
             return overflow or credential(name) or (escaped is not None and (escaped[1] or credential(escaped[0]))), name
 
-        def equals_value_end(k, size, name):
+        def equals_value_end(k, size, name, limit=None):
             """The value end of a quoted name with '=' or %3D at k (phase 1e r2): up to 8 spaces after the separator, then the true end
-            of the value (pair_value_end), or the line end for a list header name."""
+            of the value (pair_value_end), or the line end for a list header name. With a limit (the sweep's bound) the result is
+            min(that end, limit)."""
+            limit = length if limit is None else limit
             value = k + size
             while value < length and value - k - size < 8 and text[value] == " ":
                 value += 1
             if normalize(name) in PAIR_LIST_HEADERS:
-                while value < length and text[value] not in "\n\r":
+                while value < limit and text[value] not in "\n\r":
                     value += 1
-                return value
-            return pair_value_end(text, value)
+                return min(value, limit)
+            return pair_value_end(text, value, limit)
 
-        def decide(k, size, floor, read_end=True):
+        def decide(k, size, floor, read_end=True, limit=None):
             """Phase 1e, I1: a separator inside or at the end of consumed text (read back no further than floor) is handed to the
             branch that reads it at k: the quoted-name branch for a ':' after a quoted name, or for an '=' or %3D after a quoted name
             that is a credential or undecided pair (phase 1e r2), else the separator branch. The end of that pair's value when it
-            is a credential or undecided pair (k itself when read_end is false), else -1."""
+            is a credential or undecided pair (k itself when read_end is false), else -1. With a limit (the sweep's bound) a value
+            end is min(that end, limit) and no scan moves past limit."""
             quoted = json_name(text, k)
             if quoted is not None and quoted[0] >= floor:
                 pair, name = quoted_pair(quoted)
@@ -1499,15 +1625,16 @@ class Reference:
                         return -1
                     if not read_end:
                         return k
+                    bound = length if limit is None else limit
                     value = k + 1
-                    while value < length and java_space(text[value]):
+                    while value < bound and java_space(text[value]):
                         value += 1
-                    return json_value_end(text, value, normalize(name) in PAIR_LIST_HEADERS, quoted[1])
+                    return json_value_end(text, value, normalize(name) in PAIR_LIST_HEADERS, quoted[1], limit)
                 if pair and QUOTED_EQUALS:
-                    return equals_value_end(k, size, name) if read_end else k
+                    return equals_value_end(k, size, name, limit) if read_end else k
             if not self.separator_pair(text, k, size, floor, credential)[0]:
                 return -1
-            return separator_value_end(text, k, size) if read_end else k
+            return separator_value_end(text, k, size, limit) if read_end else k
 
         def quoted_equals(k):
             """Whether the '=' or %3D at k follows a quoted name that is a credential or undecided pair (phase 1e r2)."""
@@ -1554,6 +1681,16 @@ class Reference:
         while i < length:
             c = text[i]
             start, stop, replacement, userinfo = -1, -1, redacted, False
+            # The sweep reads JSON-escaped separators only. A position with none moves on; a backslash run is passed whole,
+            # so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
+            width = escaped_separator_width(text, i) if escaped else 0
+            if escaped and not width:
+                if c == "\\":
+                    while i < length and text[i] == "\\":
+                        i += 1
+                else:
+                    i += 1
+                continue
             quoted = json_name(text, i) if c == ":" and i > 0 else None
             if quoted is not None:
                 opening, quote, close, overflow = quoted
@@ -1630,6 +1767,48 @@ class Reference:
                     else:
                         # The value runs to its true end; a separator at the end of it is read too (I1, general invariant).
                         stop = consumed_end(text, value, pair_value_end(text, value), decide)
+            elif width and quoted_equals(i):
+                # The sweep: an escaped '=' or ':' after a quoted name that is a credential or undecided pair, read as the
+                # quoted '=' / %3D branch reads its separator, with the escaped separator's width.
+                value = i + width
+                while value < length and value - i - width < 8 and text[value] == " ":
+                    value += 1
+                name = quoted_pair(json_name(text, i))[1]
+                # The sweep's end rule first (sweep_bound): a pair it skips reads nothing of its value; else every read stops at the
+                # bound.
+                bound = sweep_bound(value)
+                if bound < 0:
+                    i += width
+                    continue
+                start = value
+                stop = equals_value_end(i, width, name, bound)
+                if normalize(name) not in PAIR_LIST_HEADERS:
+                    stop = consumed_end(text, value, stop, decide, bound)
+            elif width:
+                # The sweep: an escaped '=' or ':' read as the separator branch reads '=', ':' or %3D, with the escaped
+                # separator's width; the name is read back from the start of the backslash run.
+                pair, name, overflow = self.separator_pair(text, i, width, copied, credential)
+                if not pair:
+                    # No position inside the run or its five characters can write: a later backslash in the run has a backslash
+                    # before it, so it has neither a quoted name nor a name to read back, and the five characters hold no backslash.
+                    # Pass them whole (the output is what a step of one gives; the scan stays linear in a long backslash run).
+                    i += width
+                    continue
+                value = i + width
+                while value < length and value - i - width < 8 and text[value] == " ":
+                    value += 1
+                # The sweep's end rule first (sweep_bound), as above.
+                bound = sweep_bound(value)
+                if bound < 0:
+                    i += width
+                    continue
+                start = value
+                if not overflow and normalize(name) in PAIR_LIST_HEADERS:
+                    stop = value
+                    while stop < bound and text[stop] not in "\n\r":
+                        stop += 1
+                else:
+                    stop = consumed_end(text, value, pair_value_end(text, value, bound), decide, bound)
             elif c == "-" and (i == 0 or text[i - 1].isspace() or encoded_space_width(text, i, 0)) and flag_dashes(text, i):
                 # A --name, or (phase 1e r2) a single-dash flag with a full credential name: -password, never -p or a cluster -abc
                 # that is no credential name.
@@ -2123,23 +2302,31 @@ class Reference:
             value, spans = replace_runs(value, runs, spans)
         return self.credential_pairs(value, spans)
 
-    def scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True):
+    def scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
+              _inner=False):
+        # _inner marks a value inside a parsed JSON string (its leaves and keys): those texts are serialized into the enclosing string,
+        # and only that final string is swept (the escaped-separator sweep, sweep).
         if _budget is None:
             # The exported value as a whole: a name (a path, a map key, a pair name in text) of more than max_depth components
             # makes the whole value the placeholder, as Java's agent exports it.
             try:
-                return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed)
+                return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed, _inner)
             except PathBudget:
                 return self.credentials["replacement"]
-        return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed)
+        return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed, _inner)
 
-    def map_key(self, name, secrets):
+    def map_key(self, name, secrets, final=False):
         """A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or
-        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule."""
+        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key (one
+        that is exported as it is, not one inside a parsed JSON string) is then swept, before the collision check."""
         replacement = self.media_string(name, "", framed=True)
-        return replacement if replacement is not None else self.text(name, secrets, framed=True)
+        if replacement is not None:
+            return replacement
+        key = self.text(name, secrets, framed=True)
+        return self.sweep(key) if final else key
 
-    def _scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True):
+    def _scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
+               _inner=False):
         limits = self.catalog["limits"]
         budget = _budget if _budget is not None else [limits["max_nodes"], limits["max_text_chars"]]
         budget[0] -= 1
@@ -2164,8 +2351,8 @@ class Reference:
             out = {}
             for name, item in value.items():
                 child_path = path + "." + name if path else name
-                cleaned = self.scrub(item, child_path, None, secrets, _media, _audio, _depth + 1, budget, hints)
-                key = self.map_key(name, secrets)
+                cleaned = self.scrub(item, child_path, None, secrets, _media, _audio, _depth + 1, budget, hints, _inner=_inner)
+                key = self.map_key(name, secrets, not _inner)
                 # Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
                 out[key] = self.credentials["replacement"] if key in out else cleaned
             return out
@@ -2175,7 +2362,7 @@ class Reference:
                 raise ValueError("privacy structure budget")
             if payload and value and all(isinstance(v, (int, float, bool)) for v in value):
                 return self.media["other_replacement"]
-            return [self.scrub(item, path + "." + str(i), None, secrets, _media, _audio, _depth + 1, budget, hints)
+            return [self.scrub(item, path + "." + str(i), None, secrets, _media, _audio, _depth + 1, budget, hints, _inner=_inner)
                     for i, item in enumerate(value)]
         if not isinstance(value, str):
             if value is not None and payload:
@@ -2195,10 +2382,12 @@ class Reference:
                 pass  # Malformed/embedded JSON policy belongs to the S1 boundary.
             else:
                 structured = isinstance(parsed, (dict, list))
-                clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget)
+                clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget, _inner=True)
                 if clean != parsed:
                     value = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-        return self.text(value, secrets, framed=framed, structured=structured)
+        value = self.text(value, secrets, framed=framed, structured=structured)
+        # the sweep runs once on the final string, after every other step (a re-dumped or raw JSON document as a document).
+        return value if _inner else self.sweep(value, structured)
 
     def harvest(self, request):
         """Only already-parsed credentials; never read a transport or buffer bodies."""
@@ -2239,7 +2428,9 @@ def golden_cases(catalog):
             inputs["siblings"] = siblings
         if secrets:
             inputs["known_secrets"] = list(secrets)
-        cases.append({"name": name, "covers": list(covers), "input": inputs, "expected": expected})
+        case = {"name": name, "covers": list(covers), "input": inputs, "expected": expected}
+        cases.append(case)
+        return case
 
     def sites(prefix, name, private, covers, public=17):
         original, expected = (secret, redacted) if private else (public, public)
@@ -3089,8 +3280,9 @@ def golden_cases(catalog):
 
     # Phase 1d. The cases are authored here from the rulings, not read from the reference's output.
     def prose_pair(prefix, text, clean, covers):
-        add(prefix + "-prose", "free_text_urls", text, clean, covers=covers)
-        add(prefix + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers)
+        prose = add(prefix + "-prose", "free_text_urls", text, clean, covers=covers)
+        body = add(prefix + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers)
+        return prose, body
 
     # Item 1: the name read-back stops at any %XX escape: the hex digits of %3D are not part of the name that follows it.
     for word in sorted(catalog["credentials"]["vocabulary"]["words"]) + ["password"]:
@@ -3271,6 +3463,56 @@ def golden_cases(catalog):
             ("before-flag", "log --password %0D --token TAILX", "log --password " + redacted + " --token " + redacted),
             ("encoded-space", "log --password %20TAILX then more", "log --password %20" + redacted + " then more")):
         prose_pair("pair-rule-1e-i5-" + label, text, clean, covers)
+
+    # A backslash run of any depth followed by u003d, u003D, u003a or u003A acts as a pair separator in prose.
+    # One pass hides the value and leaves control inputs unchanged. The fixtures use a backslash constant and plain
+    # text, with literal expectations independent of the reference implementation.
+    covers = ["escaped-json-separator", "credential-pair-rule"]
+    bs = "\\"
+    eq, eq_upper, co, co_upper = bs + "u003d", bs + "u003D", bs + "u003a", bs + "u003A"
+    # A rewritten piece ends in a literal separator, the placeholder and the piece close.
+    # Pin the fixed point: the literal pair consumes the close and the outside tail, but not the containing JSON string's close.
+    decoded_equals = 'cfg ' + escaped + 'password=' + redacted
+    decoded_colon = 'log ' + escaped + 'note token:' + redacted
+    decoded_document = json.dumps({"m": decoded_equals}, separators=(",", ":"))
+    quoted_name = 'log ' + escaped + 'password' + escaped + eq + redacted
+    language_texts = {
+        "quoted-equals": {"go": decoded_equals, "typescript": decoded_equals},
+        "quoted-equals-upper": {"go": decoded_equals, "typescript": decoded_equals},
+        "quoted-colon": {"go": decoded_colon, "typescript": decoded_colon},
+        "quoted-colon-upper": {"go": decoded_colon, "typescript": decoded_colon},
+        "json-in-json": {"go": decoded_document, "typescript": decoded_document},
+        # Neither port rewrites this unclosed piece; the final sweep still reads the original quoted name.
+        "quoted-name": {"go": quoted_name, "typescript": quoted_name},
+        # Go can supply the missing close to decode the outer piece. TypeScript requires an actual closing quote.
+        "fragment": {"go": 'x ' + escaped + 'pre ' + escaped + ' token=' + redacted,
+                     "typescript": 'x ' + escaped + 'pre ' + escaped + ' token' + bs + eq + redacted},
+    }
+    for label, text, clean in (
+            ("quoted-equals", "cfg " + escaped + "password" + eq + '" TAILV', "cfg " + escaped + "password" + eq + redacted),
+            ("quoted-equals-upper", "cfg " + escaped + "password" + eq_upper + '" TAILV', "cfg " + escaped + "password" + eq_upper + redacted),
+            ("quoted-colon", "log " + escaped + "note token" + co + '" TAILV', "log " + escaped + "note token" + co + redacted),
+            ("quoted-colon-upper", "log " + escaped + "note token" + co_upper + '" TAILV', "log " + escaped + "note token" + co_upper + redacted),
+            ("bare-equals", "log password" + eq + "TAILV then more", "log password" + eq + redacted),
+            ("bare-colon", "log api_key" + co + " TAILV then more", "log api_key" + co + " " + redacted),
+            ("double-backslash", "log password" + bs + eq + "TAILV then more", "log password" + bs + eq + redacted),
+            ("value-end", "log token" + eq + "TAILV, model=keep", "log token" + eq + redacted + ", model=keep"),
+            ("list-header", "log cookie" + co + " a=1; b=TAILX\nthen more", "log cookie" + co + " " + redacted + "\nthen more"),
+            ("quoted-name", "log " + escaped + "password" + escaped + eq + "TAILV then more", "log " + escaped + "password" + escaped + eq + redacted),
+            ("json-in-json", '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + bs + '" TAILV"}',
+             '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + redacted + '"}'),
+            ("fragment", "x " + escaped + "pre " + escaped + " token" + bs + eq + escaped + "TAILV end",
+             "x " + escaped + "pre " + escaped + " token" + bs + eq + redacted),
+            ("control-name", "log model" + eq + "keep then more", "log model" + eq + "keep then more"),
+            ("control-other-escape", "log password" + bs + "u003bTAILV then more", "log password" + bs + "u003bTAILV then more"),
+            ("control-quoted-model", "cfg " + escaped + "model" + eq + '" keep', "cfg " + escaped + "model" + eq + '" keep')):
+        prose, body = prose_pair("pair-rule-escaped-sep-" + label, text, clean, covers)
+        if label in language_texts:
+            # Both sites pin the same leaf on first and subsequent exports. Other ports read 'expected'.
+            leaves = language_texts[label]
+            prose["expected_by_language"] = leaves
+            body["expected_by_language"] = {lang: {"message": leaf} for lang, leaf in leaves.items()}
+            prose["override_reason"] = body["override_reason"] = "piece decoders rewrite escaped separators to literal ones"
     return cases
 
 

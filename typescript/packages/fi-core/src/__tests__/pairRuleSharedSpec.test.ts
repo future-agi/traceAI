@@ -1,14 +1,25 @@
 import { describe, expect, test } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { indexPrivacyHints, scrubText, scrubValue } from "../privacy-runtime";
+import { indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
 
-// The shared privacy bundle (spec/auto-instrumentation/privacy-fixtures.json) runs here per rule group, with no
-// SDK-specific expectation, override or skip list. Each case must give its expected output, and the output must be stable
-// when scrubbed again. Values are read from the bundle; none is copied into this file.
+// Run every shared case, preferring only the bundle's TypeScript expectation when present.
+// Both the exact first export and the stability of the actual result are checked.
 const bundle = JSON.parse(readFileSync(resolve(__dirname, "../../../../../spec/auto-instrumentation/privacy-fixtures.json"), "utf8"));
 
-interface Case { name: string; covers: string[]; input: { site: string; path: string; value: unknown; siblings?: Record<string, unknown>; known_secrets?: string[] }; expected: unknown }
+interface Case {
+  name: string;
+  covers: string[];
+  input: { site: string; path: string; value: unknown; siblings?: Record<string, unknown>; known_secrets?: string[] };
+  expected: unknown;
+  expected_by_language?: { go?: unknown; typescript?: unknown };
+  override_reason?: string;
+}
+
+function expected(fixture: Case): unknown {
+  const byLanguage = fixture.expected_by_language;
+  return byLanguage && "typescript" in byLanguage ? byLanguage.typescript : fixture.expected;
+}
 
 function run(fixture: Case, value: unknown): unknown {
   const { path, siblings, known_secrets, site } = fixture.input;
@@ -22,8 +33,9 @@ function failures(select: (covers: string[]) => boolean): { count: number; faile
   for (const fixture of cases) {
     let ok = false;
     try {
-      ok = JSON.stringify(run(fixture, fixture.input.value)) === JSON.stringify(fixture.expected)
-        && JSON.stringify(run(fixture, fixture.expected)) === JSON.stringify(fixture.expected);
+      const first = run(fixture, fixture.input.value);
+      ok = JSON.stringify(first) === JSON.stringify(expected(fixture))
+        && JSON.stringify(run(fixture, first)) === JSON.stringify(first);
     } catch { ok = false; }
     if (!ok) failed.push(fixture.name);
   }
@@ -45,6 +57,7 @@ const GROUPS: [string, (covers: string[]) => boolean][] = [
   ["13 --name and single-dash flags: gaps, line breaks and encoded controls", c => c.some(tag => tag.startsWith("dashes-") || tag === "single-dash-flags")],
   ["14 quoted names with '=' or %3D are pairs", c => c.includes("quoted-name-equals")],
   ["15 data URIs: a continuation line needs trailing base64 padding", c => c.includes("data-uri-continuation")],
+  ["16 escaped separators: a JSON-escaped '=' or ':' in prose is a pair separator", c => c.includes("escaped-json-separator")],
 ];
 
 describe("shared privacy spec v4, per rule group", () => {
@@ -54,10 +67,142 @@ describe("shared privacy spec v4, per rule group", () => {
     expect(failed).toEqual([]);
   });
 
-  test("every bundle case passes, with no SDK-specific expectation", () => {
+  test("every bundle case passes with its applicable expectation", () => {
     const { count, failed } = failures(() => true);
     expect(count).toBe(bundle.cases.length);
     expect(failed).toEqual([]);
+  });
+
+  // Idempotence on its own, for every bundle case: export(export(x)) == export(x), reported apart from the exact-expectation check.
+  test("every bundle case is idempotent: a second export changes nothing", () => {
+    const cases = bundle.cases as Case[];
+    const unstable: string[] = [];
+    for (const fixture of cases) {
+      try {
+        const first = run(fixture, fixture.input.value);
+        if (JSON.stringify(run(fixture, first)) !== JSON.stringify(first)) unstable.push(fixture.name);
+      } catch { unstable.push(fixture.name); }
+    }
+    expect(cases.length).toBeGreaterThan(0);
+    expect(unstable).toEqual([]);
+  });
+});
+
+// use the same generated inputs at both sites, including in the BASE-floor checks below.
+describe("escaped JSON separators at export", () => {
+  const bs = "\\", R = "<redacted>", escaped = bs + '"';
+  const eq = bs + "u003d", EQ = bs + "u003D", co = bs + "u003a", CO = bs + "u003A";
+  const prefix = "pair-rule-escaped-sep-";
+  const rows = (bundle.cases as Case[]).filter(f => f.name.startsWith(prefix));
+  const prose = (value: unknown) => scrubValue(value, [], "", 0, false, undefined, indexPrivacyHints([]), false);
+  const json = (value: unknown) => scrubValue({ message: value }, [], "", 0, false, undefined, indexPrivacyHints([]), true);
+
+  test("the texts hold the escaped separators as typed: one backslash, then u003d, u003D, u003a or u003A", () => {
+    expect([eq, EQ, co, CO].map(text => [text.length, text.charCodeAt(0)])).toEqual([[6, 92], [6, 92], [6, 92], [6, 92]]);
+    expect(rows.filter(f => f.name.endsWith("-prose"))).toHaveLength(15);
+    expect(rows.filter(f => f.name.endsWith("-json"))).toHaveLength(15);
+  });
+
+  test.each(rows)("$name: exact first export and idempotence", f => {
+    const first = run(f, f.input.value);
+    expect(first).toEqual(expected(f));
+    expect(run(f, first)).toEqual(first);
+    if (f.name.startsWith(prefix + "control-")) expect(first).toEqual(f.input.value);
+    else { expect(JSON.stringify(f.input.value)).toContain("TAIL"); expect(JSON.stringify(f.expected)).not.toContain("TAIL"); }
+  });
+
+  test.each(rows.filter(f => f.name.endsWith("-prose")))("$name: exact first export at the free-text entry", f => {
+    // Compare the entire export, including the decoded separator spelling and its placeholder.
+    expect(scrubText(f.input.value as string)).toBe(expected(f));
+  });
+
+  // BASE textOwners/scrubJSON re-encodes a changed, closed piece. The literal pair
+  // on the next read also takes the outside tail. Pin that fixed point at first emit.
+  const equals = "cfg " + escaped + "password=" + R, colon = "log " + escaped + "note token:" + R;
+  const name = "log " + escaped + "password" + escaped + eq, tail = '" TAILV';
+  const fragment = "x " + escaped + "pre " + escaped + " token" + bs + eq;
+  const doc = '{"m":"cfg ' + bs.repeat(3) + '"password=' + R;
+  const floors: [string, string, string][] = [
+    ["quoted-equals", equals + tail, equals],
+    ["quoted-equals-upper", equals + tail, equals],
+    ["quoted-colon", colon + tail, colon],
+    ["quoted-colon-upper", colon + tail, colon],
+    ["quoted-name", name + "TAILV then more", name + R],
+    ["fragment", fragment + escaped + "TAILV end", fragment + R],
+    ["json-in-json", doc + escaped + ' TAILV"}', doc + '"}'],
+  ];
+  test("only the seven decoder rows override the shared expectation, at both sites", () => {
+    const overrides = rows.filter(row => row.expected_by_language !== undefined || row.override_reason !== undefined);
+    const names = floors.flatMap(([label]) => [prefix + label + "-prose", prefix + label + "-json"]);
+    expect(overrides.map(row => row.name).sort()).toEqual(names.sort());
+    for (const row of overrides) {
+      expect(Object.keys(row.expected_by_language ?? {}).sort()).toEqual(["go", "typescript"]);
+      expect(row.override_reason).toBe("piece decoders rewrite escaped separators to literal ones");
+    }
+  });
+
+  test.each(floors)("%s: both sites hide at least the fixed BASE spans", (label, base, clean) => {
+    for (const site of ["-prose", "-json"]) {
+      const f = rows.find(row => row.name === prefix + label + site);
+      if (!f?.expected_by_language || !("typescript" in f.expected_by_language)) throw new Error("missing TypeScript expectation: " + label + site);
+      const framed = site === "-json";
+      expect(baseValue(f.input.value, [], f.input.path, 0, false, undefined, indexPrivacyHints([]), framed)).toEqual(framed ? { message: base } : base);
+      const want = framed ? { message: clean } : clean;
+      expect(expected(f)).toEqual(want);
+      expect(run(f, want)).toEqual(want);
+      expect(run(f, f.input.value)).toEqual(want);
+    }
+  });
+
+  // The decoder rows Go already exports at the fixed point (its emit reads the decoded piece's literal separator; so does TypeScript's).
+  // TypeScript's first export is byte-equal to Go's: both read the expectation from the generated bundle, never a copied string.
+  const decoderRows = ["quoted-equals", "quoted-equals-upper", "quoted-colon", "quoted-colon-upper", "json-in-json"]
+    .flatMap(label => [prefix + label + "-prose", prefix + label + "-json"]);
+  test.each(decoderRows)("%s: the first export is byte-equal to Go's, and a second export changes nothing", name => {
+    const f = rows.find(row => row.name === name);
+    const byLanguage = f?.expected_by_language;
+    if (!f || !byLanguage || !("go" in byLanguage) || !("typescript" in byLanguage)) throw new Error("missing language expectations: " + name);
+    const first = run(f, f.input.value);
+    expect(JSON.stringify(first)).toBe(JSON.stringify(byLanguage.go));
+    expect(JSON.stringify(first)).toBe(JSON.stringify(byLanguage.typescript));
+    expect(JSON.stringify(run(f, first))).toBe(JSON.stringify(first));
+  });
+
+  // The export is BASE with spans replaced by the placeholder only: every character the export shows BASE shows, in the same order, and
+  // every placeholder BASE wrote lies inside a span the export replaced (the parts between the export's placeholders hold none).
+  const leaf = (value: unknown): string => typeof value === "string" ? value : (value as { message: string }).message;
+  const refines = (base: string, out: string): boolean => {
+    const parts = out.split(R).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp("^" + parts.join("[\\s\\S]*?") + "$").test(base);
+  };
+  test.each(rows)("$name: the export hides at least what BASE hides", f => {
+    const { path, siblings, known_secrets, site } = f.input;
+    const base = baseValue(f.input.value, known_secrets ?? [], path, 0, false, undefined, indexPrivacyHints(Object.entries(siblings ?? {})), site !== "free_text_urls");
+    const out = run(f, f.input.value);
+    expect(typeof leaf(base)).toBe("string");
+    expect(typeof leaf(out)).toBe("string");
+    expect(refines(leaf(base), leaf(out))).toBe(true);
+    if (!f.name.startsWith(prefix + "control-")) expect(leaf(out)).not.toContain("TAIL");
+  });
+
+  // The sweep reads the base pass's output, so every span the base pass hid stays hidden: here the base pass hides token's quoted value
+  // to the end, and the sweep adds the value after the escaped '='.
+  test("the sweep keeps every span the base pass hid", () => {
+    const input = "log password" + eq + ' TAILA token="x, user=TAILB q" more';
+    for (const out of [prose(input), scrubText(input), (json(input) as { message: string }).message]) {
+      expect(typeof out).toBe("string");
+      expect(out).not.toContain("TAIL");
+      expect(out).not.toContain("user=");
+    }
+  });
+
+  // A cut JSON text with an escaped pair keeps no part of its value: the cut-JSON decision (unreadableJSON) reads the base rule alone,
+  // so it still makes the whole value the placeholder at a value site.
+  test("a cut JSON text with an escaped credential pair keeps no part of its value", () => {
+    const input = '{"note": "cfg ' + escaped + " token" + eq + escaped + "TAILSECRET" + escaped + " end";
+    expect(JSON.stringify(prose(input))).not.toContain("TAILSECRET");
+    expect(JSON.stringify(json(input))).not.toContain("TAILSECRET");
+    expect(scrubText(input)).not.toContain("TAILSECRET");
   });
 });
 

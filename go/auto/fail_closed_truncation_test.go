@@ -20,6 +20,117 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 )
 
+// Exercise the wire Build -> scrubResult capture, the SDK's real rune cut,
+// and finally the export. No transport is involved.
+func TestEscapedPairDoesNotBypassSDKTruncation(t *testing.T) {
+	const limit = 1000
+	text := "Order for Bartholomew Fitzgerald shipped. cfg password" + "\\" + "u003d" + strings.Repeat("q", 1200)
+	quoted, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := wire.Request{Method: "POST", URL: "https://api.openai.com/v1/chat/completions", Body: []byte(`{"model":"example","messages":[]}`)}
+	result := wire.Build(wire.Find(req.Method, req.URL), req, wire.Response{Status: 200, Body: []byte(`{"choices":[{"message":{"role":"assistant","content":` + string(quoted) + `}}]}`)})
+	if len(text) != 1260 || result == nil || result.Attributes["output.value"] != text {
+		t.Fatal("capture shortened or dropped the 1260-rune wire output")
+	}
+	limits := sdktrace.NewSpanLimits()
+	limits.AttributeValueLengthLimit = limit
+	rec := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithRawSpanLimits(limits), sdktrace.WithSpanProcessor(rec))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	_, span := provider.Tracer("capture").Start(context.Background(), "chat")
+	span.SetAttributes(attribute.String("output.value", result.Attributes["output.value"].(string)), attribute.String("output.mime_type", "text/plain"))
+	span.End()
+	original := rec.Ended()[0]
+	if got := spanAttr(original, "output.value").AsString(); got != text[:limit] {
+		t.Fatalf("SDK did not cut the unswept value at %d", limit)
+	}
+	if got := spanAttr(exportSpanLimited(original, Config{}, nil, limit), "output.value").AsString(); got != "<omitted: media>" {
+		t.Fatal("export did not apply the truncated payload omission")
+	}
+}
+
+func TestExportSweepsOnlyAfterMediaAndRestoredValueCap(t *testing.T) {
+	eq := "\\" + "u003d"
+	key := strings.Repeat("z", 140) + eq + ".audio"
+	const note = "call notes for Tuesday"
+	const limit = 1000
+	text := "cfg token" + eq + strings.Repeat("ab cd ", 200) + "model=keep call me at noon"
+	raw := rawSpan{attrs: map[attribute.Key]attribute.Value{"note": attribute.StringValue(text)}}
+	stub := tracetest.SpanStub{Attributes: []attribute.KeyValue{attribute.String(key, note), attribute.String("note", text[:limit])}}
+	out := exportSpanLimited(raw.with(stub.Snapshot()), Config{}, nil, limit)
+	if got := spanAttr(out, strings.Repeat("z", 140)+eq+wire.CredentialRedacted).AsString(); got != "<omitted: media>" {
+		t.Fatal("media path decision did not survive the key sweep")
+	}
+	if got := spanAttr(out, "note").AsString(); got != "cfg token"+eq+wire.CredentialRedacted {
+		t.Fatalf("restored attribute was not capped before emit: %q", got)
+	}
+
+	// Inside a JSON-string value the key is not an emitted attribute key.
+	// Keep the document's key spelling, but decide the leaf on its .audio path.
+	encoded, err := json.Marshal(map[string]string{key: note})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub.Attributes = []attribute.KeyValue{attribute.String("doc", string(encoded))}
+	got := spanAttr(exportSpan(stub.Snapshot(), Config{}, nil), "doc").AsString()
+	var parsed map[string]string
+	if json.Unmarshal([]byte(got), &parsed) != nil || len(parsed) != 1 || parsed[key] != "<omitted: media>" {
+		t.Fatal("document key or media omission changed")
+	}
+}
+
+// The export sweep traverses native OTel containers as containers, not as
+// reserialized JSON. Distinct keys that now coincide must lose both values.
+func TestEmitNestedAttributeCollisions(t *testing.T) {
+	prefix := "token" + "\\" + "u003d"
+	fields := []attribute.KeyValue{
+		attribute.String(prefix+"one", "first"),
+		attribute.String(prefix+"two", "second"),
+		attribute.StringSlice("notes", []string{prefix + "one", "keep"}),
+	}
+	got := emitValue(attribute.SliceValue(attribute.MapValue(fields...))).AsSlice()[0].AsMap()
+	if len(got) != 2 {
+		t.Fatalf("got %d fields; want a collision and a string array", len(got))
+	}
+	for _, kv := range got {
+		switch string(kv.Key) {
+		case prefix + wire.CredentialRedacted:
+			if kv.Value.AsString() != wire.CredentialRedacted {
+				t.Fatal("colliding map key kept a value")
+			}
+		case "notes":
+			if !reflect.DeepEqual(kv.Value.AsStringSlice(), []string{prefix + wire.CredentialRedacted, "keep"}) {
+				t.Fatal("string array did not retain its type and emitted leaves")
+			}
+		default:
+			t.Fatalf("unexpected key %q", kv.Key)
+		}
+	}
+}
+
+func TestExportStateValidatesBeforeAndAfterEmit(t *testing.T) {
+	prefix := "token" + "\\" + "u003d"
+	// The BASE pair rule grows five literal pairs past the W3C limit. A
+	// premature sweep could shorten this member enough for Insert to accept.
+	tooLongAfterWalk := prefix + strings.Repeat("ab cd ", 30) + strings.Repeat(" password:x", 5)
+	tooLongAfterEmit := strings.Repeat("a", 243) + " " + prefix + "X"
+	st, err := trace.ParseTraceState("first=ok,long=" + tooLongAfterWalk + ",grows=" + tooLongAfterEmit + ",last=" + prefix + "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := trace.NewSpanContext(trace.SpanContextConfig{TraceState: st})
+	s := &spanSanitizer{secrets: processSecrets.snapshot(), nodes: 1000, bytes: 10000}
+	base := s.spanContext(ctx)
+	if base.TraceState().Get("long") != "" || base.TraceState().Get("grows") != tooLongAfterEmit {
+		t.Fatal("BASE validity must precede the sweep")
+	}
+	if got := emitContext(base).TraceState().String(); got != "last="+prefix+wire.CredentialRedacted+",first=ok" {
+		t.Fatalf("surviving members or their BASE order changed: %q", got)
+	}
+}
+
 // The two rc2f verifier reproductions: headerless PCM in a nested tool-argument
 // JSON string (MIME before/after the payload), and a quoted ftyp literal in JSON
 // or exception prose. All payloads are synthetic, and all exports are loopback.

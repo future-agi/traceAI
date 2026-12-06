@@ -28,10 +28,10 @@ public class PrivacyCatalogTests : InitIsolation
     {
         if(value is JsonObject or JsonArray)
         {
-            string clean=(string)WirePrivacy.Scrub(value,secrets,path,hints,framed);
+            string clean=(string)WirePrivacy.ExportScrub(value,secrets,path,hints,framed);
             return clean.StartsWith('<')?JsonValue.Create(clean):JsonNode.Parse(clean);
         }
-        if(WireCore.S(value) is {} text) return JsonValue.Create(WirePrivacy.ScrubString(text,secrets,path,hints,framed));
+        if(WireCore.S(value) is {} text) return JsonValue.Create(WirePrivacy.ExportScrubString(text,secrets,path,hints,framed));
         object scalar=value.GetValueKind()==JsonValueKind.Number?value.GetValue<double>():value.GetValue<bool>();
         return JsonSerializer.SerializeToNode(WirePrivacy.Scrub(scalar,secrets,path,hints,framed));
     }

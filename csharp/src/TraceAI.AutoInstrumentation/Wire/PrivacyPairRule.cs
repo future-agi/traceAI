@@ -153,15 +153,15 @@ internal static partial class PrivacyCatalog
         return true;
     }
     /// <summary>The true end of a name=value value: a pair boundary with no bracket open, or the end of the text.</summary>
-    private static int PairValueEnd(string text,int start)
+    private static int PairValueEnd(string text,int start)=>PairValueEnd(text,start,text.Length);
+    internal static int PairValueEnd(string text,int start,int length)
     {
-        int length=text.Length;
         if(start>=length) return length;
         if(StartsAt(text,start,"-----BEGIN"))
         {
-            int endLine=text.IndexOf("-----END",start,StringComparison.Ordinal);
+            int endLine=text.IndexOf("-----END",start,length-start,StringComparison.Ordinal);
             if(endLine<0) return length;
-            int close=text.IndexOf("-----",endLine+8,StringComparison.Ordinal);
+            int close=text.IndexOf("-----",endLine+8,length-endLine-8,StringComparison.Ordinal);
             return close<0?length:close+5;
         }
         char first=text[start]; int i=start;
@@ -251,25 +251,39 @@ internal static partial class PrivacyCatalog
         if(c=='='||(c==':'&&!StartsAt(text,k+1,"//"))) return 1;
         return c=='%'&&EncodedEquals(text,k+1)?3:0;
     }
-    private static int SeparatorValueEnd(string text,int k,int size)
+    /// <summary>the width of a JSON-escaped '=' or ':' that starts at i, or 0. The separator is a run of one or more
+    /// backslashes (JSON escaping at any nesting depth) followed by the five characters u003d, u003D, u003a or u003A; the width is the
+    /// run and those five characters. Only the sweep reads it (Sweep, run once on each final exported string); SeparatorAt,
+    /// LineStartsPair, DashesSeparator, DataUriEnd and ConsumedEnd never do. Unlike ':', an escaped ':' before "//" is a separator
+    /// too (it can only over-redact).</summary>
+    private static int EscapedSeparatorWidth(string text,int i)
+    {
+        int j=i;
+        while(j<text.Length&&text[j]=='\\') j++;
+        if(j>i&&j+5<=text.Length&&text[j]=='u'&&text[j+1]=='0'&&text[j+2]=='0'&&text[j+3]=='3'&&text[j+4] is 'd' or 'D' or 'a' or 'A')
+            return j-i+5;
+        return 0;
+    }
+    private static int SeparatorValueEnd(string text,int k,int size,int limit)
     {
         int value=k+size;
-        while(value<text.Length&&value-k-size<8&&text[value]==' ') value++;
+        while(value<limit&&value-k-size<8&&text[value]==' ') value++;
         int name=k;
         while(name>0&&k-name<NameCap&&PairNameChar(text[name-1])) name--;
         if(ListHeaders.Contains(Normalize(text[name..k])))
         {
-            while(value<text.Length&&text[value] is not ('\n' or '\r')) value++;
+            while(value<limit&&text[value] is not ('\n' or '\r')) value++;
             return value;
         }
-        return PairValueEnd(text,value);
+        return PairValueEnd(text,value,limit);
     }
     /// <summary>No rule leaves an '=', ':' or %3D unread at the end of the text it consumed: while text[start..stop] ends at a
     /// separator that is a credential or undecided pair, the replacement runs on to that pair's value end.</summary>
-    private static int ConsumedEnd(string text,int start,int stop,Func<int,int,int,bool,int> decide)
+    private static int ConsumedEnd(string text,int start,int stop,Func<int,int,int,bool,int> decide,int limit=int.MaxValue)
     {
         while(stop>start)
         {
+            if(stop>=limit) return limit;
             int size;
             if(text[stop-1] is '=' or ':'&&SeparatorAt(text,stop-1)!=0) size=1;
             else if(stop-3>=start&&SeparatorAt(text,stop-3)==3) size=3;
@@ -331,25 +345,33 @@ internal static partial class PrivacyCatalog
         if(opening>=0) return new(opening,quote,close,!ReadableGap(text,end,colon));
         return floor>0?new(-1,quote,close,true):null;
     }
-    private static int JsonStringEnd(string text,int start)
+    private static int JsonStringEnd(string text,int start,int limit)
     {
         char quote=text[start]; int i=start+1;
-        while(i<text.Length)
+        while(i<limit)
         {
             if(text[i]=='\\') { i+=2; continue; }
             if(text[i]==quote) return i+1;
             i++;
         }
-        return text.Length;
+        return limit;
     }
-    private static bool JsonMemberBoundary(string text,int end)
+    private sealed class MemberBoundary
     {
-        while(end<text.Length&&JavaSpace(text[end])) end++;
-        return end>=text.Length||text[end] is ',' or '}' or ']';
+        int from=-1,until=-1;
+        internal bool At(string text,int end)
+        {
+            if(end<from||end>until)
+            {
+                from=until=end;
+                while(until<text.Length&&JavaSpace(text[until])) until++;
+            }
+            return until==text.Length||text[until] is ',' or '}' or ']';
+        }
     }
-    private static int EscapedStringEnd(string text,int start)
+    private static int EscapedStringEnd(string text,int start,int length)
     {
-        int length=text.Length,i=start+EscapedQuote.Length; bool innerEscape=false;
+        int i=start+EscapedQuote.Length; bool innerEscape=false;
         while(i<length)
         {
             if(text[i]=='\\'&&i+1<length)
@@ -363,9 +385,9 @@ internal static partial class PrivacyCatalog
         }
         return length;
     }
-    private static int EntityStringEnd(string text,int start)
+    private static int EntityStringEnd(string text,int start,int length)
     {
-        int length=text.Length,size=EntityQuote.Length,i=start+size;
+        int size=EntityQuote.Length,i=start+size;
         while(i<length)
         {
             if(text[i]=='\\') i+=1+(StartsAt(text,i+1,EntityQuote)?size:1);
@@ -378,17 +400,17 @@ internal static partial class PrivacyCatalog
     private static bool JsonScalarChar(char c)=>c is (>= '0' and <= '9') or '+' or '-' or '.' or 'e' or 'E' or 't' or 'r' or 'u' or 'f' or 'a' or 'l' or 's' or 'n';
     /// <summary>The end of the value of a quoted credential name: (a) a quoted string ends at its closing quote; (b) a number, true,
     /// false or null ends only before ',', '}', ']' or the end of the text; (c) anything else is prose to its true end.</summary>
-    private static int JsonValueEnd(string text,int start,bool listHeader,string quote)
+    private static int JsonValueEnd(string text,int start,bool listHeader,string quote,int length,MemberBoundary boundary)
     {
-        int length=text.Length;
-        if(start>=length) return start;
-        if(quote==EntityQuote&&StartsAt(text,start,EntityQuote)) return EntityStringEnd(text,start);
-        if(quote==EscapedQuote&&StartsAt(text,start,EscapedQuote)) return EscapedStringEnd(text,start);
+        if(start>=length) return length;
+        if(quote==EntityQuote&&StartsAt(text,start,EntityQuote)) return Math.Min(length,EntityStringEnd(text,start,length));
+        if(quote==EscapedQuote&&StartsAt(text,start,EscapedQuote)) return EscapedStringEnd(text,start,length);
         char first=text[start];
-        if(first is '"' or '\'') return JsonStringEnd(text,start);
+        if(first is '"' or '\'') return JsonStringEnd(text,start,length);
         int end=start;
         while(end<length&&JsonScalarChar(text[end])) end++;
-        if((end>=length||text[end] is ',' or '}' or ']' or ' ' or '\t' or '\r' or '\n')&&JsonMemberBoundary(text,end))
+        if(end==length) return length;
+        if((text[end] is ',' or '}' or ']' or ' ' or '\t' or '\r' or '\n')&&boundary.At(text,end))
         {
             string scalar=text[start..end];
             if(scalar is "true" or "false" or "null"||JsonNumber.IsMatch(scalar)) return end;
@@ -398,7 +420,7 @@ internal static partial class PrivacyCatalog
             while(start<length&&text[start] is not ('\n' or '\r')) start++;
             return start;
         }
-        return PairValueEnd(text,start);
+        return PairValueEnd(text,start,length);
     }
     // ---- The pair rule ------------------------------------------------------------------------------------------------------
     private readonly record struct SeparatorDecision(bool Pair,string Name,bool Overflow);
@@ -459,14 +481,67 @@ internal static partial class PrivacyCatalog
     }
     /// <summary>Replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the
     /// spans (start, end) the catalog itself replaced in a whole URL value, recorded by position during the catalog pass; a pair
-    /// whose value starts inside one is left as the catalog wrote it. An omission span shields nothing.</summary>
+    /// whose value starts inside one is left as the catalog wrote it. An omission span shields nothing.
+    /// This is the base pass alone. JSON-escaped separators are read by Sweep, which runs once on each final exported
+    /// string after every other step, never inside this rule.</summary>
     internal static string CredentialPairs(string text,IReadOnlyList<Span>? skipSpans=null,List<(int Start,int End,int Written)>? rewrites=null)
+        =>Pairs(text,skipSpans,rewrites,false);
+    /// <summary>hide the value of a credential pair written with a JSON-escaped '=' or ':' (EscapedSeparatorWidth). It runs
+    /// once on each final exported string, after every other step, so every step before it reads exactly the text it reads without
+    /// it, and it only replaces spans of its input with the placeholder: the result never hides less than without it. At each escaped
+    /// separator the quoted '=' branch (after a quoted name that is a credential or undecided pair) or else the separator branch runs
+    /// with the separator's width, exactly as for %3D, and the bound (SweepBound) is computed before reading the value. document is true for the final
+    /// text of a value parsed as a JSON object or array: a value then stops at the close of its enclosing JSON string, and a separator
+    /// inside an object key is not read (the document stays valid JSON with the same keys). A value never touches an omission marker:
+    /// one that starts at a marker writes nothing, and one that runs into a marker stops before it. A value that starts at or runs
+    /// into a placeholder is replaced (the placeholder with it).</summary>
+    internal static string Sweep(string text,bool document=false,Action<int>? window=null)=>text.IndexOf('\\')<0?text:Pairs(text,null,null,true,document,window);
+    /// <summary>The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too.</summary>
+    private const string OmittedMark="<omitted";
+    /// <summary>One pass of the pair rule. sweep is false for the base pass (CredentialPairs) and true for the sweep (Sweep);
+    /// document is read by the sweep only.</summary>
+    private static string Pairs(string text,IReadOnlyList<Span>? skipSpans,List<(int Start,int End,int Written)>? rewrites,bool sweep,bool document=false,Action<int>? window=null)
     {
         int length=text.Length,copied=0,i=0,dashesColon=-1;
         var output=new StringBuilder(); bool wrote=false;
         var known=new Dictionary<string,bool>(StringComparer.Ordinal);
         var skip=(skipSpans??[]).Where(s=>!s.Omission).ToArray();
         var starts=skip.Select(s=>s.Start).ToArray();
+        // Both the next-marker cursor and the enclosing string close advance monotonically.
+        int nextMark=-1;
+        int closeFrom=int.MaxValue,closeAt=-1; bool closeKey=false;
+        // The close of the JSON string that holds begin (closeKey: whether that string is an object key). Read from begin, a backslash
+        // steps over the character after it and the first other '"' is the close (the end of the text when there is none); the string
+        // is a key when optional JSON whitespace and ':' follow its close. A later begin inside the last scan gives the same close (a
+        // value start never follows a backslash, so both reads step alike from it), so that scan is reused.
+        int DocumentClose(int begin)
+        {
+            if(!(closeFrom<=begin&&begin<=closeAt&&text[begin-1]!='\\'))
+            {
+                int k=begin;
+                while(k<length&&text[k]!='"') k+=text[k]=='\\'?2:1;
+                closeFrom=begin; closeAt=Math.Min(k,length); closeKey=false;
+                if(closeAt<length)
+                {
+                    int after=closeAt+1;
+                    while(after<length&&text[after] is (' ' or '\t' or '\n' or '\r')) after++;
+                    closeKey=after<length&&text[after]==':';
+                }
+            }
+            return closeAt;
+        }
+        // Exclusive scan bound, or -1 for a document key or marker-start value (no value read).
+        int SweepBound(int begin)
+        {
+            int close=document?DocumentClose(begin):length;
+            if(closeKey) return -1;
+            if(nextMark<begin)
+            {
+                int found=text.IndexOf(OmittedMark,begin,StringComparison.Ordinal);
+                nextMark=found<0?int.MaxValue:found;
+            }
+            return nextMark==begin?-1:Math.Min(close,nextMark);
+        }
         bool Credential(string name)
         {
             if(!known.TryGetValue(name,out bool result)) known[name]=result=PairName(name);
@@ -487,18 +562,20 @@ internal static partial class PrivacyCatalog
             var escaped=quoted.Opening>=0?EscapedName(name,plain,name.Length,0):null;
             return (quoted.Overflow||Credential(name)||(escaped!=null&&(escaped.Value.Undecided||Credential(escaped.Value.Decoded))),name);
         }
-        int EqualsValueEnd(int k,int size,string name)
+        var boundary=new MemberBoundary();
+        int EqualsValueEnd(int k,int size,string name,int limit)
         {
             int value=k+size;
-            while(value<length&&value-k-size<8&&text[value]==' ') value++;
+            while(value<limit&&value-k-size<8&&text[value]==' ') value++;
             if(ListHeaders.Contains(Normalize(name)))
             {
-                while(value<length&&text[value] is not ('\n' or '\r')) value++;
+                while(value<limit&&text[value] is not ('\n' or '\r')) value++;
                 return value;
             }
-            return PairValueEnd(text,value);
+            return PairValueEnd(text,value,limit);
         }
-        int Decide(int k,int size,int floor,bool readEnd)
+        int Decide(int k,int size,int floor,bool readEnd)=>DecideBound(k,size,floor,readEnd,length);
+        int DecideBound(int k,int size,int floor,bool readEnd,int limit)
         {
             var quoted=JsonName(text,k);
             if(quoted!=null&&quoted.Value.Opening>=floor)
@@ -509,13 +586,13 @@ internal static partial class PrivacyCatalog
                     if(!pair) return -1;
                     if(!readEnd) return k;
                     int value=k+1;
-                    while(value<length&&JavaSpace(text[value])) value++;
-                    return JsonValueEnd(text,value,ListHeaders.Contains(Normalize(name)),quoted.Value.Quote);
+                    while(value<limit&&JavaSpace(text[value])) value++;
+                    return JsonValueEnd(text,value,ListHeaders.Contains(Normalize(name)),quoted.Value.Quote,limit,boundary);
                 }
-                if(pair) return readEnd?EqualsValueEnd(k,size,name):k;
+                if(pair) return readEnd?EqualsValueEnd(k,size,name,limit):k;
             }
             if(!SeparatorPair(text,k,size,floor,Credential).Pair) return -1;
-            return readEnd?SeparatorValueEnd(text,k,size):k;
+            return readEnd?SeparatorValueEnd(text,k,size,limit):k;
         }
         bool QuotedEqualsAt(int k)
         {
@@ -563,6 +640,15 @@ internal static partial class PrivacyCatalog
         {
             char c=text[i];
             int start=-1,stop=-1; string replacement=Redacted; bool userinfo=false;
+            // The sweep reads JSON-escaped separators only. A position with none moves on; a backslash run is passed whole,
+            // so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
+            int separatorWidth=sweep?EscapedSeparatorWidth(text,i):0;
+            if(sweep&&separatorWidth==0)
+            {
+                if(c=='\\') while(i<length&&text[i]=='\\') i++;
+                else i++;
+                continue;
+            }
             var quotedName=c==':'&&i>0?JsonName(text,i):null;
             if(quotedName!=null)
             {
@@ -573,7 +659,7 @@ internal static partial class PrivacyCatalog
                     while(value<length&&JavaSpace(text[value])) value++;
                     if(skip.Length>0&&Skipped(value)>=0) { i=Math.Max(Skipped(value),i+1); continue; }
                     bool header=ListHeaders.Contains(Normalize(name));
-                    int end=JsonValueEnd(text,value,header,quotedName.Value.Quote);
+                    int end=JsonValueEnd(text,value,header,quotedName.Value.Quote,length,boundary);
                     if(!header) end=ConsumedEnd(text,value,end,Decide);
                     if(end>value) { start=value; stop=end; replacement=quotedName.Value.Quote+Redacted+quotedName.Value.Quote; }
                 }
@@ -602,7 +688,7 @@ internal static partial class PrivacyCatalog
                 if(skip.Length>0&&Skipped(value)>=0) { i=Math.Max(Skipped(value),i+1); continue; }
                 string name=QuotedPair(JsonName(text,i)!.Value).Name;
                 start=value;
-                stop=EqualsValueEnd(i,size,name);
+                stop=EqualsValueEnd(i,size,name,length);
                 if(!ListHeaders.Contains(Normalize(name))) stop=ConsumedEnd(text,value,stop,Decide);
             }
             else if(c is '=' or ':'||(c=='%'&&EncodedEquals(text,i+1)))
@@ -622,6 +708,28 @@ internal static partial class PrivacyCatalog
                     }
                     else stop=ConsumedEnd(text,value,PairValueEnd(text,value),Decide);
                 }
+            }
+            else if(separatorWidth>0)
+            {
+                bool header;
+                if(QuotedEqualsAt(i)) header=ListHeaders.Contains(Normalize(QuotedPair(JsonName(text,i)!.Value).Name));
+                else
+                {
+                    var decision=SeparatorPair(text,i,separatorWidth,copied,Credential);
+                    if(!decision.Pair) { i+=separatorWidth; continue; }
+                    header=!decision.Overflow&&ListHeaders.Contains(Normalize(decision.Name));
+                }
+                start=i+separatorWidth;
+                while(start<length&&start-i-separatorWidth<8&&text[start]==' ') start++;
+                int limit=SweepBound(start);
+                if(limit<0) { i+=separatorWidth; continue; }
+                window?.Invoke(limit-start);
+                if(header)
+                {
+                    stop=start;
+                    while(stop<limit&&text[stop] is not ('\n' or '\r')) stop++;
+                }
+                else stop=ConsumedEnd(text,start,PairValueEnd(text,start,limit),(k,n,f,r)=>DecideBound(k,n,f,r,limit),limit);
             }
             else if(c=='-'&&(i==0||Space(text[i-1])||EncodedSpaceWidth(text,i,0)!=0)&&FlagDashes(text,i)!=0)
             {

@@ -492,7 +492,11 @@ internal static partial class PrivacyCatalog
     }
     /// <summary>A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI
     /// or magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule.</summary>
-    internal static string MapKey(string name,IEnumerable<string>? secrets,bool shapes=true)=>MediaString(name,"",null,true) ?? Text(name,secrets,true,shapes);
+    internal static string MapKey(string name,IEnumerable<string>? secrets,bool shapes=true)
+    {
+        if(MediaString(name,"",null,true) is {} media) return media;
+        return Text(name,secrets,true,shapes);
+    }
     private static bool IsNumberOrBool(JsonNode? value)=>value is JsonValue scalar&&(scalar.GetValueKind() is System.Text.Json.JsonValueKind.Number or System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False);
     internal static string String(string value,string path="",Dictionary<string,Hint>? hints=null,IEnumerable<string>? secrets=null,bool framed=true,Budget? budget=null,int depth=0,bool media=false,bool audio=false,bool shapes=true)
     {
