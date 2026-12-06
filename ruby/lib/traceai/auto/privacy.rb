@@ -222,12 +222,14 @@ module TraceAI
           structured = false
           if value.lstrip.start_with?('{', '[')
             # Preserve S1's fail-closed policy for partial/malformed JSON strings.
-            parsed = Codec.parse(value)
+            parsed, duplicates = Codec.parse_members(value)
             context = media_context(path, media, audio, hints)
             cleaned = scrub(parsed, secrets, nil, depth + 1, budget, context[0], context[1], lossy: lossy, on_media: on_media)
             # Each leaf string went through the pair rule on its own; the re-dumped JSON is not read by it again.
             structured = [Hash, Array].include?(Codec.type(parsed))
-            value = Codec.generate(cleaned) unless cleaned == parsed
+            # A repeated member name: the parser kept the last member, so the earlier one and its whole value were never
+            # scrubbed. The original text is not reused then, even when nothing kept changed; the checked copy is written.
+            value = Codec.generate(cleaned) if duplicates || cleaned != parsed
           end
           cleaned = clean_string(value, secrets, budget, framed, structured)
           on_media&.call if cleaned != value && cleaned.include?('<omitted:')
@@ -635,7 +637,7 @@ module TraceAI
         found = document == false ? nil : parsed_document_members(text)
         return export_text(text, secrets, budget) unless found
         cleaned, changed = document_spelling(*found, text, secrets, budget)
-        # Only a document that changed is serialized again: an unchanged one keeps its own spelling.
+        # Only a document that changed or repeats a member name is serialized again: any other keeps its own spelling.
         sweep(changed ? Codec.generate(cleaned) : text, true)
       rescue EscapedBudget
         raise
@@ -644,39 +646,13 @@ module TraceAI
       end
 
       # A parsed document's logical strings read by document_strings: the cleaned value, and whether the document is
-      # serialized again. It is when anything was rewritten, or when a member the parser discarded (the earlier of two
-      # with one name) holds an escaped spelling that reusing the original text would keep (discarded_spelling?).
-      def document_spelling(parsed, duplicates, text, secrets, budget)
+      # serialized again. It is when anything was rewritten, or when the text repeats a member name: the parser kept the
+      # last member, so the earlier one (the discarded member) and its whole value cannot be vouched for by the parsed
+      # value, and reusing the original text would keep them. The source is never patched; the parsed value is written.
+      def document_spelling(parsed, duplicates, _text, secrets, budget)
         changed = [false]
         cleaned = document_strings(parsed, secrets, budget, 0, changed)
-        [cleaned, changed[0] || (duplicates && discarded_spelling?(text, secrets, budget))]
-      end
-
-      # A JSON string token of a document's source and the JSON whitespace and colon after it when it is an object key.
-      DOCUMENT_STRING_TOKEN = /("(?>[^"\\]+|\\.)*")([ \t\r\n]*:)?/mn
-      # A parsed value cannot vouch for a member it discarded, so before an unchanged document that repeats a member name
-      # is reused as written, every logical string of its source is read as document_strings reads it: a key with
-      # export_text, any other string that is a document as a document (document_spelling), else with export_text. A hit
-      # only asks for the document to be serialized again from the parsed value; the source is never patched. The read is
-      # charged the text's length; exhaustion is EscapedBudget, as for export_text.
-      def discarded_spelling?(text, secrets, budget)
-        begin
-          budget.spend(text.bytesize)
-        rescue Limit
-          raise EscapedBudget
-        end
-        text.b.scan(DOCUMENT_STRING_TOKEN) do |raw, colon|
-          next unless raw.include?('\\')
-          logical = Codec.parse(raw)
-          next unless logical.include?('\\')
-          found = colon ? nil : parsed_document_members(logical)
-          if found
-            return true if document_spelling(*found, logical, secrets, budget)[1]
-          elsif export_text(logical, secrets, budget, final: false) != logical
-            return true
-          end
-        end
-        false
+        [cleaned, changed[0] || duplicates]
       end
 
       # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text, not

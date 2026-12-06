@@ -169,6 +169,49 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal actual, P.export_value(actual, secrets)
   end
 
+  # A discarded member whose secret is spelled with one JSON escape: its logical text holds no backslash any more, and it
+  # is the registered secret itself. The document repeats a member name, so it is serialized again from what the parser
+  # kept, by the emit step alone and by the whole export.
+  def test_discarded_member_with_a_single_escape_secret
+    secrets = ['FABLE/123']
+    source = '{"m":"FABLE\/123","m":"public"}'
+    expected = '{"m":"public"}'
+    assert_equal expected, P.emit(source, secrets)
+    actual = P.export_value(source, secrets)
+    assert_equal expected, actual
+    refute_includes actual, 'FABLE'
+    assert_equal actual, P.export_value(actual, secrets)
+  end
+
+  # A credential-named key (api_key, a catalog seed name) inside a discarded subtree was never read by the name rule. The
+  # whole export writes what the parser kept. The emit step alone is not asked: the text has no backslash, so it is no
+  # escaped spelling, and credential names are the BASE walk's to read.
+  def test_discarded_subtree_with_a_credential_named_key
+    source = '{"m":{"api_key":"sk-live-x"},"m":"ok"}'
+    actual = P.export_value(source, [])
+    assert_equal '{"m":"ok"}', actual
+    refute_includes actual, 'sk-live-x'
+    refute_includes actual, 'api_key'
+    assert_equal actual, P.export_value(actual, [])
+  end
+
+  # Control with no hit: a repeated member name alone is enough to write the document again, as the parser kept it (the
+  # last "m"), never the original text: {"m":"a","m":"b"} exports as {"m":"b"}.
+  def test_repeated_member_name_without_a_hit_is_written_as_parsed
+    actual = P.export_value('{"m":"a","m":"b"}', [])
+    assert_equal '{"m":"b"}', actual
+    assert_equal actual, P.export_value(actual, [])
+  end
+
+  # Control: a document that repeats no member name keeps its exact bytes (spacing, number spelling, escapes), by the
+  # emit step alone and by the whole export.
+  def test_document_without_repeated_names_keeps_its_bytes
+    secrets = ['FABLE/123']
+    source = "{ \"n\" : 1.50 ,\n  \"list\":[ 1E2 , -7 ] , \"u\" : \"a\\/b\\u0041\" }"
+    assert_equal source, P.emit(source, secrets)
+    assert_equal source, P.export_value(source, secrets)
+  end
+
   def test_escaped_spelling_short_controls_and_match_boundaries
     assert_equal P::REDACTED, P.export_text('abc\b\f\n\r\t', ["abc\b\f\n\r\t"], P::Budget.new)
     ['\\q', '\\uD800', P::REDACTED, '<omitted: media>'].each do |boundary|
