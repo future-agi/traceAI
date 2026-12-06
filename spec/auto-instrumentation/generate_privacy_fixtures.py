@@ -9,6 +9,7 @@ import argparse
 import base64
 import binascii
 import bisect
+import heapq
 import json
 import re
 import unicodedata
@@ -373,6 +374,117 @@ def escaped_separator_width(text, i):
     return 0
 
 
+# Escaped spellings. Exact registered secrets and the URL catalog's userinfo and sensitive query value edits are also recognized
+# through ONE layer of JSON string escapes, for recognition only (Reference.escaped_edits): each edit replaces only its matched
+# source span, and every other character keeps its original spelling.
+SHORT_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+# The placeholder and the omission markers are never inside a secret match; a URL edit stops before an omission marker.
+MARKERS = re.compile(r"<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
+OMISSION_MARKERS = re.compile(r"<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
+
+
+def unicode_escape_at(text, i):
+    """The code unit of the escape at i when it is a backslash, a lowercase u and four ASCII hexadecimal digits of either case;
+    else None (no escape, or a truncated one)."""
+    digits = text[i + 2:i + 6]
+    if text.startswith("\\u", i) and len(digits) == 4 and all(c in HEX_DIGITS for c in digits):
+        return int(digits, 16)
+    return None
+
+
+def escaped_view(text):
+    """The decoded view of text under one layer of JSON string escapes: (view, starts, ends, boundary), one entry per view
+    character. Character k of the view stands for the half-open source interval text[starts[k]:ends[k]]; boundary[k] is true for a
+    character no secret match may hold.
+
+    One forward read. A backslash and one of '"', a backslash, '/', 'b', 'f', 'n', 'r', 't' is one character (two source characters). A
+    backslash, a lowercase u and four ASCII hexadecimal digits of either case is one code unit (six source characters); an escaped
+    high surrogate immediately followed by an escaped low surrogate is one character (twelve source characters). The read then goes
+    on after the escape, so a decoded character is never read again as part of an escape (\\\\u0041 is a backslash, then u0041).
+
+    Boundaries keep their spelling and no U+FFFD is written:
+    - a backslash that starts no complete escape (any other character after it, a u without four hexadecimal digits, or the end of
+      the text) is a boundary on its own, and the read resumes at the next character as ordinary text;
+    - a complete \\u escape of a surrogate that is not half of an adjacent high/low pair is a boundary of its six characters, and
+      the read resumes after them (a valid escape right after it is decoded);
+    - the placeholder and each omission marker are boundaries of their characters.
+    A boundary is in the view as its source characters, so a URL token, which never holds a backslash, stops at it too."""
+    view, starts, ends, boundary = [], [], [], []
+
+    def emit(character, start, end, stop=False):
+        view.append(character)
+        starts.append(start)
+        ends.append(end)
+        boundary.append(stop)
+
+    length, i = len(text), 0
+    while i < length:
+        c = text[i]
+        if c == "<":
+            marker = MARKERS.match(text, i)
+            if marker:
+                for k in range(i, marker.end()):
+                    emit(text[k], k, k + 1, True)
+                i = marker.end()
+                continue
+        if c != "\\":
+            emit(c, i, i + 1)
+            i += 1
+            continue
+        short = text[i + 1:i + 2]
+        if short and short in SHORT_ESCAPES:
+            emit(SHORT_ESCAPES[short], i, i + 2)
+            i += 2
+            continue
+        unit = unicode_escape_at(text, i)
+        if unit is None:
+            # An invalid or truncated escape, or a final backslash: the backslash alone is the boundary.
+            emit(c, i, i + 1, True)
+            i += 1
+            continue
+        if 0xD800 <= unit <= 0xDBFF:
+            low = unicode_escape_at(text, i + 6)
+            if low is not None and 0xDC00 <= low <= 0xDFFF:
+                emit(chr(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)), i, i + 12)
+                i += 12
+                continue
+        if 0xD800 <= unit <= 0xDFFF:
+            # An unpaired surrogate: its six characters are the boundary, kept as they are.
+            for k in range(i, i + 6):
+                emit(text[k], k, k + 1, True)
+            i += 6
+            continue
+        emit(chr(unit), i, i + 6)
+        i += 6
+    return "".join(view), starts, ends, boundary
+
+
+def merge_edits(edits, placeholder):
+    """Coalesce source edits (start, end, replacement) read in order of start: edits that overlap become one edit over their union,
+    written as the placeholder unless both write the same text (fail closed). Touching edits stay apart. One forward pass."""
+    merged = []
+    for start, end, replacement in edits:
+        if merged and start < merged[-1][1]:
+            first, last, written = merged[-1]
+            merged[-1] = (first, max(last, end), written if written == replacement else placeholder)
+        else:
+            merged.append((start, end, replacement))
+    return merged
+
+
+def apply_edits(text, edits):
+    """Write the sorted, disjoint source edits once; every other character is copied in its original spelling."""
+    if not edits:
+        return text
+    out, copied = [], 0
+    for start, end, replacement in edits:
+        out.append(text[copied:start])
+        out.append(replacement)
+        copied = end
+    out.append(text[copied:])
+    return "".join(out)
+
+
 def separator_value_end(text, k, size, limit=None):
     """The true end of the value of the pair whose separator (of size) is at k, as the separator branch reads it: up to 8 spaces after
     the separator, then pair_value_end, or the line end after a list header name (read back over name characters). With a limit (the
@@ -688,7 +800,47 @@ def privacy_catalog():
                                                         'fixed sentinels are checked for registered substrings. Preserve unrelated '
                                                         'original numeric lexemes in every structural edit. Raw escaped registered '
                                                         'strings are redacted at their source owner, not by injecting unescaped '
-                                                        'markers into JSON.'},
+                                                        'markers into JSON.',
+                                          'escaped_spellings': "Exact registered secrets and the URL catalog's userinfo and "
+                                                               'sensitive query value edits are also recognized through one '
+                                                               'layer of JSON string escapes in every exported text value and '
+                                                               'text key, for recognition only. Read once, left to right: a '
+                                                               'backslash and one of quote, backslash, slash, b, f, n, r or t is '
+                                                               'one character; a backslash, a lowercase u and four ASCII '
+                                                               'hexadecimal digits of either case is one code unit, and an '
+                                                               'escaped high surrogate immediately followed by an escaped low '
+                                                               'surrogate is one character. A decoded character is never read '
+                                                               'again as part of an escape. A backslash that starts no complete '
+                                                               'escape (any other next character, a u without four hexadecimal '
+                                                               'digits, or the end of the text) is a boundary on its own, and the '
+                                                               'next character is read as ordinary text; a complete u escape of a '
+                                                               'surrogate that is not half of an adjacent high/low pair is a '
+                                                               'boundary of its six characters. Boundaries keep their spelling (no '
+                                                               'U+FFFD), and no secret match holds a boundary, the placeholder or '
+                                                               'an omission marker. Secrets: the same effective snapshot and '
+                                                               'eight-character minimum, exact match, no case folding or '
+                                                               'normalization; overlapping coverage coalesces. URLs: tokens of the '
+                                                               'existing grammar on the decoded view (HTTP(S), or a relative / or ? '
+                                                               'reference at a text boundary) whose source holds an escape; the '
+                                                               'userinfo edit owns user:password only, and a sensitive query value '
+                                                               'edit owns the value only (the placeholder for a credential or '
+                                                               'signed name, the omission marker for a media value, the '
+                                                               'placeholder from a credential pair after a second ? to the end of '
+                                                               'the value), with one percent-read and no recursive decoding; a URL '
+                                                               'edit stops before an omission marker. No credential-name, '
+                                                               'value-shape or media heuristic runs on decoded prose. Each decoded '
+                                                               'character maps to its half-open source interval; an edit owns the '
+                                                               'source from the start of its first character to the end of its '
+                                                               'last, and everything else keeps its original spelling (an escaped '
+                                                               'scheme stays escaped). On a final exported string these edits and '
+                                                               "the escaped-separator sweep's edits are computed on the same base, "
+                                                               'merged by position (overlapping edits become one placeholder) and '
+                                                               'written once; inside a parsed JSON document each logical string '
+                                                               '(leaf or key) is read on its own before the document is serialized '
+                                                               "again, and the container's own escapes are not decoded. The read is "
+                                                               'forward-only and charged to max_text_chars, and every decoded query '
+                                                               'name passes the name path budget; exhaustion makes the whole '
+                                                               'exported value the placeholder. A second export is byte-identical.'},
                      'patterns': [{'id': 'token', 'contains': 'token', 'example': 'x-vault-token'},
                                   {'id': 'secret', 'contains': 'secret', 'example': 'client_secret'},
                                   {'id': 'key', 'contains': 'key', 'example': 'Ocp-Apim-Subscription-Key'},
@@ -1190,6 +1342,11 @@ class PathBudget(ValueError):
     """A name of more than limits.max_depth components: the whole exported value becomes the placeholder (fail closed)."""
 
 
+class EscapedBudget(PathBudget):
+    """The escaped-spelling read of a text exhausts the text budget (limits.max_text_chars) it is charged to: the whole exported
+    value becomes the placeholder (fail closed), as for the name path budget."""
+
+
 class Span(tuple):
     """A span (start, end) the catalog replaced, by position. omission is true for an omission the catalog wrote (a data URI or a
     media value), false for a placeholder. The kind is recorded when the span is written, never read back from its text."""
@@ -1507,12 +1664,14 @@ class Reference:
         runs into a marker stops before it. A value that starts at or runs into a placeholder is replaced (the placeholder with it)."""
         return self._pairs(text, (), True, document)
 
-    def _pairs(self, text, skip, escaped, document=False):
+    def _pairs(self, text, skip, escaped, document=False, edits=None):
         """One pass of the pair rule. escaped is false for the base pass (credential_pairs). escaped is true for the sweep:
         every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is a credential
         or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D. The sweep's end rule
         (sweep_bound) is computed before the value is read: it skips the pair, or gives the bound every value-end read then stops at,
-        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep)."""
+        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep).
+        edits, when a list, receives each write (start, stop, replacement) on text, in order: export_text merges the sweep's
+        writes with the escaped-spelling edits on the same text and writes once."""
         length, out, copied, known, i = len(text), [], 0, {}, 0
         # The ':' that follows a --name and its gap: the pair's separator, never the start of "://" user information.
         dashes_colon = -1
@@ -1908,6 +2067,8 @@ class Reference:
                     i = max(span_end, i + 1)
                     continue
             if start >= copied and stop >= start:
+                if edits is not None:
+                    edits.append((start, stop, replacement))
                 out.append(text[copied:start])
                 out.append(replacement)
                 copied = stop
@@ -2302,10 +2463,126 @@ class Reference:
             value, spans = replace_runs(value, runs, spans)
         return self.credential_pairs(value, spans)
 
+    def escaped_url_edits(self, token):
+        """The URL catalog's edits on one decoded URL token, as (start, end, replacement) positions in the token, never its rendered
+        URL: the userinfo edit owns user:password only (not the scheme or '@'); a sensitive query value edit owns the value only (not
+        its name, '=', the next pair or the fragment). A credential or signed query name gives the placeholder, a media value its
+        omission marker, and a credential pair after a second '?' in the value the placeholder from that pair's value to the value's
+        end, as framed_url decides them (one percent-read of names and values; nested URLs are not decoded). An empty value is no
+        edit. Path pairs, fragment pairs and data URIs inside a value are not part of this read."""
+        redacted = self.credentials["replacement"]
+        edits = []
+        base, question, raw_query = token.partition("#")[0].partition("?")
+        userinfo = USERINFO.match(base)
+        if userinfo:
+            edits.append((len(userinfo.group(1)), userinfo.end() - 1, redacted))
+        if not question:
+            return edits
+        parsed, offset = [], len(base) + 1
+        for pair in raw_query.split("&"):
+            raw_name, equals, raw_value = pair.partition("=")
+            parsed.append((offset + len(raw_name) + len(equals), raw_name, equals, raw_value, unquote_plus(raw_name),
+                           unquote_plus(raw_value)))
+            offset += len(pair) + 1
+        # The decoded query is one flat object for media hints, as in framed_url; every decoded name passes the name path budget.
+        hints = self.index_hints((name, decoded) for _, _, equals, _, name, decoded in parsed if equals)
+        for value, raw_name, equals, raw_value, name, decoded in parsed:
+            if not equals or not raw_value:
+                continue
+            end = value + len(raw_value)
+            if self.query_name(name) or self.question_name(raw_name):
+                edits.append((value, end, redacted))
+                continue
+            replacement = self.media_string(decoded, name, hints=hints)
+            if replacement is not None:
+                edits.append((value, end, replacement))
+                continue
+            cut = self.second_question_cut(raw_value)
+            if 0 <= cut < len(raw_value):
+                edits.append((value + cut, end, redacted))
+        return edits
+
+    def escaped_edits(self, text, secrets, budget=None):
+        """The escaped-spelling edits on text, as sorted, disjoint source edits (start, end, replacement).
+
+        text is read through one layer of JSON string escapes (escaped_view), for recognition only. On that view:
+        - every exact registered secret (the same snapshot and filter as text(): eight characters or more, not the placeholder; no
+          case folding or normalization) is found at every position, a match that holds a boundary is dropped, and the union of the
+          rest is marked by position (overlapping coverage coalesces into one run);
+        - every URL token of the existing grammar (TEXT's url group: HTTP(S), or a relative '/' or '?' reference at a text boundary
+          of the view) whose source holds at least one escape gets the catalog's userinfo and sensitive query value edits
+          (escaped_url_edits). A token with no escape was read by the catalog already, on the same spelling.
+        No credential-name, value-shape or media heuristic runs on decoded prose. Each run [i, j) of the view owns the source from
+        the start of character i to the end of character j - 1; everything else keeps its original spelling (https:\\/\\/ stays
+        escaped). A URL edit that would reach an omission marker stops before it, and writes nothing when it starts at one.
+        Overlapping edits merge into one (merge_edits).
+
+        A text with no backslash has no escaped spelling and is not read. Otherwise the read is charged to the text budget
+        (len(text)); exhaustion raises EscapedBudget, and the whole exported value becomes the placeholder."""
+        if "\\" not in text:
+            return []
+        if budget is not None:
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (escaped spellings)")
+        redacted = self.credentials["replacement"]
+        view, starts, ends, boundary = escaped_view(text)
+        edits = []
+        # reach[k]: the furthest end of a kept secret match that starts at view position k (0 when none starts there).
+        reach = [0] * len(view)
+        for secret in {s for s in secrets if len(s) >= 8 and s != redacted}:
+            found = view.find(secret)
+            while found >= 0:
+                end = found + len(secret)
+                if not any(boundary[found:end]):
+                    reach[found] = max(reach[found], end)
+                found = view.find(secret, found + 1)
+        covered_start, covered_end = -1, -1
+        for k, end in enumerate(reach):
+            if end <= k:
+                continue
+            if k < covered_end:
+                covered_end = max(covered_end, end)
+                continue
+            if covered_end > covered_start:
+                edits.append((starts[covered_start], ends[covered_end - 1], redacted))
+            covered_start, covered_end = k, end
+        if covered_end > covered_start:
+            edits.append((starts[covered_start], ends[covered_end - 1], redacted))
+        omissions = [match.start() for match in OMISSION_MARKERS.finditer(text)]
+        for start, end, group in scan_text(TEXT, view):
+            if group != "url" or all(ends[k] - starts[k] == 1 for k in range(start, end)):
+                continue
+            # Enclosing single quotes in prose stay outside the token, as in text().
+            if start and view[start - 1] == "'" and view[end - 1] == "'":
+                end -= 1
+            for first, last, replacement in self.escaped_url_edits(view[start:end]):
+                if first >= last:
+                    continue
+                source_start, source_end = starts[start + first], ends[start + last - 1]
+                for marker in omissions:
+                    if source_start <= marker < source_end:
+                        source_end = marker
+                        break
+                if source_end > source_start:
+                    edits.append((source_start, source_end, replacement))
+        edits.sort()
+        return merge_edits(edits, redacted)
+
+    def export_text(self, text, secrets, budget=None):
+        """A final exported string that is not a JSON document: the escaped-spelling edits and the sweep's writes, both computed on
+        this same text (the base every other step wrote), merged by position and written once. With no escaped-spelling edit the
+        result is sweep(text)."""
+        sweep = []
+        self._pairs(text, (), True, False, sweep)
+        edits = heapq.merge(self.escaped_edits(text, secrets, budget), sweep)
+        return apply_edits(text, merge_edits(edits, self.credentials["replacement"]))
+
     def scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
               _inner=False):
         # _inner marks a value inside a parsed JSON string (its leaves and keys): those texts are serialized into the enclosing string,
-        # and only that final string is swept (the escaped-separator sweep, sweep).
+        # and only that final string is swept (the escaped-separator sweep, sweep). Each of those texts gets its escaped-spelling edits
+        # (escaped_edits) on its own, before serialization.
         if _budget is None:
             # The exported value as a whole: a name (a path, a map key, a pair name in text) of more than max_depth components
             # makes the whole value the placeholder, as Java's agent exports it.
@@ -2315,15 +2592,19 @@ class Reference:
                 return self.credentials["replacement"]
         return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed, _inner)
 
-    def map_key(self, name, secrets, final=False):
+    def map_key(self, name, secrets, final=False, budget=None):
         """A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or
         magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key (one
-        that is exported as it is, not one inside a parsed JSON string) is then swept, before the collision check."""
+        that is exported as it is, not one inside a parsed JSON string) then gets its escaped-spelling edits and the sweep, written
+        once (export_text); a key inside a parsed JSON string gets its escaped-spelling edits before the document is serialized
+        again. Both happen before the collision check."""
         replacement = self.media_string(name, "", framed=True)
         if replacement is not None:
             return replacement
         key = self.text(name, secrets, framed=True)
-        return self.sweep(key) if final else key
+        if final:
+            return self.export_text(key, secrets, budget)
+        return apply_edits(key, self.escaped_edits(key, secrets, budget))
 
     def _scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
                _inner=False):
@@ -2352,7 +2633,7 @@ class Reference:
             for name, item in value.items():
                 child_path = path + "." + name if path else name
                 cleaned = self.scrub(item, child_path, None, secrets, _media, _audio, _depth + 1, budget, hints, _inner=_inner)
-                key = self.map_key(name, secrets, not _inner)
+                key = self.map_key(name, secrets, not _inner, budget)
                 # Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
                 out[key] = self.credentials["replacement"] if key in out else cleaned
             return out
@@ -2386,8 +2667,16 @@ class Reference:
                 if clean != parsed:
                     value = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
         value = self.text(value, secrets, framed=framed, structured=structured)
-        # the sweep runs once on the final string, after every other step (a re-dumped or raw JSON document as a document).
-        return value if _inner else self.sweep(value, structured)
+        if structured:
+            # the sweep runs once on the final string, after every other step (a re-dumped or raw JSON document as a document). A
+            # document's own escapes are its container's: its logical strings (leaves and keys) got their escaped-spelling edits
+            # before it was serialized again.
+            return value if _inner else self.sweep(value, True)
+        if _inner:
+            # A logical string inside a parsed JSON document: its remaining literal escapes are read here, before serialization.
+            return apply_edits(value, self.escaped_edits(value, secrets, budget))
+        # A final string: the escaped-spelling edits and the sweep, on this same text, written once.
+        return self.export_text(value, secrets, budget)
 
     def harvest(self, request):
         """Only already-parsed credentials; never read a transport or buffer bodies."""
@@ -3513,6 +3802,63 @@ def golden_cases(catalog):
             prose["expected_by_language"] = leaves
             body["expected_by_language"] = {lang: {"message": leaf} for lang, leaf in leaves.items()}
             prose["override_reason"] = body["override_reason"] = "piece decoders rewrite escaped separators to literal ones"
+
+    # Escaped spellings: exact registered secrets and the URL catalog's userinfo and sensitive query value edits, recognized through
+    # ONE layer of JSON string escapes. Each edit replaces only its matched source span; every other character keeps its original
+    # spelling. Synthetic secrets; texts built from the backslash constant. Each row is pinned in prose and at a JSON site, and
+    # check_cases pins that a second export is byte-identical. No language overrides.
+    covers = ["escaped-spellings"]
+    fable, slash, max_depth = "FABLE/123", bs + "/", catalog["limits"]["max_depth"]
+    escaped_url = "go https:" + slash + slash + "h.invalid" + slash + "p?"
+    for label, text, clean, secrets in (
+            # One secret written with two kinds of escape (an escaped slash and a u escape of 'A'), in quotes, in escaped quotes and in
+            # bare prose.
+            ("mixed-escape", 'pre "F' + bs + "u0041BLE" + slash + '123" post', 'pre "' + redacted + '" post', (fable,)),
+            ("backslash-quoted", "pre " + escaped + "FABLE" + slash + "123" + escaped + " post",
+             "pre " + escaped + redacted + escaped + " post", (fable,)),
+            ("unicode-escape", "xF" + bs + "u0041BLE/123y", "x" + redacted + "y", (fable,)),
+            # An escaped high/low surrogate pair is one character of the secret.
+            ("surrogate-pair", "xFABLE" + bs + "uD83D" + bs + "uDE80123y", "x" + redacted + "y", ("FABLE\U0001F680123",)),
+            # The escapes of a quote and a backslash inside the secret.
+            ("quote-backslash", "xFABLE" + escaped + bs * 2 + "123y", "x" + redacted + "y", ('FABLE"' + bs + "123",)),
+            # A public escape beside a hit keeps its spelling.
+            ("public-escape-beside-hit", '"a' + slash + 'b" F' + bs + "u0041BLE" + slash + "123", '"a' + slash + 'b" ' + redacted, (fable,)),
+            # Boundaries keep their spelling, and the secret after each is still matched: an unpaired high surrogate (a valid escape
+            # right after it is decoded), a lone low surrogate, an invalid escape and a truncated \u escape (the backslash alone).
+            ("unpaired-high-surrogate", "x" + bs + "uD83D" + bs + "u0046ABLE" + slash + "123y", "x" + bs + "uD83D" + redacted + "y",
+             (fable,)),
+            ("unpaired-low-surrogate", "x" + bs + "uDE80F" + bs + "u0041BLE" + slash + "123y", "x" + bs + "uDE80" + redacted + "y",
+             (fable,)),
+            ("invalid-escape", "x" + bs + "qF" + bs + "u0041BLE" + slash + "123y", "x" + bs + "q" + redacted + "y", (fable,)),
+            ("truncated-escape", "x" + bs + "u12F" + bs + "u0041BLE" + slash + "123y", "x" + bs + "u12" + redacted + "y", (fable,)),
+            # URL userinfo: the edit owns user:password only; the escaped scheme and '@' keep their spelling.
+            ("userinfo", "go https:" + slash + slash + "user:pass@host/ now", "go https:" + slash + slash + redacted + "@host/ now", ()),
+            ("userinfo-escaped-colon-at", "go HTTPS:" + slash + slash + "al" + bs + "u003Apw" + bs + "u0040h.invalid" + slash + "p now",
+             "go HTTPS:" + slash + slash + redacted + bs + "u0040h.invalid" + slash + "p now", ()),
+            # A sensitive (signed) query value in an escaped URL: the edit owns the value only.
+            ("query-value", escaped_url + "s" + bs + "u0076=demo&model=ok#f", escaped_url + "s" + bs + "u0076=" + redacted + "&model=ok#f",
+             ()),
+            # Controls, unchanged: nothing is decoded twice (\\/ and \\u0041), no case folding, no userinfo without a password, plain
+            # backslashes and public text, and a decoded query name of limits.max_depth components.
+            ("control-double-escaped", "a FABLE" + bs * 2 + "/123 b F" + bs * 2 + "u0041BLE/123 c", None, (fable,)),
+            ("control-case", "fABLE" + slash + "123 and F" + bs + "u0061BLE" + slash + "123", None, (fable,)),
+            ("control-double-escaped-url", "go https:" + bs * 2 + "/" + bs * 2 + "/user:pass@host/ now", None, ()),
+            ("control-userinfo-name-only", "go https:" + slash + slash + "name@h.invalid" + slash + "p now", None, ()),
+            ("control-plain-backslashes", "C:" + bs + "temp" + bs + "new folder" + bs + "q.txt and https:" + slash + slash
+             + "example.invalid" + slash + "docs?page=2", None, (fable,)),
+            ("control-budget-at-max", escaped_url + ("0" + bs + "u002e") * (max_depth - 1) + "field=demo now", None, ())):
+        clean = text if clean is None else clean
+        add("escaped-spelling-" + label + "-prose", "free_text_urls", text, clean, covers=covers, secrets=secrets)
+        add("escaped-spelling-" + label + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers,
+            secrets=secrets)
+    # Budget exhaustion fails closed: a decoded query name of max_depth + 1 components (its dots written as u escapes, so the raw read
+    # sees one short name) exhausts the name path budget, and the whole exported value is the placeholder at both sites.
+    over = escaped_url + ("0" + bs + "u002e") * max_depth + "field=demo now"
+    add("escaped-spelling-budget-over-max-prose", "free_text_urls", over, redacted, covers=covers + ["name-path-budget"])
+    add("escaped-spelling-budget-over-max-json", "response_body", {"message": over}, redacted, covers=covers + ["name-path-budget"])
+    # A map key is read the same way, before the collision check.
+    add("escaped-spelling-map-key", "response_body", {"F" + bs + "u0041BLE" + slash + "123 note": "keep", "model": "keep"},
+        {redacted + " note": "keep", "model": "keep"}, covers=covers + ["map-keys"], secrets=(fable,))
     return cases
 
 
@@ -3545,7 +3891,7 @@ def check_cases(reference, cases):
                      "json-quoted-name-ruling", "url-path-pairs", "whole-url-pair-rule", "map-keys", "name-path-budget",
                      "bounded-names", "quoted-name-spellings", "pair-name-gaps", "omission-spans", "url-path-every-pair",
                      "credential-like-host", "encoded-name-read-back", "dashes-gap-whitespace", "dashes-colon-value",
-                     "encoded-gaps"})
+                     "encoded-gaps", "escaped-spellings"})
     required.update("vocabulary:" + word for word in reference.credentials["vocabulary"]["words"])
     required.update("seed:" + name for name in reference.credentials["seed_names"])
     required.update("seed:" + name for item in reference.credentials["missed_name_sources"] for name in item["names"])

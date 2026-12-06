@@ -542,6 +542,116 @@ initialization. Every exported string replaces registered values longest first. 
 register extra credentials through the core API, never per-trace credential inheritance.
 Name-based redaction itself has no eight-character minimum.
 
+### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
+
+A credential is not safe to export because `/` was written `\/`, and a public string must not
+change merely because it holds a backslash. Every runtime therefore recognizes **exact registered
+secrets**, and runs the **URL catalog's userinfo and sensitive query value edits**, over **one layer
+of JSON string escapes** in every exported text value and text key. The decode is for
+recognition only; it never rewrites the output. The examples below are runtime text, not JSON
+source notation; `R` is `<redacted>`. The reference is `escaped_view`,
+`Reference.escaped_edits`, `Reference.escaped_url_edits` and `Reference.export_text` in
+`generate_privacy_fixtures.py`.
+
+1. **Decoder (one forward read).** A backslash and one of `"` `\` `/` `b` `f` `n` `r` `t` is one
+   decoded character (two source characters). A backslash, a lowercase `u` and four ASCII
+   hexadecimal digits of either case is one code unit (six source characters). An escaped high
+   surrogate immediately followed by an escaped low surrogate is **one** character (twelve source
+   characters). After an escape the read continues after it: a decoded character is never read
+   again as part of an escape, so `\\u0041` is a backslash followed by `u0041`, never `A`, and
+   `\\/` is a backslash followed by `/`.
+2. **Boundaries.** They keep their spelling (no U+FFFD), and no secret match may hold one:
+   - A backslash that starts no complete escape is a boundary **on its own**. That covers an
+     invalid escape (`\q`), a truncated one (`\u12`, a `u` without four hexadecimal digits) and a
+     final backslash. The next character is read as ordinary text, so in `x\u12F\u0041BLE\/123y`
+     the secret `FABLE/123` starts at the `F`.
+   - A complete `\u` escape of a surrogate that is not half of an adjacent high/low pair (a high
+     surrogate not immediately followed by an escaped low one, or a lone low surrogate) is a
+     boundary of **its six characters**. The read resumes after them, so in `x\uD83D\u0046ABLE\/123y`
+     the `\u0046` after the unpaired `\uD83D` decodes to `F`.
+   - The placeholder and every omission marker are boundaries of their characters. A secret is
+     never matched across `<redacted>`.
+   - A boundary stays in the decoded view as its source characters. A URL token, which never
+     holds a backslash, therefore stops at a boundary too.
+3. **Secrets.** Use the same effective export snapshot and filter as the raw match: at least eight
+   characters, not the placeholder, no case folding and no Unicode normalization. Every
+   occurrence that holds no boundary is kept. Their union is marked by position, and overlapping
+   coverage coalesces into one run. A multi-pattern matcher compiled once from the snapshot
+   that keeps the longest match ending at each position gives the same union.
+4. **URLs.** Tokens of the existing URL grammar are read on the decoded view: HTTP(S), or a
+   relative `/` or `?` reference at a text boundary of the view. Only tokens whose source holds at
+   least one escape are read; a token with no escape was already read by the catalog on the same
+   spelling. Enclosing single quotes stay outside the token, as in prose. The catalog supplies
+   **edits, not its rendered URL**:
+   - The userinfo edit owns `user:password` only, not the scheme or `@`.
+   - A sensitive query value edit owns the value only, not its name, `=`, the next pair or the
+     fragment. A credential or signed name gives `<redacted>` and a media value its omission
+     marker. A credential pair after a second `?` in the value gives `<redacted>` from that
+     pair's value to the end of the value.
+   - An empty value is no edit. Names and values get the catalog's one percent-read, and nested
+     URLs are not decoded. Path pairs, fragment pairs and data URIs inside a value are not part
+     of this read.
+   - A URL edit that would reach an omission marker stops before it and writes nothing when it
+     starts at one.
+5. **No heuristics on decoded prose.** No credential-name, value-shape or standalone media
+   rule runs on the decoded view.
+6. **Source mapping.** Each decoded character maps to its half-open source interval. A run `[i, j)`
+   of the view owns the source from the start of character `i` to the end of character `j - 1`.
+   Everything outside an edit keeps its original spelling. In particular, replacing userinfo
+   keeps `https:\/\/` as `https:\/\/`.
+7. **Placement and the escaped-separator sweep.** Raw matching and the escaped-separator sweep
+   keep their existing inputs.
+   - **Final exported strings and keys** (not JSON documents): the escaped-spelling edits and
+     the sweep's writes are both computed on the **same final base** (the text every other step
+     wrote). They are merged by position, and overlapping edits become one edit over their union,
+     `<redacted>` unless both write the same text. Touching edits stay apart. The result is
+     written once.
+   - **Parsed JSON documents:** each logical string (a leaf or a key) is read on its own, for
+     its remaining literal escapes, before the document is serialized again. The container's
+     own escapes are structure, not data, and are never decoded. The sweep then reads the
+     final document as before.
+   - Keys are edited before the collision check, so two keys that become one keep one entry
+     whose value is `<redacted>`.
+8. **Work and budgets.** The read is forward-only (escape reading and URL framing; no suffix parse
+   per quote, slash or failed scheme). It is linear in the text for a fixed registry. A text with
+   no backslash is not read.
+   - Otherwise the read is charged to `limits.max_text_chars` (the text's length), and every
+     decoded query name passes the name path budget (`limits.max_depth`).
+   - Exhaustion fails closed: the whole exported value becomes `<redacted>`. There is no retry
+     to a fixed point.
+   - A second export with the same snapshot is byte-identical.
+
+| Case id prefix (`escaped-spelling-…`) | Registered secret | Input | Expected |
+|---|---|---|---|
+| `mixed-escape` | `FABLE/123` | `pre "F\u0041BLE\/123" post` | `pre "R" post` |
+| `backslash-quoted` | `FABLE/123` | `pre \"FABLE\/123\" post` | `pre \"R\" post` |
+| `unicode-escape` | `FABLE/123` | `xF\u0041BLE/123y` | `xRy` |
+| `surrogate-pair` | `FABLE🚀123` | `xFABLE\uD83D\uDE80123y` | `xRy` |
+| `quote-backslash` | `FABLE"\123` | `xFABLE\"\\123y` | `xRy` |
+| `public-escape-beside-hit` | `FABLE/123` | `"a\/b" F\u0041BLE\/123` | `"a\/b" R` |
+| `unpaired-high-surrogate` | `FABLE/123` | `x\uD83D\u0046ABLE\/123y` | `x\uD83DRy` |
+| `unpaired-low-surrogate` | `FABLE/123` | `x\uDE80F\u0041BLE\/123y` | `x\uDE80Ry` |
+| `invalid-escape` | `FABLE/123` | `x\qF\u0041BLE\/123y` | `x\qRy` |
+| `truncated-escape` | `FABLE/123` | `x\u12F\u0041BLE\/123y` | `x\u12Ry` |
+| `userinfo` | none | `go https:\/\/user:pass@host/ now` | `go https:\/\/R@host/ now` |
+| `userinfo-escaped-colon-at` | none | `go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now` | `go HTTPS:\/\/R\u0040h.invalid\/p now` |
+| `query-value` | none | `go https:\/\/h.invalid\/p?s\u0076=demo&model=ok#f` | `go https:\/\/h.invalid\/p?s\u0076=R&model=ok#f` |
+| `control-double-escaped` | `FABLE/123` | `a FABLE\\/123 b F\\u0041BLE/123 c` | unchanged |
+| `control-case` | `FABLE/123` | `fABLE\/123 and F\u0061BLE\/123` | unchanged |
+| `control-double-escaped-url` | none | `go https:\\/\\/user:pass@host/ now` | unchanged |
+| `control-userinfo-name-only` | none | `go https:\/\/name@h.invalid\/p now` | unchanged |
+| `control-plain-backslashes` | `FABLE/123` | `C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2` | unchanged |
+| `control-budget-at-max` | none | `go https:\/\/h.invalid\/p?` + 31 × `0\u002e` + `field=demo now` | unchanged |
+| `budget-over-max` | none | `go https:\/\/h.invalid\/p?` + 32 × `0\u002e` + `field=demo now` | `R` (the whole value) |
+| `map-key` | `FABLE/123` | key `F\u0041BLE\/123 note` | key `R note` |
+
+Each row is generated in prose (`free_text_urls`, `-prose`) and as `{"message": …}` at
+`response_body` (`-json`); the over-budget row expects the bare placeholder at both sites, and the
+map-key row is one `response_body` object. All carry `covers: ["escaped-spellings"]`; there are no
+per-language overrides. The text-budget charge is specified here but not pinned by a golden
+case: exhausting `max_text_chars` needs a multi-megabyte value. The name path budget pins
+fail-closed exhaustion instead.
+
 ### Privacy fixture format and synchronization
 
 `generate_privacy_fixtures.py` creates `privacy.json` from `privacy_catalog()` and the single
