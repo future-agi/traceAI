@@ -289,6 +289,38 @@ class ExportBoundaryTest
     assert_equal source, original.name
     assert_equal({source => source}, original.attributes)
   end
+
+  # The production final-emit path (Privacy.snapshot, then the OTLP payload): a span name, an attribute key and an
+  # attribute value that are each a bare escaped spelling of a registered secret export as the placeholder; exporting
+  # the result again changes nothing; an unregistered look-alike is kept as written. One registry read per span.
+  def test_escaped_spelling_name_key_and_value_reach_the_export_as_the_placeholder
+    spelled = 'FABLE\/123'
+    look_alike = 'FABLE\/124'
+    registry = A::SecretRegistry.new
+    registry.register('FABLE/123')
+    reads = 0
+    export = lambda do |name, attributes|
+      span = record
+      span.name = name
+      span.attributes = attributes
+      A.stub(:secret_values, -> { reads += 1; registry.snapshot }) do
+        P.snapshot(span, A::ExportResource.new({}), A::Config.new({}, env: {}))
+      end
+    end
+    copy = export.call(spelled, {spelled => spelled, 'app.note' => look_alike})
+    assert_equal P::REDACTED, copy.name
+    assert_equal({P::REDACTED => P::REDACTED, 'app.note' => look_alike}, copy.attributes)
+    encoded = A::Protobuf.encode([copy])
+    refute_includes encoded, spelled
+    assert_includes encoded, look_alike
+    again = export.call(copy.name, copy.attributes)
+    assert_equal copy.name, again.name
+    assert_equal copy.attributes, again.attributes
+    kept = export.call(look_alike, {look_alike => look_alike})
+    assert_equal look_alike, kept.name
+    assert_equal({look_alike => look_alike}, kept.attributes)
+    assert_equal 3, reads
+  end
 end
 
 class EndToEndTest

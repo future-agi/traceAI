@@ -557,6 +557,17 @@ internal static partial class PrivacyCatalog
         return MergeEdits(secrets,urls);
     }
 
+    /// <summary>The sweep (Sweep, not in a document) on text: its output, and its writes as source edits on this same text, in
+    /// order, so that a caller can merge them with the escaped-spelling edits read on the same text and write both once.</summary>
+    internal static string SweepWrites(string text,out List<SourceEdit> writes)
+    {
+        var rewrites=new List<(int Start,int End,int Written)>();
+        string swept=text.IndexOf('\\')<0?text:Pairs(text,null,rewrites,true);
+        // The sweep writes only the placeholder.
+        writes=rewrites.Select(r=>new SourceEdit(r.Start,r.End,Redacted)).ToList();
+        return swept;
+    }
+
     // Inputs are in source order (including the sweep's zero-width writes). Merge overlapping coverage,
     // not adjacent occurrences; an overlap with conflicting replacements becomes one placeholder.
     internal static List<SourceEdit> MergeEdits(IEnumerable<SourceEdit> left,IEnumerable<SourceEdit> right)
@@ -616,11 +627,17 @@ internal static partial class PrivacyCatalog
         return moved;
     }
     private static List<(int Start,int End,int Written)> Placeholders(List<(int Start,int End)> runs)=>runs.Select(run=>(run.Start,run.End,Redacted.Length)).ToList();
-    internal sealed class Budget
+    /// <summary>One enclosing value's budget. charge, when given, also charges each text read to the budget of the span that holds
+    /// the value (export emit); either running out ends the read with an exception.</summary>
+    internal sealed class Budget(Action<int>? charge=null)
     {
         private int nodes=MaxNodes,characters=MaxText;
         internal void Node(int depth) { if(depth>MaxDepth||--nodes<0) throw new InvalidDataException("Privacy structure budget"); }
-        internal void Text(int length) { if((characters-=length)<0) throw new InvalidDataException("Privacy text budget"); }
+        internal void Text(int length)
+        {
+            if((characters-=length)<0) throw new InvalidDataException("Privacy text budget");
+            charge?.Invoke(length);
+        }
     }
     internal static JsonNode? Scrub(JsonNode? value,string path="",Dictionary<string,Hint>? hints=null,IEnumerable<string>? secrets=null,bool framed=true,Budget? budget=null,int depth=0,bool media=false,bool audio=false,bool shapes=true)
     {

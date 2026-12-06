@@ -691,8 +691,9 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
         try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
         object? Safe(string key,object value,string? operation) => secrets==null?throw new InvalidDataException("Credential privacy unavailable"):Mask(key,WirePrivacy.Scrub(value,secrets,path:ScrubPath(key)),false,operation);
         string Redact(string text) => secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets);
+        // The final emit reads escaped spellings against this same snapshot: one registry read per batch.
         return ExportSnapshot.Create(activities,WithRouting(resource),Safe,Redact,EventKey,attributeLimit,HideErrorDetails,
-            sampled:_sampler==null?null:_sampler.Export,samplingMetadata:_sampler==null?null:_sampler.ApplyMetadata);
+            sampled:_sampler==null?null:_sampler.Export,samplingMetadata:_sampler==null?null:_sampler.ApplyMetadata,secrets:secrets);
     }
     internal Resource WithRouting(Resource resource)=>ResourceBuilder.CreateEmpty()
         .AddAttributes(new Dictionary<string,object> {

@@ -222,6 +222,43 @@ public class PrivacyCatalogTests : InitIsolation
         Assert.Equal("before "+Mask+" after",clean.GetTagItem("note"));
         Assert.Equal(text,original.GetTagItem("note"));
     }
+    [Fact]
+    public void EscapedRegisteredSecretInSpanNameKeyAndValueIsRedactedAtFinalExport()
+    {
+        // FABLE/123 is registered; FABLE/124 is not. Both are written with one layer of JSON escapes.
+        KnownSecrets.Register(Fable);
+        const string escaped=@"FABLE\/123", lookAlike=@"FABLE\/124";
+        var processor=new AutoProcessor(Config());
+        Activity Export(string name,IEnumerable<KeyValuePair<string,object?>> tags)
+        {
+            using var activity=new Activity(name).Start();
+            foreach(var tag in tags) activity.SetTag(tag.Key,tag.Value);
+            activity.Stop();
+            var batch=new Batch<Activity>([activity],1);
+            return Assert.Single(processor.PrepareExport(in batch,Resource.Empty).Spans);
+        }
+        var first=Export("run "+escaped,new Dictionary<string,object?> {
+            ["note "+escaped]="keep", ["detail"]="before "+escaped+" after",
+            ["also "+lookAlike]="keep", ["lookalike"]="see "+lookAlike+" here" });
+        Assert.Equal("run "+Mask,first.DisplayName);
+        Assert.Equal("run "+Mask,first.OperationName);
+        Assert.Equal("keep",first.GetTagItem("note "+Mask));
+        Assert.Null(first.GetTagItem("note "+escaped));
+        Assert.Equal("before "+Mask+" after",first.GetTagItem("detail"));
+        Assert.Equal("keep",first.GetTagItem("also "+lookAlike));
+        Assert.Equal("see "+lookAlike+" here",first.GetTagItem("lookalike"));
+        foreach(var tag in first.TagObjects)
+        {
+            Assert.DoesNotContain(escaped,tag.Key,StringComparison.Ordinal);
+            if(tag.Value is string text) Assert.DoesNotContain(escaped,text,StringComparison.Ordinal);
+        }
+        // The exported result, exported again, is the same.
+        var second=Export(first.DisplayName,first.TagObjects.ToArray());
+        Assert.Equal(first.DisplayName,second.DisplayName);
+        Assert.Equal(first.OperationName,second.OperationName);
+        static KeyValuePair<string,object?>[] Sorted(Activity span)=>span.TagObjects.OrderBy(tag=>tag.Key,StringComparer.Ordinal).ToArray();
+        Assert.Equal(Sorted(first),Sorted(second));
+    }
     /// <summary>Every case input of the phase 1b, 1c, 1d and 1e r2 case files (spec/auto-instrumentation/notes) gives the case's
     /// expected text byte for byte (objects compared as the reference writes JSON, key order included). A later file's "changed"
     /// entry supersedes the expectation of the same-named earlier case.</summary>

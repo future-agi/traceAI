@@ -14,8 +14,8 @@ import { admittedRuntime, validRuntimeValue } from "./runtime-metadata";
 import { AGENT_NAME, AGENT_ID } from "./trace/trace-config/agentIdentity";
 import { getRegisteredSecrets, registerSecret } from "./secrets";
 import { types } from "node:util";
-import type { PrivacyHints } from "./privacy-runtime";
-import { emitString, emitValue, longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
+import type { PrivacyBudget, PrivacyHints } from "./privacy-runtime";
+import { emitBudget, emitString, emitValue, longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
 
 // Compatibility name for integration tests/packages migrating this round; the agent never reads or propagates it.
 export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credentials");
@@ -516,11 +516,23 @@ export function exportedAgentIdentity(span: object, privacy: Pick<ReturnType<typ
     id: hasId && typeof id === "string" ? id : undefined };
 }
 
+/** The span's remaining text and node allowance: what projection left, spent on by final emit too. */
+type SpanAllowance = { remaining: number; nodes: number };
+/** One final emit call reads on a view of the span allowance (emitBudget), and what it read is then
+ * debited from the allowance, clamped at zero. A spent view replaces only the value it was reading. */
+function charged<T>(allowance: SpanAllowance, emit: (budget: PrivacyBudget) => T): T {
+  const budget = emitBudget(allowance.remaining, allowance.nodes), text = budget.text, nodes = budget.nodes;
+  try { return emit(budget); } finally {
+    allowance.remaining = Math.max(0, allowance.remaining - (text - budget.text));
+    allowance.nodes = Math.max(0, allowance.nodes - (nodes - budget.nodes));
+  }
+}
+
 // Only called on maps built by the boundary. A renamed or colliding slot must
 // not inherit another slot's runtime, MIME or truncation evidence.
-function emitAttributes(attrs: Attributes): Attributes {
+function emitAttributes(attrs: Attributes, secrets: readonly string[], allowance: SpanAllowance): Attributes {
   const unchanged = new Set<string>();
-  const result: Attributes = emitValue(attrs, unchanged);
+  const result: Attributes = charged(allowance, budget => emitValue(attrs, unchanged, secrets, budget));
   function carry<T>(evidence: WeakMap<object, Map<string, T>>): void {
     const prior = evidence.get(attrs);
     if (prior) evidence.set(result, new Map([...prior].filter(([key]) => unchanged.has(key))));
@@ -529,7 +541,7 @@ function emitAttributes(attrs: Attributes): Attributes {
   return result;
 }
 
-function emitContext(ctx: SpanContext): SpanContext {
+function emitContext(ctx: SpanContext, secrets: readonly string[], allowance: SpanAllowance): SpanContext {
   // Serialize only the SDK state created by spanContext(), never host state.
   // Invalid BASE members are already gone. Re-parse the emitted members so
   // growth past a W3C length limit cannot manufacture a valid member.
@@ -539,8 +551,8 @@ function emitContext(ctx: SpanContext): SpanContext {
     for (const member of before.split(",")) {
       const at = member.indexOf("=");
       if (at < 1) continue;
-      const key = emitString(member.slice(0, at), "key");
-      members.set(key, members.has(key) ? "<redacted>" : emitString(member.slice(at + 1), "key"));
+      const key = charged(allowance, budget => emitString(member.slice(0, at), "key", undefined, secrets, budget));
+      members.set(key, members.has(key) ? "<redacted>" : charged(allowance, budget => emitString(member.slice(at + 1), "key", undefined, secrets, budget)));
     }
     // Keep the detached context's identity (provider/session evidence is weakly keyed on it).
     Object.assign(ctx, { traceState: createTraceState([...members].map(([k, v]) => `${k}=${v}`).join(",")) });
@@ -548,17 +560,20 @@ function emitContext(ctx: SpanContext): SpanContext {
   return ctx;
 }
 
-function emitSpan(base: ReadableSpan): ReadableSpan {
-  const ctx = emitContext(base.spanContext());
+/** Final emit reads the projected span with the secret snapshot projection used (the same array) and
+ * spends the span's remaining allowance. Text with no backslash takes the path it took before. */
+function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: SpanAllowance): ReadableSpan {
+  const ctx = emitContext(base.spanContext(), secrets, allowance);
   const scope = base.instrumentationScope as ReadableSpan["instrumentationScope"] & { attributes: Attributes };
-  const text = (s: string | undefined) => typeof s === "string" ? emitString(s, "attribute") : emitValue(s);
-  const instrumentationScope = { ...scope, name: text(scope.name), version: text(scope.version), schemaUrl: text(scope.schemaUrl), attributes: emitAttributes(scope.attributes) };
-  return { ...base, spanContext: () => ctx, ...(base.parentSpanContext ? { parentSpanContext: emitContext(base.parentSpanContext) } : {}),
-    name: text(base.name), attributes: emitAttributes(base.attributes), resource: resourceFromAttributes(emitAttributes(base.resource.attributes)),
+  const text = (s: string | undefined) => charged(allowance, budget => typeof s === "string" ? emitString(s, "attribute", undefined, secrets, budget) : emitValue(s, undefined, secrets, budget));
+  const attributes = (attrs: Attributes) => emitAttributes(attrs, secrets, allowance);
+  const instrumentationScope = { ...scope, name: text(scope.name), version: text(scope.version), schemaUrl: text(scope.schemaUrl), attributes: attributes(scope.attributes) };
+  return { ...base, spanContext: () => ctx, ...(base.parentSpanContext ? { parentSpanContext: emitContext(base.parentSpanContext, secrets, allowance) } : {}),
+    name: text(base.name), attributes: attributes(base.attributes), resource: resourceFromAttributes(attributes(base.resource.attributes)),
     instrumentationScope,
     status: base.status.message === undefined ? base.status : { ...base.status, message: text(base.status.message) },
-    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: emitAttributes(event.attributes!) })),
-    links: base.links.map(link => ({ ...link, context: emitContext(link.context), attributes: emitAttributes(link.attributes!) })),
+    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: attributes(event.attributes!) })),
+    links: base.links.map(link => ({ ...link, context: emitContext(link.context, secrets, allowance), attributes: attributes(link.attributes!) })),
   } as ReadableSpan;
 }
 
@@ -1179,7 +1194,8 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           const value = result.attributes[key];
           if (typeof value === "string") result.attributes[key] = redactPiiInString(value);
         }
-        const emitted = emitSpan(result);
+        // The same secrets array as projection (no second registry read) and the span's remaining allowance.
+        const emitted = emitSpan(result, secrets, spanBudget);
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {

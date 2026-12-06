@@ -443,8 +443,32 @@ func (s *spanSanitizer) spend(n, bytes, depth int) {
 }
 func (s *spanSanitizer) text(key, value string) string {
 	s.spend(1, len(value), 0)
-	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace)
+	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace, s.registered()...)
 	return sanitize(value, s.config.TraceConfig).(string)
+}
+
+// registered is the admitted values of the span's one secret snapshot (the
+// same list its masker replaces), for the quoted-piece mapping and for final
+// emission. It never reads the registry again.
+func (s *spanSanitizer) registered() []string {
+	if s.secrets == nil {
+		return nil
+	}
+	return s.secrets.values
+}
+
+// takeText charges final emission's escaped-spelling reads to the span's own
+// byte budget. Unlike spend it never panics: when the budget is exhausted the
+// emitter redacts the enclosing value, never the whole span.
+func (s *spanSanitizer) takeText(size int) bool {
+	s.bytes -= size
+	return s.bytes >= 0
+}
+
+// emitter is the span's one final emitter. Build it only after every walk and
+// projection of the span has run: nothing spends the budget after emission.
+func (s *spanSanitizer) emitter() spanEmitter {
+	return spanEmitter{emit: wire.PrivacyEmitter{Registered: s.registered(), TakeText: s.takeText}}
 }
 
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
@@ -459,7 +483,7 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 		return s.text("", value), true
 	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
 		s.spend(1, len(value), 0)
-		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk).(string)
+		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
 		return sanitize(value, s.config.TraceConfig).(string), true
 	}
 	return "", false
@@ -469,9 +493,9 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 // mode when its MIME/type context may be incomplete.
 func (s *spanSanitizer) walk(values, siblings map[string]any) any {
 	if s.risk != nil {
-		return wire.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk)
+		return wire.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk, s.registered()...)
 	}
-	return wire.PrivacyValueWithMasker(values, "", siblings, s.secrets.replace)
+	return wire.PrivacyValueWithMasker(values, "", siblings, s.secrets.replace, s.registered()...)
 }
 
 func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int, _ int) []attribute.KeyValue {
@@ -960,81 +984,94 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 	}
 	attrs := s.attrs(span.Attributes(), false, 0, 0)
 	attrs, events = capAfterReplacement(span, attrs, events, valueLimit)
-	return emitSpan(privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())})
+	view := privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())}
+	// Every walk and projection above is done; emission reads only the view.
+	return s.emitter().span(view)
 }
 
-// All inputs are detached, already masked export values. No capture, budget,
+// spanEmitter is the final emission of one span's export view. Its one
+// wire.PrivacyEmitter carries the snapshot the span's sanitizer masked with
+// and charges the span's remaining byte budget; it never reads the registry.
+// Each string leaf and key is one emitted value: when the budget runs out that
+// value becomes the placeholder, never the whole span. Text without a
+// backslash takes the emitter's unchanged path. The zero value emits with no
+// secrets and no outer budget.
+type spanEmitter struct{ emit wire.PrivacyEmitter }
+
+// All inputs are detached, already masked export values. No capture,
 // truncation or policy decision may depend on the spelling emitted here.
-func emitSpan(s privateSpan) privateSpan {
-	s.name = wire.ExportString(s.name)
-	s.status.Description = wire.ExportString(s.status.Description)
-	s.attrs = emitAttrs(s.attrs)
+func (e spanEmitter) span(s privateSpan) privateSpan {
+	s.name = e.emit.String(s.name)
+	s.status.Description = e.emit.String(s.status.Description)
+	s.attrs = e.attrs(s.attrs)
 	for i := range s.events {
-		e := &s.events[i]
-		e.Name, e.Attributes = wire.ExportString(e.Name), emitAttrs(e.Attributes)
+		ev := &s.events[i]
+		ev.Name, ev.Attributes = e.emit.String(ev.Name), e.attrs(ev.Attributes)
 	}
 	for i := range s.links {
 		l := &s.links[i]
-		l.SpanContext, l.Attributes = emitContext(l.SpanContext), emitAttrs(l.Attributes)
+		l.SpanContext, l.Attributes = e.context(l.SpanContext), e.attrs(l.Attributes)
 	}
-	s.ctx, s.parent = emitContext(s.ctx), emitContext(s.parent)
+	s.ctx, s.parent = e.context(s.ctx), e.context(s.parent)
 	if s.res != nil {
-		s.res = resource.NewWithAttributes(wire.ExportString(s.res.SchemaURL()), emitAttrs(s.res.Attributes())...)
+		s.res = resource.NewWithAttributes(e.emit.String(s.res.SchemaURL()), e.attrs(s.res.Attributes())...)
 	}
-	s.scope.Name, s.scope.Version, s.scope.SchemaURL = wire.ExportString(s.scope.Name), wire.ExportString(s.scope.Version), wire.ExportString(s.scope.SchemaURL)
-	s.scope.Attributes = attribute.NewSet(emitAttrs(s.scope.Attributes.ToSlice())...)
+	s.scope.Name, s.scope.Version, s.scope.SchemaURL = e.emit.String(s.scope.Name), e.emit.String(s.scope.Version), e.emit.String(s.scope.SchemaURL)
+	s.scope.Attributes = attribute.NewSet(e.attrs(s.scope.Attributes.ToSlice())...)
 	return s
 }
 
-func emitAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
+// attrs emits keys and values; keys that coincide after emission keep one
+// key (the first one's place) holding the placeholder.
+func (e spanEmitter) attrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	if len(attrs) == 0 {
 		return attrs
 	}
 	out := make([]attribute.KeyValue, 0, len(attrs))
 	seen := make(map[attribute.Key]int, len(attrs))
 	for _, kv := range attrs {
-		kv.Key = attribute.Key(wire.ExportKey(string(kv.Key)))
+		kv.Key = attribute.Key(e.emit.Key(string(kv.Key)))
 		if index, exists := seen[kv.Key]; exists {
 			out[index].Value = attribute.StringValue(wire.CredentialRedacted)
 			continue
 		}
-		kv.Value = emitValue(kv.Value)
+		kv.Value = e.value(kv.Value)
 		seen[kv.Key] = len(out)
 		out = append(out, kv)
 	}
 	return out
 }
 
-func emitValue(v attribute.Value) attribute.Value {
+func (e spanEmitter) value(v attribute.Value) attribute.Value {
 	switch v.Type() {
 	case attribute.STRING:
-		return attribute.StringValue(wire.ExportString(v.AsString()))
+		return attribute.StringValue(e.emit.String(v.AsString()))
 	case attribute.STRINGSLICE:
 		values := append([]string(nil), v.AsStringSlice()...)
 		for i := range values {
-			values[i] = wire.ExportString(values[i])
+			values[i] = e.emit.String(values[i])
 		}
 		return attribute.StringSliceValue(values)
 	case attribute.SLICE:
 		values := append([]attribute.Value(nil), v.AsSlice()...)
 		for i := range values {
-			values[i] = emitValue(values[i])
+			values[i] = e.value(values[i])
 		}
 		return attribute.SliceValue(values...)
 	case attribute.MAP:
-		return attribute.MapValue(emitAttrs(v.AsMap())...)
+		return attribute.MapValue(e.attrs(v.AsMap())...)
 	default:
 		return v
 	}
 }
 
-func emitContext(ctx trace.SpanContext) trace.SpanContext {
+func (e spanEmitter) context(ctx trace.SpanContext) trace.SpanContext {
 	// Start from BASE's surviving members, in order. Insert prepends, so
 	// rebuild in reverse. A value that becomes invalid is dropped, not repaired.
 	var members [][2]string
 	ctx.TraceState().Walk(func(k, v string) bool {
 		// Both halves of a tracestate member are prose, never JSON documents.
-		members = append(members, [2]string{wire.ExportKey(k), wire.ExportKey(v)})
+		members = append(members, [2]string{e.emit.Key(k), e.emit.Key(v)})
 		return true
 	})
 	var state trace.TraceState

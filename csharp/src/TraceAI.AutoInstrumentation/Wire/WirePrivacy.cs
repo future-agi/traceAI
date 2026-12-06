@@ -283,80 +283,227 @@ internal static class WirePrivacy
             for(int i=0;i<a.Length;i++) CarryNativeShape(a[i],b[i]);
     }
 
-    private static JsonNode? EmitNode(JsonNode? node)
+    // Final emit. secrets is the registry snapshot the exporter already read for this batch (the same array instance for every
+    // value, never a second registry read); charge charges the span's budget. Every enclosing value (a name, a key, a tag value,
+    // a native JSON value as a whole) gets one PrivacyCatalog.Budget, and running out of it, or of the span's budget, replaces
+    // that value with the placeholder, never the span. A text with no backslash takes none of this: it is returned as it is.
+    private static string[] Final(string[]? secrets)=>secrets??[];
+
+    private static JsonNode? EmitNode(JsonNode? node,string[] secrets,PrivacyCatalog.Budget budget)
     {
         if(node is JsonObject obj)
         {
             var result=new JsonObject();
             foreach(var (key,item) in obj)
             {
-                var name=EmitKey(key);
-                result[name]=result.ContainsKey(name)?JsonValue.Create(Redacted):EmitNode(item);
+                // The key's escaped spellings are edited before the collision check.
+                var name=FinalKey(key,secrets,budget);
+                result[name]=result.ContainsKey(name)?JsonValue.Create(Redacted):EmitNode(item,secrets,budget);
             }
             return result;
         }
         if(node is JsonArray array)
         {
             var result=new JsonArray();
-            foreach(var item in array) result.Add(EmitNode(item));
+            foreach(var item in array) result.Add(EmitNode(item,secrets,budget));
             return result;
         }
         return node is JsonValue scalar && scalar.TryGetValue<string>(out var leaf)
-            ?JsonValue.Create(EmitString(leaf)):node?.DeepClone();
+            ?JsonValue.Create(FinalString(leaf,IsDocument(leaf),secrets,budget)):node?.DeepClone();
     }
 
-    private static string EmitTagString(string text)
+    private static string EmitTagString(string text,string[] secrets,Action<int>? charge)
     {
-        if(!text.Contains('\\') || !NativeJson.TryGetValue(text,out _)) return EmitString(text);
+        if(!text.Contains('\\') || !NativeJson.TryGetValue(text,out _)) return EmitString(text,secrets,charge);
         try
         {
+            // One budget for the whole native value: a member that runs it out withholds the value, never publishes the rest.
             var before=JsonNode.Parse(text);
-            var after=EmitNode(before);
+            var after=EmitNode(before,secrets,new PrivacyCatalog.Budget(charge));
             return JsonNode.DeepEquals(before,after)?text:RenderNative(after);
         }
         catch { return Redacted; }
     }
 
-    // A string leaf containing JSON is one document; sweep its original spelling in place.
-    internal static string EmitString(string value)
+    private static bool IsDocument(string value)
+    {
+        if(!value.Contains('\\')) return false;
+        try { return PrivacyJson(value) is JsonObject or JsonArray; } catch(JsonException) { return false; }
+    }
+    // A string leaf containing JSON is one document: its logical strings get their escaped-spelling edits in place, then the
+    // sweep reads its original spelling. Any other text gets both written once (FinalText). The escaped-spelling read throws
+    // when the enclosing value's budget runs out (the caller withholds that value); a sweep failure withholds this string
+    // alone, as it did before the escaped-spelling read existed.
+    private static string FinalString(string value,bool document,string[] secrets,PrivacyCatalog.Budget budget)
+    {
+        if(!value.Contains('\\')) return value;
+        if(!document) return FinalText(value,secrets,budget);
+        string edited=DocumentSpellings(value,secrets,budget);
+        try { return PrivacyCatalog.Sweep(edited,true); } catch { return Redacted; }
+    }
+    private static string FinalKey(string key,string[] secrets,PrivacyCatalog.Budget budget)=>FinalText(key,secrets,budget);
+    /// <summary>A final string that is not a JSON document: the escaped-spelling edits and the sweep's writes, both read on this
+    /// same text, merged by position and written once. With no escaped-spelling edit the result is the sweep's own output, and a
+    /// text with no backslash is returned as it is (neither reads it or charges a budget).</summary>
+    private static string FinalText(string text,string[] secrets,PrivacyCatalog.Budget budget)
+    {
+        if(!text.Contains('\\')) return text;
+        var spellings=PrivacyCatalog.EscapedSpellingEdits(text,secrets,budget);
+        string swept; List<PrivacyCatalog.SourceEdit> writes;
+        try { swept=PrivacyCatalog.SweepWrites(text,out writes); } catch { return Redacted; }
+        return spellings.Count==0?swept:PrivacyCatalog.ApplyEdits(text,PrivacyCatalog.MergeEdits(spellings,writes));
+    }
+
+    internal static string EmitString(string value,string[]? secrets=null,Action<int>? charge=null)
     {
         if(!value.Contains('\\')) return value;
         bool document=false;
         try { document=PrivacyJson(value) is JsonObject or JsonArray; } catch(JsonException) { }
-        try { return PrivacyCatalog.Sweep(value,document); } catch { return Redacted; }
+        try { return FinalString(value,document,Final(secrets),new PrivacyCatalog.Budget(charge)); } catch { return Redacted; }
     }
-    internal static string EmitKey(string key)
+    internal static string EmitKey(string key,string[]? secrets=null,Action<int>? charge=null)
     {
-        try { return PrivacyCatalog.Sweep(key); } catch { return Redacted; }
+        if(!key.Contains('\\')) return key;
+        try { return FinalKey(key,Final(secrets),new PrivacyCatalog.Budget(charge)); } catch { return Redacted; }
     }
-    internal static object? Emit(object? value)
+    internal static object? Emit(object? value,string[]? secrets=null,Action<int>? charge=null)
     {
-        if(value is string text) return EmitTagString(text);
+        if(value is string text) return EmitTagString(text,Final(secrets),charge);
         if(value is not object[] items) return value;
         // The base walk detached these arrays. Preserve the element type for
         // serializers that distinguish a string[] or jagged array from object[].
         object?[]? copy=null;
         for(int i=0;i<items.Length;i++)
         {
-            var item=Emit(items[i]);
+            var item=Emit(items[i],secrets,charge);
             if(!ReferenceEquals(item,items[i])) (copy??=(object?[])items.Clone())[i]=item;
         }
         return copy??items;
     }
-    internal static Dictionary<string,object?> EmitTags(IEnumerable<KeyValuePair<string,object?>> tags)
+    internal static Dictionary<string,object?> EmitTags(IEnumerable<KeyValuePair<string,object?>> tags,string[]? secrets=null,Action<int>? charge=null)
     {
         var result=new Dictionary<string,object?>(StringComparer.Ordinal);
         foreach(var pair in tags)
         {
-            string name=EmitKey(pair.Key);
-            result[name]=result.ContainsKey(name)?Redacted:Emit(pair.Value);
+            string name=EmitKey(pair.Key,secrets,charge);
+            result[name]=result.ContainsKey(name)?Redacted:Emit(pair.Value,secrets,charge);
         }
         return result;
     }
+
+    /// <summary>A JSON text document with the escaped-spelling edits of its logical strings written in place (DocumentEdits).</summary>
+    private static string DocumentSpellings(string document,string[] secrets,PrivacyCatalog.Budget budget)=>
+        PrivacyCatalog.ApplyEdits(document,DocumentEdits(document,secrets,budget));
+    /// <summary>The escaped-spelling edits of a JSON text document's logical strings (object keys and string leaves), each read on
+    /// its own and never across the document's syntax, as sorted, disjoint edits of the document's source spelling: every other
+    /// byte of the document (whitespace, numbers, other strings and their escapes) is kept. A leaf that is itself a JSON document
+    /// is not read whole: its own logical strings are, the same way. When the edits make two keys of one object equal, the
+    /// document is read again as nodes and written as the reference writes JSON, one key kept with the placeholder as its value
+    /// (one edit over the whole text). The document is valid JSON (the caller parsed it).</summary>
+    private static List<PrivacyCatalog.SourceEdit> DocumentEdits(string document,string[] secrets,PrivacyCatalog.Budget budget)
+    {
+        var edits=new List<PrivacyCatalog.SourceEdit>();
+        // One entry per open container: the keys read so far in an object (with whether that key was edited), null for an array.
+        var containers=new Stack<Dictionary<string,bool>?>();
+        bool collision=false;
+        for(int i=0;i<document.Length;i++)
+        {
+            char c=document[i];
+            if(c=='{') { containers.Push(new Dictionary<string,bool>(StringComparer.Ordinal)); continue; }
+            if(c=='[') { containers.Push(null); continue; }
+            if(c is '}' or ']') { if(containers.Count>0) containers.Pop(); continue; }
+            if(c!='"') continue;
+            int open=i+1,close=open;
+            while(close<document.Length&&document[close]!='"') close+=document[close]=='\\'?2:1;
+            if(close>=document.Length) throw new InvalidDataException("Unterminated JSON string");
+            int after=close+1;
+            while(after<document.Length&&document[after] is ' ' or '\t' or '\n' or '\r') after++;
+            bool key=after<document.Length&&document[after]==':'&&containers.Count>0&&containers.Peek()!=null;
+            var (logical,source)=JsonStringSource(document,open,close);
+            List<PrivacyCatalog.SourceEdit> found;
+            if(!logical.Contains('\\')) found=new List<PrivacyCatalog.SourceEdit>();
+            else if(!key&&IsDocument(logical)) found=DocumentEdits(logical,secrets,budget);
+            else found=PrivacyCatalog.EscapedSpellingEdits(logical,secrets,budget);
+            foreach(var edit in found) edits.Add(new(source[edit.Start],source[edit.End],JsonStringText(edit.Replacement)));
+            if(key)
+            {
+                var keys=containers.Peek()!;
+                string name=PrivacyCatalog.ApplyEdits(logical,found);
+                bool edited=found.Count>0;
+                // Keys that were equal before any edit are left as the document wrote them.
+                if(keys.TryGetValue(name,out bool earlier)) { collision|=edited||earlier; keys[name]=edited||earlier; }
+                else keys[name]=edited;
+            }
+            i=close;
+        }
+        if(collision)
+            return new List<PrivacyCatalog.SourceEdit> { new PrivacyCatalog.SourceEdit(0,document.Length,PrivacyText.Dumps(DocumentNode(JsonNode.Parse(document),secrets,budget))) };
+        return edits;
+    }
+    private static JsonNode? DocumentNode(JsonNode? node,string[] secrets,PrivacyCatalog.Budget budget)
+    {
+        string Edit(string text)=>PrivacyCatalog.ApplyEdits(text,PrivacyCatalog.EscapedSpellingEdits(text,secrets,budget));
+        string Leaf(string text)=>IsDocument(text)?DocumentSpellings(text,secrets,budget):Edit(text);
+        if(node is JsonObject obj)
+        {
+            var result=new JsonObject();
+            foreach(var (key,item) in obj)
+            {
+                string name=Edit(key);
+                result[name]=result.ContainsKey(name)?JsonValue.Create(Redacted):DocumentNode(item,secrets,budget);
+            }
+            return result;
+        }
+        if(node is JsonArray array)
+        {
+            var result=new JsonArray();
+            foreach(var item in array) result.Add(DocumentNode(item,secrets,budget));
+            return result;
+        }
+        return node is JsonValue scalar && scalar.TryGetValue<string>(out var leaf)?JsonValue.Create(Leaf(leaf)):node?.DeepClone();
+    }
+    /// <summary>The logical text of the JSON string whose characters are document[open..close) (between its quotes), and for each
+    /// logical position k the source index where character k starts (source[logical.Length] is close).</summary>
+    private static (string Logical,int[] Source) JsonStringSource(string document,int open,int close)
+    {
+        var logical=new StringBuilder(close-open); var source=new List<int>(close-open+1);
+        for(int k=open;k<close;)
+        {
+            source.Add(k);
+            if(document[k]!='\\') { logical.Append(document[k]); k++; continue; }
+            char escape=document[k+1];
+            if(escape=='u')
+            {
+                if(k+6>close) throw new InvalidDataException("Truncated JSON escape");
+                logical.Append((char)Convert.ToInt32(document.Substring(k+2,4),16)); k+=6; continue;
+            }
+            logical.Append(escape switch { 'b'=>'\b','f'=>'\f','n'=>'\n','r'=>'\r','t'=>'\t','"' or '\\' or '/'=>escape,
+                _=>throw new InvalidDataException("Invalid JSON escape") });
+            k+=2;
+        }
+        source.Add(close);
+        return (logical.ToString(),source.ToArray());
+    }
+    /// <summary>A replacement written inside a JSON string's source: '"', '\' and control characters escaped (placeholders and
+    /// omission markers have none, so they are written as they are).</summary>
+    private static string JsonStringText(string text)
+    {
+        if(!text.Any(c=>c is '"' or '\\' or < ' ')) return text;
+        var output=new StringBuilder(text.Length+8);
+        foreach(char c in text)
+        {
+            if(c is '"' or '\\') output.Append('\\').Append(c);
+            else if(c<' ') output.Append("\\u").Append(((int)c).ToString("x4",System.Globalization.CultureInfo.InvariantCulture));
+            else output.Append(c);
+        }
+        return output.ToString();
+    }
+
+    private static string[]? Snapshot(IEnumerable<string>? secrets)=>secrets==null?null:secrets as string[]??secrets.ToArray();
     internal static object ExportScrub(object value,IEnumerable<string>? secrets=null,string path="",Dictionary<string,PrivacyCatalog.Hint>? hints=null,bool framed=true)=>
-        Emit(Scrub(value,secrets,path,hints,framed))!;
+        Emit(Scrub(value,secrets,path,hints,framed),Snapshot(secrets))!;
     internal static string ExportScrubString(string value,IEnumerable<string>? secrets=null,string path="",Dictionary<string,PrivacyCatalog.Hint>? hints=null,bool framed=true)=>
-        EmitString(ScrubString(value,secrets,path,hints,framed));
+        EmitString(ScrubString(value,secrets,path,hints,framed),Snapshot(secrets));
     private static JsonNode? PrivacyJson(string value)
     {
         var text=value.AsSpan().TrimStart();

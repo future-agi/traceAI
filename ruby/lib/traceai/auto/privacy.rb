@@ -178,7 +178,9 @@ module TraceAI
           # value still meets registered secrets and credential shapes, and a
           # masked token also masks its bytes, which spell the same text.
           token = policy&.token_parents&.key?(value) ? value['token'] : nil
-          clean_token = scrub(token, secrets, nil, depth + 1, budget) if token
+          # The token's escaped spelling is read here, where its byte alias is decided: the bytes spell the token, so
+          # a token that a registered secret or a URL edit owns through one layer of JSON escapes masks them too.
+          clean_token = escaped_token(scrub(token, secrets, nil, depth + 1, budget), secrets, budget) if token
           masked_bytes = token && clean_token != token
           masked_text = policy&.masked_text&.[](value)
           masked_choice = policy&.masked_choices&.key?(value)
@@ -269,6 +271,14 @@ module TraceAI
           out[cleaned] = REDACTED
         end
         out
+      end
+      # A logprob token's escaped-spelling edits (export_text, not final: the emit step still sweeps it), charged to the
+      # response's budget. The token is the enclosing value: exhaustion makes it the placeholder, which masks its bytes.
+      def escaped_token(text, secrets, budget)
+        return text unless Codec.type(text) == String && text.include?('\\')
+        export_text(text, secrets, budget, final: false)
+      rescue EscapedBudget
+        REDACTED
       end
       ResponsePolicy = Struct.new(:token_parents, :masked_choices, :masked_text)
       def response_roots(value)
@@ -586,46 +596,128 @@ module TraceAI
       # tracestate members' validity. The sweep only replaces spans of its input with the placeholder and never touches an
       # omission marker, so what is emitted hides at least what BASE exports.
 
-      # A string is a JSON document when it parses as an object or array (read on the string that is emitted).
-      def document?(text)
-        text.lstrip.start_with?('{', '[') && [Hash, Array].include?(Codec.type(Codec.parse(text)))
+      # The escaped spellings (PrivacyCatalog.export_text) are read here too, on the same final text as the sweep: exact
+      # registered secrets and the URL catalog's userinfo and sensitive query value edits, through one layer of JSON string
+      # escapes. `secrets` is the snapshot the export already took for the span (or value) and `budget` the Budget that
+      # scrubbed it: the read is charged to that budget, and the registry is never read again here. A string with no
+      # backslash is neither swept nor read. Budget exhaustion (EscapedBudget) makes the enclosing exported value the
+      # placeholder: one attribute of an attribute map, or the whole value otherwise (see emit).
+
+      # The parsed object or array when the string is a JSON document (read on the string that is emitted), else nil.
+      def parsed_document(text)
+        return nil unless text.lstrip.start_with?('{', '[')
+        parsed = Codec.parse(text)
+        [Hash, Array].include?(Codec.type(parsed)) ? parsed : nil
       rescue StandardError
-        false
+        nil
       end
 
-      # One emitted string: swept, as a document when it is one. A sweep that fails gives the placeholder.
-      def emit_string(text, document = nil)
-        # The sweep reads backslashes only: a string without one is its own sweep.
+      # A string is a JSON document when it parses as an object or array (read on the string that is emitted).
+      def document?(text) = !parsed_document(text).nil?
+
+      # One emitted string. A document has each of its logical strings (leaves and keys) read for escaped spellings before
+      # it is serialized again, and is then swept as a document; any other string gets its escaped-spelling edits and the
+      # sweep on the same text, written once (export_text). Exhaustion is raised to the enclosing value; any other failure
+      # gives the placeholder for this string, as before.
+      def emit_string(text, document = nil, secrets = [], budget = Budget.new)
+        # The sweep and the escaped spellings read backslashes only: a string without one is its own result.
         return text unless text.include?('\\')
-        sweep(text, document.nil? ? document?(text) : document)
+        parsed = document == false ? nil : parsed_document(text)
+        return export_text(text, secrets, budget) unless parsed
+        changed = [false]
+        cleaned = document_strings(parsed, secrets, budget, 0, changed)
+        # Only a document that changed is serialized again: an unchanged one keeps its own spelling.
+        sweep(changed[0] ? Codec.generate(cleaned) : text, true)
+      rescue EscapedBudget
+        raise
       rescue StandardError
         REDACTED
       end
 
-      # The emit step over an exported value: each string swept (emit_string), each map key at any depth swept as prose, and a
-      # key that is one with an earlier key only after the sweep keeps the earlier key's place with the placeholder as value.
-      def emit(value, depth = 0)
+      # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text, not
+      # final: the document is swept once, after serialization). A leaf that is itself a JSON document has its own leaves and
+      # keys read the same way. Keys are read before the collision check: two keys that become one keep one key, in the first
+      # one's place, with the placeholder as its value. changed[0] is set when anything is rewritten. depth is the depth
+      # inside one parsed document (Codec.parse already bounds it); a nested document starts its own.
+      def document_strings(value, secrets, budget, depth, changed)
+        raise Limit if depth > 64
         klass = Codec.type(value)
         if klass == String
-          emit_string(value)
+          return value unless value.include?('\\')
+          inner = parsed_document(value)
+          if inner
+            nested = [false]
+            cleaned = document_strings(inner, secrets, budget, 0, nested)
+            return value unless nested[0]
+            changed[0] = true
+            return Codec.generate(cleaned)
+          end
+          cleaned = export_text(value, secrets, budget, final: false)
+          changed[0] ||= cleaned != value
+          cleaned
         elsif klass == Hash
-          return REDACTED if depth > 64
           value.each_with_object({}) do |(k, v), out|
-            key = Codec.type(k) == String ? emit_string(k, false) : k
-            item = emit(v, depth + 1)
-            out[key] = out.key?(key) ? REDACTED : item
+            key = Codec.type(k) == String && k.include?('\\') ? export_text(k, secrets, budget, final: false) : k
+            changed[0] ||= key != k
+            item = document_strings(v, secrets, budget, depth + 1, changed)
+            if out.key?(key)
+              changed[0] = true
+              out[key] = REDACTED
+            else
+              out[key] = item
+            end
           end
         elsif klass == Array
-          return REDACTED if depth > 64
-          value.map { |item| emit(item, depth + 1) }
+          value.map { |item| document_strings(item, secrets, budget, depth + 1, changed) }
         else
           value
         end
       end
 
-      # The single-value export entry: the BASE walk, then the emit step.
-      def export_value(value, *arguments, **options)
-        emit(scrub(value, *arguments, **options))
+      # The emit step over an exported value: each string through emit_string, each map key at any depth read as a final
+      # string that is no document, and a key that is one with an earlier key only after that keeps the earlier key's place
+      # with the placeholder as value. `attributes` says the value is an attribute map (a span's, an event's, a link's, a
+      # resource's or a scope's): each attribute is then one exported value, and exhaustion makes only that attribute the
+      # placeholder (its key too when the key's own read is the one that ran out). Otherwise the whole value is.
+      def emit(value, secrets = [], budget = Budget.new, depth = 0, attributes: false)
+        klass = Codec.type(value)
+        if attributes && klass == Hash
+          value.each_with_object({}) do |(k, v), out|
+            key = nil; keyed = false
+            begin
+              key = Codec.type(k) == String ? emit_string(k, false, secrets, budget) : k
+              keyed = true
+              item = emit(v, secrets, budget, depth + 1)
+            rescue EscapedBudget
+              key = REDACTED unless keyed
+              item = REDACTED
+            end
+            out[key] = out.key?(key) ? REDACTED : item
+          end
+        elsif klass == String
+          emit_string(value, nil, secrets, budget)
+        elsif klass == Hash
+          return REDACTED if depth > 64
+          value.each_with_object({}) do |(k, v), out|
+            key = Codec.type(k) == String ? emit_string(k, false, secrets, budget) : k
+            item = emit(v, secrets, budget, depth + 1)
+            out[key] = out.key?(key) ? REDACTED : item
+          end
+        elsif klass == Array
+          return REDACTED if depth > 64
+          value.map { |item| emit(item, secrets, budget, depth + 1) }
+        else
+          value
+        end
+      rescue EscapedBudget
+        raise unless depth.zero?
+        REDACTED
+      end
+
+      # The single-value export entry: the BASE walk, then the emit step, with one snapshot and one Budget for both.
+      def export_value(value, secrets = [], key = nil, depth = 0, budget = Budget.new, *arguments, **options)
+        secrets = normalized_secrets(secrets)
+        emit(scrub(value, secrets, key, depth, budget, *arguments, **options), secrets, budget, attributes: options[:attributes] == true)
       end
 
       # The W3C trace-context member grammar (the OpenTelemetry Tracestate.from_string checks), anchored to the whole member.
@@ -635,7 +727,8 @@ module TraceAI
       # Apply the SDK's duplicate, member-count and validity decisions to the
       # BASE list first. Removing an invalidated member must not admit a later
       # duplicate or move a 33rd member into a slot that BASE discarded.
-      def emit_state(text)
+      # The tracestate is one exported value: a member whose read runs out of the span's budget drops the whole list.
+      def emit_state(text, secrets = [], budget = Budget.new)
         return text unless Codec.type(text) == String && text.include?('\\')
         text = OpenTelemetry::Trace::Tracestate.from_string(text).to_s if defined?(OpenTelemetry::Trace::Tracestate)
         seen = {}
@@ -643,7 +736,7 @@ module TraceAI
           key, separator, value = member.partition('=')
           next if separator.empty? || !TRACESTATE_KEY.match?(key) || !TRACESTATE_VALUE.match?(value) || seen[key]
           seen[key] = true
-          key, value = emit_string(key, false), emit_string(value, false)
+          key, value = emit_string(key, false, secrets, budget), emit_string(value, false, secrets, budget)
           "#{key}=#{value}" if TRACESTATE_KEY.match?(key) && TRACESTATE_VALUE.match?(value)
         end.join(',')
       rescue StandardError
@@ -671,25 +764,31 @@ module TraceAI
       # resource identity or the span name. Each recovery has its own bounded
       # traversal; an invalid name cannot erase a safe resource (or vice versa).
       # Registry failure still forbids exporting any recovered string.
-      # The name and the resource each scrub with a Budget of their own, apart from the snapshot's (see MATCH_SPAN_WORK).
+      # The name and the resource each scrub with a Budget of their own, apart from the snapshot's (see MATCH_SPAN_WORK); the
+      # emit step of each is charged to that same Budget and reads the same secrets. Returns those secrets (normalized), or
+      # nil when the registry could not be read, so the caller's emit step reuses this read instead of making another.
       def recover_identity(copy, record, resource, config, secrets)
         known = Auto.secret_values
         known = (known + secrets).uniq if secret_list?(secrets)
+        known = normalized_secrets(known)
         begin
-          copy.name = emit(scrub(safe_string(field(record, :name)), known))
+          name_budget = Budget.new
+          copy.name = emit(scrub(safe_string(field(record, :name)), known, nil, 0, name_budget), known, name_budget)
         rescue StandardError
           nil
         end
         begin
-          attributes = scrub(resource_attributes(record, resource), known, attributes: true)
+          resource_budget = Budget.new
+          attributes = scrub(resource_attributes(record, resource), known, nil, 0, resource_budget, attributes: true)
           attributes.reject! do |key, _|
             !AttributeProjection.protected_family(key) && (AttributeProjection.content_group(key, nil) || key == 'gen_ai.tool' || INVOCATION_FAMILIES.include?(key))
           end
           # The emit step after the selection and the masks, which read the BASE keys.
-          copy.resource = ExportResource.new(emit(mask(attributes, config, copy.attributes['gen_ai.operation.name'])))
+          copy.resource = ExportResource.new(emit(mask(attributes, config, copy.attributes['gen_ai.operation.name']), known, resource_budget, attributes: true))
         rescue StandardError
           nil
         end
+        known
       rescue StandardError
         nil
       end
@@ -711,8 +810,10 @@ module TraceAI
         copy.resource = ExportResource.new({}); copy.instrumentation_scope = ExportScope.new('', '', {})
         copy.status = LocalStatus.new(0, '')
         source = field(record, :attributes) || {}; lossy = false
+        # The span's snapshot of secrets and its Budget, kept for the emit step of the fallback below.
+        span_secrets = span_budget = nil
         begin
-          budget = Budget.new
+          budget = span_budget = Budget.new
           admission = ivar(record, :@traceai_media) || {}
           raise Limit unless Codec.type(admission) == Hash
           event_media = admission[:events] || {}; link_media = admission[:links] || {}
@@ -736,7 +837,7 @@ module TraceAI
           known = Auto.secret_values
           secrets = secrets ? (known + secrets).uniq.sort_by { |value| -value.length } : known
           # Read and sorted once for the whole span.
-          secrets = normalized_secrets(secrets)
+          secrets = span_secrets = normalized_secrets(secrets)
           raise Limit if admission[:failed] || evidence.any?(&:failed)
           # Identity (name, status text, resource, scope) is scrubbed before the attributes, so a span whose attribute
           # values use up the span's matcher work (MATCH_SPAN_WORK) keeps its identity. The hide masks that need the
@@ -766,26 +867,41 @@ module TraceAI
             original_hints = Codec.type(admitted) == Hash ? index_hints(admitted, '', {}, budget) : {}
             mask(scrub(hidden_by_name(admitted, config, operation), secrets, nil, 0, budget, false, false, original_hints, lossy: lossy, hinted: true, attributes: true), config, operation)
           end
-          # every surface below goes through the emit step (emit, emit_state) as it is handed on, after the masks,
-          # the media decisions and the tracestate's BASE text: no decision reads swept text.
-          safe_status = LocalStatus.new(copy.status.code, emit(status_text))
-          safe_resource = ExportResource.new(emit(mask(resource_scrubbed, config, operation)))
-          safe_scope = ExportScope.new(emit(scope_name_scrubbed), emit(scope_version_scrubbed), emit(mask(scope_attrs_scrubbed, config, operation)))
-          events = original_events.map do |event|
+          # Every BASE value of the span (events, links and both tracestates included) is scrubbed before any emit step
+          # runs: the emit step is charged to the same Budget, and its exhaustion must cost only the value it was reading,
+          # never a later BASE scrub (and with it the whole span).
+          base_events = original_events.map do |event|
             budget.spend
-            SafeEvent.new(emit(scrub(safe_string(part(event, :name)), secrets, nil, 0, budget)), emit(apply_media.call(part(event, :attributes), event_media[event.object_id])), part(event, :timestamp))
+            [scrub(safe_string(part(event, :name)), secrets, nil, 0, budget), apply_media.call(part(event, :attributes), event_media[event.object_id]), part(event, :timestamp)]
           end
-          links = original_links.map do |link|
+          base_links = original_links.map do |link|
             budget.spend
             ctx = part(link, :span_context)
             link_flags = ivar(ctx, :@trace_flags)
             link_flags = ivar(link_flags, :@flags) unless Codec.type(link_flags) == Integer
             link_flags = Codec.type(link_flags) == Integer ? link_flags & 255 : 0
-            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), emit_state(state(ivar(ctx, :@tracestate), secrets, budget)), link_flags, ivar(ctx, :@remote) == true), emit(apply_media.call(part(link, :attributes), link_media[link.object_id])))
+            [ctx, state(ivar(ctx, :@tracestate), secrets, budget), link_flags, apply_media.call(part(link, :attributes), link_media[link.object_id])]
           end
-          tracestate = emit_state(state(field(record, :tracestate), secrets, budget))
+          base_state = state(field(record, :tracestate), secrets, budget)
+          # every surface below goes through the emit step (emit, emit_state) as it is handed on, after the masks,
+          # the media decisions and the tracestate's BASE text: no decision reads swept text. The emit step reads the
+          # span's snapshot of secrets (`secrets`, read once above) and is charged to the span's Budget; identity first.
+          safe_name = emit(name, secrets, budget)
+          safe_status = LocalStatus.new(copy.status.code, emit(status_text, secrets, budget))
+          safe_resource = ExportResource.new(emit(mask(resource_scrubbed, config, operation), secrets, budget, attributes: true))
+          safe_scope = ExportScope.new(emit(scope_name_scrubbed, secrets, budget), emit(scope_version_scrubbed, secrets, budget),
+                                       emit(mask(scope_attrs_scrubbed, config, operation), secrets, budget, attributes: true))
+          safe_attributes = emit(mask(attributes, config, operation), secrets, budget, attributes: true)
+          events = base_events.map do |event_name, event_attributes, timestamp|
+            SafeEvent.new(emit(event_name, secrets, budget), emit(event_attributes, secrets, budget, attributes: true), timestamp)
+          end
+          links = base_links.map do |ctx, link_state, link_flags, link_attributes|
+            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), emit_state(link_state, secrets, budget), link_flags, ivar(ctx, :@remote) == true),
+                         emit(link_attributes, secrets, budget, attributes: true))
+          end
+          tracestate = emit_state(base_state, secrets, budget)
           # Commit only after every field succeeds: fail closed on limits/errors.
-          copy.name = emit(name); copy.attributes = emit(mask(attributes, config, operation)); copy.status = safe_status
+          copy.name = safe_name; copy.attributes = safe_attributes; copy.status = safe_status
           copy.resource = safe_resource; copy.instrumentation_scope = safe_scope
           copy.events = events; copy.links = links; copy.tracestate = tracestate
         rescue StandardError => e
@@ -799,8 +915,10 @@ module TraceAI
           # recover_identity reads the operation name from the BASE attributes; the emit step runs after it.
           recovered = mask(safe_metadata(named, secrets, lossy: lossy), config)
           copy.attributes = recovered
-          recover_identity(copy, record, resource, config, secrets)
-          copy.attributes = emit(recovered)
+          identity_secrets = recover_identity(copy, record, resource, config, secrets)
+          # The emit step reads the span's snapshot when it was taken (else the one recover_identity just read; never a new
+          # read) and is charged to the span's Budget.
+          copy.attributes = emit(recovered, span_secrets || identity_secrets || [], span_budget || Budget.new, attributes: true)
           Auto.debug(e)
         end
         copy

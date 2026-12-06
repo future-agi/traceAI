@@ -1755,8 +1755,9 @@ function jsonDocument(value: string, strings = false): boolean {
 }
 /** Map only over the data-only value that survived the base export decisions. */
 export function emitValue(value: any, unchangedKeys?: Set<string>, secrets: readonly string[] = [], budget = newBudget()): any {
-  // An attribute map has a map-only wire type. Its owner catches a refusal for the span; do
-  // not return a string masquerading as attributes or carry evidence from a partial map.
+  // An attribute map has a map-only wire type. A spent budget is contained per member (finalValue);
+  // its owner catches any other refusal for the span. Do not return a string masquerading as
+  // attributes or carry evidence from a partial map.
   if (unchangedKeys) return finalValue(value, secrets, budget, unchangedKeys);
   return pathBudgeted(() => finalValue(value, secrets, budget));
 }
@@ -1768,13 +1769,16 @@ function finalValue(value: any, secrets: readonly string[], budget: PrivacyBudge
   }
   if (!value || typeof value !== "object") return value;
   const result = Object.create(null);
+  // In an attribute map a spent budget replaces the member's own key or value with the placeholder,
+  // never the map (and so the span); a key replaced so takes part in the collision rule below.
+  const member = <T>(read: () => T): T | string => unchangedKeys ? pathBudgeted(read) : read();
   for (const [key, item] of Object.entries(value)) {
-    const name = finalString(key, "key", secrets, budget);
+    const name = member(() => finalString(key, "key", secrets, budget));
     if (Object.prototype.hasOwnProperty.call(result, name)) {
       result[name] = replacement;
       unchangedKeys?.delete(name);
     } else {
-      result[name] = finalValue(item, secrets, budget);
+      result[name] = member(() => finalValue(item, secrets, budget));
       if (name === key && Object.is(result[name], item)) unchangedKeys?.add(key);
     }
   }
@@ -2213,6 +2217,11 @@ function movedSpans(spans: readonly Span[], edits: readonly SourceRange[]): Span
 // ---- End of the shared privacy spec v4 section. ----
 export interface PrivacyBudget { nodes: number; text: number; seen: WeakSet<object> }
 const newBudget = (): PrivacyBudget => ({ nodes: catalog.limits.max_nodes, text: catalog.limits.max_text_chars, seen: new WeakSet() });
+/** The budget of one final emit call drawn from a caller's remaining allowance: never more than that
+ * allowance, and never more than the catalog limits a call would have on its own. */
+export function emitBudget(text: number, nodes: number): PrivacyBudget {
+  return { nodes: Math.max(0, Math.min(catalog.limits.max_nodes, nodes)), text: Math.max(0, Math.min(catalog.limits.max_text_chars, text)), seen: new WeakSet() };
+}
 /** A budget for the passes that read a text again (its source spans, its owners, the known secrets in it, the two renderings of a tree):
  * they bound their own work and leave the node and text charge to the one walk that the reference charges. Its limit is a multiple of
  * the node limit, so a text the reference accepts is never refused by a scan of it. */
