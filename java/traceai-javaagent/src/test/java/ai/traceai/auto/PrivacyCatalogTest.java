@@ -9,10 +9,139 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrivacyCatalogTest {
+    private static final String R = "<redacted>";
+    private record Spelling(String label, String secret, String input, String expected) {}
+
+    private static void checkExports(String secret, Object input, Object expected, boolean framed) {
+        var registry = new KnownSecrets();
+        registry.register(secret);
+        var privacy = new WirePrivacy(registry.snapshot(), false);
+        Object first = privacy.clean("", input, WirePrivacy.Scope.EMPTY, framed);
+        assertEquals(expected, first);
+        assertEquals(WireCore.dump(first), WireCore.dump(privacy.clean("", first, WirePrivacy.Scope.EMPTY, framed)));
+    }
+
+    @TestFactory Collection<DynamicTest> escapedSpellings() {
+        String s = "FABLE/123", slash = "\\/", eq = "\\u0041", hit = "F" + eq + "BLE" + slash + "123";
+        String url = "go https:" + slash + slash, query = url + "h.invalid" + slash + "p?";
+        String dots = "0\\u002e";
+        var tests = new ArrayList<DynamicTest>();
+        for (Spelling row : List.of(
+            new Spelling("mixed-escape", s, "pre \"" + hit + "\" post", "pre \"" + R + "\" post"),
+            new Spelling("backslash-quoted", s, "pre \\\"FABLE\\/123\\\" post", "pre \\\"" + R + "\\\" post"),
+            new Spelling("unicode-escape", s, "xF" + eq + "BLE/123y", "x" + R + "y"),
+            new Spelling("surrogate-pair", "FABLE\ud83d\ude80123", "xFABLE\\uD83D\\uDE80123y", "x" + R + "y"),
+            new Spelling("quote-backslash", "FABLE\"\\123", "xFABLE\\\"\\\\123y", "x" + R + "y"),
+            new Spelling("public-escape-beside-hit", s, "\"a\\/b\" " + hit, "\"a\\/b\" " + R),
+            new Spelling("unpaired-high-surrogate", s, "x\\uD83D\\u0046ABLE\\/123y", "x\\uD83D" + R + "y"),
+            new Spelling("unpaired-low-surrogate", s, "x\\uDE80" + hit + "y", "x\\uDE80" + R + "y"),
+            new Spelling("invalid-escape", s, "x\\q" + hit + "y", "x\\q" + R + "y"),
+            new Spelling("truncated-escape", s, "x\\u12" + hit + "y", "x\\u12" + R + "y"),
+            new Spelling("userinfo", null, url + "user:pass@host/ now", url + R + "@host/ now"),
+            new Spelling("userinfo-escaped-colon-at", null, "go HTTPS:\\/\\/al\\u003Apw\\u0040h.invalid\\/p now",
+                "go HTTPS:\\/\\/" + R + "\\u0040h.invalid\\/p now"),
+            new Spelling("query-value", null, query + "s\\u0076=demo&model=ok#f", query + "s\\u0076=" + R + "&model=ok#f"),
+            new Spelling("control-double-escaped", s, "a FABLE\\\\/123 b F\\\\u0041BLE/123 c", null),
+            new Spelling("control-case", s, "fABLE\\/123 and F\\u0061BLE\\/123", null),
+            new Spelling("control-double-escaped-url", null, "go https:\\\\/\\\\/user:pass@host/ now", null),
+            new Spelling("control-userinfo-name-only", null, url + "name@h.invalid\\/p now", null),
+            new Spelling("control-plain-backslashes", s, "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2", null),
+            new Spelling("control-budget-at-max", null, query + dots.repeat(31) + "field=demo now", null),
+            new Spelling("budget-over-max", null, query + dots.repeat(32) + "field=demo now", R))) {
+            String name = "escaped-spelling-" + row.label, expected = row.expected == null ? row.input : row.expected;
+            tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkExports(row.secret, row.input, expected, false)));
+            tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkExports(row.secret, Map.of("message", row.input),
+                row.label.equals("budget-over-max") ? R : Map.of("message", expected), true)));
+        }
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-map-key", () -> checkExports(s,
+            Map.of(hit + " note", "keep", "model", "keep"), Map.of(R + " note", "keep", "model", "keep"), true)));
+        return tests;
+    }
+
+    @Test void escapedEditsCoalesceWithoutCrossingMarkersOrConsumingTheNextUrl() {
+        String prefix = "https:\\/\\/", omitted = "<omitted: media>";
+        checkExports("pass@host", prefix + "user:p\\u0061ss@host/ then " + prefix + "h/?s\\u0076=x" + omitted,
+            prefix + R + "/ then " + prefix + "h/?s\\u0076=" + R + omitted, false);
+        checkExports("FOO/FOO/", "FOO\\/FOO\\/FOO\\/", R, false);
+        checkExports("PUBLIC/<redacted>tail", "PUBLIC\\/" + R + "tail", "PUBLIC\\/" + R + "tail", false);
+        checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d" + R, false);
+    }
+
+    @Test void aRawMatchCannotStrandTheEndOfAnEscapedOwner() {
+        var registry = new KnownSecrets();
+        registry.register("ABCDEFGH"); registry.register("BCDEFGHI");
+        var privacy = new WirePrivacy(registry.snapshot(), false);
+        String text = "before ABCDEFGH\\u0049 after";
+        String expected = "before " + R + " after";
+        assertEquals(expected, privacy.text(text));
+        assertEquals(expected, privacy.text(expected));
+        assertEquals(Map.of("m", expected), privacy.clean(Map.of("m", text)));
+        assertEquals(R, privacy.text(WireCore.dump(Map.of("m", text))));
+        assertTrue(privacy.failed);
+    }
+
+    @Test void shortEscapesAreExactAndMalformedEscapesAreNotSecretCharacters() {
+        checkExports("FABLE\b\f\n\r\t123", "xFABLE\\b\\f\\n\\r\\t123y", "x" + R + "y", false);
+        String broken = "FABLE\\/12\\qtail";
+        checkExports("FABLE/12\\qtail", broken, broken, false);
+        String prose = "log passw\\u006frd=public and B\\u0065arer not-a-real-shape";
+        checkExports(null, prose, prose, false);
+    }
+
+    @Test void escapedRelativeQueryKeepsTheCatalogsPercentReadMediaAndSecondQuestionCut() {
+        String query = "go ?%7\\u0033v=abc&model=ok "; // one JSON read and one percent read give 'sv'
+        String clean = query.replace("=abc", "=" + R);
+        String media = "?p\\u0075blic=";
+        checkExports(null, query + media + MagicMediaApp.MEDIA, clean + media + "<omitted: 44 base64 chars>", false);
+        String second = "go /p?public=keep?s\\u0076=";
+        checkExports(null, second + "demo&x=1", second + R + "&x=1", false);
+    }
+
+    @Test void escapedEditsPreserveJsonSourceAndResolveKeyCollisions() {
+        String s = "FABLE/123", key = "FABLE\\/123";
+        checkExports(s, Map.of(key, 1, R, 2), Map.of(R, R), true);
+        checkExports(s, WireCore.dump(Map.of(key, 1, R, 2)), WireCore.dump(Map.of(R, R)), true);
+        String document = "{ \"a\" : 1.00, \"b\": \"public\\/path FABLE\\\\/123\" }";
+        String clean = document.replace("FABLE\\\\/123", R);
+        checkExports(s, document, clean, true);
+        checkExports(s, "before " + document + " after", "before " + clean + " after", false);
+    }
+
+    @Test void malformedRegionsNeverHandTheUrlParserASuffix() {
+        String token = "https://h/p?x=1", region = "\\q \\\" https:\\/\\/h/p?x=1\\uD800 ";
+        String source = region.repeat(10_000);
+        var edits = new EscapedSpellings.Edits(source);
+        var view = new EscapedSpellings(source, edits, List.of());
+        int[] work = {0};
+        PrivacyCatalog.INSTANCE.escapedUrls(view, size -> { assertEquals(token.length(), size); work[0] += size; });
+        assertEquals(10_000 * token.length(), work[0]);
+        assertSame(source, edits.apply());
+    }
+
+    @Test void escapedReadsUseTheEnclosingValueBudget() {
+        String large = "\\/".repeat(PrivacyCatalog.INSTANCE.maxText / 4 + 1);
+        checkExports(null, Map.of("m", large), R, true);
+    }
+
+    @Test void exporterUsesTheObservedSecretSnapshotForEscapedText() {
+        String secret = "CATALOG-SAMPLE/493", spelling = secret.replace("/", "\\/");
+        KnownSecrets.observe(Map.of("Authorization", secret), null);
+        var config = AutoConfig.resolve(Map.of("config_file", "target/no-privacy-config"), Map.of());
+        var attrs = Attributes.builder().put("note", "pre \\\"" + spelling + "\\\" post")
+            .put(spelling, 1L).put(R, false).build();
+        var expected = Attributes.builder().put("note", "pre \\\"" + R + "\\\" post").put(R, R).build();
+        var first = ExportPrivacy.attributes(attrs, ExportPrivacy.privacy(config), config, false, "");
+        assertEquals(expected, first);
+        assertEquals(first, ExportPrivacy.attributes(first, ExportPrivacy.privacy(config), config, false, ""));
+        assertTrue(attrs.get(AttributeKey.stringKey("note")).contains(spelling));
+    }
+
     @Test void magicMediaHandlesEveryCatalogSignatureAroundDecodePrefixBoundary() throws Exception {
         Map<String, Object> media;
         try (var in = PrivacyCatalog.class.getResourceAsStream("privacy.json")) {

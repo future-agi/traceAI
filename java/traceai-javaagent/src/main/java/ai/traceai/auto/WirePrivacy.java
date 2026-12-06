@@ -146,6 +146,7 @@ final class WirePrivacy {
             if (!(parsed instanceof Map)) return "<redacted>";
             text = WireCore.dump(WireCore.invocationParameters(WireCore.map(parsed)));
         }
+        String original = text;
         String trimmed = text.stripLeading();
         boolean structured = trimmed.startsWith("{") || trimmed.startsWith("[");
         if (structured) {
@@ -163,23 +164,123 @@ final class WirePrivacy {
         } else text = fields(embedded(text, depth));
         // The pair rule is not run over the re-dumped JSON of a structured string: each leaf string of that JSON has been through it
         // already, and a second pass can run on across later fields.
-        if (!structured && framed && CATALOG.wholeUrl(text)) return swept(wholeUrl(text), true);
-        return swept(credentialText(CATALOG.text(text, framed), !structured), true);
+        // A raw registry scan can return the marker on exhaustion. Do not mistake that fallback
+        // for a successfully inspected escaped leaf and continue exporting its enclosing object.
+        if (emit && text.indexOf('\\') >= 0) secrets.requireScanBudget(text.length());
+        if (!structured && framed && CATALOG.wholeUrl(text)) return exportText(original, wholeUrl(text), false, false);
+        return exportText(original, credentialText(CATALOG.text(text, framed), !structured), false, structured);
     }
-    /** a final string (one not inside a parsed JSON string or a JSON fragment in prose) is swept once, after every other step;
-     *  an inner one is written into the string that holds it, which is swept as a whole. */
-    private String swept(String text, boolean allowDocument) {
-        if (!emit || inner > 0 || text.indexOf('\\') < 0) return text;
-        boolean document = false;
-        if (allowDocument) {
-            String trimmed = text.stripLeading();
-            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-                if (!boundedJson(text)) return "<redacted>";
-                Object parsed = WireCore.parse(text);
-                document = parsed instanceof Map || parsed instanceof List;
+    /** Do not change an inner string before the base walk has matched the original serialized
+     * document (a raw registered secret may cross member punctuation and whitespace). */
+    private String exportText(String original, String text, boolean key, boolean document) {
+        if (!emit) return text;
+        boolean carry = !document && secrets.longest() > 0 && original.indexOf('\\') >= 0 && !original.equals(text);
+        if (!carry && (inner > 0 || text.indexOf('\\') < 0)) return text;
+        if (document) {
+            if (!boundedJson(text)) throw new IllegalStateException("Privacy document depth budget");
+            Object parsed = WireCore.parse(text);
+            if (parsed instanceof Map || parsed instanceof List)
+                return checkedOutput(text, CredentialPairs.sweep(documentEdits(text, parsed, 0).apply(), true));
+        }
+        EscapedSpellings.Edits edits = inner == 0 ? spellingEdits(text, key, 0) : new EscapedSpellings.Edits(text);
+        if (carry) {
+            chargeEscaped(original.length(), 0);
+            List<int[]> documents = new ArrayList<>();
+            if (!key && !fragments(original, (a, b, fragment, parsed) -> documents.add(new int[]{a, b})))
+                throw new IllegalStateException("Privacy document depth budget");
+            EscapedSpellings.carry(secrets, original, text, edits, documents);
+        }
+        if (inner > 0) {
+            // A crossing raw owner would require a second projection through a later container
+            // rewrite. Never change that rewrite's input or lose a raw match across members.
+            if (!edits.empty()) throw new IllegalStateException("Privacy nested source projection budget");
+            return text;
+        }
+        CredentialPairs.sweepEdits(text, edits);
+        return checkedOutput(text, edits.apply());
+    }
+
+    private String checkedOutput(String base, String output) {
+        // A short sensitive query value can expand into a marker. Reserve room for the same
+        // raw and escaped reads on re-export rather than emitting a value that then overflows.
+        int growth = output.length() - base.length();
+        if (growth > 0) {
+            chargeEscaped(growth, 0);
+            if (output.indexOf('\\') >= 0) chargeEscaped(growth, 0);
+            secrets.requireScanBudget(output.length());
+        }
+        return output;
+    }
+
+    private void chargeEscaped(int length, int depth) {
+        if (depth > CATALOG.maxDepth || length > CATALOG.maxText - characters)
+            throw new IllegalStateException("Privacy escaped text budget");
+        characters += length;
+    }
+    private EscapedSpellings.Edits spellingEdits(String text, boolean key, int depth) {
+        var edits = new EscapedSpellings.Edits(text);
+        if (text.indexOf('\\') < 0) return edits;
+        chargeEscaped(text.length(), depth);
+        List<int[]> documents = new ArrayList<>();
+        if (!key && !fragments(text, (start, end, fragment, parsed) -> {
+            // E.g. the index [0] in a URL query name has no container escape to protect.
+            if (fragment.indexOf('\\') < 0) return;
+            documents.add(new int[]{start, end});
+            documentEdits(fragment, parsed, depth).each((first, last, write) -> edits.add(start + first, start + last, write));
+        })) throw new IllegalStateException("Privacy document depth budget");
+        if (documents.size() != 1 || documents.get(0)[1] - documents.get(0)[0] != text.length())
+            new EscapedSpellings(text, edits, documents).collect(secrets);
+        return edits;
+    }
+
+    /** Work on logical strings, never on a container-wide decoded view. Lift each edit through
+     * its token, retaining whitespace, numeric lexemes and unrelated escapes. If keys collide,
+     * render the cleaned object instead of writing duplicate members into serialized text. */
+    private EscapedSpellings.Edits documentEdits(String document, Object parsed, int depth) {
+        var edits = new EscapedSpellings.Edits(document);
+        Map<String, String> names = new HashMap<>(), values = new HashMap<>();
+        for (int i = 0; i < document.length();) {
+            if (document.charAt(i) != '"') { i++; continue; }
+            int start = i + 1, end = quotedEnd(document, i) - 1;
+            i = end + 1;
+            String raw = document.substring(start, end);
+            if (raw.indexOf('\\') < 0) continue;
+            var token = EscapedSpellings.jsonString(raw);
+            if (token.text.indexOf('\\') < 0) continue;
+            int next = i;
+            while (next < document.length() && Character.isWhitespace(document.charAt(next))) next++;
+            boolean key = next < document.length() && document.charAt(next) == ':';
+            var logical = spellingEdits(token.text, key, depth + 1);
+            if (logical.empty()) continue;
+            token.project(logical, edits, start);
+            (key ? names : values).put(token.text, checkedOutput(token.text, logical.apply()));
+        }
+        if (!names.isEmpty()) {
+            boolean[] collision = {false};
+            Object clean = renamed(parsed, names, values, collision);
+            if (collision[0]) {
+                edits = new EscapedSpellings.Edits(document);
+                edits.add(0, document.length(), rawLineSeparators(WireCore.dump(clean)));
             }
         }
-        return CredentialPairs.sweep(text, document);
+        return edits;
+    }
+    private static Object renamed(Object node, Map<String, String> names, Map<String, String> values, boolean[] collision) {
+        if (node instanceof Map<?, ?> map) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (var entry : map.entrySet()) {
+                String name = (String)entry.getKey(), clean = names.getOrDefault(name, name);
+                if (result.containsKey(clean)) { collision[0] = true; result.put(clean, CredentialPairs.REDACTED); }
+                else result.put(clean, renamed(entry.getValue(), names, values, collision));
+            }
+            return result;
+        }
+        if (node instanceof List<?> list) {
+            List<Object> result = new ArrayList<>(list.size());
+            for (Object item : list) result.add(renamed(item, names, values, collision));
+            return result;
+        }
+        return node instanceof String s ? values.getOrDefault(s, s) : node;
     }
     /** A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or media
      *  value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key is then swept,
@@ -187,8 +288,9 @@ final class WirePrivacy {
     private String mapKey(String name) {
         String media = CATALOG.mediaString(name, "", false, false, Map.of(), true);
         if (media != null) return media;
-        if (CATALOG.wholeUrl(name)) return swept(wholeUrl(name), false);
-        return swept(credentialText(CATALOG.text(name, true), true), false);
+        if (emit && name.indexOf('\\') >= 0) secrets.requireScanBudget(name.length());
+        if (CATALOG.wholeUrl(name)) return exportText(name, wholeUrl(name), true, false);
+        return exportText(name, credentialText(CATALOG.text(name, true), true), true, false);
     }
     /**
      * A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value shapes
@@ -295,28 +397,34 @@ final class WirePrivacy {
         return text.length();
     }
     private String embedded(String text, int depth) {
-        StringBuilder result = new StringBuilder(); int copied = 0, start = -1, nesting = 0;
+        StringBuilder result = new StringBuilder(); int[] copied = {0};
+        if (!fragments(text, (start, end, fragment, json) -> {
+            Object scrubbed;
+            inner++;
+            try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, false, false, true); }
+            finally { inner--; }
+            String sanitized = WireCore.dump(scrubbed);
+            if (!WireCore.dump(json).equals(sanitized)) { result.append(text, copied[0], start).append(sanitized); copied[0] = end; }
+        })) return "<redacted>";
+        return result.append(text, copied[0], text.length()).toString();
+    }
+    private interface Fragment { void accept(int start, int end, String source, Object parsed); }
+    private static boolean fragments(String text, Fragment visitor) {
+        int start = -1, nesting = 0;
         boolean quoted = false, escape = false;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             if (start < 0) { if (c != '{' && c != '[') continue; start = i; nesting = 1; quoted = false; escape = false; continue; }
             if (quoted) { if (escape) escape = false; else if (c == '\\') escape = true; else if (c == '"') quoted = false; }
             else if (c == '"') quoted = true;
-            else if ((c == '{' || c == '[') && ++nesting > CATALOG.maxDepth) return "<redacted>";
+            else if ((c == '{' || c == '[') && ++nesting > CATALOG.maxDepth) return false;
             else if ((c == '}' || c == ']') && --nesting == 0) {
                 String fragment = text.substring(start, i + 1); Object json = WireCore.parse(fragment);
-                if (json instanceof Map || json instanceof List) {
-                    Object scrubbed;
-                    inner++;
-                    try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, false, false, true); }
-                    finally { inner--; }
-                    String sanitized = WireCore.dump(scrubbed);
-                    if (!WireCore.dump(json).equals(sanitized)) { result.append(text, copied, start).append(sanitized); copied = i + 1; }
-                }
+                if (json instanceof Map || json instanceof List) visitor.accept(start, i + 1, fragment, json);
                 start = -1;
             }
         }
-        return result.append(text, copied, text.length()).toString();
+        return true;
     }
     private static boolean boundedJson(String text) {
         int depth = 0; boolean quoted = false, escape = false;

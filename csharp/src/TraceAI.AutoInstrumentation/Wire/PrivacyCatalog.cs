@@ -271,13 +271,22 @@ internal static partial class PrivacyCatalog
     }
     internal static string DecodeQuery(string value)=>Uri.UnescapeDataString(value.Replace('+',' '));
     internal readonly record struct QueryPair(string Name,string Separator,string Value,string DecodedName,string DecodedValue);
-    internal static QueryPair[] QueryPairs(string url)
+    internal static QueryPair[] QueryPairs(string url)=>QueryPairs(url,DecodeQuery);
+    private static QueryPair[] QueryPairs(string url,Func<string,string> decode,Budget? budget=null)
     {
-        string target=url.Split('#',2)[0]; int question=target.IndexOf('?'); if(question<0) return [];
-        return target[(question+1)..].Split('&').Select(pair=>{
-            int equals=pair.IndexOf('='); string name=equals<0?pair:pair[..equals],value=equals<0?"":pair[(equals+1)..];
-            return new QueryPair(name,equals<0?"":"=",value,DecodeQuery(name),DecodeQuery(value));
-        }).ToArray();
+        int limit=url.IndexOf('#'); if(limit<0) limit=url.Length;
+        int question=url.IndexOf('?',0,limit); if(question<0) return [];
+        var result=new List<QueryPair>();
+        for(int start=question+1;start<=limit;)
+        {
+            budget?.Node(0);
+            int end=url.IndexOf('&',start,limit-start); if(end<0) end=limit;
+            int equals=url.IndexOf('=',start,end-start);
+            string name=url[start..(equals<0?end:equals)],value=equals<0?"":url[(equals+1)..end];
+            result.Add(new(name,equals<0?"":"=",value,decode(name),decode(value)));
+            start=end+1;
+        }
+        return result.ToArray();
     }
     /// <summary>The export text rules: the URL catalog and data URIs, known secrets, value shapes and the credential pair rule, in
     /// that order. A pass that does not replace known secrets (shapes: false) runs neither the shapes nor the pair rule on text
@@ -405,23 +414,180 @@ internal static partial class PrivacyCatalog
         return (runs,fragments);
     }
     /// <summary>Every occurrence of every known secret in part, overlapping occurrences merged into one span, sorted.</summary>
-    private static List<(int Start,int End)> SecretSpans(string part,string[] known)
+    private static List<(int Start,int End)> SecretSpans(string part,string[] known,Func<int,int,bool>? allowed=null)
     {
+        // Keep only the furthest end at each start; do not store and sort every overlapping occurrence.
+        int[]? reach=null;
+        foreach(string secret in known)
+            for(int at=part.IndexOf(secret,StringComparison.Ordinal);at>=0;at=part.IndexOf(secret,at+1,StringComparison.Ordinal))
+            {
+                int end=at+secret.Length;
+                if(allowed!=null&&!allowed(at,end)) continue;
+                reach??=new int[part.Length];
+                reach[at]=Math.Max(reach[at],end);
+            }
         var spans=new List<(int Start,int End)>();
-        foreach(var secret in known)
-            for(int at=part.IndexOf(secret,StringComparison.Ordinal);at>=0;at=at+1<part.Length?part.IndexOf(secret,at+1,StringComparison.Ordinal):-1)
-                spans.Add((at,at+secret.Length));
-        if(spans.Count<2) return spans;
-        spans.Sort((a,b)=>a.Start!=b.Start?a.Start.CompareTo(b.Start):b.End.CompareTo(a.End));
-        var merged=new List<(int Start,int End)>();
-        int start=spans[0].Start,end=spans[0].End;
-        for(int i=1;i<=spans.Count;i++)
+        if(reach==null) return spans;
+        for(int i=0;i<reach.Length;)
         {
-            if(i<spans.Count&&spans[i].Start<end) { end=Math.Max(end,spans[i].End); continue; }
-            merged.Add((start,end));
-            if(i<spans.Count) { start=spans[i].Start; end=spans[i].End; }
+            if(reach[i]==0) { i++; continue; }
+            int start=i,end=reach[i++];
+            while(i<end) end=Math.Max(end,reach[i++]);
+            spans.Add((start,end));
         }
-        return merged;
+        return spans;
+    }
+    // Source edits, unlike Rewrite.Spans, refer to the unchanged input, not positions in rendered output.
+    internal readonly record struct SourceEdit(int Start,int End,string Replacement);
+    private static readonly Regex SpellingMarkers=Rx("<redacted>|"+OmissionPattern);
+
+    private sealed record SpellingView(string Text,int[] Source,int[] Blocked,List<int> Omissions)
+    {
+        // A UTF-16 search may not start or finish in the middle of a scalar. Source[i] and Source[j]
+        // then delimit the original spelling of [i,j), including both escapes of a surrogate pair.
+        private bool ScalarEdge(int i)=>i==0||i==Text.Length||!char.IsSurrogatePair(Text,i-1);
+        internal bool Allows(int i,int j)=>Blocked[i]==Blocked[j]&&ScalarEdge(i)&&ScalarEdge(j);
+    }
+    private static int UnicodeUnit(ReadOnlySpan<char> spelling)
+    {
+        if(spelling.Length<6||spelling[0]!='\\'||spelling[1]!='u') return -1;
+        int value=0;
+        for(int k=2;k<6;k++)
+        {
+            char c=spelling[k];
+            if(!PrivacyText.Hex(c)) return -1;
+            value=(value<<4)+(c<='9'?c-'0':Upper(c)-'A'+10);
+        }
+        return value;
+    }
+    private static SpellingView ReadSpelling(string text,Action<int>? escapeWindow)
+    {
+        var view=new StringBuilder(text.Length);
+        var source=new int[text.Length+1]; var blocked=new int[text.Length+1];
+        var omissions=new List<int>();
+        var marker=SpellingMarkers.Match(text);
+        void Put(char c,int end,bool boundary=false)
+        {
+            view.Append(c);
+            source[view.Length]=end;
+            blocked[view.Length]=blocked[view.Length-1]+(boundary?1:0);
+        }
+        for(int i=0;i<text.Length;)
+        {
+            if(marker.Success&&marker.Index==i)
+            {
+                if(text[i+1]=='o') omissions.Add(i);
+                int end=i+marker.Length;
+                while(i<end) { Put(text[i],i+1,true); i++; }
+                marker=marker.NextMatch(); continue;
+            }
+            if(text[i]!='\\') { Put(text[i],i+1); i++; continue; }
+            var window=text.AsSpan(i,Math.Min(12,text.Length-i));
+            escapeWindow?.Invoke(window.Length);
+            char escaped=window.Length>1?window[1]:'\0';
+            char simple=escaped switch { '"' or '\\' or '/'=>escaped,'b'=>'\b','f'=>'\f','n'=>'\n','r'=>'\r','t'=>'\t',_=>'\0' };
+            if(simple!='\0') { i+=2; Put(simple,i); continue; }
+            int unit=UnicodeUnit(window);
+            if(unit<0) { Put('\\',++i,true); continue; }
+            if(!char.IsSurrogate((char)unit)) { i+=6; Put((char)unit,i); continue; }
+            int low=char.IsHighSurrogate((char)unit)?UnicodeUnit(window[6..]):-1;
+            if(low is >=0xdc00 and <=0xdfff)
+            {
+                i+=6; Put((char)unit,i); i+=6; Put((char)low,i); continue;
+            }
+            // The six source characters of an unpaired surrogate are one opaque region.
+            for(int end=i+6;i<end;i++) Put(text[i],i+1,true);
+        }
+        return new(view.ToString(),source,blocked,omissions);
+    }
+
+    // Only ask for the catalog's userinfo and query writes. Its percent-read decides the name/value;
+    // the positions below advance over the *un-percent-decoded* token in the recognition view.
+    private static IEnumerable<SourceEdit> SpellingUrlEdits(string token,Budget budget)
+    {
+        var (target,_,_)=Partition(token,'#');
+        int q=target.IndexOf('?');
+        var (scheme,end)=UserInfo(q<0?target:target[..q]);
+        if(end>0) yield return new(scheme,end-1,Redacted);
+        if(q<0) yield break;
+        var pairs=QueryPairs(token,PrivacyText.UnquotePlus,budget);
+        var hints=IndexHints(pairs.Where(p=>p.Separator.Length!=0).Select(p=>new KeyValuePair<string,object?>(p.DecodedName,p.DecodedValue)));
+        int position=q+1;
+        questionNames=null;
+        try
+        {
+            foreach(var pair in pairs)
+            {
+                PathBudget(pair.DecodedName);
+                int value=position+pair.Name.Length+pair.Separator.Length,last=value+pair.Value.Length;
+                position=last+1;
+                if(last==value) continue;
+                if(QuestionName(pair.Name)) yield return new(value,last,Redacted);
+                else if(MediaString(pair.DecodedValue,pair.DecodedName,hints) is {} media) yield return new(value,last,media);
+                else if(SecondQuestionCut(pair.Value) is var cut&&cut>=0&&value+cut<last) yield return new(value+cut,last,Redacted);
+            }
+        }
+        finally { questionNames=null; }
+    }
+
+    /// <summary>Read one logical key or leaf, never the enclosing document syntax. Budgets belong to the enclosing value;
+    /// propagate exhaustion so a native JSON object cannot publish a partially checked set of members.</summary>
+    internal static List<SourceEdit> EscapedSpellingEdits(string text,string[] snapshot,Budget budget,Action<int>? escapeWindow=null)
+    {
+        if(!text.Contains('\\')) return [];
+        budget.Text(text.Length);
+        var view=ReadSpelling(text,escapeWindow);
+        var known=Prepared.GetValue(snapshot,Prepare);
+        var secrets=SecretSpans(view.Text,known,view.Allows).Select(s=>new SourceEdit(view.Source[s.Start],view.Source[s.End],Redacted));
+        var urls=new List<SourceEdit>(); int omission=0;
+        foreach(var (start,stop,url) in ScanText(TextTokens,view.Text,true))
+        {
+            if(!url) continue;
+            int end=stop;
+            if(start>0&&view.Text[start-1]=='\''&&view.Text[end-1]=='\'') end--;
+            if(view.Source[end]-view.Source[start]==end-start) continue;
+            foreach(var edit in SpellingUrlEdits(view.Text[start..end],budget))
+            {
+                int first=view.Source[start+edit.Start],last=view.Source[start+edit.End];
+                while(omission<view.Omissions.Count&&view.Omissions[omission]<first) omission++;
+                if(omission<view.Omissions.Count) last=Math.Min(last,view.Omissions[omission]);
+                if(last>first) urls.Add(new(first,last,edit.Replacement));
+            }
+        }
+        return MergeEdits(secrets,urls);
+    }
+
+    // Inputs are in source order (including the sweep's zero-width writes). Merge overlapping coverage,
+    // not adjacent occurrences; an overlap with conflicting replacements becomes one placeholder.
+    internal static List<SourceEdit> MergeEdits(IEnumerable<SourceEdit> left,IEnumerable<SourceEdit> right)
+    {
+        var result=new List<SourceEdit>();
+        using var a=left.GetEnumerator(); using var b=right.GetEnumerator();
+        bool moreA=a.MoveNext(),moreB=b.MoveNext();
+        while(moreA||moreB)
+        {
+            bool takeA=!moreB||moreA&&(a.Current.Start<b.Current.Start||a.Current.Start==b.Current.Start&&a.Current.End<=b.Current.End);
+            var edit=takeA?a.Current:b.Current;
+            if(takeA) moreA=a.MoveNext(); else moreB=b.MoveNext();
+            if(result.Count==0||edit.Start>=result[^1].End) result.Add(edit);
+            else
+            {
+                var prior=result[^1];
+                result[^1]=new(prior.Start,Math.Max(prior.End,edit.End),prior.Replacement==edit.Replacement?prior.Replacement:Redacted);
+            }
+        }
+        return result;
+    }
+    internal static string ApplyEdits(string source,IReadOnlyList<SourceEdit> edits)
+    {
+        if(edits.Count==0) return source;
+        var output=new StringBuilder(source.Length); int copied=0;
+        foreach(var edit in edits)
+        {
+            output.Append(source,copied,edit.Start-copied).Append(edit.Replacement);
+            copied=edit.End;
+        }
+        return output.Append(source,copied,source.Length-copied).ToString();
     }
     /// <summary>Two sorted lists of disjoint spans as one sorted list (spans of the two never overlap).</summary>
     private static List<(int Start,int End)> Union(List<(int Start,int End)> a,List<(int Start,int End)> b)

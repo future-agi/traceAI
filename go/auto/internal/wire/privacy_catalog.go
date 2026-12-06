@@ -782,9 +782,9 @@ func ImageHint(name, value string) bool {
 func PrivacyValue(value any, path string, siblings map[string]any, secrets []string) any {
 	return privacyWalk(value, path, secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(siblings, "", nil), true)
 }
-func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string) any {
+func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any {
 	budget := newPrivacyBudget()
-	budget.mask = mask
+	budget.mask, budget.registered = mask, registered
 	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
 }
 
@@ -814,9 +814,9 @@ func MediaRiskScope(key string) string { return hintParent(key) }
 // value under a catalog media-capable path is omitted. Truncated strings also
 // omit every 8+ base64 run and data: fragment without reconstructing context;
 // shorter prefixes consistent with catalog magic remain protected too.
-func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk) any {
+func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any {
 	budget := newPrivacyBudget()
-	budget.mask = mask
+	budget.mask, budget.registered = mask, registered
 	budget.degraded = true
 	budget.risk = risk
 	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
@@ -1040,10 +1040,12 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 		// placeholder (fail closed).
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if _, ok := recovered.(pathBudgetExceeded); !ok {
+				switch recovered.(type) {
+				case pathBudgetExceeded, spellingBudgetExceeded:
+					result = CredentialRedacted
+				default:
 					panic(recovered)
 				}
-				result = CredentialRedacted
 			}
 		}()
 		hints = indexHints(value, path, hints)

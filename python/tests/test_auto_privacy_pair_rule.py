@@ -648,3 +648,135 @@ def test_escaped_sep_sweep_reads_each_value_once(monkeypatch, label, text, docum
         read[0] = 0
         assert _privacy.scrub(text, "", None, (), framed=False) == expected
         assert read[0] <= 2 * len(text), (label, read[0], len(text))
+
+
+_FABLE = ('FABLE/123',)
+_URL_PREFIX = r'go https:\/\/h.invalid\/p?'
+_SPELLINGS = (
+    ('mixed-escape', r'pre "F\u0041BLE\/123" post', _FABLE, 'pre "<redacted>" post'),
+    ('backslash-quoted', r'pre \"FABLE\/123\" post', _FABLE, r'pre \"<redacted>\" post'),
+    ('unicode-escape', r'xF\u0041BLE/123y', _FABLE, 'x<redacted>y'),
+    ('surrogate-pair', r'xFABLE\uD83D\uDE80123y', ('FABLE\U0001F680123',), 'x<redacted>y'),
+    ('quote-backslash', r'xFABLE\"\\123y', (r'FABLE"\123',), 'x<redacted>y'),
+    ('public-escape-beside-hit', r'"a\/b" F\u0041BLE\/123', _FABLE, r'"a\/b" <redacted>'),
+    ('unpaired-high-surrogate', r'x\uD83D\u0046ABLE\/123y', _FABLE, r'x\uD83D<redacted>y'),
+    ('unpaired-low-surrogate', r'x\uDE80F\u0041BLE\/123y', _FABLE, r'x\uDE80<redacted>y'),
+    ('invalid-escape', r'x\qF\u0041BLE\/123y', _FABLE, r'x\q<redacted>y'),
+    ('truncated-escape', r'x\u12F\u0041BLE\/123y', _FABLE, r'x\u12<redacted>y'),
+    ('userinfo', r'go https:\/\/user:pass@host/ now', (), r'go https:\/\/<redacted>@host/ now'),
+    ('userinfo-escaped-colon-at', r'go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now', (),
+     r'go HTTPS:\/\/<redacted>\u0040h.invalid\/p now'),
+    ('query-value', _URL_PREFIX + r's\u0076=demo&model=ok#f', (), _URL_PREFIX + r's\u0076=<redacted>&model=ok#f'),
+    ('control-double-escaped', r'a FABLE\\/123 b F\\u0041BLE/123 c', _FABLE, None),
+    ('control-case', r'fABLE\/123 and F\u0061BLE\/123', _FABLE, None),
+    ('control-double-escaped-url', r'go https:\\/\\/user:pass@host/ now', (), None),
+    ('control-userinfo-name-only', r'go https:\/\/name@h.invalid\/p now', (), None),
+    ('control-plain-backslashes', r'C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2', _FABLE, None),
+    ('control-budget-at-max', _URL_PREFIX + r'0\u002e' * 31 + 'field=demo now', (), None),
+    ('budget-over-max', _URL_PREFIX + r'0\u002e' * 32 + 'field=demo now', (), R),
+)
+
+
+@pytest.mark.parametrize('value,framed,secrets,expected', [
+    pytest.param(value if prose else {'message': value}, not prose, secrets,
+                 clean if prose or label == 'budget-over-max' else {'message': clean},
+                 id='escaped-spelling-' + label + ('-prose' if prose else '-json'))
+    for label, value, secrets, expected in _SPELLINGS
+    for clean in (value if expected is None else expected,)
+    for prose in (True, False)
+])
+def test_escaped_spelling(value, framed, secrets, expected):
+    _check(value, '', framed, secrets, expected)
+
+
+@pytest.mark.parametrize('value, expected', [
+    pytest.param({r'F\u0041BLE\/123 note': 'keep', 'model': 'keep'}, {'<redacted> note': 'keep', 'model': 'keep'},
+                 id='escaped-spelling-map-key'),
+    pytest.param({r'F\u0041BLE\/123': 'first', r'FABLE\/123': 'second'}, {R: R}, id='native-key-collision'),
+    pytest.param(r'{ "msg": "F\\u0041BLE\\/123", "public": "a\/b", "n": 2e-01 }',
+                 r'{ "msg": "<redacted>", "public": "a\/b", "n": 2e-01 }', id='serialized-siblings'),
+    pytest.param(r'{"FABLE\\/123":1,"F\\u0041BLE/123":{"sub":true}, "ok":7}',
+                 '{"<redacted>":"<redacted>", "ok":7}', id='serialized-key-collision'),
+])
+def test_escaped_spelling_owners(value, expected):
+    _check(value, '', True, _FABLE, expected)
+
+
+@pytest.mark.parametrize('value, secrets, expected', [
+    (r'xF\b\f\n\r\t\/ABz', ('F\b\f\n\r\t/AB',), 'x<redacted>z'),
+    (r'abc\u0064efgh\u0069jklm', ('abcdefghi', 'efghijklm'), R),
+    (r'go https:\/\/al:pw\u0040host\/p and https:\/\/b:c@other', ('pw@host/',),
+     r'go https:\/\/<redacted>p and https:\/\/<redacted>@other'),
+    (_URL_PREFIX + r's\u0076=private<omitted: media>&ok=y', (), _URL_PREFIX + r's\u0076=<redacted><omitted: media>&ok=y'),
+    (_URL_PREFIX + r'\u002561udio=notes&model=x', (), _URL_PREFIX + r'\u002561udio=<omitted: 5 base64 chars>&model=x'),
+    (_URL_PREFIX + r'model=n?%73\u0076=demo&ok=y', (), _URL_PREFIX + r'model=n?%73\u0076=<redacted>&ok=y'),
+    (r'log token\u003d"FABLE\/123" tail', _FABLE, r'log token\u003d<redacted>'),
+    (r'public p\u0061ssword=keep FABLE\/123', _FABLE, r'public p\u0061ssword=keep <redacted>'),
+    ('see ' + BS + '/p?s' + BS + 'u0076=demo&ok=y', (), 'see ' + BS + '/p?s' + BS + 'u0076=<redacted>&ok=y'),
+    (r'go https:\/\/user:ba' + BS + 'u0064 space@host/', ('bad space',), r'go https:\/\/<redacted>@host/'),
+    (r'left\qR' + BS + 'u0049GHT', (r'left\qRIGHT',), r'left\qR' + BS + 'u0049GHT'),
+    ('left<redacted>R' + BS + 'u0049GHT', ('left<redacted>RIGHT',), 'left<redacted>R' + BS + 'u0049GHT'),
+    ('left<omitted: media>R' + BS + 'u0049GHT', ('left<omitted: media>RIGHT',), 'left<omitted: media>R' + BS + 'u0049GHT'),
+])
+def test_escaped_spelling_merged_coverage(value, secrets, expected):
+    _check(value, '', False, secrets, expected)
+
+
+def test_escaped_spelling_charges_remaining_value_budget(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    text = r'FABLE\/123'
+    value = {'a': [text, text]}
+    # The walk charges the key and both strings. Both mappings must fit the *same* remaining budget.
+    needed = 1 + 4 * len(text)
+    catalog = _privacy._catalog()
+    monkeypatch.setattr(catalog, 'max_text', needed)
+    assert _privacy.scrub(value, secrets=_FABLE) == {'a': [R, R]}
+    monkeypatch.setattr(catalog, 'max_text', needed - 1)
+    assert _privacy.scrub(value, secrets=_FABLE) == R
+
+
+def test_escaped_spelling_process_snapshot(monkeypatch):
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.trace import Status, StatusCode
+
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, '_KNOWN', _privacy._KnownSecrets())
+    _privacy.register_secret(_FABLE[0])
+    spelling = r'F\u0041BLE\/123'
+    span = ReadableSpan(name=spelling, context=None, parent=None, attributes={spelling + ' note': spelling},
+                        events=(), links=(), status=Status(StatusCode.UNSET))
+    clean = _privacy.sanitize_span(span)
+    assert clean.name == R and dict(clean.attributes) == {R + ' note': R}
+    again = _privacy.sanitize_span(clean)
+    assert again.name == clean.name and again.attributes == clean.attributes
+    assert span.name == spelling and dict(span.attributes) == {spelling + ' note': spelling}
+
+
+def test_escaped_spelling_malformed_regions_have_bounded_reads(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    unit = r'\q"\u12 https:\/x '
+    text = unit * 10_000 + r'FABLE\/123'
+    read = last = 0
+
+    class Counted(str):
+        def __getitem__(self, index):
+            nonlocal read
+            piece = super().__getitem__(index)
+            read += len(piece)
+            return piece
+
+    source = Counted(text)
+    original = _privacy._json_escape
+
+    def counted(_, i):
+        nonlocal last
+        assert i >= last  # no suffix decode per quote, slash, or failed scheme
+        c, last = original(source, i)
+        return c, last
+
+    monkeypatch.setattr(_privacy, '_json_escape', counted)
+    assert _privacy.scrub(text, secrets=_FABLE, framed=False) == unit * 10_000 + R
+    assert 0 < read <= 2 * len(text)

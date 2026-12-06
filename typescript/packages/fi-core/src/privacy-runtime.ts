@@ -594,6 +594,27 @@ function bareMedia(value: string): string {
 /** A run of overlapping occurrences of one known secret in the original text, and whether a catalog edit cuts one of them: overlaps
  * it and runs on past its end (what is left after the edit would no longer be found whole in the rewritten text). An inserted
  * placeholder cuts an occurrence it falls inside; the userinfo edit and a data URI's omission cut none (see Edit). */
+/** All starts, including self-overlaps, in one forward scan per admitted secret. */
+function* secretStarts(value: string, secret: string, tables?: Map<string, Int32Array>): Generator<number> {
+  if (typeof secret !== "string" || value.indexOf(secret) < 0) return;
+  let border = tables?.get(secret);
+  if (!border) {
+    border = new Int32Array(secret.length);
+    for (let i = 1, k = 0; i < secret.length; i++) {
+      const c = secret.charCodeAt(i);
+      while (k && c !== secret.charCodeAt(k)) k = border[k - 1];
+      if (c === secret.charCodeAt(k)) k++;
+      border[i] = k;
+    }
+    tables?.set(secret, border);
+  }
+  for (let i = 0, k = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    while (k && c !== secret.charCodeAt(k)) k = border[k - 1];
+    if (c === secret.charCodeAt(k)) k++;
+    if (k === secret.length) { yield i + 1 - k; k = border[k - 1]; }
+  }
+}
 interface OccurrenceRun { start: number; end: number; cut: boolean; /** A span the value shapes or the pair rule hide (plainRuns). */ force?: boolean }
 /** The runs of every occurrence of each known secret, overlapping occurrences included, sorted by start. Each secret is read in one
  * pass over the text (Knuth-Morris-Pratt), and each occurrence is checked against the edits (sorted, disjoint) by a cursor that only
@@ -605,20 +626,9 @@ function occurrenceRuns(value: string, secrets: readonly string[], edits: readon
   cutting[count] = count;
   for (let k = count - 1; k >= 0; k--) cutting[k] = edits[k].whole ? cutting[k + 1] : k;
   for (const secret of prepareSecrets(secrets)) {
-    if (typeof secret !== "string" || value.indexOf(secret) < 0) continue;
-    const size = secret.length, border = new Int32Array(size);
-    for (let i = 1, k = 0; i < size; i++) {
-      while (k > 0 && secret.charCodeAt(i) !== secret.charCodeAt(k)) k = border[k - 1];
-      if (secret.charCodeAt(i) === secret.charCodeAt(k)) k++;
-      border[i] = k;
-    }
     let run: OccurrenceRun | undefined, j = 0;
-    for (let i = 0, k = 0; i < value.length; i++) {
-      while (k > 0 && value.charCodeAt(i) !== secret.charCodeAt(k)) k = border[k - 1];
-      if (value.charCodeAt(i) === secret.charCodeAt(k)) k++;
-      if (k < size) continue;
-      k = border[k - 1];
-      const start = i + 1 - size, end = i + 1;
+    for (const start of secretStarts(value, secret)) {
+      const end = start + secret.length;
       // The first edit that ends after the occurrence starts.
       while (j < count && edits[j].to <= start) j++;
       let cut = false;
@@ -911,16 +921,16 @@ function nextPair(text: string, start: number, spaced: boolean): boolean {
   const rest = i + 1;
   return !(rest >= length || PAIR_PADDING_FOLLOWERS.has(text[rest]) || (length - rest <= 2 && JAVA_FINAL_TERMINATORS.has(text.slice(rest))));
 }
-function pairValueEnd(text: string, start: number, length = text.length): number {
+function pairValueEnd(text: string, start: number, length = text.length, maskedEnd = start): number {
   if (start >= length) return length;
-  if (text.startsWith("-----BEGIN", start)) {
+  if (maskedEnd === start && text.startsWith("-----BEGIN", start)) {
     const end = find(text, "-----END", start, length);
     if (end < 0) return length;
     const close = find(text, "-----", end + 8, length);
     return close < 0 ? length : close + 5;
   }
-  const first = text[start];
-  let i = start;
+  const first = maskedEnd === start ? text[start] : undefined;
+  let i = maskedEnd;
   if (first === '"' || first === "'") {
     i = start + 1;
     while (i < length && text[i] !== first) i += text[i] === "\\" ? 2 : 1;
@@ -1112,12 +1122,13 @@ function escapedSeparatorWidth(text: string, i: number): number {
  * its value runs on past the close quote; the emit sweep (credentialPairs with `pieces`) reads it as a separator of width 1, so the
  * first export already masks to that value end, without decoding again. Each placeholder is read from at most one i, so the
  * backslash runs stay linear in total. The same test as the Go export (decodedPiecePair). */
-function decodedPiecePair(text: string, i: number): boolean {
+function decodedPiecePair(text: string, i: number, masked?: SourceRange): boolean {
   if (text[i] !== "=" && text[i] !== ":") return false;
   let start = i + 1;
   while (start < text.length && start - i - 1 < 8 && text[start] === " ") start++;
-  if (!text.startsWith(replacement, start)) return false;
-  let quote = start + replacement.length;
+  const newMark = masked && masked.start === start && masked.text === undefined;
+  if (!newMark && !text.startsWith(replacement, start)) return false;
+  let quote = newMark ? masked.end : start + replacement.length;
   while (quote < text.length && text[quote] === "\\") quote++;
   return quote < text.length && text[quote] === '"';
 }
@@ -1375,7 +1386,9 @@ const OMITTED_MARK = "<omitted";
  * (sweepBound) limits the scan before it starts. `document` is read by the sweep only: the text is the final text of a value parsed as a JSON object or
  * array, so a value stops at the close of its enclosing JSON string and a separator inside an object key is not read. `pieces` is read by
  * the sweep only (never for a map key): a literal separator that decodedPiecePair accepts is read too, as a separator of width 1. */
-function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = [], escaped = false, document = false, window?: (size: number) => void, pieces = false): string {
+function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = [], escaped = false, document = false, window?: (size: number) => void, pieces = false, spelling?: readonly SourceRange[]): string {
+  // With spelling edits, collect the sweep's coordinates only. Both reads own the same base.
+  let upcoming = 0;
   const length = text.length, out: string[] = [], known = new Map<string, boolean>(), owned = catalogOwned(text, ownedSpans);
   let copied = 0, i = 0, dashesColon = -1;
   // Cache the next omission marker and enclosing JSON string close. Both cursors only advance.
@@ -1508,7 +1521,9 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
     // The escaped sweep reads only a JSON-escaped separator, and with `pieces` a decoded piece's literal separator (decodedPiecePair, width
     // 1; the two never start at the same i); any other position is passed over, a backslash run whole (linear). Where one is read, c is a
     // backslash, '=' or ':'. The base JSON ':' branch is off in the sweep, so only the quoted '=' and separator branches below can fire.
-    const sweep = escaped ? escapedSeparatorWidth(text, i) || (pieces && decodedPiecePair(text, i) ? 1 : 0) : 0;
+    if (spelling) while (upcoming < spelling.length && spelling[upcoming].start <= i) upcoming++;
+    const masked = spelling?.[upcoming];
+    const sweep = escaped ? escapedSeparatorWidth(text, i) || (pieces && decodedPiecePair(text, i, masked) ? 1 : 0) : 0;
     if (escaped && !sweep) {
       if (c === "\\") { while (i < length && text[i] === "\\") i++; } else i++;
       continue;
@@ -1550,7 +1565,7 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       const limit = sweep ? sweepBound(start) : length;
       if (limit < 0) { i += sweep; continue; }
       window?.(limit - start);
-      stop = equalsValueEnd(i, size, name, limit);
+      stop = !listHeader(name) && masked?.start === start ? pairValueEnd(text, start, limit, Math.min(masked.end, limit)) : equalsValueEnd(i, size, name, limit);
       if (!listHeader(name)) stop = consumedEnd(text, value, stop, valueEndFor, limit);
     } else if (sweep || c === "=" || c === ":" || (c === "%" && ENCODED_EQUALS.has(text.slice(i + 1, i + 3)))) {
       const size = sweep || (c === "%" ? 3 : 1);
@@ -1566,7 +1581,7 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
         if (!overflow && listHeader(name)) {
           stop = value;
           while (stop < limit && text[stop] !== "\n" && text[stop] !== "\r") stop++;
-        } else stop = consumedEnd(text, value, pairValueEnd(text, value, limit), valueEndFor, limit);
+        } else stop = consumedEnd(text, value, pairValueEnd(text, value, limit, masked?.start === value ? Math.min(masked.end, limit) : value), valueEndFor, limit);
       }
     } else if (c === "-" && (i === 0 || pySpace(text[i - 1]) || encodedSpaceWidth(text, i, 0)) && flagDashes(text, i)) {
       const dashes = flagDashes(text, i);
@@ -1630,7 +1645,7 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       if (spanEnd >= 0 && !(userinfo && stop > spanEnd)) { i = Math.max(spanEnd, i + 1); continue; }
     }
     if (start >= copied && stop >= start) {
-      out.push(text.slice(copied, start), placeholder);
+      if (!spelling) out.push(text.slice(copied, start), placeholder);
       edits?.push([start, stop]);
       copied = stop;
       i = Math.max(stop, i + 1);
@@ -1644,13 +1659,91 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
   out.push(text.slice(copied));
   return out.join("");
 }
+/** JSON.parse has validated the document. Keep number lexemes, whitespace and the spelling of
+ * every untouched character. Walk members rather than patching serialized key names across a collision. */
+function documentEdits(doc: string, secrets: readonly string[], budget: PrivacyBudget, depth: number): SourceRange[] {
+  if ((budget.text -= doc.length) < 0) throw new PrivacyPathBudget();
+  let pos = 0;
+  const space = () => { while (JSON_WHITESPACE.has(doc[pos])) pos++; };
+  const quoted = (key: boolean, level: number) => {
+    const start = pos;
+    pos = quotedEnd(doc, start);
+    const raw = doc.slice(start, pos), value: string = JSON.parse(raw);
+    const edits = value.includes("\\") && !key && jsonDocument(value) ? documentEdits(value, secrets, budget, level + 1) : escapedEdits(value, secrets, budget);
+    const offsets = edits.length && rootSpelling(raw, value);
+    if (edits.length && !offsets) throw new PrivacyPathBudget();
+    const mapped = offsets ? edits.map(e => ({ start: start + offsets.start[e.start], end: start + offsets.start[e.end], text: JSON.stringify(e.text ?? replacement).slice(1, -1) })) : [];
+    return { original: value, name: key && edits.length ? replaceEdits(value, edits) : value, mapped };
+  };
+  const visit = (level: number): SourceRange[] => {
+    if (level > maxDepth || --budget.nodes < 0) throw new PrivacyPathBudget();
+    space();
+    if (doc[pos] === '"') return quoted(false, level).mapped;
+    const object = doc[pos] === "{";
+    if (!object && doc[pos] !== "[") {
+      while (pos < doc.length && !JSON_WHITESPACE.has(doc[pos]) && !",]}".includes(doc[pos])) pos++;
+      return [];
+    }
+    pos++; space();
+    const close = object ? "}" : "]", members: SourceRange[][] = [], names = new Map<string, { original: string; collision: boolean }>();
+    const slots: { name: string; from: number; value: number; end: number; keyEdits: SourceRange[] }[] = [];
+    let from = pos;
+    while (doc[pos] !== close) {
+      const key = object ? quoted(true, level) : undefined;
+      if (key) { space(); pos++; space(); }
+      const value = pos, child = visit(level + 1);
+      if (key) {
+        const prior = names.get(key.name);
+        if (!prior) names.set(key.name, { original: key.original, collision: false });
+        else if (prior.original !== key.original) prior.collision = true;
+        slots.push({ name: key.name, from, value, end: pos, keyEdits: key.mapped });
+      }
+      members.push(child);
+      space(); from = pos;
+      if (doc[pos] === close) break;
+      pos++; space();
+    }
+    pos++;
+    const result: SourceRange[] = [], kept = new Set<string>();
+    for (let i = 0; i < members.length; i++) {
+      const slot = slots[i];
+      if (slot && names.get(slot.name)!.collision) {
+        if (kept.has(slot.name)) { result.push({ start: slot.from, end: slot.end, text: "" }); continue; }
+        kept.add(slot.name);
+        members[i] = [{ start: slot.value, end: slot.end, text: JSON.stringify(replacement) }];
+      }
+      if (slot) for (const edit of slot.keyEdits) result.push(edit);
+      for (const edit of members[i]) result.push(edit);
+    }
+    return result;
+  };
+  return visit(depth);
+}
+/** A logical provider string, before serialization: decide aliases from the same edits as their text. */
+function logicalText(value: string, secrets: readonly string[], budget: PrivacyBudget): string {
+  if (!value.includes("\\")) return value;
+  return replaceEdits(value, jsonDocument(value) ? documentEdits(value, secrets, budget, 0) : escapedEdits(value, secrets, budget));
+}
+type EmitMode = "value" | "attribute" | "key";
+function finalString(text: string, mode: EmitMode, secrets: readonly string[], budget: PrivacyBudget, window?: (size: number) => void): string {
+  const pieces = mode !== "key", escapes = text.includes("\\");
+  if (!escapes && !(pieces && text.includes(replacement + '"'))) return text;
+  if (escapes && text.length > budget.text) throw new PrivacyPathBudget();
+  const document = pieces && jsonDocument(text, mode === "attribute");
+  // A quoted attribute root uses document bounds for the sweep, but is still one scalar
+  // spelling: do not parse its quotes and then decode its contents a second time.
+  const container = document && text.trimStart()[0] !== '"';
+  if (container && escapes) text = replaceEdits(text, documentEdits(text, secrets, budget, 0));
+  const spelling = !container && escapes ? escapedEdits(text, secrets, budget) : [];
+  if (!spelling.length) return credentialPairs(text, [], undefined, [], true, document, window, pieces);
+  const sweep: [number, number][] = [];
+  credentialPairs(text, [], sweep, [], true, document, window, pieces, spelling);
+  const clean = replaceEdits(text, mergeSourceEdits(spelling, sweep.map(([start, end]) => ({ start, end }))));
+  return document && !jsonDocument(clean, true) ? JSON.stringify(replacement) : clean;
+}
 /** Sweep only the final materialized export. Capture, SDK budgets, and projection all see base text. */
-export function emitString(text: string, mode: "value" | "attribute" | "key" = "value", window?: (size: number) => void): string {
-  // A decoded piece's literal separator can stand with no backslash in the text: the placeholder, then the piece's close quote. A map key
-  // reads only the escaped separators, as the Go export does (ExportKey).
-  const pieces = mode !== "key";
-  if (!text.includes("\\") && !(pieces && text.includes(replacement + '"'))) return text;
-  return pathBudgeted(() => credentialPairs(text, [], undefined, [], true, pieces && jsonDocument(text, mode === "attribute"), window, pieces));
+export function emitString(text: string, mode: EmitMode = "value", window?: (size: number) => void, secrets: readonly string[] = [], budget = newBudget()): string {
+  return pathBudgeted(() => finalString(text, mode, secrets, budget, window));
 }
 /** Whether a text is one JSON object or array (with `strings`, also one JSON string): the texts the exit sweep reads in document mode. */
 function jsonDocument(value: string, strings = false): boolean {
@@ -1661,29 +1754,44 @@ function jsonDocument(value: string, strings = false): boolean {
   } catch { return false; }
 }
 /** Map only over the data-only value that survived the base export decisions. */
-export function emitValue(value: any, unchangedKeys?: Set<string>): any {
-  if (typeof value === "string") return emitString(value);
+export function emitValue(value: any, unchangedKeys?: Set<string>, secrets: readonly string[] = [], budget = newBudget()): any {
+  // An attribute map has a map-only wire type. Its owner catches a refusal for the span; do
+  // not return a string masquerading as attributes or carry evidence from a partial map.
+  if (unchangedKeys) return finalValue(value, secrets, budget, unchangedKeys);
+  return pathBudgeted(() => finalValue(value, secrets, budget));
+}
+function finalValue(value: any, secrets: readonly string[], budget: PrivacyBudget, unchangedKeys?: Set<string>): any {
+  if (typeof value === "string") return finalString(value, "value", secrets, budget);
   if (Array.isArray(value)) {
-    const items = value.map(item => emitValue(item));
+    const items = value.map(item => finalValue(item, secrets, budget));
     return items.every((item, i) => Object.is(item, value[i])) ? value : items;
   }
   if (!value || typeof value !== "object") return value;
   const result = Object.create(null);
   for (const [key, item] of Object.entries(value)) {
-    const name = emitString(key, "key");
+    const name = finalString(key, "key", secrets, budget);
     if (Object.prototype.hasOwnProperty.call(result, name)) {
       result[name] = replacement;
       unchangedKeys?.delete(name);
     } else {
-      result[name] = emitValue(item);
+      result[name] = finalValue(item, secrets, budget);
       if (name === key && Object.is(result[name], item)) unchangedKeys?.add(key);
     }
   }
   return result;
 }
-export const exportValue = (...args: Parameters<typeof scrubValue>) => emitValue(scrubValue(...args));
-export const exportText = (...args: Parameters<typeof scrubText>) => emitString(scrubText(...args));
-export const exportAttribute = (...args: Parameters<typeof scrubAttribute>) => emitString(scrubAttribute(...args), "attribute");
+export const exportValue = (...args: Parameters<typeof scrubValue>) => {
+  const budget = args[5] ??= newBudget();
+  return emitValue(scrubValue(...args), undefined, args[1], budget);
+};
+export const exportText = (value: string, secrets: readonly string[] = [], depth = 0) => {
+  const budget = newBudget();
+  return emitString(baseText(value, secrets, depth, budget), "value", undefined, secrets, budget);
+};
+export const exportAttribute = (value: string, secrets: readonly string[] = [], incompleteURLs = false) => {
+  const budget = newBudget();
+  return pathBudgeted(() => finalString(attributeText(value, secrets, incompleteURLs, budget), "attribute", secrets, budget));
+};
 /** An output text built from kept and replaced pieces, recording by position every span the catalog replaced. */
 class Rewrite {
   parts: string[] = []; spans: Span[] = []; edits: Edit[] = []; length = 0; source = 0;
@@ -1886,32 +1994,56 @@ function pathPairs(base: string, out: Rewrite): void {
   }
   out.region(base, runs);
 }
-const USERINFO = new RegExp(String.raw`^(https?://)[^${SPACE}/@]+:[^${SPACE}/@]+@`, "i");
+/** The catalog's nonempty user:password before the first authority '@'. Do not retry every colon on a failed authority. */
+function userinfoRange(base: string): SourceRange | undefined {
+  const scheme = /^https?:\/\//i.exec(base);
+  if (!scheme) return undefined;
+  const start = scheme[0].length;
+  let colon = -1;
+  for (let i = start; i < base.length; i++) {
+    const c = base[i];
+    if (c === "/" || pySpace(c)) return undefined;
+    if (c === "@") return colon >= 0 && colon + 1 < i ? { start, end: i } : undefined;
+    if (c === ":" && i > start && colon < 0) colon = i;
+  }
+  return undefined;
+}
+function catalogQuery(rawQuery: string, incomplete: boolean) {
+  const pairs = rawQuery.split("&").map(pair => { const [name, equals, value] = partition(pair, "="); return { name, equals, value, decodedName: unquotePlus(name), decodedValue: unquotePlus(value) }; });
+  // A truncated MIME prefix cannot attest to a non-media value.
+  const hints = hintIndex(pairs.filter(pair => pair.equals).map(pair => [pair.decodedName, pair.decodedValue]), "", noHints, incomplete ? 0 : Infinity, true);
+  return { pairs, hints };
+}
+/** The catalog decision relative to the value's start, before rendering or any data-URI rewrite. */
+function queryValueEdit(pair: ReturnType<typeof catalogQuery>["pairs"][number], hints: PrivacyHints, incomplete: boolean): SourceRange | undefined {
+  if (queryName(pair.decodedName) || questionName(pair.name)) return { start: 0, end: pair.value.length };
+  const clean = mediaReplacement(pair.decodedValue, pair.decodedName, hints, true, false, false, incomplete);
+  if (clean !== undefined) return { start: 0, end: pair.value.length, text: clean };
+  const cut = secondQuestionCut(pair.value);
+  if (cut >= 0) return { start: cut, end: pair.value.length };
+}
 /** Scrub one already-framed URL: the text and the spans the catalog itself replaced in it, by position. */
 function framedUrl(original: string, incomplete = false): [string, Span[], Edit[]] {
   const out = new Rewrite();
   const [target, hashmark, fragment] = partition(original, "#");
   let [base, question, rawQuery] = partition(target, "?");
-  const userinfo = USERINFO.exec(base);
+  const userinfo = userinfoRange(base);
   if (userinfo) {
-    out.keep(userinfo[1]); out.put(replacement, false, userinfo[0].length - userinfo[1].length - 1); out.edits[out.edits.length - 1].whole = true;
-    out.keep("@"); base = base.slice(userinfo[0].length);
+    out.keep(base.slice(0, userinfo.start)); out.put(replacement, false, userinfo.end - userinfo.start); out.edits[out.edits.length - 1].whole = true;
+    out.keep("@"); base = base.slice(userinfo.end + 1);
   }
   pathPairs(base, out);
   out.keep(question);
-  const parsed = rawQuery.split("&").map(pair => { const [name, equals, value] = partition(pair, "="); return { name, equals, value, decodedName: unquotePlus(name), decodedValue: unquotePlus(value) }; });
-  // A truncated query may end in a syntactically valid MIME prefix. Without complete context no query MIME can attest to a non-media value.
-  const hints = hintIndex(parsed.filter(pair => pair.equals).map(pair => [pair.decodedName, pair.decodedValue]), "", noHints, incomplete ? 0 : Infinity, true);
-  parsed.forEach((pair, index) => {
+  const { pairs, hints } = catalogQuery(rawQuery, incomplete);
+  pairs.forEach((pair, index) => {
     if (index) out.keep("&");
     out.keep(pair.name + pair.equals);
     if (!pair.equals) return;
-    if (queryName(pair.decodedName) || questionName(pair.name)) { out.put(replacement, false, pair.value.length); return; }
-    const clean = mediaReplacement(pair.decodedValue, pair.decodedName, hints, true, false, false, incomplete);
-    if (clean !== undefined) { out.put(clean, true, pair.value.length); return; }
-    const cut = secondQuestionCut(pair.value);
-    if (cut >= 0) { out.keep(pair.value.slice(0, cut)); out.put(replacement, false, pair.value.length - cut); }
-    else if (dataText(pair.decodedValue, true) !== pair.decodedValue) out.region(pair.decodedValue, [], pair.value.length);
+    const edit = queryValueEdit(pair, hints, incomplete);
+    if (edit) {
+      if (edit.start) out.keep(pair.value.slice(0, edit.start));
+      out.put(edit.text ?? replacement, edit.text !== undefined, edit.end - edit.start);
+    } else if (dataText(pair.decodedValue, true) !== pair.decodedValue) out.region(pair.decodedValue, [], pair.value.length);
     else out.keep(pair.value);
   });
   out.keep(hashmark);
@@ -2283,7 +2415,18 @@ function scrubJSON(value: string, parsed: unknown, secrets: readonly string[], d
   const clean = walkValue(parsed, secrets, "", depth, inheritedAudio, budget, source.sourceHints, true, inheritedMedia, incomplete, true, undefined, false, numbers, numbers.root);
   const rendered = renderJSON(clean, numbers.output, extra(), depth, [], numbers.root);
   const numericOnly = renderJSON(parsed, numbers.input, extra(), depth, secrets, numbers.root);
-  return reuse && rendered === numericOnly ? value : rendered;
+  if (reuse && rendered === numericOnly) return value;
+  // A quoted prose owner may already have hidden this exact spelling via its decoded string.
+  // Preserve the original quotes and public escapes if the mapped edits give the identical
+  // logical result. Never substitute a weaker result for the owner's ordinary policy.
+  if (typeof parsed === "string" && typeof clean === "string" && value.includes("\\")) {
+    const edits = escapedEdits(value, secrets, budget);
+    if (edits.length) {
+      const candidate = replaceEdits(value, edits);
+      try { if (JSON.parse(candidate) === clean) return candidate; } catch { /* A match crossed syntax. Keep the owner. */ }
+    }
+  }
+  return rendered;
 }
 /** Walk only plain, already-materialized data. The Node S1 boundary rejects proxies before calling. */
 // ---- Shared privacy spec v6 round 3: a text that begins as a JSON object or array and is not one JSON value. ----
@@ -2366,6 +2509,146 @@ function readJSONPrefix(text: string, start: number): { end: number; repeated: b
 /** The text with each JSON string form (\uXXXX and the short forms) replaced by what it spells. */
 const JSON_SPELLING = /\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g;
 const JSON_SIMPLE: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+/** Source offsets in UTF-16 (as used by the catalog and the KMP matcher). The middle of an astral
+ * scalar is not an endpoint. blocked[k] counts boundary units before k; checking a hit is O(1). */
+function escapedView(text: string) {
+  const offsets = new Int32Array(text.length + 1), blocked = new Int32Array(text.length + 1);
+  const chunks: string[] = [], omissions: number[] = [];
+  const escape = new RegExp(JSON_SPELLING.source, "y"), marker = new RegExp(PLACEHOLDER_SOURCE, "y");
+  let k = 0, copied = 0;
+  for (let i = 0; i < text.length;) {
+    let width = 1, boundary = false, decoded: string | undefined;
+    if (text[i] === "<") {
+      marker.lastIndex = i;
+      const match = marker.exec(text);
+      if (match) {
+        width = match[0].length; boundary = true;
+        if (match[0] !== replacement) omissions.push(i);
+      }
+    } else if (text[i] === "\\") {
+      escape.lastIndex = i;
+      const match = escape.exec(text);
+      if (!match) boundary = true;
+      else {
+        width = match[0].length;
+        if (match[2]) decoded = JSON_SIMPLE[match[2]];
+        else {
+          const unit = parseInt(match[1], 16);
+          if (isHighSurrogate(unit) || isLowSurrogate(unit)) {
+            const next = isHighSurrogate(unit) && escape.exec(text);
+            const low = next && next[1] ? parseInt(next[1], 16) : -1;
+            if (isLowSurrogate(low)) { decoded = String.fromCharCode(unit, low); width += 6; }
+            else boundary = true;
+          } else decoded = String.fromCharCode(unit);
+        }
+      }
+    } else if (text.codePointAt(i)! > 0xffff) width = 2;
+    if (decoded !== undefined) {
+      chunks.push(text.slice(copied, i), decoded);
+      copied = i + width;
+    }
+    const size = decoded?.length ?? width;
+    for (let j = 0; j < size; j++, k++) {
+      offsets[k] = j && !boundary ? -1 : i + j;
+      blocked[k + 1] = blocked[k] + Number(boundary);
+    }
+    i += width;
+  }
+  offsets[k] = text.length;
+  chunks.push(text.slice(copied));
+  return { view: chunks.join(""), offsets, blocked, omissions };
+}
+/** Two already ordered streams; touching edits remain separate. A disagreement about the
+ * replacement for overlapping source is resolved to the placeholder, never to either fragment. */
+function mergeSourceEdits(left: SourceRange[], right: SourceRange[]): SourceRange[] {
+  const result: SourceRange[] = [];
+  let i = 0, j = 0;
+  while (i < left.length || j < right.length) {
+    const next = j === right.length || i < left.length && left[i].start <= right[j].start ? left[i++] : right[j++];
+    const last = result[result.length - 1];
+    if (last && next.start < last.end) {
+      last.end = Math.max(last.end, next.end);
+      if (last.text !== next.text) last.text = undefined;
+    } else result.push({ ...next });
+  }
+  return result;
+}
+// Cache prefix tables only under the validated, privately owned snapshot, never the caller's mutable array.
+const escapedTables = new WeakMap<readonly string[], Map<string, Int32Array>>();
+function escapedEdits(text: string, secrets: readonly string[], budget: PrivacyBudget): SourceRange[] {
+  if (!text.includes("\\")) return [];
+  if ((budget.text -= text.length) < 0) throw new PrivacyPathBudget();
+  const { view, offsets, blocked, omissions } = escapedView(text);
+  const hits: SourceRange[] = [], urls: SourceRange[] = [];
+  if (secrets.length) {
+    const reach = new Int32Array(view.length);
+    const snapshot = prepareSecrets(secrets);
+    let tables = escapedTables.get(snapshot);
+    if (!tables) escapedTables.set(snapshot, tables = new Map());
+    for (const secret of snapshot) for (const start of secretStarts(view, secret, tables)) {
+      const end = start + secret.length;
+      if (blocked[start] === blocked[end] && offsets[start] >= 0 && offsets[end] >= 0) reach[start] = Math.max(reach[start], end);
+    }
+    for (let i = 0; i < reach.length; i++) if (reach[i]) {
+      const start = offsets[i];
+      let end = reach[i];
+      while (++i < end) end = Math.max(end, reach[i]);
+      hits.push({ start, end: offsets[end] }); i--;
+    }
+  }
+  let marker = 0;
+  const add = (start: number, end: number, written?: string) => {
+    const first = offsets[start], last = offsets[end];
+    while (marker < omissions.length && omissions[marker] < first) marker++;
+    const stop = Math.min(last, omissions[marker] ?? last);
+    if (first < stop) urls.push({ start: first, end: stop, text: written });
+  };
+  for (const [start, stop, data] of scanText(TEXT_SCAN, view, 2)) {
+    if (data) continue;
+    const end = stop - Number(start > 0 && view[start - 1] === "'" && view[stop - 1] === "'");
+    if (offsets[end] - offsets[start] === end - start) continue;
+    const [target] = partition(view.slice(start, end), "#"), [base, question, raw] = partition(target, "?");
+    const userinfo = userinfoRange(base);
+    if (userinfo) add(start + userinfo.start, start + userinfo.end);
+    if (!question) continue;
+    const { pairs, hints } = catalogQuery(raw, false);
+    let pos = start + base.length + 1;
+    for (const pair of pairs) {
+      pos += pair.name.length + pair.equals.length;
+      pathBudget(pair.decodedName);
+      if (pair.equals && pair.value) {
+        const edit = queryValueEdit(pair, hints, false);
+        if (edit) add(pos + edit.start, pos + edit.end, edit.text);
+      }
+      pos += pair.value.length + 1;
+    }
+  }
+  return mergeSourceEdits(hits, urls);
+}
+/** A raw replacement can cut an escaped occurrence before the final base exists. Carry only
+ * those intersecting original owners, not a second sanitizer over the projected string.
+ * Where the two reads cannot be placed on the same source, no partial credential is safe. */
+function carryCutSpellings(source: string, base: string, secrets: readonly string[], budget: PrivacyBudget): string {
+  if (source === base || base === replacement || omission.test(base) || !source.includes("\\") || !secretIn(source, secrets) || jsonDocument(source)) return base;
+  const edits = escapedEdits(source, secrets, budget).filter(e => source.slice(e.start, e.end).includes("\\"));
+  if (!edits.length) return base;
+  const cut = new Uint8Array(edits.length);
+  for (const secret of prepareSecrets(secrets)) {
+    let first = 0, after = 0;
+    for (const start of secretStarts(source, secret)) {
+      const end = start + secret.length;
+      while (first < edits.length && edits[first].end <= start) first++;
+      while (after < edits.length && edits[after].start < end) after++;
+      // Sorted disjoint edits: only the first and last overlapping edits can extend outside this raw hit.
+      if (first < after) {
+        if (edits[first].start < start) cut[first] = 1;
+        if (edits[after - 1].end > end) cut[after - 1] = 1;
+      }
+    }
+  }
+  const owners = edits.filter((_, i) => cut[i]);
+  return owners.length ? positionalUnion(source, base, replaceEdits(source, owners)) ?? replacement : base;
+}
 function unspell(text: string): string {
   return text.includes("\\") ? text.replace(JSON_SPELLING, (_, hex: string | undefined, simple: string | undefined) => hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_SIMPLE[simple!]) : text;
 }
@@ -2482,7 +2765,7 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
       const token = policy?.tokenParents.has(value) ? own(value, "token") : undefined;
       const cleanToken = typeof token === "string"
         ? walkValue(token, secrets, "", depth + 1, false, budget, noHints, true, false, incomplete, ambiguousBase64) : undefined;
-      const maskedBytes = typeof token === "string" && (cleanToken !== token || policy!.textPolicy(cleanToken) !== token);
+      const maskedBytes = typeof token === "string" && (cleanToken !== token || policy!.textPolicy(cleanToken) !== token || logicalText(token, secrets, budget) !== token);
       const numericOutput = new Map<string, string>();
       const entries = new Map<string, unknown>();
       for (const [name, item] of items) {
@@ -2492,7 +2775,8 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
         const lexeme = numbers?.input.get(value)?.get(name);
         const clean = masked ? replacement : walkValue(item, secrets, path ? `${path}.${name}` : name, depth + 1, inheritedAudio, budget, hints, true, inheritedMedia, incomplete, true, policy, exempt, numbers, lexeme);
         // A key goes through the export text rules of a framed string value.
-        const cleanName = mapKey(name, secrets, numbers?.incompleteURLs);
+        const baseName = carryCutSpellings(name, mapKey(name, secrets, numbers?.incompleteURLs), secrets, budget);
+        const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;
         // Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
         if (entries.has(cleanName)) { entries.set(cleanName, replacement); numericOutput.delete(cleanName); continue; }
         if (typeof clean === "number" && lexeme !== undefined) numericOutput.set(cleanName, lexeme);
@@ -2541,13 +2825,15 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
         // Source-number origins and budgets remain private to this JSON owner.
         // Never reprocess complete JSON as prose or match a rounded numeric alias.
         const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
-        return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
+        const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
+        return policy ? logicalText(base, secrets, budget) : base;
       }
     }
     const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
     // Text is read at the depth of the value that holds it, as the reference reads a string leaf: only a container or a parsed JSON text
     // goes one level deeper.
-    return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);
+    const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);
+    return policy ? logicalText(base, secrets, budget) : base;
   }
   const clean = replaceMedia(value, path, hints, framed, inheritedMedia, inheritedAudio, incomplete, ambiguousBase64, numbers?.payloadRole);
   if (clean !== undefined) {
@@ -3078,7 +3364,8 @@ function lessShown(clean: string, secrets: readonly string[], fallback: () => st
 /** S1's additional malformed/embedded JSON policy; recognition still delegates to S6. */
 function scrubEmbeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   if (typeof value !== "string" || !secretIn(value, secrets)) return embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested);
-  return onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
+  const base = onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
+  return carryCutSpellings(value, base, secrets, budget);
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
 let forcing = true, forcedCount = 0, deciding = false;
@@ -3683,7 +3970,10 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
 }
 /** Free-text entry point: unlike scalar values, data: prefixes do not own trailing prose. */
 export function scrubText(value: string, secrets: readonly string[] = [], depth = 0): string {
-  const budget = newBudget(); charge(budget, depth, value.length);
+  return baseText(value, secrets, depth, newBudget());
+}
+function baseText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget): string {
+  charge(budget, depth, value.length);
   return pathBudgeted(() => {
     const opening = jsonTextStart(value);
     // A JSON text cut off at a quoted member's colon follows the value rule, not the prose fragment rule.
@@ -3702,7 +3992,7 @@ export function scrubText(value: string, secrets: readonly string[] = [], depth 
 export function scrubAttribute(value: string, secrets: readonly string[] = [], incompleteURLs = false): string {
   return pathBudgeted(() => attributeText(value, secrets, incompleteURLs));
 }
-function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean): string {
+function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget()): string {
   if (value.length > catalog.limits.max_text_chars) throw new Error("Privacy text budget");
   if (wholeSecret(value, secrets)) return replacement;
   // Preserve S1's JSON-scalar handling as well as S6's object/array walker. SDKs
@@ -3720,7 +4010,7 @@ function attributeText(value: string, secrets: readonly string[], incompleteURLs
     // Carry that fact through owners even in diagnostics with JSON islands;
     // a whole-input prose prepass could corrupt their quoted/nested framing.
     const urlContext: JsonNumbers | undefined = incompleteURLs ? { input: new WeakMap(), output: new WeakMap(), incompleteURLs } : undefined;
-    return walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext);
+    return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext);
   }
   // The public numeric-root result is plain text, not a quoted JSON marker.
   // Keep the original spelling/whitespace and never match String(parsed).
@@ -4083,7 +4373,7 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
     // "[image-redacted]". This leaf stays dependency-free, so both are literals.
     if (textValue.includes(replacement) || textValue.includes("__REDACTED__") || textValue.includes("[image-redacted]")) return true;
     const clean = walkValue(textValue, secrets, "", 0, false, budget, noHints, true, false, incomplete, true);
-    return clean !== textValue || textPolicy(clean) !== textValue;
+    return clean !== textValue || textPolicy(clean) !== textValue || logicalText(textValue, secrets, budget) !== textValue;
   };
   for (const root of responseRoots(value, budget)) {
     const choices = own(root, "choices");

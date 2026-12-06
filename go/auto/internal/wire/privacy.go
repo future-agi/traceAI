@@ -40,7 +40,10 @@ func CredentialValues(h http.Header, rawURL string) []string {
 
 type privacyBudget struct {
 	nodes, bytes int
+	emitNodes    int // separate traversal of the already-walked final tree
+	takeEmitText func(int) bool
 	mask         func(string) string
+	registered   []string // admitted values of mask, for mapping an already-masked piece
 	// degraded is the fail-closed media mode (see PrivacyValueFailClosed): a
 	// limit or fallback may have separated MIME/type context from its payload.
 	degraded bool
@@ -74,8 +77,8 @@ func (b *privacyBudget) take(bytes, depth int) bool {
 func PrivacyAttributeString(key, value string, secrets []string) string {
 	return PrivacyValue(value, key, nil, secrets).(string)
 }
-func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string) string {
-	return PrivacyValueWithMasker(value, key, nil, mask).(string)
+func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
+	return PrivacyValueWithMasker(value, key, nil, mask, registered...).(string)
 }
 
 // PrivacyString is shared by core attributes, status descriptions and OTel
@@ -211,8 +214,25 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			break
 		}
 		if scrubbed := privacyWalk(token, key, secrets, budget, depth+1, mediaHint{}, nil, true).(string); scrubbed != token {
+			written := dump(scrubbed)
+			// The piece walker already hides some escaped secrets/URLs. Keep
+			// its privacy floor, but don't re-encode the whole piece just to
+			// replace userinfo (or manufacture a quote on an open piece).
+			if strings.Contains(raw, `\`) {
+				registered := budget.registered
+				if registered == nil {
+					registered = orderedSecrets(secrets)
+				}
+				edits := budget.spellingEdits(raw, registered)
+				if len(edits) > 0 {
+					mapped := applySourceEdits(raw, edits)
+					if decoded, ok := privacyStringToken(mapped, budget.cutText); ok && decoded == scrubbed {
+						written = mapped
+					}
+				}
+			}
 			out.WriteString(s[last:start])
-			out.WriteString(dump(scrubbed))
+			out.WriteString(written)
 			last = stop
 		}
 		i = stop - 1

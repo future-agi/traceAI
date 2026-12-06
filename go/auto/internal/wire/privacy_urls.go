@@ -95,12 +95,18 @@ func markerEnd(s string) int {
 	if strings.HasPrefix(s, CredentialRedacted) {
 		return len(CredentialRedacted)
 	}
-	if strings.HasPrefix(s, "<omitted:") {
-		if len(s) > 64 {
-			s = s[:64]
-		} // A malformed marker cannot rescan an unbounded suffix.
-		if i := strings.IndexByte(s, '>'); i >= 0 && omissionMarker.MatchString(s[:i+1]) {
-			return i + 1
+	if rest, ok := strings.CutPrefix(s, "<omitted: "); ok {
+		for _, suffix := range [...]string{"media>", "data URI>"} {
+			if strings.HasPrefix(rest, suffix) {
+				return len("<omitted: ") + len(suffix)
+			}
+		}
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i > 0 && strings.HasPrefix(rest[i:], " base64 chars>") {
+			return len("<omitted: ") + i + len(" base64 chars>")
 		}
 	}
 	return 0
@@ -177,6 +183,29 @@ func queryPairs(raw string) []queryPair {
 	}
 	return pairs
 }
+// Queries are flat objects: check each decoded name and index all MIME hints
+// before classifying any value. The rendered and source-mapped URL reads agree.
+func queryHints(pairs []queryPair) privacyHints {
+	hints := privacyHints{}
+	for _, pair := range pairs {
+		if pair.equals != "" {
+			pathBudget(pair.name)
+			if h := hint(pair.name, pair.value); h.media || h.audio {
+				parent := hintParent(pair.name)
+				hints[parent] = combineHint(hints[parent], h)
+			}
+		}
+	}
+	return hints
+}
+
+func (pair queryPair) replacement(hints privacyHints) (string, bool) {
+	if queryName(pair.name) || questionName(pair.rawName) {
+		return CredentialRedacted, true
+	}
+	return mediaString(pair.value, pair.name, mediaHint{}, hints, true)
+}
+
 func isURLValue(value string) bool {
 	if urlTokenEnd(value) == len(value) && len(value) > 0 {
 		return true
@@ -482,18 +511,7 @@ func framedURL(original string, cut bool) (string, []pairSpan) {
 	pathPairs(base, out)
 	out.keep(question)
 	pairs := queryPairs(query)
-	// Queries are flat objects: index every hint before scrubbing any value.
-	hints := privacyHints{}
-	for _, pair := range pairs {
-		if pair.equals == "" {
-			continue
-		}
-		pathBudget(pair.name)
-		if h := hint(pair.name, pair.value); h.media || h.audio {
-			parent := hintParent(pair.name)
-			hints[parent] = combineHint(hints[parent], h)
-		}
-	}
+	hints := queryHints(pairs)
 	for i, pair := range pairs {
 		if i > 0 {
 			out.keep("&")
@@ -502,13 +520,8 @@ func framedURL(original string, cut bool) (string, []pairSpan) {
 		if pair.equals == "" {
 			continue
 		}
-		if queryName(pair.name) || questionName(pair.rawName) {
-			out.put(CredentialRedacted, false)
-			continue
-		}
-		if clean, ok := mediaString(pair.value, pair.name, mediaHint{}, hints, true); ok {
-			// The whole value is media: its omission covers a pair after a second '?' in it too.
-			out.put(clean, true)
+		if clean, ok := pair.replacement(hints); ok {
+			out.put(clean, clean != CredentialRedacted)
 			continue
 		}
 		// A cut URL may have lost any later MIME/type sibling. Apply the same catalog-backed fail-closed rule as an attribute
@@ -705,34 +718,23 @@ func dataMatches(s string) [][2]int {
 
 // A single forward scan over URL and data URI tokens. Failed data: prefixes consume their token as well, so long malformed
 // media input cannot cause quadratic suffix rescanning.
-func scanPrivacyText(s string, urls, cut bool) string {
-	var out strings.Builder
-	last := 0
+func privacyTokens(s string, urls bool, visit func(start, end int, url bool)) {
 	for i := 0; i < len(s); {
 		prefix := urlPrefix(s[i:])
 		if urls && prefix > 0 && (prefix > 1 || i == 0 || precededBySpace(s, i)) {
 			if end := urlTokenEnd(s[i:]); end > 0 {
-				original := s[i : i+end]
-				closing := ""
-				if i > 0 && s[i-1] == '\'' && strings.HasSuffix(original, "'") {
-					original = original[:len(original)-1]
-					closing = "'"
+				stop := i + end
+				if i > 0 && s[i-1] == '\'' && s[stop-1] == '\'' {
+					stop--
 				}
-				out.WriteString(s[last:i])
-				out.WriteString(scrubURL(original, cut))
-				out.WriteString(closing)
+				visit(i, stop, true)
 				i += end
-				last = i
 				continue
 			}
 		}
 		if end := dataMatchEnd(s, i); end >= 0 {
 			end = dataURIEnd(s, i, end)
-			if replacement, ok := dataURI(s[i:end]); ok {
-				out.WriteString(s[last:i])
-				out.WriteString(replacement)
-				last = end
-			}
+			visit(i, end, false)
 			if end > i {
 				i = end
 			} else {
@@ -742,6 +744,25 @@ func scanPrivacyText(s string, urls, cut bool) string {
 		}
 		i++
 	}
+}
+
+func scanPrivacyText(s string, urls, cut bool) string {
+	var out strings.Builder
+	last := 0
+	privacyTokens(s, urls, func(start, end int, url bool) {
+		var replacement string
+		if url {
+			replacement = scrubURL(s[start:end], cut)
+		} else {
+			var ok bool
+			if replacement, ok = dataURI(s[start:end]); !ok {
+				return
+			}
+		}
+		out.WriteString(s[last:start])
+		out.WriteString(replacement)
+		last = end
+	})
 	if last == 0 {
 		return s
 	}

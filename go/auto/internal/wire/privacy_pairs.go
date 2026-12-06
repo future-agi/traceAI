@@ -1051,19 +1051,79 @@ func newPairScan(s string, skip []pairSpan) *pairScan {
 // ExportString and ExportKey operate only on the finished export view. Never use
 // them during capture or an intermediate walk: the SDK and our own masks and
 // budgets must all see the original walk's lengths, paths and omission markers.
-func ExportString(s string) string {
-	// A re-encoded piece can end with a literal separator and the placeholder
-	// followed by its (possibly escaped) closing quote. No escaped separator
-	// need survive. The string walk decodes pieces; the map key walk does not.
-	pieces := strings.Contains(s, CredentialRedacted+`"`) || strings.Contains(s, CredentialRedacted+`\`)
-	if !pieces && !strings.Contains(s, escapedSeparator) {
-		return s
-	}
-	p := newPairScan(s, nil)
-	return p.sweep(pairDocument(s), pieces, p.sweepValueEnd)
+func ExportString(s string) string { return (PrivacyEmitter{}).String(s) }
+func ExportKey(s string) string    { return (PrivacyEmitter{}).Key(s) }
+
+// PrivacyEmitter carries one export's already-admitted immutable secret
+// snapshot. TakeText, when provided, charges the same work to the outer span
+// budget as to the per-value budget. A false result discards the whole value.
+// Never re-apply fixture admission to the process registry's values.
+type PrivacyEmitter struct {
+	Registered []string
+	TakeText   func(int) bool
 }
 
-func ExportKey(key string) string { return escapedPairs(key, false) }
+func (e PrivacyEmitter) emit(value any, key bool) any {
+	b := newPrivacyBudget()
+	b.takeEmitText = e.TakeText
+	return b.emitRoot(value, e.Registered, key)
+}
+
+func (e PrivacyEmitter) String(s string) string { return e.emit(s, false).(string) }
+func (e PrivacyEmitter) Key(s string) string    { return e.emit(s, true).(string) }
+
+// Value emits one entire detached PrivacyValue result under one budget.
+func (e PrivacyEmitter) Value(value any) any { return e.emit(value, false) }
+
+func (b *privacyBudget) emitRoot(value any, registered []string, key bool) (result any) {
+	defer func() {
+		if r := recover(); r != nil {
+			switch r.(type) {
+			case spellingBudgetExceeded, pathBudgetExceeded:
+				result = CredentialRedacted
+			default:
+				panic(r)
+			}
+		}
+	}()
+	b.emitNodes = privacyRules.Limits.Nodes
+	if key {
+		return b.emitText(value.(string), registered, true)
+	}
+	clean, _ := b.emitTree(value, registered, 0, nil)
+	return clean
+}
+
+func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {
+	pieces := !key && hasPieceMarker(s)
+	escaped := strings.Contains(s, `\`)
+	if !pieces && !escaped {
+		return s
+	}
+	if escaped && len(s) > b.bytes {
+		panic(spellingBudgetExceeded{}) // before document validation or mapping
+	}
+	document := !key && pairDocument(s)
+	var edits []sourceEdit
+	if document {
+		s = b.spellingDocument(s, secrets, 0)
+		pieces = hasPieceMarker(s)
+	} else {
+		edits = b.spellingEdits(s, secrets)
+		pieces = pieces || !key && len(edits) > 0 && strings.Contains(s, `"`)
+	}
+	if pieces || strings.Contains(s, escapedSeparator) {
+		p := newPairScan(s, nil)
+		var sweep []sourceEdit
+		p.scanSweep(document, pieces, edits, p.sweepValueEnd, func(e sourceEdit) { sweep = append(sweep, e) })
+		edits = mergeSourceEdits(edits, sweep)
+	}
+	return applySourceEdits(s, edits)
+}
+
+func hasPieceMarker(s string) bool {
+	return strings.Contains(s, CredentialRedacted+`"`) || strings.Contains(s, CredentialRedacted+`\`)
+}
 
 // sweepMarker is the omission marker the sweep never writes over or splits (no colon, so a bare "<omitted>" is one too).
 const sweepMarker = "<omitted"
@@ -1117,10 +1177,14 @@ func (p *pairScan) sweepValueEnd(start int, header bool) int {
 }
 
 func (p *pairScan) sweep(document, pieces bool, valueEnd func(start int, header bool) int) string {
-	t, s := p.t, p.s
+	var edits []sourceEdit
+	p.scanSweep(document, pieces, nil, valueEnd, func(e sourceEdit) { edits = append(edits, e) })
+	return applySourceEdits(p.s, edits)
+}
+
+func (p *pairScan) scanSweep(document, pieces bool, pending []sourceEdit, valueEnd func(int, bool) int, put func(sourceEdit)) {
+	t := p.t
 	length, copied, i := len(t), 0, 0
-	var out strings.Builder
-	changed := false
 	// The marker positions are found once, on the first value; a close quote found from one value start serves every later
 	// start up to it. Each start is at a JSON string token boundary, after the escaped or literal separator and its spaces.
 	var marks []int
@@ -1172,8 +1236,24 @@ func (p *pairScan) sweep(document, pieces bool, valueEnd func(start int, header 
 	}
 	for i < length {
 		size := escapedSeparatorWidth(t, i)
-		if pieces && decodedPiecePair(t, i) {
-			size = 1
+		if pieces && (t[i] == '=' || t[i] == ':') {
+			// A source edit can create the same marker/quote boundary as the
+			// piece decoder. Recognize it on this base, not by sweeping twice.
+			start := i + 1
+			for start < length && start-i-1 < 8 && t[start] == ' ' {
+				start++
+			}
+			for len(pending) > 0 && pending[0].start < p.bytes[start] {
+				pending = pending[1:]
+			}
+			if decodedPiecePair(t, i) {
+				size = 1
+			} else if len(pending) > 0 && pending[0].start == p.bytes[start] && pending[0].text == CredentialRedacted {
+				tail := strings.TrimLeft(p.s[pending[0].end:], `\`)
+				if strings.HasPrefix(tail, `"`) {
+					size = 1
+				}
+			}
 		}
 		if size == 0 {
 			if t[i] == '\\' {
@@ -1208,17 +1288,10 @@ func (p *pairScan) sweep(document, pieces bool, valueEnd func(start int, header 
 			continue
 		}
 		stop := valueEnd(start, !overflow && pairListHeaders[privacyRules.normalize(name)])
-		out.WriteString(s[p.bytes[copied]:p.bytes[start]])
-		out.WriteString(CredentialRedacted)
-		changed = true
+		put(sourceEdit{p.bytes[start], p.bytes[stop], CredentialRedacted})
 		copied = stop
 		i = max(stop, i+1)
 	}
-	if !changed {
-		return s
-	}
-	out.WriteString(s[p.bytes[copied]:])
-	return out.String()
 }
 
 // basePairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the

@@ -66,6 +66,162 @@ public class PrivacyCatalogTests : InitIsolation
         }
         Assert.True(failures.Count==0,$"{failures.Count}/{cases.Count} failures\n"+string.Join('\n',failures.Take(30)));
     }
+    private const string Mask="<redacted>", Fable="FABLE/123", EscapedQuery=@"go https:\/\/h.invalid\/p?";
+    private static IEnumerable<(string Label,string Text,string? Clean,string? Secret)> SpellingCases()
+    {
+        yield return ("mixed-escape","pre \"F\\u0041BLE\\/123\" post","pre \""+Mask+"\" post",Fable);
+        yield return ("backslash-quoted","pre \\\"FABLE\\/123\\\" post","pre \\\""+Mask+"\\\" post",Fable);
+        yield return ("unicode-escape",@"xF\u0041BLE/123y","x"+Mask+"y",Fable);
+        yield return ("surrogate-pair",@"xFABLE\uD83D\uDE80123y","x"+Mask+"y","FABLE\U0001f680123");
+        yield return ("quote-backslash","xFABLE\\\"\\\\123y","x"+Mask+"y","FABLE\"\\123");
+        yield return ("public-escape-beside-hit","\"a\\/b\" F\\u0041BLE\\/123","\"a\\/b\" "+Mask,Fable);
+        yield return ("unpaired-high-surrogate",@"x\uD83D\u0046ABLE\/123y",@"x\uD83D"+Mask+"y",Fable);
+        yield return ("unpaired-low-surrogate",@"x\uDE80F\u0041BLE\/123y",@"x\uDE80"+Mask+"y",Fable);
+        yield return ("invalid-escape",@"x\qF\u0041BLE\/123y",@"x\q"+Mask+"y",Fable);
+        yield return ("truncated-escape",@"x\u12F\u0041BLE\/123y",@"x\u12"+Mask+"y",Fable);
+        yield return ("userinfo",@"go https:\/\/user:pass@host/ now",@"go https:\/\/"+Mask+"@host/ now",null);
+        yield return ("userinfo-escaped-colon-at",@"go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now",@"go HTTPS:\/\/"+Mask+@"\u0040h.invalid\/p now",null);
+        yield return ("query-value",EscapedQuery+@"s\u0076=demo&model=ok#f",EscapedQuery+@"s\u0076="+Mask+"&model=ok#f",null);
+        yield return ("control-double-escaped",@"a FABLE\\/123 b F\\u0041BLE/123 c",null,Fable);
+        yield return ("control-case",@"fABLE\/123 and F\u0061BLE\/123",null,Fable);
+        yield return ("control-double-escaped-url",@"go https:\\/\\/user:pass@host/ now",null,null);
+        yield return ("control-userinfo-name-only",@"go https:\/\/name@h.invalid\/p now",null,null);
+        yield return ("control-plain-backslashes",@"C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2",null,Fable);
+        string names=string.Concat(Enumerable.Repeat(@"0\u002e",31));
+        yield return ("control-budget-at-max",EscapedQuery+names+"field=demo now",null,null);
+        yield return ("budget-over-max",EscapedQuery+names+@"0\u002efield=demo now",Mask,null);
+    }
+    public static IEnumerable<object[]> EscapedSpellings()
+    {
+        foreach(var (label,text,clean,secret) in SpellingCases())
+            foreach(var site in new[] { "prose","json" })
+                yield return ["escaped-spelling-"+label+"-"+site,text,clean??text,secret??""];
+    }
+    [Fact]
+    public void CatalogSpellingEditsMatchTheLogicalStrings()
+    {
+        foreach(var (label,text,clean,secret) in SpellingCases())
+        {
+            string[] snapshot=secret==null?[]:[secret];
+            string Edit(string value)=>PrivacyCatalog.ApplyEdits(value,PrivacyCatalog.EscapedSpellingEdits(value,snapshot,new()));
+            if(label=="budget-over-max") Assert.Throws<PrivacyPathBudgetException>(()=>Edit(text));
+            else
+            {
+                string actual=Edit(text);
+                Assert.Equal(clean??text,actual);
+                Assert.Equal(actual,Edit(actual));
+            }
+        }
+    }
+    [Theory]
+    [MemberData(nameof(EscapedSpellings))]
+    public void EscapedSpellingsAtExport(string name,string input,string expected,string secret)
+    {
+        string[] snapshot=secret.Length==0?[]:[secret];
+        if(name.EndsWith("-prose",StringComparison.Ordinal))
+        {
+            string Export(string text)=>WirePrivacy.ExportScrubString(text,snapshot,framed:false);
+            string actual=Export(input);
+            Assert.Equal(expected,actual);
+            Assert.Equal(actual,Export(actual));
+        }
+        else
+        {
+            string Export(JsonNode node)=>(string)WirePrivacy.ExportScrub(node,snapshot);
+            string actual=Export(new JsonObject { ["message"]=input });
+            if(name=="escaped-spelling-budget-over-max-json")
+            {
+                Assert.Equal(Mask,actual); // Withhold the enclosing value, not just the message.
+                Assert.Equal(actual,WirePrivacy.ExportScrubString(actual,snapshot));
+            }
+            else
+            {
+                Assert.Equal(expected,JsonNode.Parse(actual)!["message"]!.GetValue<string>());
+                Assert.Equal(actual,Export(JsonNode.Parse(actual)!));
+            }
+        }
+    }
+    [Theory]
+    [InlineData("escaped-spelling-map-key",false)]
+    [InlineData("escaped-spelling-key-collision",true)]
+    public void EscapedSpellingKeysAreEditedBeforeCollisionResolution(string name,bool collision)
+    {
+        string key=Mask+" note";
+        var obj=new JsonObject { [@"F\u0041BLE\/123 note"]="keep",["model"]="keep" };
+        if(collision) obj[key]="other";
+        string Export(JsonNode node)=>(string)WirePrivacy.ExportScrub(node,[Fable]);
+        string actual=Export(obj);
+        var want=new JsonObject { [key]=collision?Mask:"keep",["model"]="keep" };
+        Assert.True(JsonNode.DeepEquals(want,JsonNode.Parse(actual)),name);
+        Assert.Equal(actual,Export(JsonNode.Parse(actual)!));
+    }
+    [Fact]
+    public void SpellingViewOwnsOnlyUnionOfSecretAndUrlIntervals()
+    {
+        // The secret starts in userinfo and ends in the hostname. The second URL has a
+        // percent-encoded query name and an existing omission which the edit cannot consume.
+        const string input=@"https:\/\/xy:pw@host.invalid\/a and \/p?s%76=demo<omitted: media>&q=ok";
+        const string expected=@"https:\/\/<redacted>.invalid\/a and \/p?s%76=<redacted><omitted: media>&q=ok";
+        string Edit(string value)=>PrivacyCatalog.ApplyEdits(value,PrivacyCatalog.EscapedSpellingEdits(value,["y:pw@host"],new()));
+        Assert.Equal(expected,Edit(input));
+        Assert.Equal(expected,Edit(expected));
+    }
+    [Fact]
+    public void SpellingViewProtectsBoundariesAndRecognizesAllShortEscapes()
+    {
+        const string text=@"a\b\f\n\r\txyz b\q<redacted>z c\uD83D-next";
+        string[] known=["\b\f\n\r\txyz",@"b\q<redacted>z",@"c\uD83D-next"];
+        var edits=PrivacyCatalog.EscapedSpellingEdits(text,known,new());
+        Assert.Equal(new PrivacyCatalog.SourceEdit(1,14,Mask),Assert.Single(edits));
+        Assert.Equal(@"a<redacted> b\q<redacted>z c\uD83D-next",PrivacyCatalog.ApplyEdits(text,edits));
+    }
+    [Fact]
+    public void SpellingViewSharesTheEnclosingTextBudget()
+    {
+        const string region=@" a\q\uD83D https:\/\q ";
+        string text=string.Concat(Enumerable.Repeat(region,10_000));
+        var budget=new PrivacyCatalog.Budget();
+        budget.Text(PrivacyCatalog.MaxText-text.Length);
+        int probes=0;
+        void CheckWindow(int length) { Assert.InRange(length,1,12); probes++; }
+        Assert.Empty(PrivacyCatalog.EscapedSpellingEdits(text,[Fable],budget,CheckWindow));
+        Assert.Equal(40_000,probes);
+        Assert.Throws<InvalidDataException>(()=>PrivacyCatalog.EscapedSpellingEdits(@"\q",[Fable],budget));
+    }
+    [Fact]
+    public void SpellingAndSeparatorEditsShareTheSameBase()
+    {
+        const string value=@"FABLE\/123 log password=FABLE\/123 tail";
+        var spellings=PrivacyCatalog.EscapedSpellingEdits(value,[Fable],new());
+        int second=value.IndexOf("FABLE",StringComparison.Ordinal);
+        PrivacyCatalog.SourceEdit[] separator=[new(second,value.Length,Mask)];
+        var merged=PrivacyCatalog.MergeEdits(spellings,separator);
+        const string expected=@"<redacted> log password=<redacted>";
+        Assert.Equal(expected,PrivacyCatalog.ApplyEdits(value,merged));
+        Assert.Equal(expected,WirePrivacy.ExportScrubString(value,[Fable],framed:false));
+        Assert.Equal(expected,WirePrivacy.ExportScrubString(expected,[Fable],framed:false));
+    }
+    [Fact]
+    public void EscapedSpellingsKeepDocumentSyntaxAndUnrelatedLexemes()
+    {
+        const string source="""{ "msg" : "xF\\u0041BLE\\/123y", "other" : "a\/b", "n" : 1.00 }""";
+        const string expected="""{ "msg" : "x<redacted>y", "other" : "a\/b", "n" : 1.00 }""";
+        string Export(string text)=>WirePrivacy.ExportScrubString(text,[Fable]);
+        Assert.Equal(expected,Export(source));
+        Assert.Equal(expected,Export(expected));
+    }
+    [Fact]
+    public void EscapedSpellingsUseTheRegisteredBatchSnapshotWithoutChangingTheActivity()
+    {
+        KnownSecrets.Register(Fable);
+        using var original=new Activity("sample").Start();
+        const string text=@"before F\u0041BLE\/123 after";
+        original.SetTag("note",text); original.Stop();
+        var batch=new Batch<Activity>([original],1);
+        var clean=Assert.Single(new AutoProcessor(Config()).PrepareExport(in batch,Resource.Empty).Spans);
+        Assert.Equal("before "+Mask+" after",clean.GetTagItem("note"));
+        Assert.Equal(text,original.GetTagItem("note"));
+    }
     /// <summary>Every case input of the phase 1b, 1c, 1d and 1e r2 case files (spec/auto-instrumentation/notes) gives the case's
     /// expected text byte for byte (objects compared as the reference writes JSON, key order included). A later file's "changed"
     /// entry supersedes the expectation of the same-named earlier case.</summary>

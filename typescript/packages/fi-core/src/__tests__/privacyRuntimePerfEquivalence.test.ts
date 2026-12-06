@@ -260,6 +260,8 @@ let catalogSource = replaceSection(currentCatalogSource, '    "vocabulary": {\n'
 // The v4 catalog also moved its own version number; restore the pinned one (the first line of the file).
 if (!catalogSource.startsWith('{\n  "version": 4,\n')) throw new Error("Privacy oracle source boundary drift");
 catalogSource = '{\n  "version": 3,\n' + catalogSource.slice('{\n  "version": 4,\n'.length);
+// The additive source-ownership declaration is not part of the pinned catalog.
+catalogSource = catalogSource.replace(/,\n      "escaped_spellings": "[^\n]*"(?=\n    \})/, "");
 catalogSource = replaceSection(catalogSource, '    "video": {\n', '    "audio": {\n', "");
 catalogSource = replaceSection(catalogSource, '    "image": {\n', '    "audio": {\n', "");
 // Linear-time credential shapes (sk-, jwt) changed two catalog regexes after this oracle was pinned.
@@ -687,7 +689,25 @@ function extendOracleV4(input: string): string {
     + "  return new RegExp(item.id === \"jwt\" ? item.regex.replace(/^\\\\b/, PY_BEFORE) : item.regex, item.flags + (item.id === \"jwt\" ? \"gu\" : \"g\"));\n});");
   return out;
 }
-const baseRuntimeSource = restoreV4(source);
+// Reconstruct the older BASE, not the candidate. Keep all source/catalog digest checks intact.
+function beforeEscapedSpellings(input: string): string {
+  let out = replaceSection(input, "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
+  const kmp = V4_ORACLE_TEXT.slice(V4_ORACLE_TEXT.indexOf('    if (typeof secret !== "string"'), V4_ORACLE_TEXT.indexOf("      while (j < count"));
+  out = replaceSection(out, "    let run: OccurrenceRun | undefined, j = 0;", "      // The first edit that ends after the occurrence starts.", kmp);
+  out = replaceSection(out, "/** Source offsets in UTF-16 (as used by", "function unspell(", "");
+  out = replaceSection(out, "  return baseText(value, secrets, depth, newBudget());", "  return pathBudgeted(() => {", "  const budget = newBudget(); charge(budget, depth, value.length);\n");
+  out = swapOnce(out, "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget())", "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean)");
+  out = swapOnce(out, 'return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext);', 'return walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext);');
+  out = replaceSection(out, "  if (reuse && rendered === numericOnly) return value;", "\n}\n/** Walk only plain, already-materialized data.", "  return reuse && rendered === numericOnly ? value : rendered;");
+  out = swapOnce(out, " || logicalText(token, secrets, budget) !== token", "");
+  out = swapOnce(out, " || logicalText(textValue, secrets, budget) !== textValue", "");
+  const read = "onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested))";
+  out = swapOnce(out, `const base = ${read};\n  return carryCutSpellings(value, base, secrets, budget);`, `return ${read};`);
+  out = swapOnce(out, "const baseName = carryCutSpellings(name, mapKey(name, secrets, numbers?.incompleteURLs), secrets, budget);\n        const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;", "const cleanName = mapKey(name, secrets, numbers?.incompleteURLs);");
+  out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
+  return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
+}
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(source));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");

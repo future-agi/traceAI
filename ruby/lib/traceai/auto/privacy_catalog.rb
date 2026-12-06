@@ -453,7 +453,11 @@ module TraceAI
           # Copy only the modified trie branches: nested-object hints cannot
           # mutate sibling context, and lookups never hash growing path strings.
           node = indexed
-          parts.each { |part| node = (node[part] = (node[part] || {}).dup) }
+          parts.each do |part|
+            # A fresh index (in particular a URL query) owns the whole trie. Do
+            # not copy a growing branch once per sibling in that same query.
+            node = hints.empty? ? (node[part] ||= {}) : (node[part] = (node[part] || {}).dup)
+          end
           previous = node[nil] || [false, false]
           node[nil] = [previous[0] || media, previous[1] || audio, previous[2] || safe, previous[3] || context, previous[4] || unsafe]
         end
@@ -1127,7 +1131,7 @@ module TraceAI
       # sweep): every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is
       # a credential or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D, and
       # its value end is read up to the sweep's end rule (sweep_bound), computed first.
-      def pair_pass(text, skip, sweep, document = false)
+      def pair_pass(text, skip, sweep, document = false, &edit)
         t = text.chars
         length = t.length
         out = nil
@@ -1527,8 +1531,12 @@ module TraceAI
             end
           end
           if start >= copied && stop >= start
-            out ||= +''
-            out << sub(t, copied, start) << replacement
+            if edit
+              edit.call(start, stop, replacement)
+            else
+              out ||= +''
+              out << sub(t, copied, start) << replacement
+            end
             copied = stop
             i = [stop, i + 1].max
             next
@@ -1632,8 +1640,8 @@ module TraceAI
         marks.any? { |mark| query_name?(decode_component(sub(t, mark + 1, stop))) }
       end
 
-      def question_name?(raw_name)
-        return true if query_name?(decode_component(raw_name))
+      def question_name?(raw_name, decoded = decode_component(raw_name))
+        return true if query_name?(decoded)
         t = raw_name.unpack('U*').map! { |code| [code].pack('U') }
         marks = []
         t.each_with_index do |char, at|
@@ -1743,11 +1751,25 @@ module TraceAI
         out.region(segment, runs)
       end
 
+      # Queries are flat objects: index hints before scrubbing any value, keeping duplicates.
+      def query_hints(parsed, budget)
+        index_hints(parsed.filter_map { |_, equals, _, name, decoded| [name, decoded] unless equals.empty? }, '', {}, budget)
+      end
+
+      # Replacement and character offset in the *un-percent-decoded* value. Both
+      # rendering a framed URL and editing its escaped spelling use this decision.
+      def query_value_edit(raw_name, raw_value, name, decoded, hints)
+        return [0, REDACTED] if question_name?(raw_name, name)
+        replacement = media_replacement(decoded, name, false, false, hints)
+        return [0, replacement] if replacement
+        cut = second_question_cut(raw_value)
+        [cut, REDACTED] if cut >= 0
+      end
+
       # Scrub one already-framed URL: [text, spans the catalog replaced].
       def framed_url(original, budget)
         out = Rewrite.new
-        target, hashmark, fragment = original.partition('#')
-        base, question, raw_query = target.partition('?')
+        base, question, parsed, hashmark, fragment = query_parts(original)
         if (userinfo = USERINFO.match(base))
           out.keep(userinfo[1])
           out.put(REDACTED)
@@ -1756,30 +1778,15 @@ module TraceAI
         end
         path_pairs(base, out)
         out.keep(question)
-        parsed = raw_query.split('&', -1).map do |pair|
-          raw_name, equals, raw_value = pair.partition('=')
-          [raw_name, equals, raw_value, decode_component(raw_name), decode_component(raw_value)]
-        end
-        # Queries are flat objects: index every hint before scrubbing any value, keeping duplicates.
-        hints = index_hints(parsed.reject { |pair| pair[1].empty? }.map { |pair| [pair[3], pair[4]] }, '', {}, budget)
+        hints = query_hints(parsed, budget)
         parsed.each_with_index do |(raw_name, equals, raw_value, name, decoded), index|
           out.keep('&') if index.positive?
           out.keep(raw_name + equals)
           next if equals.empty?
-          if query_name?(name) || question_name?(raw_name)
-            out.put(REDACTED)
-            next
-          end
-          replacement = media_replacement(decoded, name, false, false, hints)
-          if replacement
-            # The whole value is media: its omission covers a pair after a second '?' in it too.
-            out.put(replacement, true)
-            next
-          end
-          cut = second_question_cut(raw_value)
-          if cut >= 0
-            out.keep(raw_value[0...cut])
-            out.put(REDACTED)
+          if (edit = query_value_edit(raw_name, raw_value, name, decoded, hints))
+            cut, replacement = edit
+            out.keep(raw_value[0...cut]) if cut.positive?
+            out.put(replacement, replacement != REDACTED)
           elsif (data_uri(decoded) || data_text(decoded)) != decoded
             # The decoded value with each data URI replaced; only those are spans.
             out.region(decoded)
@@ -1793,6 +1800,228 @@ module TraceAI
       end
 
       def url_value(original, budget) = framed_url(original, budget)[0]
+
+      # Only userinfo and sensitive query values own source in an escaped URL.
+      # Offsets are characters of the token, not offsets in a re-rendered URL.
+      def escaped_url_edits(token, budget)
+        base, question, parsed, = query_parts(token)
+        if (userinfo = USERINFO.match(base))
+          yield userinfo.end(1), userinfo.end(0) - 1, REDACTED
+        end
+        return if question.empty?
+        hints = query_hints(parsed, budget)
+        offset = base.length + 1
+        parsed.each do |raw_name, equals, raw_value, name, decoded|
+          path_budget(name) if equals.empty? # pairs with '=' were checked by index_hints
+          first = offset + raw_name.length + equals.length
+          last = first + raw_value.length
+          offset = last + 1
+          next unless first < last
+          edit = query_value_edit(raw_name, raw_value, name, decoded, hints)
+          yield first + edit[0], last, edit[1] if edit && first + edit[0] < last
+        end
+      end
+
+      SPELLING_MARKERS = /<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>/
+      EscapedView = Struct.new(:text, :source_at, :boundaries, :omissions, :markers)
+
+      # source_at[k] is a character offset in the original spelling. Even a
+      # surrogate pair advances the view by one; invalid escapes remain literal
+      # but fence off matches. Byte offsets are used only at the codec boundary.
+      def escaped_view(text, chars)
+        markers = {}
+        text.scan(SPELLING_MARKERS) { |marker| markers[$~.byteoffset(0).first] = marker }
+        decoded = +''
+        source_at = [0]; boundaries = []; omissions = []; source_markers = {}
+        raw = text.b
+        i = byte = 0
+        while i < chars.size
+          char = chars[i]
+          if char == '\\'
+            scalar, width = Codec.string_escape(raw, byte)
+            if scalar
+              decoded << scalar
+              i += width; byte += width
+              source_at << i
+              next
+            end
+          elsif char == '<' && (marker = markers[byte])
+            width = marker.bytesize
+            source_markers[i] = marker
+            omissions << i unless marker == REDACTED
+          else
+            decoded << char
+            byte += char.bytesize; i += 1
+            source_at << i
+            next
+          end
+          # Every source character of a boundary is ASCII and stays in the view.
+          at = source_at.length - 1
+          boundaries << [at, at + width]
+          decoded << raw.byteslice(byte, width)
+          width.times { source_at << (i += 1) }
+          byte += width
+        end
+        EscapedView.new(decoded, source_at, boundaries, omissions, source_markers)
+      end
+
+      # A literal search on bytes avoids walking a UTF-8 prefix to convert each
+      # search offset. The decoded pass also needs occurrences inside earlier hits.
+      def exact_hits(text, secret, overlap: false)
+        bytes = text.b; needle = secret.b
+        from = 0
+        while (at = bytes.index(needle, from))
+          yield at, at + needle.bytesize
+          from = at + (overlap ? 1 : needle.bytesize)
+        end
+      end
+
+      # Track only the furthest edit and replacement at each source start. A
+      # forward walk over the positions merges overlaps without sorting hits;
+      # adjacent edits remain distinct. No source index refers to edited text.
+      class SourceEdits
+        def initialize = (@at = {})
+        def add(first, last, replacement)
+          if (prev = @at[first])
+            prev[0] = last if last > prev[0]
+            prev[1] = REDACTED if replacement != prev[1]
+          else
+            @at[first] = [last, replacement]
+          end
+        end
+        def empty? = @at.empty?
+        def each_merged(length)
+          left = right = replacement = nil
+          (0..length).each do |at|
+            next unless (edit = @at[at])
+            if right && at < right
+              right = edit[0] if edit[0] > right
+              replacement = REDACTED if replacement != edit[1]
+            else
+              yield left, right, replacement if right
+              left = at; right, replacement = edit
+            end
+          end
+          yield left, right, replacement if right
+        end
+        def write(text, chars)
+          return text if empty?
+          out = +''; copied = 0
+          each_merged(chars.length) do |first, last, replacement|
+            out << Privacy.sub(chars, copied, first) << replacement
+            copied = last
+          end
+          out << Privacy.sub(chars, copied, chars.length)
+        end
+      end
+
+      def escaped_spelling_edits(view, plain, work, edits)
+        owners = view.source_at
+        to_char = nil
+        ascii = view.text.ascii_only?
+        plain.each do |secret|
+          spend(work, view.text.bytesize + secret.bytesize)
+          boundary = 0
+          exact_hits(view.text, secret, overlap: true) do |first, last|
+            spend(work, last - first)
+            unless ascii
+              to_char ||= offset_maps(view.text)[1]
+              first = to_char[first]; last = to_char[last]
+            end
+            boundary += 1 while boundary < view.boundaries.length && view.boundaries[boundary][1] <= first
+            next if boundary < view.boundaries.length && view.boundaries[boundary][0] < last
+            edits.add(owners[first], owners[last], REDACTED)
+          end
+        end
+        marker = 0
+        scan_text(TEXT, view.text, false).each do |first, last, kind, byte, stop|
+          next unless kind == :url && owners[last] - owners[first] > last - first
+          token = view.text.byteslice(byte, stop - byte)
+          token = token.delete_suffix("'") if byte.positive? && view.text.getbyte(byte - 1) == 39
+          escaped_url_edits(token, work[2]) do |start, finish, replacement|
+            left = owners[first + start]; right = owners[first + finish]
+            marker += 1 while marker < view.omissions.length && view.omissions[marker] < left
+            right = [right, view.omissions[marker]].min if marker < view.omissions.length
+            edits.add(left, right, replacement) if left < right
+          end
+        end
+      end
+
+      # Check the raw fragment matcher's view of the *planned* output. A marker
+      # is one item owning the entire source edit; omission items never match.
+      # Keeping the endpoints lets a fragment extend an edit without rendering
+      # or running the sanitizer a second time.
+      def each_marker_fragment(chars, edits, markers, plain, work)
+        spend(work, chars.length + 1)
+        items = []; ends = [0]; tokens = []; cursor = 0
+        keep = lambda do |stop|
+          while cursor < stop
+            marker = markers[cursor]
+            if marker && cursor + marker.bytesize <= stop
+              tokens << items.size if marker == REDACTED
+              items << (marker == REDACTED ? nil : :omission)
+              cursor += marker.bytesize
+            else
+              items << chars[cursor].ord
+              cursor += 1
+            end
+            ends << cursor
+          end
+        end
+        edits.each_merged(chars.length) do |first, last, replacement|
+          keep.call(first)
+          tokens << items.size if replacement == REDACTED
+          items << (replacement == REDACTED ? nil : :omission)
+          ends << last; cursor = last
+        end
+        keep.call(chars.length)
+        return if tokens.empty?
+        plain.each do |secret|
+          size = secret.length
+          spend(work, items.size + 4 * size + ((size * size) >> 6))
+          codes = secret.codepoints
+          table, full, accept = fragment_table(codes)
+          token = 0
+          items.each_with_index do |item, start|
+            token += 1 while token < tokens.size && tokens[token] < start
+            break if token == tokens.size
+            next if tokens[token] >= start + size || !(item.nil? || item == codes.first)
+            stop = match_end(items, start, table, full, accept, work, size)
+            yield ends[start], ends[stop] if stop
+          end
+        end
+      end
+
+      # On a document leaf/key pass final: false; the document (not its leaves)
+      # gets the existing document sweep after serialization. For a final scalar
+      # or map key both edit producers read the same base and it is written once.
+      # The caller owns the snapshot and catches exhaustion at the value root.
+      class EscapedBudget < PathBudget; end
+      def export_text(text, secrets, budget, final: true)
+        raise EscapedBudget if budget.work_spent?
+        return text unless text.include?('\\')
+        budget.spend(text.bytesize)
+        chars = text.chars
+        plain = normalized_secrets(secrets).plain
+        view = escaped_view(text, chars)
+        edits = SourceEdits.new
+        work = [0, 0, budget]
+        escaped_spelling_edits(view, plain, work, edits)
+        check_fragments = !edits.empty? && !plain.empty?
+        pair_pass(text, [], true) { |first, last, replacement| edits.add(first, last, replacement) } if final
+        if check_fragments
+          extra = SourceEdits.new
+          each_marker_fragment(chars, edits, view.markers, plain, work) { |first, last| extra.add(first, last, REDACTED) }
+          unless extra.empty?
+            extra.each_merged(chars.length) { |first, last, replacement| edits.add(first, last, replacement) }
+            # One closure and one verification, never a retry to a fixed point.
+            each_marker_fragment(chars, edits, view.markers, plain, work) { raise EscapedBudget }
+          end
+        end
+        edits.write(text, chars)
+      rescue Limit, MatchLimit
+        raise EscapedBudget
+      end
 
       # The runs [start, stop] (character indices) of a value shape's matches.
       def shape_runs(shape, text)
@@ -1946,10 +2175,7 @@ module TraceAI
         # index / 64 + 1 words: at most 2 * (size + size * (size - 1) / 128) words in all, which 2 * size +
         # size * size / 64 covers.
         spend(work, starts.length + size + 2 * size + ((size * size) >> 6))
-        table = Hash.new(0)
-        codes.each_with_index { |code, index| table[code] |= 1 << index }
-        full = (1 << (size + 1)) - 1
-        accept = 1 << size
+        table, full, accept = fragment_table(codes)
         output = []; cursor = 0; found = false
         starts.uniq.sort.each do |start|
           next if start < cursor
@@ -1963,6 +2189,12 @@ module TraceAI
         spend(work, (items.length - cursor) + output.length + 1) # the final copy, then map and join of the whole output
         output.concat(items[cursor..])
         output.slice_when { |a, b| a.nil? != b.nil? }.map { |run| run.first.nil? ? REDACTED * run.length : run.pack('U*') }.join
+      end
+
+      def fragment_table(codes)
+        table = Hash.new(0)
+        codes.each_with_index { |code, index| table[code] |= 1 << index }
+        [table, (1 << (codes.length + 1)) - 1, 1 << codes.length]
       end
 
       # The end of the longest match of the automaton from `start` that holds a placeholder and a literal, or nil.
@@ -2015,10 +2247,13 @@ module TraceAI
             runs = []
             offset = 0
             text.split(REDACTED, -1).each do |part|
-              found = part.index(secret)
-              while found
-                runs << [offset + found, offset + found + secret.length]
-                found = part.index(secret, found + secret.length)
+              to_char = nil
+              exact_hits(part, secret) do |first, last|
+                unless part.ascii_only?
+                  to_char ||= offset_maps(part)[1]
+                  first = to_char[first]; last = to_char[last]
+                end
+                runs << [offset + first, offset + last]
               end
               offset += part.length + REDACTED.length
             end

@@ -1,7 +1,7 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
+import { emitString, indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
 
 // Run every shared case, preferring only the bundle's TypeScript expectation when present.
 // Both the exact first export and the stability of the actual result are checked.
@@ -203,6 +203,127 @@ describe("escaped JSON separators at export", () => {
     expect(JSON.stringify(prose(input))).not.toContain("TAILSECRET");
     expect(JSON.stringify(json(input))).not.toContain("TAILSECRET");
     expect(scrubText(input)).not.toContain("TAILSECRET");
+  });
+});
+
+describe("escaped spellings at export", () => {
+  const raw = String.raw, bs = "\\", R = "<redacted>", fable = "FABLE/123";
+  const url = raw`go https:\/\/h.invalid\/p?`, component = raw`0\u002e`;
+  // Literal runtime inputs independent of the generated bundle. An absent expected string means unchanged.
+  const rows: [string, string, string?, string?][] = [
+    ["mixed-escape", raw`pre "F\u0041BLE\/123" post`, `pre "${R}" post`, fable],
+    ["backslash-quoted", raw`pre \"FABLE\/123\" post`, raw`pre \"${R}\" post`, fable],
+    ["unicode-escape", raw`xF\u0041BLE/123y`, `x${R}y`, fable],
+    ["surrogate-pair", raw`xFABLE\uD83D\uDE80123y`, `x${R}y`, "FABLE\u{1f680}123"],
+    ["quote-backslash", raw`xFABLE\"\\123y`, `x${R}y`, 'FABLE"' + bs + "123"],
+    ["public-escape-beside-hit", raw`"a\/b" F\u0041BLE\/123`, raw`"a\/b" ${R}`, fable],
+    ["unpaired-high-surrogate", raw`x\uD83D\u0046ABLE\/123y`, raw`x\uD83D${R}y`, fable],
+    ["unpaired-low-surrogate", raw`x\uDE80F\u0041BLE\/123y`, raw`x\uDE80${R}y`, fable],
+    ["invalid-escape", raw`x\qF\u0041BLE\/123y`, raw`x\q${R}y`, fable],
+    ["truncated-escape", raw`x${bs}u12F\u0041BLE\/123y`, raw`x${bs}u12${R}y`, fable],
+    ["userinfo", raw`go https:\/\/user:pass@host/ now`, raw`go https:\/\/${R}@host/ now`],
+    ["userinfo-escaped-colon-at", raw`go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now`, raw`go HTTPS:\/\/${R}\u0040h.invalid\/p now`],
+    ["query-value", url + raw`s\u0076=demo&model=ok#f`, url + raw`s\u0076=${R}&model=ok#f`],
+    ["control-double-escaped", raw`a FABLE\\/123 b F\\u0041BLE/123 c`, undefined, fable],
+    ["control-case", raw`fABLE\/123 and F\u0061BLE\/123`, undefined, fable],
+    ["control-double-escaped-url", raw`go https:\\/\\/user:pass@host/ now`],
+    ["control-userinfo-name-only", raw`go https:\/\/name@h.invalid\/p now`],
+    ["control-plain-backslashes", raw`C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2`, undefined, fable],
+    ["control-budget-at-max", url + component.repeat(31) + "field=demo now"],
+    ["budget-over-max", url + component.repeat(32) + "field=demo now", R],
+  ];
+  for (const [label, text, clean = text, secret] of rows) {
+    const secrets = secret ? [secret] : [];
+    test(`escaped-spelling-${label}-prose`, () => {
+      const first = scrubText(text, secrets);
+      expect(first).toBe(clean);
+      expect(scrubText(first, secrets)).toBe(first);
+    });
+    test(`escaped-spelling-${label}-json`, () => {
+      const first = scrubValue({ message: text }, secrets);
+      expect(first).toEqual(label === "budget-over-max" ? R : { message: clean });
+      expect(JSON.stringify(scrubValue(first, secrets))).toBe(JSON.stringify(first));
+    });
+  }
+  const key = raw`F\u0041BLE\/123 note`;
+  test("escaped-spelling-map-key", () => {
+    const first = scrubValue({ [key]: "keep", model: "keep" }, [fable]);
+    expect(first).toEqual({ [R + " note"]: "keep", model: "keep" });
+    expect(JSON.stringify(scrubValue(first, [fable]))).toBe(JSON.stringify(first));
+  });
+  test("a renamed key collides before its value can survive", () => {
+    const first = scrubValue({ [key]: 1, [R + " note"]: 2 }, [fable]);
+    expect(first).toEqual({ [R + " note"]: R });
+    expect(scrubValue(first, [fable])).toEqual(first);
+  });
+  test("logical document edits preserve a sibling's escapes, numeric lexeme and whitespace", () => {
+    const doc = raw`{ "n": 1.20e3, "msg": "F\\u0041BLE\\/123", "s":"a\/b" }`;
+    const first = scrubValue(doc, [fable]);
+    expect(first).toBe(doc.replace(raw`F\\u0041BLE\\/123`, R));
+    expect(scrubValue(first, [fable])).toBe(first);
+  });
+  test("an escaped userinfo and a secret own their union; the next URL is independent", () => {
+    const start = raw`https:\/\/`, input = start + raw`user:p\u0061ss@host/path ` + start + "u:p@next";
+    const first = scrubText(input, ["pass@host"]);
+    expect(first).toBe(start + R + "/path " + start + R + "@next");
+    expect(scrubText(first, ["pass@host"])).toBe(first);
+  });
+  test("decoded URL edits keep percent spellings, MIME hints, second-question prefixes and empty values", () => {
+    const query = url + raw`s%76=demo&mime_type=audio%2Fpcm&content=AQIDBA%3D%3D&q=page${bs}u003fsv=x&sv=#keep`;
+    const want = url + raw`s%76=${R}&mime_type=audio%2Fpcm&content=<omitted: 8 base64 chars>&q=page${bs}u003fsv=${R}&sv=#keep`;
+    expect(emitString(query)).toBe(want);
+    expect(emitString(want)).toBe(want);
+  });
+  test("omission markers bound URL edits and secret coverage", () => {
+    const marker = "<omitted: media>", input = url + raw`s\u0076=${bs}u0078${marker}&page=2`;
+    const first = scrubText(input, ["x<omitted: medi"]);
+    expect(first).toBe(url + raw`s\u0076=${R}${marker}&page=2`);
+    expect(scrubText(first, ["x<omitted: medi"])).toBe(first);
+  });
+  test("every short control escape can be part of one exact secret", () => {
+    const first = scrubText(raw`before ABC\b\f\n\r\tXYZ after`, ["ABC\b\f\n\r\tXYZ"]);
+    expect(first).toBe(`before ${R} after`);
+  });
+  test("overlapping secrets form one run and a touching occurrence stays distinct", () => {
+    const input = raw`ab${bs}u0063defghijab${bs}u0063defgh`, secrets = ["abcdefgh", "cdefghij"];
+    const first = scrubText(input, secrets);
+    expect(first).toBe(R + R);
+    expect(scrubText(first, secrets)).toBe(first);
+  });
+  test("a raw mask that cuts an escaped occurrence leaves no prefix in values or keys", () => {
+    const input = raw`pre F${bs}u0041BLE/1234 post`, secrets = [fable, "BLE/1234"], want = `pre ${R} post`;
+    expect(scrubText(input, secrets)).toBe(want);
+    expect(scrubValue({ [input]: input }, secrets)).toEqual({ [want]: want });
+    expect(scrubValue({ [want]: want }, secrets)).toEqual({ [want]: want });
+  });
+  test("public decoded prose is not passed to the credential pair or shape rules", () => {
+    const input = raw`log pa${bs}u0073sword=public and ${bs}u0073k-` + "a".repeat(24);
+    expect(emitString(input)).toBe(input);
+  });
+  test("the recognition pass spends the enclosing value's remaining text budget", () => {
+    const text = raw`FABLE\/123`, budget = { nodes: 100, text: text.length + "message".length, seen: new WeakSet<object>() };
+    expect(scrubValue({ message: text }, [fable], "", 0, false, budget)).toBe(R);
+  });
+  test("a new placeholder beside a piece close hides the tail on the first emit", () => {
+    const first = emitString(raw`log \"token=F\u0041BLE\/123" tail, model=ok`, "value", undefined, [fable]);
+    expect(first).toBe(raw`log \"token=${R}, model=ok`);
+    expect(emitString(first, "value", undefined, [fable])).toBe(first);
+  });
+  test("escapes are read at bounded forward positions in 10,000 malformed regions", () => {
+    const region = raw`https:\q F${bs}u12 z `, text = region.repeat(10_000);
+    const exec = RegExp.prototype.exec;
+    let last = -1, probes = 0, backward = false;
+    const spy = jest.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, input: string) {
+      if (input === text && this.sticky && input[this.lastIndex] === "\\") {
+        probes++; backward ||= this.lastIndex <= last; last = this.lastIndex;
+      }
+      return exec.call(this, input);
+    });
+    let clean: string;
+    try { clean = emitString(text, "value", undefined, [fable]); } finally { spy.mockRestore(); }
+    expect(clean).toBe(text);
+    expect(probes).toBe(20_000);
+    expect(backward).toBe(false);
   });
 });
 

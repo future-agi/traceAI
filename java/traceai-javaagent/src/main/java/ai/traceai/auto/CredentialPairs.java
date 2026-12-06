@@ -97,7 +97,7 @@ final class CredentialPairs {
     }
     private static boolean encodedNbsp(String text, int k) { return k >= 0 && k + 6 <= text.length() && text.regionMatches(true, k, "%C2%A0", 0, 6); }
     private static boolean jsonSpaceEscape(char c) { return c == 't' || c == 'n' || c == 'r' || c == 'f' || c == 'b'; }
-    private static int hex4(String text, int k) {
+    static int hex4(String text, int k) {
         if (k + 4 > text.length()) return -1;
         int value = 0;
         for (int j = k; j < k + 4; j++) {
@@ -488,6 +488,14 @@ final class CredentialPairs {
         return pass.run();
     }
 
+    /** Collect the same writes without rendering: the escaped-spelling pass reads the unchanged base. */
+    static void sweepEdits(String text, EscapedSpellings.Edits edits) {
+        if (!enabled) return;
+        Pass pass = new Pass(text, null, null, true, false);
+        pass.edits = edits;
+        pass.run();
+    }
+
     /** The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too. */
     private static final String OMITTED_MARK = "<omitted";
 
@@ -505,6 +513,7 @@ final class CredentialPairs {
         /** Forward-only marker cursor. Keep it past EOF after the first unsuccessful search. */
         int nextMark = -1;
         java.util.function.IntConsumer window;
+        EscapedSpellings.Edits edits;
         int closeFrom = Integer.MAX_VALUE, closeAt = -1;
         boolean closeKey;
 
@@ -849,8 +858,11 @@ final class CredentialPairs {
                     if (spanEnd >= 0 && !(userinfo && stop > spanEnd)) { i = Math.max(spanEnd, i + 1); continue; }
                 }
                 if (start >= copied && stop >= start) {
-                    if (out == null) out = new StringBuilder(length);
-                    out.append(text, copied, start).append(replacement);
+                    if (edits != null) edits.add(start, stop, replacement);
+                    else {
+                        if (out == null) out = new StringBuilder(length);
+                        out.append(text, copied, start).append(replacement);
+                    }
                     copied = stop;
                     i = Math.max(stop, i + 1);
                     continue;

@@ -37,6 +37,137 @@ class PrivacyCatalogTest < Minitest::Test
     assert_empty failures, "#{failures.length}/#{cases.length} privacy fixtures failed:\n" + failures.join("\n")
   end
 
+  # Runtime strings, not JSON source. Each named row exercises both fixture
+  # sites, including a second complete export with the same snapshot.
+  r = P::REDACTED
+  fable = ['FABLE/123']
+  bs = '\\'
+  url = 'go https:\/\/h.invalid\/p?'
+  rows = [
+    ['mixed-escape', 'pre "F\u0041BLE\/123" post', "pre \"#{r}\" post", fable],
+    ['backslash-quoted', 'pre \"FABLE\/123\" post', 'pre \"' + r + '\" post', fable],
+    ['unicode-escape', 'xF\u0041BLE/123y', "x#{r}y", fable],
+    ['surrogate-pair', 'xFABLE\uD83D\uDE80123y', "x#{r}y", ["FABLE\u{1f680}123"]],
+    ['quote-backslash', 'xFABLE\"' + bs * 2 + '123y', "x#{r}y", ['FABLE"\123']],
+    ['public-escape-beside-hit', '"a\/b" F\u0041BLE\/123', '"a\/b" ' + r, fable],
+    ['unpaired-high-surrogate', 'x\uD83D\u0046ABLE\/123y', 'x\uD83D' + r + 'y', fable],
+    ['unpaired-low-surrogate', 'x\uDE80F\u0041BLE\/123y', 'x\uDE80' + r + 'y', fable],
+    ['invalid-escape', 'x\qF\u0041BLE\/123y', 'x\q' + r + 'y', fable],
+    ['truncated-escape', 'x\u12F\u0041BLE\/123y', 'x\u12' + r + 'y', fable],
+    ['userinfo', 'go https:\/\/user:pass@host/ now', 'go https:\/\/' + r + '@host/ now', []],
+    ['userinfo-escaped-colon-at', 'go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now',
+     'go HTTPS:\/\/' + r + '\u0040h.invalid\/p now', []],
+    ['query-value', url + 's\u0076=demo&model=ok#f', url + 's\u0076=' + r + '&model=ok#f', []],
+    ['control-double-escaped', 'a FABLE' + bs * 2 + '/123 b F' + bs * 2 + 'u0041BLE/123 c', nil, fable],
+    ['control-case', 'fABLE\/123 and F\u0061BLE\/123', nil, fable],
+    ['control-double-escaped-url', 'go https:' + bs * 2 + '/' + bs * 2 + '/user:pass@host/ now', nil, []],
+    ['control-userinfo-name-only', 'go https:\/\/name@h.invalid\/p now', nil, []],
+    ['control-plain-backslashes', 'C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2', nil, fable],
+    ['control-budget-at-max', url + '0\u002e' * (P::MAX_DEPTH - 1) + 'field=demo now', nil, []],
+    ['budget-over-max', url + '0\u002e' * P::MAX_DEPTH + 'field=demo now', r, []]
+  ]
+  rows.each do |label, text, clean, secrets|
+    %w[prose json].each do |site|
+      name = "escaped-spelling-#{label}-#{site}"
+      define_method("test_#{name.tr('-', '_')}") do
+        expected_text = clean || text
+        if label == 'budget-over-max'
+          assert_raises(P::EscapedBudget) { P.export_text(text, secrets, P::Budget.new) }
+        else
+          assert_equal expected_text, P.export_text(text, secrets, P::Budget.new), name
+        end
+        framed = site == 'json'
+        value = framed ? {'message' => text} : text
+        expected = framed && label != 'budget-over-max' ? {'message' => expected_text} : expected_text
+        export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, framed) }
+        actual = export.call(value)
+        assert_equal expected, actual, name
+        assert_equal actual, export.call(actual), "#{name}: second export"
+      end
+    end
+  end
+
+  def test_escaped_spelling_map_key
+    key = 'F\u0041BLE\/123 note'
+    public_key = '<redacted> note'
+    secrets = ['FABLE/123']
+    [{key => 'keep', 'model' => 'keep'}, {key => 'keep', public_key => 'other', 'model' => 'keep'}].each do |value|
+      actual = P.export_value(value, secrets)
+      assert_equal({public_key => (value.key?(public_key) ? P::REDACTED : 'keep'), 'model' => 'keep'}, actual)
+      assert_equal actual, P.export_value(actual, secrets)
+    end
+  end
+
+  def test_escaped_spelling_edit_union_and_fragment_closure
+    source = 'é https:\/\/us:pa\u0073s@host/ and ?s\u0076=abc<omitted: media>&x=ok'
+    expected = 'é https:\/\/<redacted>/ and ?s\u0076=<redacted><omitted: media>&x=ok'
+    assert_equal expected, P.export_text(source, ['pass@host'], P::Budget.new)
+    source = 'pre F\u0041BLE\/123tail post'
+    secrets = ['FABLE/123', 'zzzzztail']
+    actual = P.export_text(source, secrets, P::Budget.new)
+    assert_equal 'pre <redacted> post', actual
+    assert_equal actual, P.export_value(actual, secrets)
+  end
+
+  def test_escaped_spelling_query_media_and_second_question_own_only_the_value
+    prefix = 'https:\/\/h.invalid\/p?'
+    text = prefix + 'audio=AQIDBA==&x=y?%73%76=demo&model=ok#keep'
+    expected = prefix + 'audio=<omitted: 8 base64 chars>&x=y?%73%76=<redacted>&model=ok#keep'
+    actual = P.export_text(text, [], P::Budget.new)
+    assert_equal expected, actual
+    assert_equal actual, P.export_text(actual, [], P::Budget.new)
+  end
+
+  def test_escaped_spelling_document_leaves_and_provider_byte_alias
+    secrets = ['FABLE/123']
+    literal = 'FABLE\/123'
+    source = A::Codec.generate({'message' => literal, literal + ' note' => 'keep', 'other' => 'a\/b'})
+    actual = P.export_value(source, secrets)
+    assert_equal({'message' => P::REDACTED, '<redacted> note' => 'keep', 'other' => 'a\/b'}, A::Codec.parse(actual))
+    assert_equal actual, P.export_value(actual, secrets)
+    untouched = '{ "other" : "a\/b" }'
+    assert_equal untouched, P.export_value(untouched, secrets)
+
+    entry = {'token' => literal, 'bytes' => literal.bytes}
+    response = {'choices' => [{'logprobs' => {'content' => [entry]}}]}
+    clean = P.scrub_provider_response(response, secrets).dig('choices', 0, 'logprobs', 'content', 0)
+    assert_equal({'token' => P::REDACTED, 'bytes' => P::REDACTED}, clean)
+    assert_equal literal.bytes, entry['bytes']
+  end
+
+  def test_escaped_spelling_short_controls_and_match_boundaries
+    assert_equal P::REDACTED, P.export_text('abc\b\f\n\r\t', ["abc\b\f\n\r\t"], P::Budget.new)
+    ['\\q', '\\uD800', P::REDACTED, '<omitted: media>'].each do |boundary|
+      source = 'FABLE' + boundary + '\/123'
+      assert_equal source, P.export_text(source, ['FABLE' + boundary + '/123'], P::Budget.new)
+    end
+    prefix = 'log password' + '\\' + 'u003d'
+    assert_equal prefix + P::REDACTED, P.export_text(prefix + 'FABLE\/123 tail', ['FABLE/123'], P::Budget.new)
+  end
+
+  def test_escaped_spelling_text_budget_is_shared_with_the_base
+    budget = P::Budget.new
+    text = 'no match \/'
+    budget.spend(P::CATALOG['limits']['max_text_chars'] - text.bytesize)
+    assert_equal text, P.export_text(text, [], budget)
+    assert_raises(P::EscapedBudget) { P.export_text(text, [], budget) }
+  end
+
+  def test_escaped_spelling_decoder_reads_each_escape_once
+    text = 'https:\q/"\uD800 ' * 10_000
+    reader = A::Codec.method(:string_escape)
+    calls = 0
+    probe = lambda do |raw, at|
+      calls += 1
+      raise Minitest::Assertion, 're-read an escape' if calls > 20_000
+      reader.call(raw, at)
+    end
+    A::Codec.stub(:string_escape, probe) do
+      assert_equal text, P.export_text(text, ['FABLE/123'], P::Budget.new)
+    end
+    assert_equal 20_000, calls
+  end
+
   def test_s6_credential_catalog_is_consistent_in_all_harvesting_sites
     names = P::CATALOG['credentials']['patterns'].map { |item| item['example'] }
     names += P::CATALOG['credentials']['seed_names']
@@ -136,6 +267,27 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal 1, stderr.lines.length
   ensure
     file&.unlink
+  end
+end
+
+class ExportBoundaryTest
+  def test_escaped_spelling_snapshot_uses_one_registry_read
+    source = 'pre \"FABLE\/123\" post'
+    original = record
+    original.name = source
+    original.attributes = {source => source}
+    registry = A::SecretRegistry.new
+    registry.register('FABLE/123')
+    reads = 0
+    copy = A.stub(:secret_values, -> { reads += 1; registry.snapshot }) do
+      P.snapshot(original, A::ExportResource.new({}), A::Config.new({}, env: {}))
+    end
+    expected = 'pre \"<redacted>\" post'
+    assert_equal expected, copy.name
+    assert_equal({expected => expected}, copy.attributes)
+    assert_equal 1, reads
+    assert_equal source, original.name
+    assert_equal({source => source}, original.attributes)
   end
 end
 
