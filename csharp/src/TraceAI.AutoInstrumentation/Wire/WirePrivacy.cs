@@ -193,9 +193,9 @@ internal static class WirePrivacy
         }
         return value switch {
             null=>null,
-            string text=>PrivacyCatalog.String(text,path,hints,secrets,framed,shapes:shapes),
-            JsonNode node when node.GetType().Assembly==typeof(JsonNode).Assembly=>WireCore.J(PrivacyCatalog.Scrub(SafeJson(node,depth,ref remaining),path,hints,secrets,framed,shapes:shapes)),
-            JsonElement element=>WireCore.J(PrivacyCatalog.Scrub(JsonNode.Parse(element.GetRawText()),path,hints,secrets,framed,shapes:shapes)),
+            string text=>CarryTextShape(text,PrivacyCatalog.String(text,path,hints,secrets,framed,shapes:shapes)),
+            JsonNode node when node.GetType().Assembly==typeof(JsonNode).Assembly=>RenderNative(PrivacyCatalog.Scrub(SafeJson(node,depth,ref remaining),path,hints,secrets,framed,shapes:shapes)),
+            JsonElement element=>RenderNative(PrivacyCatalog.Scrub(JsonNode.Parse(element.GetRawText()),path,hints,secrets,framed,shapes:shapes)),
             double number when !double.IsFinite(number)=>PrivacyCatalog.String(number.ToString(System.Globalization.CultureInfo.InvariantCulture),path,hints,secrets,framed,shapes:shapes),
             float number when !float.IsFinite(number)=>PrivacyCatalog.String(number.ToString(System.Globalization.CultureInfo.InvariantCulture),path,hints,secrets,framed,shapes:shapes),
             bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal=>PrivacyCatalog.Context(path,hints).Payload?PrivacyCatalog.OtherMedia:value,
@@ -254,6 +254,109 @@ internal static class WirePrivacy
         }
         catch { return Redacted; }
     }
+    // Scrub's public representation of a native JSON value is already a string. Keep a
+    // weak type bit, not the source DOM or its contents: BASE masks, budgets, mapping and
+    // projection must still see exactly WireCore.J's bytes. Ordinary JSON *text* has no bit.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string,object> NativeJson=new();
+    private static readonly object JsonType=new();
+    private static string MarkNative(string text)
+    {
+        NativeJson.GetValue(text,static _=>JsonType);
+        return text;
+    }
+    private static string RenderNative(JsonNode? node)=>MarkNative(WireCore.J(node));
+
+    private static string CarryTextShape(string source,string result)
+    {
+        if(!ReferenceEquals(source,result) && source.Length>0 && result.Length>0 &&
+            source[0]==result[0] && result[0] is ('{' or '[' or '"') && NativeJson.TryGetValue(source,out _)) MarkNative(result);
+        return result;
+    }
+
+    // Both arguments are detached scrub results. Never inspect a host DOM, array or
+    // iterator again. Carry only the representation, never a less-redacted value.
+    internal static void CarryNativeShape(object? before,object? after)
+    {
+        if(ReferenceEquals(before,after)) return;
+        if(before is string source && after is string result) CarryTextShape(source,result);
+        else if(before is object[] a && after is object[] b && a.Length==b.Length)
+            for(int i=0;i<a.Length;i++) CarryNativeShape(a[i],b[i]);
+    }
+
+    private static JsonNode? EmitNode(JsonNode? node)
+    {
+        if(node is JsonObject obj)
+        {
+            var result=new JsonObject();
+            foreach(var (key,item) in obj)
+            {
+                var name=EmitKey(key);
+                result[name]=result.ContainsKey(name)?JsonValue.Create(Redacted):EmitNode(item);
+            }
+            return result;
+        }
+        if(node is JsonArray array)
+        {
+            var result=new JsonArray();
+            foreach(var item in array) result.Add(EmitNode(item));
+            return result;
+        }
+        return node is JsonValue scalar && scalar.TryGetValue<string>(out var leaf)
+            ?JsonValue.Create(EmitString(leaf)):node?.DeepClone();
+    }
+
+    private static string EmitTagString(string text)
+    {
+        if(!text.Contains('\\') || !NativeJson.TryGetValue(text,out _)) return EmitString(text);
+        try
+        {
+            var before=JsonNode.Parse(text);
+            var after=EmitNode(before);
+            return JsonNode.DeepEquals(before,after)?text:RenderNative(after);
+        }
+        catch { return Redacted; }
+    }
+
+    // A string leaf containing JSON is one document; sweep its original spelling in place.
+    internal static string EmitString(string value)
+    {
+        if(!value.Contains('\\')) return value;
+        bool document=false;
+        try { document=PrivacyJson(value) is JsonObject or JsonArray; } catch(JsonException) { }
+        try { return PrivacyCatalog.Sweep(value,document); } catch { return Redacted; }
+    }
+    internal static string EmitKey(string key)
+    {
+        try { return PrivacyCatalog.Sweep(key); } catch { return Redacted; }
+    }
+    internal static object? Emit(object? value)
+    {
+        if(value is string text) return EmitTagString(text);
+        if(value is not object[] items) return value;
+        // The base walk detached these arrays. Preserve the element type for
+        // serializers that distinguish a string[] or jagged array from object[].
+        object?[]? copy=null;
+        for(int i=0;i<items.Length;i++)
+        {
+            var item=Emit(items[i]);
+            if(!ReferenceEquals(item,items[i])) (copy??=(object?[])items.Clone())[i]=item;
+        }
+        return copy??items;
+    }
+    internal static Dictionary<string,object?> EmitTags(IEnumerable<KeyValuePair<string,object?>> tags)
+    {
+        var result=new Dictionary<string,object?>(StringComparer.Ordinal);
+        foreach(var pair in tags)
+        {
+            string name=EmitKey(pair.Key);
+            result[name]=result.ContainsKey(name)?Redacted:Emit(pair.Value);
+        }
+        return result;
+    }
+    internal static object ExportScrub(object value,IEnumerable<string>? secrets=null,string path="",Dictionary<string,PrivacyCatalog.Hint>? hints=null,bool framed=true)=>
+        Emit(Scrub(value,secrets,path,hints,framed))!;
+    internal static string ExportScrubString(string value,IEnumerable<string>? secrets=null,string path="",Dictionary<string,PrivacyCatalog.Hint>? hints=null,bool framed=true)=>
+        EmitString(ScrubString(value,secrets,path,hints,framed));
     private static JsonNode? PrivacyJson(string value)
     {
         var text=value.AsSpan().TrimStart();

@@ -256,8 +256,10 @@ func nextPair(t []rune, start int, spaced bool) bool {
 
 // pairValueEnd is the true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that
 // starts with a private key header runs to the key's end line; a quoted value is read to its closing quote and then on.
-func pairValueEnd(t []rune, start int) int {
-	length := len(t)
+func (p *pairScan) pairValueEnd(start int) int {
+	// Bound the scan, not nextPair's lookahead: a delimiter before the
+	// limit is still a delimiter if the following name straddles the limit.
+	t, length := p.t, p.limit
 	if start >= length {
 		return length
 	}
@@ -415,11 +417,37 @@ func separatorAt(t []rune, k int) int {
 	return 0
 }
 
+// escapedSeparatorLead is the text after the backslash run of a JSON-escaped '=' or ':' up to its last hex digit; escapedSeparator
+// is one backslash and that text, which every escaped separator holds. Both are built without writing the escape itself.
+const (
+	escapedSeparatorLead = "u003"
+	escapedSeparator     = "\\" + escapedSeparatorLead
+)
+
+// escapedSeparatorWidth is the width of a JSON-escaped '=' or ':' at k, or 0: a run of one or more backslashes (JSON escaping at
+// any nesting depth), the letter u and the hex digits 003d, 003D, 003a or 003A. The width is the run and those five characters.
+// The "://" exclusion of ':' does not apply. Only the sweep (escapedPairs) reads it; separatorAt is unchanged.
+func escapedSeparatorWidth(t []rune, k int) int {
+	j := k
+	for j < len(t) && t[j] == '\\' {
+		j++
+	}
+	if j == k || j+5 > len(t) || !runesAt(t, j, escapedSeparatorLead) {
+		return 0
+	}
+	switch t[j+4] {
+	case 'd', 'D', 'a', 'A':
+		return j - k + 5
+	}
+	return 0
+}
+
 // separatorValueEnd is the true end of the value of the pair whose separator (of size) is at k: up to 8 spaces after the
 // separator, then pairValueEnd, or the line end after a list header name.
-func separatorValueEnd(t []rune, k, size int) int {
+func (p *pairScan) separatorValueEnd(k, size int) int {
+	t := p.t
 	value := k + size
-	for value < len(t) && value-k-size < 8 && t[value] == ' ' {
+	for value < p.limit && value-k-size < 8 && t[value] == ' ' {
 		value++
 	}
 	name := k
@@ -427,13 +455,14 @@ func separatorValueEnd(t []rune, k, size int) int {
 		name--
 	}
 	if pairListHeaders[privacyRules.normalize(string(t[name:k]))] {
-		return lineEnd(t, value)
+		return p.lineEnd(value)
 	}
-	return pairValueEnd(t, value)
+	return p.pairValueEnd(value)
 }
 
-func lineEnd(t []rune, k int) int {
-	for k < len(t) && t[k] != '\n' && t[k] != '\r' {
+func (p *pairScan) lineEnd(k int) int {
+	t := p.t
+	for k < p.limit && t[k] != '\n' && t[k] != '\r' {
 		k++
 	}
 	return k
@@ -442,8 +471,12 @@ func lineEnd(t []rune, k int) int {
 // consumedEnd: no rule leaves an '=', ':' or %3D unread at the end of the text it consumed. While t[start:stop] ends at a
 // separator that is a credential or undecided pair (decide gives that pair's value end, or -1), the replacement runs on to that
 // pair's value end.
-func consumedEnd(t []rune, start, stop int, decide func(k, size, floor int, readEnd bool) int) int {
+func (p *pairScan) consumedEnd(start, stop int) int {
+	t := p.t
 	for stop > start {
+		if stop >= p.limit && p.limit < len(t) {
+			return p.limit
+		}
 		size := 0
 		if (t[stop-1] == '=' || t[stop-1] == ':') && separatorAt(t, stop-1) != 0 {
 			size = 1
@@ -452,7 +485,7 @@ func consumedEnd(t []rune, start, stop int, decide func(k, size, floor int, read
 		} else {
 			return stop
 		}
-		end := decide(stop-size, size, start, true)
+		end := p.decide(stop-size, size, start, true)
 		if end <= stop {
 			return stop
 		}
@@ -593,9 +626,16 @@ func jsonStringEnd(t []rune, start int) int {
 	return len(t)
 }
 
-func jsonMemberBoundary(t []rune, end int) bool {
-	for end < len(t) && javaSpace(t[end]) {
-		end++
+func (p *pairScan) jsonMemberBoundary(end int) bool {
+	t := p.t
+	if p.spaceFrom <= end && end < p.spaceEnd {
+		end = p.spaceEnd
+	} else {
+		p.spaceFrom = end
+		for end < len(t) && javaSpace(t[end]) {
+			end++
+		}
+		p.spaceEnd = end
 	}
 	return end >= len(t) || t[end] == ',' || t[end] == '}' || t[end] == ']'
 }
@@ -646,34 +686,37 @@ var jsonNumberPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:
 // jsonValueEnd is the end of the value of a quoted credential name: (a) a quoted string ends at its closing quote, in the
 // spelling of the name's quote; (b) a number, true, false or null ends before ',', '}', ']' or the end of the text; (c) anything
 // else is prose and runs to its true end (the line end for a list header).
-func jsonValueEnd(t []rune, start int, listHeader bool, quote string) int {
-	length := len(t)
+func (p *pairScan) jsonValueEnd(start int, listHeader bool, quote string) int {
+	t, length := p.t, p.limit
 	if start >= length {
 		return start
 	}
 	if quote == entityQuote && runesAt(t, start, entityQuote) {
-		return entityStringEnd(t, start)
+		return entityStringEnd(t[:length], start)
 	}
 	if quote == escapedQuote && runesAt(t, start, escapedQuote) {
-		return escapedStringEnd(t, start)
+		return escapedStringEnd(t[:length], start)
 	}
 	if t[start] == '"' || t[start] == '\'' {
-		return jsonStringEnd(t, start)
+		return jsonStringEnd(t[:length], start)
 	}
 	end := start
 	for end < length && strings.ContainsRune("0123456789+-.eEtrufalsn", t[end]) {
 		end++
 	}
-	if (end >= length || strings.ContainsRune(",}] \t\r\n", t[end])) && jsonMemberBoundary(t, end) {
+	if end == length && length < len(t) {
+		return length
+	}
+	if (end >= length || strings.ContainsRune(",}] \t\r\n", t[end])) && p.jsonMemberBoundary(end) {
 		scalar := string(t[start:end])
 		if scalar == "true" || scalar == "false" || scalar == "null" || jsonNumberPattern.MatchString(scalar) {
 			return end
 		}
 	}
 	if listHeader {
-		return lineEnd(t, start)
+		return p.lineEnd(start)
 	}
-	return pairValueEnd(t, start)
+	return p.pairValueEnd(start)
 }
 
 // pairName is a credential name for the pair rule, with the command-line and bracket spellings undone first: --password,
@@ -692,6 +735,11 @@ func pairName(name string) bool {
 
 // pairScan is one run of the pair rule over one text.
 type pairScan struct {
+	// Value readers stop at limit; lookaheads and name reads use all of t.
+	// The base pass uses len(t). The emit pass sets limit before each read.
+	limit               int
+	spaceFrom, spaceEnd int
+
 	t      []rune
 	s      string // the text, for the value shapes read at a --name's value start
 	bytes  []int  // the byte offset of each rune of s, and len(s)
@@ -859,13 +907,13 @@ func (p *pairScan) quotedPair(q quotedName) (bool, string) {
 func (p *pairScan) equalsValueEnd(k, size int, name string) int {
 	t := p.t
 	value := k + size
-	for value < len(t) && value-k-size < 8 && t[value] == ' ' {
+	for value < p.limit && value-k-size < 8 && t[value] == ' ' {
 		value++
 	}
 	if pairListHeaders[privacyRules.normalize(name)] {
-		return lineEnd(t, value)
+		return p.lineEnd(value)
 	}
-	return pairValueEnd(t, value)
+	return p.pairValueEnd(value)
 }
 
 // decide hands a separator inside or at the end of consumed text (read back no further than floor) to the branch that reads it:
@@ -882,10 +930,10 @@ func (p *pairScan) decide(k, size, floor int, readEnd bool) int {
 				return k
 			}
 			value := k + 1
-			for value < len(t) && javaSpace(t[value]) {
+			for value < p.limit && javaSpace(t[value]) {
 				value++
 			}
-			return jsonValueEnd(t, value, pairListHeaders[privacyRules.normalize(name)], q.quote)
+			return p.jsonValueEnd(value, pairListHeaders[privacyRules.normalize(name)], q.quote)
 		}
 		if pair {
 			if readEnd {
@@ -898,7 +946,7 @@ func (p *pairScan) decide(k, size, floor int, readEnd bool) int {
 		return -1
 	}
 	if readEnd {
-		return separatorValueEnd(t, k, size)
+		return p.separatorValueEnd(k, size)
 	}
 	return k
 }
@@ -979,15 +1027,13 @@ func (p *pairScan) wordEnd(begin, value int) int {
 	if last >= 0 && last != first {
 		valueEnd = max(valueEnd, p.decide(last, separatorAt(t, last), begin, true))
 	}
-	return consumedEnd(t, begin, valueEnd, p.decide)
+	return p.consumedEnd(begin, valueEnd)
 }
 
-// credentialPairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds
-// the spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts inside one is left as the
-// catalog wrote it. An omission span shields nothing.
-func credentialPairs(s string, skip []pairSpan) string {
+// newPairScan reads s as runes for one run of the pair rule; skip holds the catalog's spans (omission spans are dropped).
+func newPairScan(s string, skip []pairSpan) *pairScan {
 	t := []rune(s)
-	p := &pairScan{t: t, s: s, known: map[string]bool{}}
+	p := &pairScan{t: t, s: s, limit: len(t), known: map[string]bool{}}
 	p.bytes = make([]int, 0, len(t)+1)
 	for at := range s {
 		p.bytes = append(p.bytes, at)
@@ -999,6 +1045,188 @@ func credentialPairs(s string, skip []pairSpan) string {
 			p.starts = append(p.starts, span.start)
 		}
 	}
+	return p
+}
+
+// ExportString and ExportKey operate only on the finished export view. Never use
+// them during capture or an intermediate walk: the SDK and our own masks and
+// budgets must all see the original walk's lengths, paths and omission markers.
+func ExportString(s string) string {
+	// A re-encoded piece can end with a literal separator and the placeholder
+	// followed by its (possibly escaped) closing quote. No escaped separator
+	// need survive. The string walk decodes pieces; the map key walk does not.
+	pieces := strings.Contains(s, CredentialRedacted+`"`) || strings.Contains(s, CredentialRedacted+`\`)
+	if !pieces && !strings.Contains(s, escapedSeparator) {
+		return s
+	}
+	p := newPairScan(s, nil)
+	return p.sweep(pairDocument(s), pieces, p.sweepValueEnd)
+}
+
+func ExportKey(key string) string { return escapedPairs(key, false) }
+
+// sweepMarker is the omission marker the sweep never writes over or splits (no colon, so a bare "<omitted>" is one too).
+const sweepMarker = "<omitted"
+
+// escapedPairs is the sweep of one final exported string: a JSON-escaped '=' or ':' (escapedSeparatorWidth) is read as a
+// separator of that width, by the quoted '=' branch after a quoted credential or undecided name and else by the separator branch,
+// so that one pass hides the value after it. Every other branch of the base pass is off. Each value end then meets the end rule:
+//   - document only (s is the final text of a value parsed as a JSON object or array): the value stops at the close quote of the
+//     JSON string it lies in (the first '"' from the value start that no backslash escapes), and when that string is an object
+//     key (JSON whitespace and ':' after the close) nothing is written. So every write stays inside one JSON string, and the
+//     document stays valid JSON with the same keys;
+//   - the value stops right before the first omission marker in it (sweepMarker), and nothing is written when one starts it;
+//   - there is no stop at the placeholder: a value that starts at or runs into one is replaced, the placeholder with it.
+//
+// The sweep only replaces spans of its input with the placeholder, so its output hides at least what its input hides.
+func escapedPairs(s string, document bool) string {
+	if !strings.Contains(s, escapedSeparator) {
+		return s
+	}
+	p := newPairScan(s, nil)
+	return p.sweep(document, false, p.sweepValueEnd)
+}
+
+// partialPrivacy may have written a placeholder at the end of a decoded pair,
+// then restored the piece's quote and copied outside text. On another walk the
+// literal separator consumes that tail. Recognize the boundary at emit so the
+// first export already masks to the same value end, without decoding again.
+func decodedPiecePair(t []rune, i int) bool {
+	if t[i] != '=' && t[i] != ':' {
+		return false
+	}
+	start := i + 1
+	for start < len(t) && start-i-1 < 8 && t[start] == ' ' {
+		start++
+	}
+	if !runesAt(t, start, CredentialRedacted) {
+		return false
+	}
+	quote := start + len(CredentialRedacted)
+	for quote < len(t) && t[quote] == '\\' {
+		quote++
+	}
+	return quote < len(t) && t[quote] == '"'
+}
+
+func (p *pairScan) sweepValueEnd(start int, header bool) int {
+	if header {
+		return p.lineEnd(start)
+	}
+	return p.consumedEnd(start, p.pairValueEnd(start))
+}
+
+func (p *pairScan) sweep(document, pieces bool, valueEnd func(start int, header bool) int) string {
+	t, s := p.t, p.s
+	length, copied, i := len(t), 0, 0
+	var out strings.Builder
+	changed := false
+	// The marker positions are found once, on the first value; a close quote found from one value start serves every later
+	// start up to it. Each start is at a JSON string token boundary, after the escaped or literal separator and its spaces.
+	var marks []int
+	marked := false
+	markAt, closeAt := 0, -1
+	key := false
+	bound := func(start int) int {
+		stop := length
+		if document {
+			if start > closeAt {
+				k := start
+				for k < length && t[k] != '"' {
+					if t[k] == '\\' {
+						k += 2
+					} else {
+						k++
+					}
+				}
+				closeAt = min(k, length)
+				k = closeAt + 1
+				for k < length && (t[k] == ' ' || t[k] == '\t' || t[k] == '\n' || t[k] == '\r') {
+					k++
+				}
+				key = k < length && t[k] == ':'
+			}
+			if key {
+				return -1
+			}
+			stop = closeAt
+		}
+		if !marked {
+			marked = true
+			for k := 0; k < length; k++ {
+				if t[k] == '<' && runesAt(t, k, sweepMarker) {
+					marks = append(marks, k)
+				}
+			}
+		}
+		for markAt < len(marks) && marks[markAt] < start {
+			markAt++
+		}
+		if markAt < len(marks) {
+			if marks[markAt] == start {
+				return -1
+			}
+			stop = min(stop, marks[markAt])
+		}
+		return stop
+	}
+	for i < length {
+		size := escapedSeparatorWidth(t, i)
+		if pieces && decodedPiecePair(t, i) {
+			size = 1
+		}
+		if size == 0 {
+			if t[i] == '\\' {
+				// The whole backslash run at once: the scan stays linear.
+				for i < length && t[i] == '\\' {
+					i++
+				}
+			} else {
+				i++
+			}
+			continue
+		}
+		var name string
+		var pair, overflow bool
+		if q, ok := jsonName(t, i); ok {
+			pair, name = p.quotedPair(q)
+		}
+		if !pair {
+			pair, name, overflow = p.separatorPair(i, size, copied)
+		}
+		if !pair {
+			i += size
+			continue
+		}
+		start := i + size
+		for start < length && start-i-size < 8 && t[start] == ' ' {
+			start++
+		}
+		p.limit = bound(start)
+		if p.limit < 0 {
+			i += size
+			continue
+		}
+		stop := valueEnd(start, !overflow && pairListHeaders[privacyRules.normalize(name)])
+		out.WriteString(s[p.bytes[copied]:p.bytes[start]])
+		out.WriteString(CredentialRedacted)
+		changed = true
+		copied = stop
+		i = max(stop, i+1)
+	}
+	if !changed {
+		return s
+	}
+	out.WriteString(s[p.bytes[copied]:])
+	return out.String()
+}
+
+// basePairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the
+// spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts inside one is left as the
+// catalog wrote it. An omission span shields nothing.
+func basePairs(s string, skip []pairSpan) string {
+	p := newPairScan(s, skip)
+	t := p.t
 	length, copied, i := len(t), 0, 0
 	dashesColon := -1
 	var out strings.Builder
@@ -1024,9 +1252,9 @@ func credentialPairs(s string, skip []pairSpan) string {
 					continue
 				}
 				header := pairListHeaders[privacyRules.normalize(name)]
-				end := jsonValueEnd(t, value, header, quoted.quote)
+				end := p.jsonValueEnd(value, header, quoted.quote)
 				if !header {
-					end = consumedEnd(t, value, end, p.decide)
+					end = p.consumedEnd(value, end)
 				}
 				if end > value {
 					start, stop, replacement = value, end, quoted.quote+CredentialRedacted+quoted.quote
@@ -1081,7 +1309,7 @@ func credentialPairs(s string, skip []pairSpan) string {
 			start = value
 			stop = p.equalsValueEnd(i, size, name)
 			if !pairListHeaders[privacyRules.normalize(name)] {
-				stop = consumedEnd(t, value, stop, p.decide)
+				stop = p.consumedEnd(value, stop)
 			}
 		case c == '=' || c == ':' || encodedEquals(t, i):
 			// The separator: '=', ':', or %3D (%3d). The gap before it is read back whole.
@@ -1101,9 +1329,9 @@ func credentialPairs(s string, skip []pairSpan) string {
 				}
 				start = value
 				if !overflow && pairListHeaders[privacyRules.normalize(name)] {
-					stop = lineEnd(t, value)
+					stop = p.lineEnd(value)
 				} else {
-					stop = consumedEnd(t, value, pairValueEnd(t, value), p.decide)
+					stop = p.consumedEnd(value, p.pairValueEnd(value))
 				}
 			}
 		case c == '-' && (i == 0 || pySpace(t[i-1]) || encodedSpaceWidth(t, i, 0) > 0) && flagDashes(t, i) > 0:

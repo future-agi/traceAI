@@ -121139,6 +121139,554 @@
       "expected": {
         "message": "log --password %20<redacted> then more"
       }
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-equals-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "cfg \\\"password\\u003d\" TAILV"
+      },
+      "expected": "cfg \\\"password\\u003d<redacted>",
+      "expected_by_language": {
+        "go": "cfg \\\"password=<redacted>",
+        "typescript": "cfg \\\"password=<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-equals-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "cfg \\\"password\\u003d\" TAILV"
+        }
+      },
+      "expected": {
+        "message": "cfg \\\"password\\u003d<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "cfg \\\"password=<redacted>"
+        },
+        "typescript": {
+          "message": "cfg \\\"password=<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-equals-upper-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "cfg \\\"password\\u003D\" TAILV"
+      },
+      "expected": "cfg \\\"password\\u003D<redacted>",
+      "expected_by_language": {
+        "go": "cfg \\\"password=<redacted>",
+        "typescript": "cfg \\\"password=<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-equals-upper-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "cfg \\\"password\\u003D\" TAILV"
+        }
+      },
+      "expected": {
+        "message": "cfg \\\"password\\u003D<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "cfg \\\"password=<redacted>"
+        },
+        "typescript": {
+          "message": "cfg \\\"password=<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-colon-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log \\\"note token\\u003a\" TAILV"
+      },
+      "expected": "log \\\"note token\\u003a<redacted>",
+      "expected_by_language": {
+        "go": "log \\\"note token:<redacted>",
+        "typescript": "log \\\"note token:<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-colon-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log \\\"note token\\u003a\" TAILV"
+        }
+      },
+      "expected": {
+        "message": "log \\\"note token\\u003a<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "log \\\"note token:<redacted>"
+        },
+        "typescript": {
+          "message": "log \\\"note token:<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-colon-upper-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log \\\"note token\\u003A\" TAILV"
+      },
+      "expected": "log \\\"note token\\u003A<redacted>",
+      "expected_by_language": {
+        "go": "log \\\"note token:<redacted>",
+        "typescript": "log \\\"note token:<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-colon-upper-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log \\\"note token\\u003A\" TAILV"
+        }
+      },
+      "expected": {
+        "message": "log \\\"note token\\u003A<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "log \\\"note token:<redacted>"
+        },
+        "typescript": {
+          "message": "log \\\"note token:<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-bare-equals-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password\\u003dTAILV then more"
+      },
+      "expected": "log password\\u003d<redacted>"
+    },
+    {
+      "name": "pair-rule-escaped-sep-bare-equals-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password\\u003dTAILV then more"
+        }
+      },
+      "expected": {
+        "message": "log password\\u003d<redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-bare-colon-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log api_key\\u003a TAILV then more"
+      },
+      "expected": "log api_key\\u003a <redacted>"
+    },
+    {
+      "name": "pair-rule-escaped-sep-bare-colon-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log api_key\\u003a TAILV then more"
+        }
+      },
+      "expected": {
+        "message": "log api_key\\u003a <redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-double-backslash-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password\\\\u003dTAILV then more"
+      },
+      "expected": "log password\\\\u003d<redacted>"
+    },
+    {
+      "name": "pair-rule-escaped-sep-double-backslash-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password\\\\u003dTAILV then more"
+        }
+      },
+      "expected": {
+        "message": "log password\\\\u003d<redacted>"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-value-end-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log token\\u003dTAILV, model=keep"
+      },
+      "expected": "log token\\u003d<redacted>, model=keep"
+    },
+    {
+      "name": "pair-rule-escaped-sep-value-end-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log token\\u003dTAILV, model=keep"
+        }
+      },
+      "expected": {
+        "message": "log token\\u003d<redacted>, model=keep"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-list-header-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log cookie\\u003a a=1; b=TAILX\nthen more"
+      },
+      "expected": "log cookie\\u003a <redacted>\nthen more"
+    },
+    {
+      "name": "pair-rule-escaped-sep-list-header-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log cookie\\u003a a=1; b=TAILX\nthen more"
+        }
+      },
+      "expected": {
+        "message": "log cookie\\u003a <redacted>\nthen more"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-name-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log \\\"password\\\"\\u003dTAILV then more"
+      },
+      "expected": "log \\\"password\\\"\\u003d<redacted>",
+      "expected_by_language": {
+        "go": "log \\\"password\\\"\\u003d<redacted>",
+        "typescript": "log \\\"password\\\"\\u003d<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-quoted-name-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log \\\"password\\\"\\u003dTAILV then more"
+        }
+      },
+      "expected": {
+        "message": "log \\\"password\\\"\\u003d<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "log \\\"password\\\"\\u003d<redacted>"
+        },
+        "typescript": {
+          "message": "log \\\"password\\\"\\u003d<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-json-in-json-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "{\"m\":\"cfg \\\\\\\"password\\\\u003d\\\" TAILV\"}"
+      },
+      "expected": "{\"m\":\"cfg \\\\\\\"password\\\\u003d<redacted>\"}",
+      "expected_by_language": {
+        "go": "{\"m\":\"cfg \\\\\\\"password=<redacted>\"}",
+        "typescript": "{\"m\":\"cfg \\\\\\\"password=<redacted>\"}"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-json-in-json-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "{\"m\":\"cfg \\\\\\\"password\\\\u003d\\\" TAILV\"}"
+        }
+      },
+      "expected": {
+        "message": "{\"m\":\"cfg \\\\\\\"password\\\\u003d<redacted>\"}"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "{\"m\":\"cfg \\\\\\\"password=<redacted>\"}"
+        },
+        "typescript": {
+          "message": "{\"m\":\"cfg \\\\\\\"password=<redacted>\"}"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-fragment-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "x \\\"pre \\\" token\\\\u003d\\\"TAILV end"
+      },
+      "expected": "x \\\"pre \\\" token\\\\u003d<redacted>",
+      "expected_by_language": {
+        "go": "x \\\"pre \\\" token=<redacted>",
+        "typescript": "x \\\"pre \\\" token\\\\u003d<redacted>"
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-fragment-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "x \\\"pre \\\" token\\\\u003d\\\"TAILV end"
+        }
+      },
+      "expected": {
+        "message": "x \\\"pre \\\" token\\\\u003d<redacted>"
+      },
+      "expected_by_language": {
+        "go": {
+          "message": "x \\\"pre \\\" token=<redacted>"
+        },
+        "typescript": {
+          "message": "x \\\"pre \\\" token\\\\u003d<redacted>"
+        }
+      },
+      "override_reason": "piece decoders rewrite escaped separators to literal ones"
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-name-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log model\\u003dkeep then more"
+      },
+      "expected": "log model\\u003dkeep then more"
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-name-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log model\\u003dkeep then more"
+        }
+      },
+      "expected": {
+        "message": "log model\\u003dkeep then more"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-other-escape-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "log password\\u003bTAILV then more"
+      },
+      "expected": "log password\\u003bTAILV then more"
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-other-escape-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "log password\\u003bTAILV then more"
+        }
+      },
+      "expected": {
+        "message": "log password\\u003bTAILV then more"
+      }
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-quoted-model-prose",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "cfg \\\"model\\u003d\" keep"
+      },
+      "expected": "cfg \\\"model\\u003d\" keep"
+    },
+    {
+      "name": "pair-rule-escaped-sep-control-quoted-model-json",
+      "covers": [
+        "escaped-json-separator",
+        "credential-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "cfg \\\"model\\u003d\" keep"
+        }
+      },
+      "expected": {
+        "message": "cfg \\\"model\\u003d\" keep"
+      }
     }
   ]
 }

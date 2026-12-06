@@ -156,6 +156,7 @@ module TraceAI
       # `hinted` says that `hints` already hold the media context of this value's own siblings, read from the attributes as
       # they came (before a hide setting replaced any of them), so the value is not indexed again.
       # `attributes` says that the value is a span's attribute map (or an event's or link's), read by the pair rule as such.
+      # The result is BASE's: no sweep runs here (The sweep runs once, in `emit`, on what the export hands on).
       def scrub(value, secrets = [], key = nil, depth = 0, budget = Budget.new, media = false, audio = false, hints = {}, framed = true, lossy: false, on_media: nil, policy: nil, hinted: false, attributes: false)
         secrets = normalized_secrets(secrets) if depth.zero?
         budget.spend
@@ -577,6 +578,77 @@ module TraceAI
         return '' unless Codec.type(hash) == Hash
         scrub(hash, secrets, nil, 0, budget).map { |k, v| "#{k}=#{safe_string(v)}" }.join(',')
       end
+
+      # ---- the export's one emit step ----
+      # The sweep (sweep: a JSON-escaped '=' or ':' read as a pair separator) runs here only, once, on what the export hands
+      # on, after every export decision has read the BASE text: the media and credential-name decisions, the hide masks, the
+      # SDK's own value-length and count limits on captured text (capture keeps BASE text), the snapshot's fallbacks and the
+      # tracestate members' validity. The sweep only replaces spans of its input with the placeholder and never touches an
+      # omission marker, so what is emitted hides at least what BASE exports.
+
+      # A string is a JSON document when it parses as an object or array (read on the string that is emitted).
+      def document?(text)
+        text.lstrip.start_with?('{', '[') && [Hash, Array].include?(Codec.type(Codec.parse(text)))
+      rescue StandardError
+        false
+      end
+
+      # One emitted string: swept, as a document when it is one. A sweep that fails gives the placeholder.
+      def emit_string(text, document = nil)
+        # The sweep reads backslashes only: a string without one is its own sweep.
+        return text unless text.include?('\\')
+        sweep(text, document.nil? ? document?(text) : document)
+      rescue StandardError
+        REDACTED
+      end
+
+      # The emit step over an exported value: each string swept (emit_string), each map key at any depth swept as prose, and a
+      # key that is one with an earlier key only after the sweep keeps the earlier key's place with the placeholder as value.
+      def emit(value, depth = 0)
+        klass = Codec.type(value)
+        if klass == String
+          emit_string(value)
+        elsif klass == Hash
+          return REDACTED if depth > 64
+          value.each_with_object({}) do |(k, v), out|
+            key = Codec.type(k) == String ? emit_string(k, false) : k
+            item = emit(v, depth + 1)
+            out[key] = out.key?(key) ? REDACTED : item
+          end
+        elsif klass == Array
+          return REDACTED if depth > 64
+          value.map { |item| emit(item, depth + 1) }
+        else
+          value
+        end
+      end
+
+      # The single-value export entry: the BASE walk, then the emit step.
+      def export_value(value, *arguments, **options)
+        emit(scrub(value, *arguments, **options))
+      end
+
+      # The W3C trace-context member grammar (the OpenTelemetry Tracestate.from_string checks), anchored to the whole member.
+      TRACESTATE_KEY = /\A(?:[a-z][a-z0-9_\-*\/]{0,255}|[a-z0-9][a-z0-9_\-*\/]{0,240}@[a-z][a-z0-9_\-*\/]{0,13})\z/
+      TRACESTATE_VALUE = /\A[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]\z/
+
+      # Apply the SDK's duplicate, member-count and validity decisions to the
+      # BASE list first. Removing an invalidated member must not admit a later
+      # duplicate or move a 33rd member into a slot that BASE discarded.
+      def emit_state(text)
+        return text unless Codec.type(text) == String && text.include?('\\')
+        text = OpenTelemetry::Trace::Tracestate.from_string(text).to_s if defined?(OpenTelemetry::Trace::Tracestate)
+        seen = {}
+        text.split(',', -1).first(32).filter_map do |member|
+          key, separator, value = member.partition('=')
+          next if separator.empty? || !TRACESTATE_KEY.match?(key) || !TRACESTATE_VALUE.match?(value) || seen[key]
+          seen[key] = true
+          key, value = emit_string(key, false), emit_string(value, false)
+          "#{key}=#{value}" if TRACESTATE_KEY.match?(key) && TRACESTATE_VALUE.match?(value)
+        end.join(',')
+      rescue StandardError
+        ''
+      end
       def resource_attributes(record, resource)
         original = field(record, :resource)
         attributes = Codec.type(original) == ExportResource ? field(original, :attributes) : ivar(original, :@attributes)
@@ -604,7 +676,7 @@ module TraceAI
         known = Auto.secret_values
         known = (known + secrets).uniq if secret_list?(secrets)
         begin
-          copy.name = scrub(safe_string(field(record, :name)), known)
+          copy.name = emit(scrub(safe_string(field(record, :name)), known))
         rescue StandardError
           nil
         end
@@ -613,7 +685,8 @@ module TraceAI
           attributes.reject! do |key, _|
             !AttributeProjection.protected_family(key) && (AttributeProjection.content_group(key, nil) || key == 'gen_ai.tool' || INVOCATION_FAMILIES.include?(key))
           end
-          copy.resource = ExportResource.new(mask(attributes, config, copy.attributes['gen_ai.operation.name']))
+          # The emit step after the selection and the masks, which read the BASE keys.
+          copy.resource = ExportResource.new(emit(mask(attributes, config, copy.attributes['gen_ai.operation.name'])))
         rescue StandardError
           nil
         end
@@ -693,12 +766,14 @@ module TraceAI
             original_hints = Codec.type(admitted) == Hash ? index_hints(admitted, '', {}, budget) : {}
             mask(scrub(hidden_by_name(admitted, config, operation), secrets, nil, 0, budget, false, false, original_hints, lossy: lossy, hinted: true, attributes: true), config, operation)
           end
-          safe_status = LocalStatus.new(copy.status.code, status_text)
-          safe_resource = ExportResource.new(mask(resource_scrubbed, config, operation))
-          safe_scope = ExportScope.new(scope_name_scrubbed, scope_version_scrubbed, mask(scope_attrs_scrubbed, config, operation))
+          # every surface below goes through the emit step (emit, emit_state) as it is handed on, after the masks,
+          # the media decisions and the tracestate's BASE text: no decision reads swept text.
+          safe_status = LocalStatus.new(copy.status.code, emit(status_text))
+          safe_resource = ExportResource.new(emit(mask(resource_scrubbed, config, operation)))
+          safe_scope = ExportScope.new(emit(scope_name_scrubbed), emit(scope_version_scrubbed), emit(mask(scope_attrs_scrubbed, config, operation)))
           events = original_events.map do |event|
             budget.spend
-            SafeEvent.new(scrub(safe_string(part(event, :name)), secrets, nil, 0, budget), apply_media.call(part(event, :attributes), event_media[event.object_id]), part(event, :timestamp))
+            SafeEvent.new(emit(scrub(safe_string(part(event, :name)), secrets, nil, 0, budget)), emit(apply_media.call(part(event, :attributes), event_media[event.object_id])), part(event, :timestamp))
           end
           links = original_links.map do |link|
             budget.spend
@@ -706,11 +781,11 @@ module TraceAI
             link_flags = ivar(ctx, :@trace_flags)
             link_flags = ivar(link_flags, :@flags) unless Codec.type(link_flags) == Integer
             link_flags = Codec.type(link_flags) == Integer ? link_flags & 255 : 0
-            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), state(ivar(ctx, :@tracestate), secrets, budget), link_flags, ivar(ctx, :@remote) == true), apply_media.call(part(link, :attributes), link_media[link.object_id]))
+            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), emit_state(state(ivar(ctx, :@tracestate), secrets, budget)), link_flags, ivar(ctx, :@remote) == true), emit(apply_media.call(part(link, :attributes), link_media[link.object_id])))
           end
-          tracestate = state(field(record, :tracestate), secrets, budget)
+          tracestate = emit_state(state(field(record, :tracestate), secrets, budget))
           # Commit only after every field succeeds: fail closed on limits/errors.
-          copy.name = name; copy.attributes = mask(attributes, config, operation); copy.status = safe_status
+          copy.name = emit(name); copy.attributes = emit(mask(attributes, config, operation)); copy.status = safe_status
           copy.resource = safe_resource; copy.instrumentation_scope = safe_scope
           copy.events = events; copy.links = links; copy.tracestate = tracestate
         rescue StandardError => e
@@ -721,8 +796,11 @@ module TraceAI
           rescue StandardError
             source
           end
-          copy.attributes = mask(safe_metadata(named, secrets, lossy: lossy), config)
+          # recover_identity reads the operation name from the BASE attributes; the emit step runs after it.
+          recovered = mask(safe_metadata(named, secrets, lossy: lossy), config)
+          copy.attributes = recovered
           recover_identity(copy, record, resource, config, secrets)
+          copy.attributes = emit(recovered)
           Auto.debug(e)
         end
         copy

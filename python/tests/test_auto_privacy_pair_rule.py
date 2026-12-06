@@ -301,3 +301,350 @@ def test_json_followed_by_text_keeps_no_marker(value):
 ])
 def test_overlapping_known_secrets_leave_the_credential_pair_readable(value, secrets, expected):
     _check(value, "", False, secrets, expected)
+
+
+# a JSON-escaped '=' or ':' in prose (a backslash run, at any depth, and u003d, u003D, u003a or u003A) is a pair separator,
+# read by a sweep that runs once on each final exported string, after every other step, so one pass hides the value. The rows are the
+# shared spec rows
+# (pair-rule-escaped-sep-*), each run as free text and as the "message" of a JSON body. The texts are built from a backslash constant and
+# plain text.
+BS = "\\"
+ESCAPED_QUOTE = BS + '"'
+EQ, EQ_UPPER, CO, CO_UPPER = BS + "u003d", BS + "u003D", BS + "u003a", BS + "u003A"
+R = "<redacted>"
+ESCAPED_SEP_ROWS = (
+    ("quoted-equals", "cfg " + ESCAPED_QUOTE + "password" + EQ + '" TAILV', "cfg " + ESCAPED_QUOTE + "password" + EQ + R),
+    ("quoted-equals-upper", "cfg " + ESCAPED_QUOTE + "password" + EQ_UPPER + '" TAILV', "cfg " + ESCAPED_QUOTE + "password" + EQ_UPPER + R),
+    ("quoted-colon", "log " + ESCAPED_QUOTE + "note token" + CO + '" TAILV', "log " + ESCAPED_QUOTE + "note token" + CO + R),
+    ("quoted-colon-upper", "log " + ESCAPED_QUOTE + "note token" + CO_UPPER + '" TAILV', "log " + ESCAPED_QUOTE + "note token" + CO_UPPER + R),
+    ("bare-equals", "log password" + EQ + "TAILV then more", "log password" + EQ + R),
+    ("bare-colon", "log api_key" + CO + " TAILV then more", "log api_key" + CO + " " + R),
+    ("double-backslash", "log password" + BS + EQ + "TAILV then more", "log password" + BS + EQ + R),
+    ("value-end", "log token" + EQ + "TAILV, model=keep", "log token" + EQ + R + ", model=keep"),
+    ("list-header", "log cookie" + CO + " a=1; b=TAILX\nthen more", "log cookie" + CO + " " + R + "\nthen more"),
+    ("quoted-name", "log " + ESCAPED_QUOTE + "password" + ESCAPED_QUOTE + EQ + "TAILV then more",
+     "log " + ESCAPED_QUOTE + "password" + ESCAPED_QUOTE + EQ + R),
+    ("json-in-json", '{"m":"cfg ' + BS * 3 + '"password' + BS * 2 + "u003d" + BS + '" TAILV"}',
+     '{"m":"cfg ' + BS * 3 + '"password' + BS * 2 + "u003d" + R + '"}'),
+    ("fragment", "x " + ESCAPED_QUOTE + "pre " + ESCAPED_QUOTE + " token" + BS + EQ + ESCAPED_QUOTE + "TAILV end",
+     "x " + ESCAPED_QUOTE + "pre " + ESCAPED_QUOTE + " token" + BS + EQ + R),
+    ("control-name", "log model" + EQ + "keep then more", "log model" + EQ + "keep then more"),
+    ("control-other-escape", "log password" + BS + "u003bTAILV then more", "log password" + BS + "u003bTAILV then more"),
+    ("control-quoted-model", "cfg " + ESCAPED_QUOTE + "model" + EQ + '" keep', "cfg " + ESCAPED_QUOTE + "model" + EQ + '" keep'),
+)
+
+
+def test_escaped_sep_escaped_separator_width():
+    from fi_instrumentation.auto import _privacy
+
+    width = _privacy._escaped_separator_width
+    for tail in ("u003d", "u003D", "u003a", "u003A"):
+        assert width("a" + BS + tail + "x", 1) == 6
+        assert width(BS * 2 + tail, 0) == 7
+        assert width(BS * 3 + tail, 0) == 8
+        assert width(BS * 2 + tail, 1) == 6
+        assert width(tail, 0) == 0
+        # _separator_at is unchanged: a backslash is no separator.
+        assert _privacy._separator_at(BS + tail, 0) == 0
+    for text in (BS + "u003b", BS + "u003", BS + "U003d", BS + "u0030", BS + "u002d", BS, "=", "", BS + " u003d"):
+        assert width(text, 0) == 0, text
+
+
+@pytest.mark.parametrize("label, text, clean", ESCAPED_SEP_ROWS, ids=[row[0] for row in ESCAPED_SEP_ROWS])
+def test_escaped_sep_one_pass_hides_the_value_after_an_escaped_separator(label, text, clean):
+    """One scrub gives the shared row's expected text, as free text and as a JSON body's message; a second scrub changes nothing."""
+    from fi_instrumentation.auto import _privacy
+
+    _check(text, "", False, (), clean)
+    assert _privacy.scrub({"message": text}, "", None, (), framed=True) == {"message": clean}
+    assert _privacy.scrub({"message": clean}, "", None, (), framed=True) == {"message": clean}
+    if label != "json-in-json":
+        # The pair rule is the base pass alone and leaves the input as it is; the sweep over its output gives the row.
+        catalog = _privacy._catalog()
+        assert catalog._pairs(text, (), False) == text
+        assert catalog.credential_pairs(text) == text
+        assert catalog.sweep(catalog.credential_pairs(text)) == clean
+    if "control" not in label:
+        assert "TAIL" not in clean
+        assert clean != text
+
+
+def test_escaped_sep_sweep_never_hides_less_than_the_base_pass():
+    """The sweep reads the base pass's output: a base replacement that runs past a later stop of the escaped pair is kept (a reader of
+    the escaped '=' inside the base loop would stop at the ',' and leave ', user=y q" more' visible)."""
+    from fi_instrumentation.auto import _privacy
+
+    catalog = _privacy._catalog()
+    text = "password" + EQ + ' abc token="x, user=y q" more'
+    assert catalog._pairs(text, (), False) == "password" + EQ + " abc token=" + R
+    assert catalog.credential_pairs(text) == "password" + EQ + " abc token=" + R
+    # The sweep's value starts after the spaces that follow the separator (as in the bare-colon row) and ends before the next pair.
+    assert catalog.sweep(catalog.credential_pairs(text)) == "password" + EQ + " " + R + " token=" + R
+    # The helpers that read a separator are unchanged: a line after a --name that holds an escaped '=' is no pair line; its first word
+    # is the value, as in the base pass.
+    assert catalog.sweep(catalog.credential_pairs("--password\nabc" + EQ + " xyz")) == "--password\n" + R + " xyz"
+    # The skip spans of a whole URL value still hold for the base pass.
+    assert catalog.sweep(catalog.credential_pairs("password=" + R + "&model=keep", [(9, 19)])) == "password=" + R + "&model=keep"
+
+
+def test_escaped_sep_sweep_overwrites_a_placeholder_but_never_a_marker():
+    """there is no stop at the placeholder. A sweep value that starts at or runs into a placeholder is replaced
+    whole, so the tail after it is hidden. A value that starts at an omission marker writes nothing; one that reaches a marker stops
+    before it, so every omission marker is still in the output."""
+    from fi_instrumentation.auto import _privacy
+
+    catalog = _privacy._catalog()
+    # Input 1: the value starts at a placeholder.
+    text = "log password" + EQ + R + " tail"
+    assert catalog.credential_pairs(text) == text
+    assert catalog.sweep(text) == "log password" + EQ + R
+    assert catalog.sweep(catalog.sweep(text)) == catalog.sweep(text)
+    _check(text, "", False, (), "log password" + EQ + R)
+    # Input 2: a value shape turns the start of the value into a placeholder first; the tail after it is hidden too.
+    shaped = "log password" + EQ + " sk-" + "a" * 24 + " SECRETTAIL more"
+    _check(shaped, "", False, (), "log password" + EQ + " " + R)
+    # The value runs into a placeholder: the placeholder and the tail after it are replaced.
+    _check("log password" + EQ + "abc " + R + " tail", "", False, (), "log password" + EQ + R)
+    # An omission marker at the value start: nothing is written.
+    marker = "password" + EQ + " <omitted: 12 base64 chars>"
+    assert catalog.sweep(marker) == marker
+    touching = "log password" + EQ + "<omitted: 12 base64 chars> tail"
+    assert catalog.sweep(touching) == touching
+    # Input 3: the value runs into a marker and stops before it (the marker and the text after it stay, as in BASE).
+    reaching = catalog.sweep("password" + EQ + " abc <omitted: 12 base64 chars> tail")
+    assert reaching == "password" + EQ + " " + R + "<omitted: 12 base64 chars> tail"
+    assert catalog.sweep(reaching) == reaching
+
+
+# The secret and value-shape passes match the raw JSON before the sweep redacts a pair in another member.
+AWS_KEY_ID = "AKIA" + "EXAMPLETAILQ0000"
+# The backslash after the AWS key ID marks a word boundary in raw JSON; the decoded letter does not.
+KEY_ID_JSON = '{"a": "' + AWS_KEY_ID + BS + 'u00e9", "b": "log password' + BS * 2 + 'u003dTAILV"}'
+KEY_ID_JSON_CLEAN = '{"a": "' + R + BS + 'u00e9", "b": "log password' + BS * 2 + 'u003d' + R + '"}'
+# The registered secret includes the JSON punctuation between two members.
+CROSS_MEMBER_SECRET = 'SEC12345", "y": "RET67890'
+CROSS_MEMBER_JSON = '{"b": "log password' + BS * 2 + 'u003dX", "x": "SEC12345", "y": "RET67890"}'
+CROSS_MEMBER_JSON_CLEAN = '{"b": "log password' + BS * 2 + 'u003d' + R + '", "x": "' + R + '"}'
+
+
+def test_escaped_sep_shapes_and_secrets_match_raw_json_before_the_sweep():
+    import json
+
+    from fi_instrumentation.auto import _privacy
+
+    clean = _privacy.scrub(KEY_ID_JSON, "note")
+    assert clean == KEY_ID_JSON_CLEAN
+    assert AWS_KEY_ID not in clean and "TAILV" not in clean
+    assert json.loads(clean) == {"a": R + chr(0xE9), "b": "log password" + BS + "u003d" + R}
+    assert _privacy.scrub(clean, "note") == clean
+    # The same document as the value of an attribute object member.
+    assert _privacy.scrub({"m": KEY_ID_JSON}, "note") == {"m": KEY_ID_JSON_CLEAN}
+
+    clean = _privacy.scrub(CROSS_MEMBER_JSON, "note", None, (CROSS_MEMBER_SECRET,))
+    assert clean == CROSS_MEMBER_JSON_CLEAN
+    assert "SEC12345" not in clean and "RET67890" not in clean
+    json.loads(clean)
+    assert _privacy.scrub(clean, "note", None, (CROSS_MEMBER_SECRET,)) == clean
+
+
+def test_escaped_sep_document_sweep_stays_inside_one_json_string():
+    """A document is swept with its JSON structure kept: a value stops at the close of its string, a separator in an object key is not
+    read, and the output parses to the same keys."""
+    import json
+
+    from fi_instrumentation.auto import _privacy
+
+    catalog = _privacy._catalog()
+    # A separator inside an object key: nothing is written (the key set is kept).
+    keyed = '{"a":"x","password' + BS * 2 + 'u003dK":1}'
+    assert catalog.sweep(keyed, True) == keyed
+    clean = _privacy.scrub(keyed, "note")
+    assert set(json.loads(clean)) == {"a", "password" + BS + "u003dK"}
+    # A value stops at the close of its string; the next member stays.
+    member = '{"b":"log password' + BS * 2 + 'u003dTAILV more","model":"keep"}'
+    clean = _privacy.scrub(member, "note")
+    assert clean == '{"b":"log password' + BS * 2 + 'u003d' + R + '","model":"keep"}'
+    assert json.loads(clean) == {"b": "log password" + BS + "u003d" + R, "model": "keep"}
+    # The shared json-in-json row: the escaped quote inside the value is stepped over, and the value stops at the string's close.
+    for text, expected in ((row[1], row[2]) for row in ESCAPED_SEP_ROWS if row[0] == "json-in-json"):
+        assert catalog.sweep(text, True) == expected
+        json.loads(expected)
+
+
+# Tests on a value a length limit may have cut (scrub with cut=True): the base output (BASE: the pair rule without the
+# sweep, then cut_text) omits a base64 run whole; a sweep before cut_text split that run and left words of it visible. Each case
+# lists what BASE's output hides; the output must hide all of it and keep BASE's omission marker.
+ESCAPED_SEP_CUT_CASES = (
+    # The shared list-header row. BASE: "log cookie" + CO + " a=1; b=<omitted: 10 base64 chars> more".
+    ("list-header", "log cookie" + CO + " a=1; b=TAILX\nthen more", ("TAILX", "then"), "<omitted: 10 base64 chars>"),
+    # BASE: "log token" + BS + "<omitted: 20 base64 chars>xyz" (the escape's spelling is part of the omitted run).
+    ("spelling", "log token" + EQ + "secret1\nabcdef=xyz", ("u003d", "secret1", "abcdef"), "<omitted: 20 base64 chars>"),
+    # A cut value that parses as JSON: its leaf is read with the base pass only (it is never swept), and cut_text reads the raw text,
+    # as at BASE; the document sweep after cut_text finds no escaped separator left.
+    ("json-leaf", '{"m":"log token' + BS * 2 + 'u003dTAILV, model=keep"}', ("u003d", "TAILV"), "<omitted: 10 base64 chars>"),
+)
+
+
+@pytest.mark.parametrize("label, value, hidden, marker", ESCAPED_SEP_CUT_CASES, ids=[case[0] for case in ESCAPED_SEP_CUT_CASES])
+def test_escaped_sep_cut_value_hides_what_the_base_output_hides(label, value, hidden, marker):
+    from fi_instrumentation.auto import _privacy
+
+    clean = _privacy.scrub(value, "note", cut=True)
+    for part in hidden:
+        assert part not in clean, (label, part, clean)
+    assert marker in clean, (label, clean)
+    # Scrubbing the output again (cut) changes nothing.
+    assert _privacy.scrub(clean, "note", cut=True) == clean
+    if label == "spelling":
+        # The sweep finds no escaped separator left after cut_text: the output is BASE's.
+        assert clean == "log token" + BS + "<omitted: 20 base64 chars>xyz"
+    # An uncut value is swept as before.
+    assert _privacy.scrub("log password" + EQ + "TAILV then more", "", None, (), framed=False) == "log password" + EQ + R
+
+
+def test_escaped_sep_cut_value_keeps_the_sweep_after_cut_text():
+    """After cut_text, the sweep still reads the cut text: the short words left after an escaped separator are hidden too."""
+    from fi_instrumentation.auto import _privacy
+
+    # Every run here is shorter than eight characters, so cut_text keeps the text as it is (as the bare-colon row, the value runs on
+    # over its spaces to the end).
+    clean = _privacy.scrub("log token" + EQ + " abc then", "note", cut=True)
+    assert "abc" not in clean and "then" not in clean
+    assert clean.startswith("log token" + EQ)
+
+
+# Media, length, tracestate and name-collision checks read the walk's output. Only the final export sweeps it.
+
+
+def test_escaped_sep_media_path_reads_the_raw_key_and_only_the_exported_key_is_swept():
+    """A map key that the sweep changes. The value's media decision reads the raw key as its path
+    (its last part, 'audio', is an audio field), so the value is omitted as at BASE; only the exported key is swept."""
+    import json
+
+    from fi_instrumentation.auto import _privacy
+
+    key = "z" * 140 + EQ + ".audio"
+    shown = "z" * 140 + EQ + R
+    value = {key: "call notes for Tuesday"}
+    # The walk alone is BASE: the raw key, the value omitted.
+    assert _privacy._catalog().scrub(value, "") == {key: "<omitted: media>"}
+    # The export: the walk, then the emit over the key.
+    assert _privacy.scrub(value, "") == {shown: "<omitted: media>"}
+    # A span attribute object: the walk decides on the raw name, the emit sweeps the exported name.
+    walker = _privacy._Walker(_privacy._catalog(), ())
+    assert walker.attributes(dict(value)) == {shown: "<omitted: media>"}
+    # A JSON document whose key holds the escaped separator: the separator is in an object key, so the document keeps its keys.
+    clean = _privacy.scrub(json.dumps(value), "output.value")
+    assert "call notes" not in clean and "Tuesday" not in clean
+    assert json.loads(clean) == {key: "<omitted: media>"}
+
+
+def test_escaped_sep_the_walk_keeps_base_length_for_the_value_length_cut():
+    """A text the sweep would shorten across the value length limit. Nothing before the export emit
+    sweeps, so the text the SDK stores and cuts is BASE's, cut_keys sees the cut, and cut_text omits every run of eight or more."""
+    from fi_instrumentation.auto import _privacy
+
+    text = "Order for Bartholomew Fitzgerald shipped. cfg password" + EQ + "q" * 1200
+    assert len(text) == 1260
+    # The walk leaves the text whole (no literal separator, no shape): its length is BASE's.
+    assert _privacy._catalog().scrub(text, "output.value") == text
+    # Exported whole, only the emit hides the value.
+    assert _privacy.scrub(text, "output.value") == "Order for Bartholomew Fitzgerald shipped. cfg password" + EQ + R
+    # The SDK cuts the stored text at the value length limit (1000); the export sees the cut and omits each long run.
+    stored = text[:1000]
+    assert _privacy.cut_keys({"output.value": stored}, 1000) == frozenset({"output.value"})
+    clean = _privacy.scrub(stored, "output.value", cut=True)
+    for part in ("Bartholomew", "Fitzgerald", "password", "qqqqqqqq", "u003d"):
+        assert part not in clean, (part, clean)
+    assert "<omitted: " in clean
+    assert _privacy.scrub(clean, "output.value", cut=True) == clean
+
+
+def test_escaped_sep_tracestate_checks_read_the_walk_output():
+    """The tracestate value check (at most 256 characters) reads the walk's output. BASE grows each
+    password:x to password:<redacted> (291 characters) and drops the member; a sweep before the check would cut the 'ab cd' run to
+    about 121 characters and export the member."""
+    from opentelemetry import trace as trace_api
+
+    from fi_instrumentation.auto import _privacy
+
+    value = "token" + EQ + "ab cd " * 30 + " password:x" * 5
+    assert len(value) == 246
+    state = trace_api.TraceState([("vendor", "keep"), ("note", value)])
+    assert state.get("note") == value
+    context = trace_api.SpanContext(trace_id=0x1F, span_id=0x2F, is_remote=False,
+                                    trace_flags=trace_api.TraceFlags(trace_api.TraceFlags.SAMPLED), trace_state=state)
+    assert len(_privacy._catalog().scrub(value, "note")) == 291
+    clean = _privacy._Walker(_privacy._catalog(), ()).context(context)
+    assert dict(clean.trace_state) == {"vendor": "keep"}
+
+
+def test_escaped_sep_emit_runs_after_the_attribute_name_collision():
+    """The walk's attribute name collision reads the walk's names; two names that are one only after the sweep keep the first one's
+    place, and the later value is the placeholder."""
+    from fi_instrumentation.auto import _privacy
+
+    walker = _privacy._Walker(_privacy._catalog(), ())
+    first, second = "password" + EQ + "one", "password" + EQ + "two"
+    attributes = {first: "keep", second: "also"}
+    walked = walker._walk_attributes(attributes)
+    # The walk reads two names (no literal separator in either).
+    assert list(walked) == [first, second]
+    clean = walker.attributes(attributes)
+    assert list(clean) == ["password" + EQ + R]
+    # The first name keeps its place and its (emitted) walk value; the later one is not exported.
+    assert clean["password" + EQ + R] == _privacy._catalog().emit(walked[first])
+    assert "also" not in clean.values()
+
+
+# each escaped pair's value end was read over the whole rest of the text before the end rule cut it back. The bound is
+# now computed first and every value-end read stops at it, so the reads add up to at most the text's length.
+ESCAPED_SEP_LINEAR_SIZE = 200_000
+
+
+def _escaped_sep_linear_cases():
+    units = ESCAPED_SEP_LINEAR_SIZE // 20
+    prose = ("token" + EQ + "<omitted ") * units
+    cut = ("token" + EQ + "X<omitted ") * units
+    document = '{"m":"' + ("token" + BS * 2 + "u003d<omitted ") * units + '"}'
+    members = "{" + ",".join('"a' + str(k) + '":"token' + BS * 2 + 'u003dx"' for k in range(units)) + "}"
+    return (
+        ("prose", prose, False, prose),
+        ("prose-cut-at-marker", cut, False, ("token" + EQ + R + "<omitted ") * units),
+        ("document", document, True, document),
+        ("short-strings", members, True,
+         "{" + ",".join('"a' + str(k) + '":"token' + BS * 2 + 'u003d' + R + '"' for k in range(units)) + "}"),
+    )
+
+
+@pytest.mark.parametrize("label, text, document, expected", _escaped_sep_linear_cases(), ids=[case[0] for case in _escaped_sep_linear_cases()])
+def test_escaped_sep_sweep_reads_each_value_once(monkeypatch, label, text, document, expected):
+    """A structural bound, not a clock: every value-end read the sweep makes (pair_value_end and consumed_end, each counted as the
+    characters from its start to its result) adds up to at most the text's length. Before the bound came first, each pair read to the
+    end of the text (about length^2 / 40 characters)."""
+    from fi_instrumentation.auto import _privacy
+
+    assert len(text) >= ESCAPED_SEP_LINEAR_SIZE
+    read = [0]
+    pair_value_end, consumed_end = _privacy._pair_value_end, _privacy._consumed_end
+
+    def counting_pair_value_end(text, start, limit=None):
+        end = pair_value_end(text, start, limit)
+        read[0] += max(0, end - start)
+        return end
+
+    def counting_consumed_end(text, start, stop, decide, limit=None):
+        end = consumed_end(text, start, stop, decide, limit)
+        read[0] += max(0, end - stop)
+        return end
+
+    monkeypatch.setattr(_privacy, "_pair_value_end", counting_pair_value_end)
+    monkeypatch.setattr(_privacy, "_consumed_end", counting_consumed_end)
+    catalog = _privacy._catalog()
+    assert catalog.sweep(text, document) == expected
+    assert read[0] <= len(text), (label, read[0], len(text))
+    if not document:
+        # The export entry (the walk, then the emit) gives the same text; the walk leaves these units as they are.
+        read[0] = 0
+        assert _privacy.scrub(text, "", None, (), framed=False) == expected
+        assert read[0] <= 2 * len(text), (label, read[0], len(text))

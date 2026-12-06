@@ -26,7 +26,7 @@ type jsonOrder struct {
 // accepts what the shared reference's json.loads accepts: besides standard JSON, the bare literals NaN, Infinity and -Infinity,
 // and numbers outside the float64 range. The whole text has to be one value, with only whitespace after it.
 func parseStructured(text string) (any, *jsonOrder, bool) {
-	text, literals := substituteNonFinite(text)
+	text, literals := substituteNonFinite(text, true)
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var parsed any
@@ -51,12 +51,25 @@ func parseStructured(text string) (any, *jsonOrder, bool) {
 // nonFiniteLiterals maps the stand-in number written for each bare NaN, Infinity and -Infinity literal back to its spelling.
 type nonFiniteLiterals map[string]string
 
-// substituteNonFinite replaces each bare NaN, Infinity and -Infinity outside a string with a number literal that does not occur in
-// the text, which the standard decoder accepts. It returns the text unchanged, and no literals, when there is none.
-func substituteNonFinite(text string) (string, nonFiniteLiterals) {
+// pairDocument checks the same syntax as parseStructured without decoding a tree.
+// Emit needs no restoration map: fixed-size stand-ins keep validation linear even
+// when a document contains many non-finite literals and colliding number spellings.
+func pairDocument(s string) bool {
+	trim := strings.TrimSpace(s)
+	if !strings.HasPrefix(trim, "{") && !strings.HasPrefix(trim, "[") {
+		return false
+	}
+	text, _ := substituteNonFinite(s, false)
+	return json.Valid([]byte(text))
+}
+
+// Replace bare non-finite literals with JSON numbers. The walk restores the original
+// spellings, so its stand-ins must not occur in the text. A syntax check only needs
+// the same numeric grammar (including the decimal point and exponent).
+func substituteNonFinite(text string, restore bool) (string, nonFiniteLiterals) {
 	var out strings.Builder
 	var literals nonFiniteLiterals
-	stand := ""
+	stand := "0.0"
 	last := 0
 	for i := 0; i < len(text); i++ {
 		switch c := text[i]; {
@@ -76,7 +89,7 @@ func substituteNonFinite(text string) (string, nonFiniteLiterals) {
 			if spelling == "" {
 				continue
 			}
-			if literals == nil {
+			if restore && literals == nil {
 				literals = nonFiniteLiterals{}
 				stand = "0.123456789012345678901234567890"
 				for strings.Contains(text, stand) {
@@ -87,14 +100,16 @@ func substituteNonFinite(text string) (string, nonFiniteLiterals) {
 			if spelling == "-Infinity" {
 				literal = "-" + literal
 			}
-			literals[literal] = spelling
+			if restore {
+				literals[literal] = spelling
+			}
 			out.WriteString(text[last:i])
 			out.WriteString(literal)
 			i += len(spelling) - 1
 			last = i + 1
 		}
 	}
-	if literals == nil {
+	if last == 0 {
 		return text, nil
 	}
 	out.WriteString(text[last:])

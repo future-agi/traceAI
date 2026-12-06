@@ -62,6 +62,7 @@ func (b *privacyBudget) text(value string, secrets []string, framed, structured 
 	}
 	return value
 }
+
 func (b *privacyBudget) take(bytes, depth int) bool {
 	b.nodes--
 	b.bytes -= bytes

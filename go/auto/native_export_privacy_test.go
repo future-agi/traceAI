@@ -73,7 +73,8 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 				Siblings   map[string]any
 				Secrets    []string `json:"known_secrets"`
 			}
-			Expected any
+			Expected           any
+			ExpectedByLanguage map[string]any `json:"expected_by_language"`
 		}
 	}
 	if err = json.Unmarshal(data, &bundle); err != nil {
@@ -96,7 +97,7 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 				attrs = append(attrs, attribute.KeyValue{Key: attribute.Key(name), Value: s6Attribute(value)})
 			}
 			before := fmt.Sprint(attrs)
-			clean := s.attrs(attrs, false, 0, 0)
+			clean := emitAttrs(s.attrs(attrs, false, 0, 0))
 			if fmt.Sprint(attrs) != before {
 				t.Fatal("mutated host-owned attributes")
 			}
@@ -107,8 +108,12 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 					break
 				}
 			}
-			if !reflect.DeepEqual(got, fixture.Expected) {
-				t.Fatalf("got %#v; want %#v", got, fixture.Expected)
+			expected := fixture.Expected
+			if override, ok := fixture.ExpectedByLanguage["go"]; ok {
+				expected = override
+			}
+			if !reflect.DeepEqual(got, expected) {
+				t.Fatalf("got %#v; want %#v", got, expected)
 			}
 		})
 	}
