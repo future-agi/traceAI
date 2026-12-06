@@ -135,6 +135,40 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal literal.bytes, entry['bytes']
   end
 
+  # Golden "discarded document member": of two members with one name the parser keeps the last, so an unchanged parsed
+  # document cannot vouch for the earlier one. Its escaped registered secret (in the value, in a key of a discarded
+  # subtree, or in a discarded value that is itself a document) must not survive by reuse of the original text: the
+  # document is serialized again from what the parser kept. Both the emit step alone and the whole export.
+  def test_escaped_spelling_discarded_document_member
+    secrets = ['FABLE/123']
+    bs = '\\'
+    spelled = 'FABLE' + bs * 2 + '/123'
+    inner = '{"m":"' + spelled + '"}'
+    {
+      '{"m":"' + spelled + '","m":"public"}' => '{"m":"public"}',
+      '{"m":{"' + spelled + '":1},"m":"public"}' => '{"m":"public"}',
+      '{"d":' + A::Codec.generate(inner) + ',"d":"x"}' => '{"d":"x"}'
+    }.each do |source, expected|
+      assert_equal expected, P.emit(source, secrets), source
+      actual = P.export_value(source, secrets)
+      assert_equal expected, actual, source
+      assert_equal actual, P.export_value(actual, secrets), source
+    end
+  end
+
+  # The same inside a nested document: a document leaf whose own text repeats a member name is not reused either, and
+  # the enclosing document is serialized again around it.
+  def test_escaped_spelling_discarded_document_member_in_a_nested_document
+    secrets = ['FABLE/123']
+    source = A::Codec.generate({'doc' => '{"m":"FABLE' + '\\' * 2 + '/123","m":"public"}'})
+    expected = A::Codec.generate({'doc' => '{"m":"public"}'})
+    assert_equal expected, P.emit(source, secrets)
+    actual = P.export_value(source, secrets)
+    assert_equal expected, actual
+    refute_includes actual, 'FABLE'
+    assert_equal actual, P.export_value(actual, secrets)
+  end
+
   def test_escaped_spelling_short_controls_and_match_boundaries
     assert_equal P::REDACTED, P.export_text('abc\b\f\n\r\t', ["abc\b\f\n\r\t"], P::Budget.new)
     ['\\q', '\\uD800', P::REDACTED, '<omitted: media>'].each do |boundary|
@@ -320,6 +354,27 @@ class ExportBoundaryTest
     assert_equal look_alike, kept.name
     assert_equal({look_alike => look_alike}, kept.attributes)
     assert_equal 3, reads
+  end
+
+  # A span whose content fails takes the fallback. It reads the snapshot the span already took (a failed media admission
+  # fails after that read), or reads the registry once for the whole fallback when the failure came first (an admission
+  # record that is no map): one registry read per span either way, and the recovered name is scrubbed with that read.
+  def test_snapshot_fallback_reads_the_registry_once
+    registry = A::SecretRegistry.new
+    registry.register('FABLE/123')
+    [{failed: true}, 'not an admission record'].each do |admission|
+      span = record
+      span.name = 'safe-name FABLE/123'
+      span.attributes = {'gen_ai.usage.input_tokens' => 7}
+      span.instance_variable_set(:@traceai_media, admission)
+      reads = 0
+      copy = A.stub(:secret_values, -> { reads += 1; registry.snapshot }) do
+        P.snapshot(span, A::ExportResource.new({}), A::Config.new({}, env: {}))
+      end
+      assert_equal 1, reads, admission.inspect
+      assert_equal 'safe-name <redacted>', copy.name, admission.inspect
+      assert_equal({'gen_ai.usage.input_tokens' => 7}, copy.attributes, admission.inspect)
+    end
   end
 end
 

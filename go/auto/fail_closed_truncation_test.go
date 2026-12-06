@@ -126,7 +126,7 @@ func TestExportStateValidatesBeforeAndAfterEmit(t *testing.T) {
 	if base.TraceState().Get("long") != "" || base.TraceState().Get("grows") != tooLongAfterEmit {
 		t.Fatal("BASE validity must precede the sweep")
 	}
-	if got := (spanEmitter{}).context(base).TraceState().String(); got !="last="+prefix+wire.CredentialRedacted+",first=ok" {
+	if got := (spanEmitter{}).context(base).TraceState().String(); got != "last="+prefix+wire.CredentialRedacted+",first=ok" {
 		t.Fatalf("surviving members or their BASE order changed: %q", got)
 	}
 }

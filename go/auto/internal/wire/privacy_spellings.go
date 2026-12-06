@@ -120,7 +120,7 @@ func scanSpellingView(s string, read func(string) (rune, int, bool)) spellingVie
 			r, width, valid := read(s[i:min(i+12, len(s))])
 			n = width
 			if valid {
-				for j := b.WriteRune(r); j > 0; j-- {
+				for j, _ := b.WriteRune(r); j > 0; j-- {
 					v.source = append(v.source, i)
 				}
 				i += n

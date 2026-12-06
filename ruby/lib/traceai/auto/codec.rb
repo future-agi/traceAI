@@ -56,10 +56,14 @@ module TraceAI
       end
 
       def parse(text) = Reader.new(text).parse
+      # The parsed value and whether any object in the text repeats a member name (the last one is kept, so the
+      # earlier member and its whole value are not in the parsed value).
+      def parse_members(text) = (reader = Reader.new(text); [reader.parse, reader.duplicates])
       class Reader
+        attr_reader :duplicates
         def initialize(text)
           raise ParserError unless Codec.type(text) == String && text.bytesize <= 64 * 1024 * 1024
-          @text = text.dup.force_encoding('UTF-8'); @pos = 0; @remaining = 100_000
+          @text = text.dup.force_encoding('UTF-8'); @pos = 0; @remaining = 100_000; @duplicates = false
           raise ParserError unless @text.valid_encoding?
           @text = @text.b
         end
@@ -85,7 +89,7 @@ module TraceAI
               if object
                 whitespace; key = string; whitespace
                 raise ParserError unless @text[@pos] == ':'
-                @pos += 1; result[key] = value(depth + 1)
+                @pos += 1; @duplicates ||= result.key?(key); result[key] = value(depth + 1)
               else
                 result << value(depth + 1)
               end

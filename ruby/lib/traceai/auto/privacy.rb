@@ -424,7 +424,9 @@ module TraceAI
       # application attributes are safe; only protected A7 families and an exact,
       # finite fractional sampling double qualify.
       # Its key Budget and value Budget are its own, apart from the snapshot's (see MATCH_SPAN_WORK).
-      def safe_metadata(attributes, secrets = nil, lossy: false)
+      # `snapshot` is the secrets the caller already read for the span (fallback_secrets; nil when the registry could not
+      # be read): it is used as given and the registry is not read again. Without it the registry is read here.
+      def safe_metadata(attributes, secrets = nil, lossy: false, snapshot: :read)
         return {} unless Codec.type(attributes) == Hash
         ratio = attributes.fetch(SamplingRatio::ATTRIBUTE, nil)
         safe_ratio = if Codec.type(ratio) == Float && SamplingRatio.fractional?(ratio)
@@ -433,9 +435,13 @@ module TraceAI
                        {}
                      end
         begin
-          known = Auto.secret_values
-          known += secrets if secret_list?(secrets)
-          known = normalize_secrets(known).uniq.sort_by { |secret| [-secret.length, secret] }
+          if snapshot == :read
+            known = Auto.secret_values
+            known += secrets if secret_list?(secrets)
+            known = normalize_secrets(known).uniq.sort_by { |secret| [-secret.length, secret] }
+          else
+            known = snapshot
+          end
         rescue StandardError
           known = nil
         end
@@ -604,10 +610,14 @@ module TraceAI
       # placeholder: one attribute of an attribute map, or the whole value otherwise (see emit).
 
       # The parsed object or array when the string is a JSON document (read on the string that is emitted), else nil.
-      def parsed_document(text)
+      def parsed_document(text) = parsed_document_members(text)&.first
+
+      # The parsed object or array and whether the text repeats a member name in any object (Codec.parse_members), or nil
+      # when the string is no JSON document.
+      def parsed_document_members(text)
         return nil unless text.lstrip.start_with?('{', '[')
-        parsed = Codec.parse(text)
-        [Hash, Array].include?(Codec.type(parsed)) ? parsed : nil
+        parsed, duplicates = Codec.parse_members(text)
+        [Hash, Array].include?(Codec.type(parsed)) ? [parsed, duplicates] : nil
       rescue StandardError
         nil
       end
@@ -622,16 +632,51 @@ module TraceAI
       def emit_string(text, document = nil, secrets = [], budget = Budget.new)
         # The sweep and the escaped spellings read backslashes only: a string without one is its own result.
         return text unless text.include?('\\')
-        parsed = document == false ? nil : parsed_document(text)
-        return export_text(text, secrets, budget) unless parsed
-        changed = [false]
-        cleaned = document_strings(parsed, secrets, budget, 0, changed)
+        found = document == false ? nil : parsed_document_members(text)
+        return export_text(text, secrets, budget) unless found
+        cleaned, changed = document_spelling(*found, text, secrets, budget)
         # Only a document that changed is serialized again: an unchanged one keeps its own spelling.
-        sweep(changed[0] ? Codec.generate(cleaned) : text, true)
+        sweep(changed ? Codec.generate(cleaned) : text, true)
       rescue EscapedBudget
         raise
       rescue StandardError
         REDACTED
+      end
+
+      # A parsed document's logical strings read by document_strings: the cleaned value, and whether the document is
+      # serialized again. It is when anything was rewritten, or when a member the parser discarded (the earlier of two
+      # with one name) holds an escaped spelling that reusing the original text would keep (discarded_spelling?).
+      def document_spelling(parsed, duplicates, text, secrets, budget)
+        changed = [false]
+        cleaned = document_strings(parsed, secrets, budget, 0, changed)
+        [cleaned, changed[0] || (duplicates && discarded_spelling?(text, secrets, budget))]
+      end
+
+      # A JSON string token of a document's source and the JSON whitespace and colon after it when it is an object key.
+      DOCUMENT_STRING_TOKEN = /("(?>[^"\\]+|\\.)*")([ \t\r\n]*:)?/mn
+      # A parsed value cannot vouch for a member it discarded, so before an unchanged document that repeats a member name
+      # is reused as written, every logical string of its source is read as document_strings reads it: a key with
+      # export_text, any other string that is a document as a document (document_spelling), else with export_text. A hit
+      # only asks for the document to be serialized again from the parsed value; the source is never patched. The read is
+      # charged the text's length; exhaustion is EscapedBudget, as for export_text.
+      def discarded_spelling?(text, secrets, budget)
+        begin
+          budget.spend(text.bytesize)
+        rescue Limit
+          raise EscapedBudget
+        end
+        text.b.scan(DOCUMENT_STRING_TOKEN) do |raw, colon|
+          next unless raw.include?('\\')
+          logical = Codec.parse(raw)
+          next unless logical.include?('\\')
+          found = colon ? nil : parsed_document_members(logical)
+          if found
+            return true if document_spelling(*found, logical, secrets, budget)[1]
+          elsif export_text(logical, secrets, budget, final: false) != logical
+            return true
+          end
+        end
+        false
       end
 
       # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text, not
@@ -644,11 +689,10 @@ module TraceAI
         klass = Codec.type(value)
         if klass == String
           return value unless value.include?('\\')
-          inner = parsed_document(value)
-          if inner
-            nested = [false]
-            cleaned = document_strings(inner, secrets, budget, 0, nested)
-            return value unless nested[0]
+          found = parsed_document_members(value)
+          if found
+            cleaned, nested = document_spelling(*found, value, secrets, budget)
+            return value unless nested
             changed[0] = true
             return Codec.generate(cleaned)
           end
@@ -765,12 +809,11 @@ module TraceAI
       # traversal; an invalid name cannot erase a safe resource (or vice versa).
       # Registry failure still forbids exporting any recovered string.
       # The name and the resource each scrub with a Budget of their own, apart from the snapshot's (see MATCH_SPAN_WORK); the
-      # emit step of each is charged to that same Budget and reads the same secrets. Returns those secrets (normalized), or
-      # nil when the registry could not be read, so the caller's emit step reuses this read instead of making another.
-      def recover_identity(copy, record, resource, config, secrets)
-        known = Auto.secret_values
-        known = (known + secrets).uniq if secret_list?(secrets)
-        known = normalized_secrets(known)
+      # emit step of each is charged to that same Budget and reads the same secrets. `known` is the span's secrets as the
+      # fallback holds them (fallback_secrets), never a new registry read; nil (the registry could not be read) recovers
+      # nothing.
+      def recover_identity(copy, record, resource, config, known)
+        return nil unless known
         begin
           name_budget = Budget.new
           copy.name = emit(scrub(safe_string(field(record, :name)), known, nil, 0, name_budget), known, name_budget)
@@ -789,6 +832,15 @@ module TraceAI
           nil
         end
         known
+      rescue StandardError
+        nil
+      end
+      # The secrets the fallback of a span reads: the registry values `known` (the span's one read) and the caller's own,
+      # normalized; nil when the registry could not be read.
+      def fallback_secrets(known, secrets)
+        return nil if known.nil?
+        known = (known + secrets).uniq if secret_list?(secrets)
+        normalized_secrets(known)
       rescue StandardError
         nil
       end
@@ -811,7 +863,7 @@ module TraceAI
         copy.status = LocalStatus.new(0, '')
         source = field(record, :attributes) || {}; lossy = false
         # The span's snapshot of secrets and its Budget, kept for the emit step of the fallback below.
-        span_secrets = span_budget = nil
+        span_secrets = span_budget = nil; registry_read = false
         begin
           budget = span_budget = Budget.new
           admission = ivar(record, :@traceai_media) || {}
@@ -834,6 +886,7 @@ module TraceAI
           code = {0 => 1, 1 => 0, 2 => 2}.fetch(code, 0) unless Codec.type(status) == LocalStatus
           # A safe numeric status survives even when content sanitization fails.
           copy.status = LocalStatus.new([0, 1, 2].include?(code) ? code : 0, '')
+          registry_read = true
           known = Auto.secret_values
           secrets = secrets ? (known + secrets).uniq.sort_by { |value| -value.length } : known
           # Read and sorted once for the whole span.
@@ -912,13 +965,22 @@ module TraceAI
           rescue StandardError
             source
           end
+          # One registry read per span: the fallback reads the span's snapshot when it was taken. It reads the registry
+          # itself, once, only when the main path failed before its own read; a read that failed is not repeated.
+          unless registry_read
+            known = begin
+              Auto.secret_values
+            rescue StandardError
+              nil
+            end
+          end
+          fallback = span_secrets || fallback_secrets(known, secrets)
           # recover_identity reads the operation name from the BASE attributes; the emit step runs after it.
-          recovered = mask(safe_metadata(named, secrets, lossy: lossy), config)
+          recovered = mask(safe_metadata(named, lossy: lossy, snapshot: fallback), config)
           copy.attributes = recovered
-          identity_secrets = recover_identity(copy, record, resource, config, secrets)
-          # The emit step reads the span's snapshot when it was taken (else the one recover_identity just read; never a new
-          # read) and is charged to the span's Budget.
-          copy.attributes = emit(recovered, span_secrets || identity_secrets || [], span_budget || Budget.new, attributes: true)
+          recover_identity(copy, record, resource, config, fallback)
+          # The emit step reads the same secrets and is charged to the span's Budget.
+          copy.attributes = emit(recovered, fallback || [], span_budget || Budget.new, attributes: true)
           Auto.debug(e)
         end
         copy

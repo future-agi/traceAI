@@ -1660,23 +1660,25 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
   return out.join("");
 }
 /** JSON.parse has validated the document. Keep number lexemes, whitespace and the spelling of
- * every untouched character. Walk members rather than patching serialized key names across a collision. */
-function documentEdits(doc: string, secrets: readonly string[], budget: PrivacyBudget, depth: number): SourceRange[] {
-  if ((budget.text -= doc.length) < 0) throw new PrivacyPathBudget();
+ * every untouched character. Walk members rather than patching serialized key names across a collision.
+ * With `whole` (a read during projection) the document's text and each of its values are charged. The final emit passes false:
+ * projection has charged the document already, so only the logical strings that hold a backslash, which escapedEdits reads, are charged. */
+function documentEdits(doc: string, secrets: readonly string[], budget: PrivacyBudget, depth: number, whole = true): SourceRange[] {
+  if (whole && (budget.text -= doc.length) < 0) throw new PrivacyPathBudget();
   let pos = 0;
   const space = () => { while (JSON_WHITESPACE.has(doc[pos])) pos++; };
   const quoted = (key: boolean, level: number) => {
     const start = pos;
     pos = quotedEnd(doc, start);
     const raw = doc.slice(start, pos), value: string = JSON.parse(raw);
-    const edits = value.includes("\\") && !key && jsonDocument(value) ? documentEdits(value, secrets, budget, level + 1) : escapedEdits(value, secrets, budget);
+    const edits = value.includes("\\") && !key && jsonDocument(value) ? documentEdits(value, secrets, budget, level + 1, whole) : escapedEdits(value, secrets, budget);
     const offsets = edits.length && rootSpelling(raw, value);
     if (edits.length && !offsets) throw new PrivacyPathBudget();
     const mapped = offsets ? edits.map(e => ({ start: start + offsets.start[e.start], end: start + offsets.start[e.end], text: JSON.stringify(e.text ?? replacement).slice(1, -1) })) : [];
     return { original: value, name: key && edits.length ? replaceEdits(value, edits) : value, mapped };
   };
   const visit = (level: number): SourceRange[] => {
-    if (level > maxDepth || --budget.nodes < 0) throw new PrivacyPathBudget();
+    if (level > maxDepth || whole && --budget.nodes < 0) throw new PrivacyPathBudget();
     space();
     if (doc[pos] === '"') return quoted(false, level).mapped;
     const object = doc[pos] === "{";
@@ -1728,12 +1730,14 @@ type EmitMode = "value" | "attribute" | "key";
 function finalString(text: string, mode: EmitMode, secrets: readonly string[], budget: PrivacyBudget, window?: (size: number) => void): string {
   const pieces = mode !== "key", escapes = text.includes("\\");
   if (!escapes && !(pieces && text.includes(replacement + '"'))) return text;
-  if (escapes && text.length > budget.text) throw new PrivacyPathBudget();
   const document = pieces && jsonDocument(text, mode === "attribute");
   // A quoted attribute root uses document bounds for the sweep, but is still one scalar
   // spelling: do not parse its quotes and then decode its contents a second time.
   const container = document && text.trimStart()[0] !== '"';
-  if (container && escapes) text = replaceEdits(text, documentEdits(text, secrets, budget, 0));
+  // Only a text that escapedEdits reads whole is refused for its length; a container document is charged
+  // per logical string that holds a backslash, never as a whole and never per node.
+  if (escapes && !container && text.length > budget.text) throw new PrivacyPathBudget();
+  if (container && escapes) text = replaceEdits(text, documentEdits(text, secrets, budget, 0, false));
   const spelling = !container && escapes ? escapedEdits(text, secrets, budget) : [];
   if (!spelling.length) return credentialPairs(text, [], undefined, [], true, document, window, pieces);
   const sweep: [number, number][] = [];
