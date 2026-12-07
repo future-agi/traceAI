@@ -293,7 +293,7 @@ def test_oversize_warning_names_the_exporters_own_limit_when_it_is_lower(monkeyp
     assert "FI_OTLP_HTTP_MAX_REQUEST_BYTES" not in drops[0]
 
 
-# ---- failures, shutdown and the shared timeout ---------------------------------------------------------------------------
+# ---- failures, shutdown and the deadline ---------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("failure", [FAILURE, RuntimeError("synthetic transport error")], ids=["result", "exception"])
@@ -368,7 +368,7 @@ class Clock:
 
 
 @pytest.mark.parametrize("with_timeout", [False, True], ids=["export(spans)", "export(spans, timeout_millis)"])
-def test_one_timeout_budget_covers_all_parts(monkeypatch, with_timeout):
+def test_no_part_starts_after_the_deadline(monkeypatch, with_timeout):
     clock = Clock()
     monkeypatch.setattr(otel, "_monotonic", clock)
 
@@ -391,6 +391,44 @@ def test_one_timeout_budget_covers_all_parts(monkeypatch, with_timeout):
         assert [kwargs["timeout_millis"] for _, kwargs in upstream.calls] == pytest.approx([5000.0, 3000.0, 1000.0])
     else:
         assert all(kwargs == {} for _, kwargs in upstream.calls)
+
+
+def test_with_the_installed_export_signature_no_part_starts_after_the_deadline(monkeypatch):
+    """The installed OpenTelemetry ``export(self, spans)`` sends each part to a local collector; only the clock is
+    replaced. The deadline is checked before each part. The part in flight when it passes is not cut off: that one
+    is delivered after the deadline, which is the documented limit on releases whose export takes no per-call timeout.
+    """
+    clock = Clock()
+    monkeypatch.setattr(otel, "_monotonic", clock)
+    installed = otel._HTTPSpanExporter.export
+    starts = []
+
+    # The same parameters as the installed release's export: no timeout_millis, so none can be passed through.
+    def export(self, spans):
+        starts.append(clock.seconds)
+        result = installed(self, spans)
+        # Each request takes 2 s of the fake clock, counted once it has been sent.
+        clock.seconds += 2.0
+        return result
+
+    monkeypatch.setattr(otel._HTTPSpanExporter, "export", export)
+    assert not otel._upstream_export_takes_timeout()
+    spans = _spans(*([2048] * 5))
+    limit = max(_size([s]) for s in spans)
+    with MockServer() as server:
+        exporter = otel.HTTPSpanExporter(endpoint=f"{server.url}/v1/traces", max_request_bytes=limit, timeout=5)
+        try:
+            assert exporter.export(spans) == FAILURE
+        finally:
+            exporter.shutdown()
+    deadline = 100.0 + 5
+    # Parts start at 0 s, 2 s and 4 s of a 5 s timeout; the fourth would start at 6 s and is not sent.
+    assert starts == pytest.approx([100.0, 102.0, 104.0])
+    assert all(start < deadline for start in starts)
+    assert len(server.trace_requests()) == 3
+    assert _names(server.collected) == [s.name for s in spans[:3]]
+    # The third part was in flight at the deadline and ended after it; it was still delivered.
+    assert clock.seconds > deadline
 
 
 # ---- the encoder cannot be loaded: fail closed to a single export ---------------------------------------------------------

@@ -228,7 +228,10 @@ def register(
         Exporter tuning (used only when `span_exporter` is not provided):
         span_exporter (SpanExporter): Pre-built exporter; bypasses the default one
             (and `timeout` and `max_request_bytes` below). A caller-supplied exporter is
-            used as given: its batches are not split by size.
+            used as given, with no wrapper added. One that is itself an `HTTPSpanExporter`, or
+            wraps one (e.g. `StrandsSpanExporter(HTTPSpanExporter())`), splits batches with its
+            own limit and may drop oversize spans; only exporters that are not
+            `HTTPSpanExporter` (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
             milliseconds for the batch params above).
         max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
@@ -2049,8 +2052,10 @@ class HTTPSpanExporter(_HTTPSpanExporter):
     request body with. A batch whose uncompressed protobuf body is within ``max_request_bytes`` is passed
     on unchanged, as one request. A larger batch is split at span boundaries, in span order, into requests
     that each fit; a span that does not fit on its own is dropped with a warning that holds only counts
-    and sizes, and counted in ``oversize_spans_dropped``. The requests session is not touched. gRPC
-    exporters and an exporter you pass to ``register(span_exporter=...)`` are not split.
+    and sizes, and counted in ``oversize_spans_dropped``. The requests session is not touched. This applies
+    wherever the exporter is used, including as an exporter you pass to ``register(span_exporter=...)`` or
+    one a wrapper forwards to (e.g. ``StrandsSpanExporter(HTTPSpanExporter())``); only exporters that are not
+    ``HTTPSpanExporter`` (gRPC or other classes) are unchanged.
 
     Args:
         endpoint (str, optional): OpenTelemetry Collector receiver endpoint. If omitted or None,
@@ -2133,10 +2138,11 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         code ``proxied`` logged.
 
         A batch whose encoded body exceeds ``max_request_bytes`` is sent as several requests, in span order; see the class
-        docstring. The first request that fails ends the export with ``FAILURE`` and the rest are not sent. The requests share
-        one deadline, the exporter's timeout from the start of this call. When the installed release's ``export`` accepts
-        ``timeout_millis``, each request receives what is left of it. Otherwise the deadline is checked only between
-        requests, so the one upstream export in flight, including its own retries with backoff, can run past it.
+        docstring. The first request that fails ends the export with ``FAILURE`` and the rest are not sent. The deadline is
+        the exporter's timeout from the start of this call, and it is checked before every request: no request starts after
+        it. When the installed release's ``export`` accepts ``timeout_millis``, each request receives what is left of it.
+        Known limit: on releases whose export takes no per-call timeout, the one chunk in flight may run up to the upstream
+        exporter's own timeout, plus its retries, past the deadline.
 
         After ``shutdown()`` every export returns ``FAILURE`` at once: nothing is measured, counted or sent."""
         # First, on every path: a batch handed over after shutdown is not encoded, counted as dropped or sent.
@@ -2170,7 +2176,8 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         return limit
 
     def _fi_export_budget(self, kwargs: Mapping[str, Any]) -> Optional[float]:
-        """Seconds the whole export may take: the exporter's timeout, capped by a ``timeout_millis`` the caller passed.
+        """Seconds from the start of the export after which no request starts: the exporter's timeout, capped by a
+        ``timeout_millis`` the caller passed. See ``export`` for the request in flight at that point.
 
         The timeout is read where the release keeps it (``_timeout`` on 1.29), else the ``timeout`` argument, else the
         OpenTelemetry environment variables and their 10 second default, the order the exporter resolves it in."""
