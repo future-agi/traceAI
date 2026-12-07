@@ -148,6 +148,14 @@ adds only that detached/privacy-protected destination, with separate project rou
 on its resource snapshot. Shutdown disables agent hooks and its added destination,
 flushes the host within the deadline, and never shuts down the host provider.
 
+A supplied exporter always receives the final (swept) spans. An OTLP exporter also receives
+the final resource on a detached copy. Any other exporter reads its resource from its
+provider: on the agent's own provider (`Exporter` without `Provider`) that is the final
+resource as computed at agent start (a secret registered later is not replaced in it). The agent never changes a provider it does not own and never copies an
+exporter of unknown type, so an exporter on a supplied provider, or one the application
+already attached to its own provider, reads that provider's resource as the application
+set it, as it does for any resource it reads from elsewhere.
+
 ## Configuration
 
 Precedence is **code > environment > file > defaults**. The config file is

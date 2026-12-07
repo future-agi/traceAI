@@ -481,10 +481,14 @@ final class CredentialPairs {
      */
     static String sweep(String text, boolean document) { return sweep(text, document, null); }
     // Report the scan window at value-reader entry (used to test work bounds without a clock).
-    static String sweep(String text, boolean document, java.util.function.IntConsumer window) {
+    static String sweep(String text, boolean document, java.util.function.IntConsumer window) { return sweep(text, document, window, null); }
+    // Also add the sweep's own scanning to work[0], when work is not null (used to test that the work is linear, without a clock): one
+    // per loop step, the backslash run read at each step, each value read, each close-of-string scan and each omission-marker search.
+    static String sweep(String text, boolean document, java.util.function.IntConsumer window, long[] work) {
         if (!enabled || text == null || text.indexOf('\\') < 0) return text;
         Pass pass = new Pass(text, null, null, true, document);
         pass.window = window;
+        pass.work = work;
         return pass.run();
     }
 
@@ -505,6 +509,9 @@ final class CredentialPairs {
         /** Forward-only marker cursor. Keep it past EOF after the first unsuccessful search. */
         int nextMark = -1;
         java.util.function.IntConsumer window;
+        /** the sweep's work count (see {@link CredentialPairs#sweep(String, boolean, java.util.function.IntConsumer, long[])}); null
+         *  except in tests. */
+        long[] work;
         int closeFrom = Integer.MAX_VALUE, closeAt = -1;
         boolean closeKey;
 
@@ -523,6 +530,7 @@ final class CredentialPairs {
                 int k = begin;
                 while (k < length && text.charAt(k) != '"') k += text.charAt(k) == '\\' ? 2 : 1;
                 closeFrom = begin; closeAt = Math.min(k, length); closeKey = false;
+                if (work != null) work[0] += closeAt - begin;
                 if (closeAt < length) {
                     int after = closeAt + 1;
                     while (after < length && " \t\n\r".indexOf(text.charAt(after)) >= 0) after++;
@@ -539,6 +547,7 @@ final class CredentialPairs {
             if (nextMark < begin) {
                 int found = text.indexOf(OMITTED_MARK, begin);
                 nextMark = found < 0 ? Integer.MAX_VALUE : found;
+                if (work != null) work[0] += (found < 0 ? length : found) - begin;
             }
             return nextMark == begin ? -1 : Math.min(close, nextMark);
         }
@@ -706,6 +715,7 @@ final class CredentialPairs {
                 // whole, so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
                 // (Named escapedWidth: the --name branch below declares its own width locals.)
                 int escapedWidth = escaped ? escapedSeparatorWidth(text, i) : 0;
+                if (work != null) { work[0]++; for (int j = i; j < length && text.charAt(j) == '\\'; j++) work[0]++; }
                 if (escaped && escapedWidth == 0) {
                     if (c == '\\') { while (i < length && text.charAt(i) == '\\') i++; }
                     else i++;
@@ -780,6 +790,7 @@ final class CredentialPairs {
                         while (stop < limit && text.charAt(stop) != '\n' && text.charAt(stop) != '\r') stop++;
                     } else stop = consumedEnd(text, start, pairValueEnd(text, start, limit),
                         (k, size, floor) -> decide(k, size, floor, true, limit), limit);
+                    if (work != null) work[0] += stop - start;
                 } else if (c == '-' && (i == 0 || pySpace(text.charAt(i - 1)) || encodedSpaceWidth(text, i, 0) != 0) && flagDashes(text, i) != 0) {
                     // A --name, or a single-dash flag with a full credential name (never -p or a cluster that is no credential name).
                     int dashes = flagDashes(text, i), end = i + dashes;

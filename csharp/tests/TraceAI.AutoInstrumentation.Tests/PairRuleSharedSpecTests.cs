@@ -427,6 +427,40 @@ public class PairRuleSharedSpecTests : InitIsolation
         Assert.Equal(20000,reads);
     }
 
+    // The sweep's work, counted through its work seam (main-loop steps, backslash runs read, new scans for a document string's
+    // close, new searches for an omission marker, value reads), grows linearly: on n and 4n escaped-separator regions the count at
+    // 4n is at most four times the count at n plus a small constant. Each shape leans on one memo or skip: the long key on the
+    // reused close scan, the distant and absent markers on the forward marker search, the backslash run on the whole-run skip.
+    [Fact]
+    public void PairRuleEscapedSep_SweepWorkGrowsLinearly()
+    {
+        var shapes = new (string Label, Func<int, string> Build, bool Document)[]
+        {
+            ("prose-marker-start", n => string.Concat(Enumerable.Repeat("token" + Eq + "<omitted ", n)), false),
+            ("prose-cut", n => string.Concat(Enumerable.Repeat("token" + Eq + "X<omitted ", n)), false),
+            ("prose-short-values", n => string.Concat(Enumerable.Repeat("token" + Eq + "X, a=1 ", n)), false),
+            ("document-values", n => "[" + string.Join(",", Enumerable.Repeat("\"token" + Eq + "X\"", n)) + "]", true),
+            ("document-distant-marker", n => "[" + string.Join(",", Enumerable.Repeat("\"token" + Eq + "X\"", n)) + ",\"<omitted: media>\"]", true),
+            ("document-long-key", n => "{\"" + string.Concat(Enumerable.Repeat("token" + Eq + "X ", n)) + "\":1}", true),
+            ("backslash-run", n => new string('\\', 8 * n) + "token" + Eq + "X", false),
+        };
+        const int regions = 500;
+        foreach (var (label, build, document) in shapes)
+        {
+            long Count(string text)
+            {
+                long steps = 0;
+                string swept = PrivacyCatalog.Sweep(text, document, null, size => steps += size);
+                Assert.Equal(PrivacyCatalog.Sweep(text, document), swept);
+                return steps;
+            }
+            long one = Count(build(regions)), four = Count(build(4 * regions));
+            Assert.True(one >= regions, label + ": count " + one + " below the region count");
+            Assert.True(four <= 4 * one + 64, label + ": count " + four + " at 4n, " + one + " at n");
+            Assert.True(four >= 2 * one, label + ": count " + four + " at 4n does not grow with " + one + " at n");
+        }
+    }
+
     [Fact]
     public void FinalTagKeyCollisionWithholdsBothValues()
     {

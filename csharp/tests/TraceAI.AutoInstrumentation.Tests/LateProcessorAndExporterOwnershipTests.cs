@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -5,6 +6,7 @@ using FIInstrumentation;
 using FIInstrumentation.Context;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
+using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using TraceAI.AutoInstrumentation.Wire;
 using Xunit;
@@ -131,6 +133,53 @@ public class LateProcessorAndExporterOwnershipTests
         }
         using var source=new ActivitySource("Host.Borrowed"); using(var activity=source.StartActivity("host")) Assert.NotNull(activity);
         Assert.Equal(2,exporter.Spans.Count); Assert.Same(host,exporter.ParentProvider);
+    }
+    /// <summary>An in-memory exporter that records, at each export, the resource it reads from its provider. It assigns no field
+    /// during Export (the queue is shared), so what it records is what the exporter itself saw.</summary>
+    private sealed class ResourceRecordingExporter : BaseExporter<Activity>
+    {
+        internal readonly ConcurrentQueue<Dictionary<string,object>> Seen=new();
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            Seen.Enqueue((ParentProvider?.GetResource()??Resource.Empty).Attributes.ToDictionary(pair=>pair.Key,pair=>pair.Value));
+            return ExportResult.Success;
+        }
+    }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsTheSweptResourceAndCallerProvidersStayUnchanged()
+    {
+        // A credential pair written with a JSON-escaped '=' (a backslash and u003d, not the character '=').
+        const string raw="log password\\u003dTAILV then more";
+        // The base resource privacy leaves it as it is: only the export sweep hides its value.
+        var probe=new AutoProcessor(new AutoConfig(Options()));
+        Assert.Equal(raw,probe.SanitizeResource(new Resource([new("project_version_name",raw)])).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+
+        // The agent's own provider: the caller's exporter reads the final (swept) resource from it.
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=raw;
+        using(var agent=new Agent(new AutoConfig(options)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(exporter.Seen);
+        Assert.All(exporter.Seen,seen=> {
+            Assert.Equal("log password\\u003d<redacted>",seen["project_version_name"]);
+            Assert.DoesNotContain("TAILV",string.Join(" ",seen.Values),StringComparison.Ordinal);
+        });
+
+        // A supplied provider is the caller's: its resource and the exporter's association with it are never changed.
+        var hostExporter=new ResourceRecordingExporter();
+        using var host=Sdk.CreateTracerProviderBuilder().AddSource(TraceAIAuto.Source.Name)
+            .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes(new Dictionary<string,object> { ["deployment.note"]=raw })).Build();
+        var supplied=Options(hostExporter); supplied.Provider=host;
+        using(var agent=new Agent(new AutoConfig(supplied)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(hostExporter.Seen);
+        Assert.Same(host,hostExporter.ParentProvider);
+        Assert.Equal(raw,host.GetResource().Attributes.Single(pair=>pair.Key=="deployment.note").Value);
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]

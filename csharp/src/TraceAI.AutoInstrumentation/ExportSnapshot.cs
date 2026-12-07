@@ -295,8 +295,13 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         // SanitizeResource also serves provider construction. Emit only its final
         // export result, including when it retained just the fixed routing fields.
         var cleanResource=SanitizeResource(resource,(key,value)=>safe(key,value,null),redact);
+        return new(spans.ToArray(),EmitResource(cleanResource));
+    }
+    /// <summary>The final export form of a sanitized resource: the escaped-separator sweep on each key and value.</summary>
+    internal static Resource EmitResource(Resource cleanResource)
+    {
         var emitted=WirePrivacy.EmitTags(cleanResource.Attributes.Select(p=>new KeyValuePair<string,object?>(p.Key,p.Value)));
-        return new(spans.ToArray(),new Resource(emitted.Select(p=>new KeyValuePair<string,object>(p.Key,p.Value!))));
+        return new Resource(emitted.Select(p=>new KeyValuePair<string,object>(p.Key,p.Value!)));
     }
     private static object? ClosedValue(object? value)=>value switch {
         null=>null, bool or byte or sbyte or short or ushort or int or uint or long or ulong or decimal=>value,
