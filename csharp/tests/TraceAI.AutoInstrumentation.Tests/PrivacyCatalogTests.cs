@@ -193,7 +193,7 @@ public class PrivacyCatalogTests : InitIsolation
     {
         const string value=@"FABLE\/123 log password=FABLE\/123 tail";
         var spellings=PrivacyCatalog.EscapedSpellingEdits(value,[Fable],new());
-        int second=value.IndexOf("FABLE",StringComparison.Ordinal);
+        int second=value.LastIndexOf("FABLE",StringComparison.Ordinal);
         PrivacyCatalog.SourceEdit[] separator=[new(second,value.Length,Mask)];
         var merged=PrivacyCatalog.MergeEdits(spellings,separator);
         const string expected=@"<redacted> log password=<redacted>";

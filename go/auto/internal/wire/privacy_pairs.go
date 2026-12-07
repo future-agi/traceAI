@@ -1075,12 +1075,31 @@ func (e PrivacyEmitter) Key(s string) string    { return e.emit(s, true).(string
 // Value emits one entire detached PrivacyValue result under one budget.
 func (e PrivacyEmitter) Value(value any) any { return e.emit(value, false) }
 
-func (b *privacyBudget) emitRoot(value any, registered []string, key bool) (result any) {
+// Leaf emits one string (key false) or one map key (key true) that lies inside
+// an enclosing exported value the caller emits leaf by leaf, such as a native
+// map or array attribute. exceeded reports that the read exhausted a budget
+// (the escaped-spelling text budget or the name path budget): the caller then
+// exports the whole enclosing value as the placeholder, not only this leaf.
+func (e PrivacyEmitter) Leaf(s string, key bool) (string, bool) {
+	b := newPrivacyBudget()
+	b.takeEmitText = e.TakeText
+	result, exceeded := b.emitChecked(s, e.Registered, key)
+	return result.(string), exceeded
+}
+
+func (b *privacyBudget) emitRoot(value any, registered []string, key bool) any {
+	result, _ := b.emitChecked(value, registered, key)
+	return result
+}
+
+// emitChecked is emitRoot that also reports whether a budget was exhausted
+// (the result is then the placeholder).
+func (b *privacyBudget) emitChecked(value any, registered []string, key bool) (result any, exceeded bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			switch r.(type) {
 			case spellingBudgetExceeded, pathBudgetExceeded:
-				result = CredentialRedacted
+				result, exceeded = CredentialRedacted, true
 			default:
 				panic(r)
 			}
@@ -1088,10 +1107,10 @@ func (b *privacyBudget) emitRoot(value any, registered []string, key bool) (resu
 	}()
 	b.emitNodes = privacyRules.Limits.Nodes
 	if key {
-		return b.emitText(value.(string), registered, true)
+		return b.emitText(value.(string), registered, true), false
 	}
 	clean, _ := b.emitTree(value, registered, 0, nil)
-	return clean
+	return clean, false
 }
 
 func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {

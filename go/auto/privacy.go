@@ -459,7 +459,8 @@ func (s *spanSanitizer) registered() []string {
 
 // takeText charges final emission's escaped-spelling reads to the span's own
 // byte budget. Unlike spend it never panics: when the budget is exhausted the
-// emitter redacts the enclosing value, never the whole span.
+// emitter redacts the enclosing exported value (a whole map or array
+// attribute value), never the whole span.
 func (s *spanSanitizer) takeText(size int) bool {
 	s.bytes -= size
 	return s.bytes >= 0
@@ -992,10 +993,13 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 // spanEmitter is the final emission of one span's export view. Its one
 // wire.PrivacyEmitter carries the snapshot the span's sanitizer masked with
 // and charges the span's remaining byte budget; it never reads the registry.
-// Each string leaf and key is one emitted value: when the budget runs out that
-// value becomes the placeholder, never the whole span. Text without a
-// backslash takes the emitter's unchanged path. The zero value emits with no
-// secrets and no outer budget.
+// A string value, a string-array element and an attribute key are each one
+// emitted value; a map or array attribute value (attribute.MAP or
+// attribute.SLICE) is one emitted value as a whole. When a budget runs out
+// (the escaped-spelling text budget or the name path budget) that value
+// becomes the placeholder, never the whole span. Text without a backslash
+// takes the emitter's unchanged path. The zero value emits with no secrets and
+// no outer budget.
 type spanEmitter struct{ emit wire.PrivacyEmitter }
 
 // All inputs are detached, already masked export values. No capture,
@@ -1024,18 +1028,25 @@ func (e spanEmitter) span(s privateSpan) privateSpan {
 // attrs emits keys and values; keys that coincide after emission keep one
 // key (the first one's place) holding the placeholder.
 func (e spanEmitter) attrs(attrs []attribute.KeyValue) []attribute.KeyValue {
+	return emitAttrs(attrs, e.emit.Key, e.value)
+}
+
+// emitAttrs is attrs with the key and value emission supplied by the caller:
+// the span's attributes use one emitted value per key and per value, the
+// members of a map attribute value use the leaves of that one enclosing value.
+func emitAttrs(attrs []attribute.KeyValue, key func(string) string, value func(attribute.Value) attribute.Value) []attribute.KeyValue {
 	if len(attrs) == 0 {
 		return attrs
 	}
 	out := make([]attribute.KeyValue, 0, len(attrs))
 	seen := make(map[attribute.Key]int, len(attrs))
 	for _, kv := range attrs {
-		kv.Key = attribute.Key(e.emit.Key(string(kv.Key)))
+		kv.Key = attribute.Key(key(string(kv.Key)))
 		if index, exists := seen[kv.Key]; exists {
 			out[index].Value = attribute.StringValue(wire.CredentialRedacted)
 			continue
 		}
-		kv.Value = e.value(kv.Value)
+		kv.Value = value(kv.Value)
 		seen[kv.Key] = len(out)
 		out = append(out, kv)
 	}
@@ -1052,14 +1063,53 @@ func (e spanEmitter) value(v attribute.Value) attribute.Value {
 			values[i] = e.emit.String(values[i])
 		}
 		return attribute.StringSliceValue(values)
+	case attribute.SLICE, attribute.MAP:
+		// A map or array attribute value is one exported value: a leaf or a
+		// key anywhere inside it that exhausts a budget (the escaped-spelling
+		// text budget or the name path budget) makes the whole value the
+		// placeholder (fail closed), as the reference exports it.
+		exceeded := false
+		clean := e.enclosed(v, &exceeded)
+		if exceeded {
+			return attribute.StringValue(wire.CredentialRedacted)
+		}
+		return clean
+	default:
+		return v
+	}
+}
+
+// enclosed emits the leaves and keys of one map or array attribute value, each
+// as before, and sets *exceeded when any of them exhausts a budget. After
+// that no further leaf is read: the caller discards the whole value.
+func (e spanEmitter) enclosed(v attribute.Value, exceeded *bool) attribute.Value {
+	leaf := func(s string, key bool) string {
+		if *exceeded {
+			return wire.CredentialRedacted
+		}
+		clean, over := e.emit.Leaf(s, key)
+		*exceeded = over
+		return clean
+	}
+	switch v.Type() {
+	case attribute.STRING:
+		return attribute.StringValue(leaf(v.AsString(), false))
+	case attribute.STRINGSLICE:
+		values := append([]string(nil), v.AsStringSlice()...)
+		for i := range values {
+			values[i] = leaf(values[i], false)
+		}
+		return attribute.StringSliceValue(values)
 	case attribute.SLICE:
 		values := append([]attribute.Value(nil), v.AsSlice()...)
 		for i := range values {
-			values[i] = e.value(values[i])
+			values[i] = e.enclosed(values[i], exceeded)
 		}
 		return attribute.SliceValue(values...)
 	case attribute.MAP:
-		return attribute.MapValue(e.attrs(v.AsMap())...)
+		key := func(s string) string { return leaf(s, true) }
+		member := func(value attribute.Value) attribute.Value { return e.enclosed(value, exceeded) }
+		return attribute.MapValue(emitAttrs(v.AsMap(), key, member)...)
 	default:
 		return v
 	}

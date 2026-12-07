@@ -698,6 +698,8 @@ function beforeEscapedSpellings(input: string): string {
   out = replaceSection(out, "  return baseText(value, secrets, depth, newBudget());", "  return pathBudgeted(() => {", "  const budget = newBudget(); charge(budget, depth, value.length);\n");
   out = swapOnce(out, "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget())", "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean)");
   out = swapOnce(out, 'return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext);', 'return walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext);');
+  // The final emit's budget drawn from a caller's allowance (emitBudget) is new with the escaped-spelling read.
+  out = replaceSection(out, "/** The budget of one final emit call drawn from", "/** A budget for the passes that read a text again", "");
   out = replaceSection(out, "  if (reuse && rendered === numericOnly) return value;", "\n}\n/** Walk only plain, already-materialized data.", "  return reuse && rendered === numericOnly ? value : rendered;");
   out = swapOnce(out, " || logicalText(token, secrets, budget) !== token", "");
   out = swapOnce(out, " || logicalText(textValue, secrets, budget) !== textValue", "");

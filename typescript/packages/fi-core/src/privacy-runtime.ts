@@ -1788,17 +1788,18 @@ function finalValue(value: any, secrets: readonly string[], budget: PrivacyBudge
   }
   return result;
 }
+// The export calls run their projection with carryingSpellings on (exporting); scrubValue, scrubText and scrubAttribute do not.
 export const exportValue = (...args: Parameters<typeof scrubValue>) => {
   const budget = args[5] ??= newBudget();
-  return emitValue(scrubValue(...args), undefined, args[1], budget);
+  return emitValue(exporting(() => scrubValue(...args)), undefined, args[1], budget);
 };
 export const exportText = (value: string, secrets: readonly string[] = [], depth = 0) => {
   const budget = newBudget();
-  return emitString(baseText(value, secrets, depth, budget), "value", undefined, secrets, budget);
+  return emitString(exporting(() => baseText(value, secrets, depth, budget)), "value", undefined, secrets, budget);
 };
 export const exportAttribute = (value: string, secrets: readonly string[] = [], incompleteURLs = false) => {
   const budget = newBudget();
-  return pathBudgeted(() => finalString(attributeText(value, secrets, incompleteURLs, budget), "attribute", secrets, budget));
+  return pathBudgeted(() => finalString(exporting(() => attributeText(value, secrets, incompleteURLs, budget)), "attribute", secrets, budget));
 };
 /** An output text built from kept and replaced pieces, recording by position every span the catalog replaced. */
 class Rewrite {
@@ -2432,7 +2433,8 @@ function scrubJSON(value: string, parsed: unknown, secrets: readonly string[], d
   // A quoted prose owner may already have hidden this exact spelling via its decoded string.
   // Preserve the original quotes and public escapes if the mapped edits give the identical
   // logical result. Never substitute a weaker result for the owner's ordinary policy.
-  if (typeof parsed === "string" && typeof clean === "string" && value.includes("\\")) {
+  // Only an export call reads this (carryingSpellings); projection keeps the owner's rendering.
+  if (carryingSpellings && typeof parsed === "string" && typeof clean === "string" && value.includes("\\")) {
     const edits = escapedEdits(value, secrets, budget);
     if (edits.length) {
       const candidate = replaceEdits(value, edits);
@@ -2638,10 +2640,21 @@ function escapedEdits(text: string, secrets: readonly string[], budget: PrivacyB
   }
   return mergeSourceEdits(hits, urls);
 }
+/** Whether a projection read runs inside an export call (exportValue, exportText, exportAttribute; see exporting). Only then are
+ * the escaped spellings a raw replacement cuts carried (carryCutSpellings) and a quoted owner's escapes kept (scrubJSON).
+ * scrubValue, scrubText and scrubAttribute on their own read the base text: raw matching keeps its existing input. */
+let carryingSpellings = false;
+/** Runs one export call's projection with carryingSpellings on, and restores the previous value however the read ends. */
+function exporting<T>(read: () => T): T {
+  const prior = carryingSpellings;
+  carryingSpellings = true;
+  try { return read(); } finally { carryingSpellings = prior; }
+}
 /** A raw replacement can cut an escaped occurrence before the final base exists. Carry only
  * those intersecting original owners, not a second sanitizer over the projected string.
  * Where the two reads cannot be placed on the same source, no partial credential is safe. */
 function carryCutSpellings(source: string, base: string, secrets: readonly string[], budget: PrivacyBudget): string {
+  if (!carryingSpellings) return base;
   if (source === base || base === replacement || omission.test(base) || !source.includes("\\") || !secretIn(source, secrets) || jsonDocument(source)) return base;
   const edits = escapedEdits(source, secrets, budget).filter(e => source.slice(e.start, e.end).includes("\\"));
   if (!edits.length) return base;
