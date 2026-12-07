@@ -621,6 +621,24 @@ source notation; `R` is `<redacted>`. The reference is `escaped_view`,
      to a fixed point.
    - A second export with the same snapshot is byte-identical.
 
+**Joined edits.** An escaped spelling that a raw replacement overlaps is replaced whole. Before the
+raw steps of a text value or key (not a whole URL value, not a JSON document), three sets are read
+on that same original text: the escaped occurrences of registered secrets (matches on the decoded
+view, with the decoder, boundaries and secret filter above, whose source holds at least one escape;
+overlapping ones coalesce), the runs the raw secret pass replaces (longest first, never across a
+placeholder or an earlier run), and the URL catalog's userinfo and sensitive query value edits of
+each URL token that an escaped occurrence overlaps. They merge by position as edits do in rule 7
+(overlap joins, touching stays apart). Each merged group that holds an escaped occurrence and a raw
+replacement is written as **one** `<redacted>` over its union, and the raw steps then run on the
+result; every other text reaches them unchanged. So with `ABCDEFGHIJ` and `J0123456` registered,
+`ABCDEFGHIJ0123456 x` exports `R x`, while an escaped occurrence that only touches a raw hit
+stays its own `R` (`ABCDEFGHIJKLMNOP z` with `ABCDEFGH` and `IJKLMNOP` exports `RR z`). The
+read happens only when the text holds a backslash and the snapshot holds a secret of eight
+characters or more; it is then charged once to `limits.max_text_chars` (the text's length), on
+top of the existing charges, and exhaustion fails closed as above. The reference is
+`Reference.joined_edits`, `secret_runs` and `raw_secret_runs`; the cases are
+`escaped-spelling-joined-…` (`covers: ["escaped-spellings", "escaped-spellings-joined"]`).
+
 | Case id prefix (`escaped-spelling-…`) | Registered secret | Input | Expected |
 |---|---|---|---|
 | `mixed-escape` | `FABLE/123` | `pre "F\u0041BLE\/123" post` | `pre "R" post` |

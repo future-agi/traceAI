@@ -459,6 +459,58 @@ def escaped_view(text):
     return "".join(view), starts, ends, boundary
 
 
+def secret_runs(view, boundary, secrets, placeholder, source=None):
+    """The union of the registered secrets' matches in a decoded view (escaped_view), as sorted, disjoint view runs (i, j): every
+    exact secret (eight characters or more, not the placeholder) at every position, a match that holds a boundary dropped, and
+    overlapping coverage coalesced into one run (touching runs stay apart). With source, the view's (starts, ends), only a match whose
+    source holds at least one escape is kept (its source is longer than the match)."""
+    reach = [0] * len(view)
+    for secret in {s for s in secrets if len(s) >= 8 and s != placeholder}:
+        found = view.find(secret)
+        while found >= 0:
+            end = found + len(secret)
+            if not any(boundary[found:end]) and (source is None or source[1][end - 1] - source[0][found] > end - found):
+                reach[found] = max(reach[found], end)
+            found = view.find(secret, found + 1)
+    runs, covered_start, covered_end = [], -1, -1
+    for k, end in enumerate(reach):
+        if end <= k:
+            continue
+        if k < covered_end:
+            covered_end = max(covered_end, end)
+            continue
+        if covered_end > covered_start:
+            runs.append((covered_start, covered_end))
+        covered_start, covered_end = k, end
+    if covered_end > covered_start:
+        runs.append((covered_start, covered_end))
+    return runs
+
+
+def raw_secret_runs(text, secrets, placeholder):
+    """The runs (start, end) of text the raw secret pass of Reference.text replaces, by position: secrets longest first (then in
+    order), each found left to right without overlap in every stretch of text that holds no placeholder and no run an earlier secret
+    took. Replacing these runs with the placeholder gives the raw pass's result on the same text."""
+    taken, found = [], text.find(placeholder)
+    while found >= 0:
+        taken.append((found, found + len(placeholder)))
+        found = text.find(placeholder, found + len(placeholder))
+    runs = []
+    for secret in sorted({s for s in secrets if len(s) >= 8 and s != placeholder}, key=lambda s: (-len(s), s)):
+        free, position = [], 0
+        for start, end in sorted(taken + runs):
+            if start > position:
+                free.append((position, start))
+            position = max(position, end)
+        free.append((position, len(text)))
+        for first, last in free:
+            found = text.find(secret, first, last)
+            while found >= 0:
+                runs.append((found, found + len(secret)))
+                found = text.find(secret, found + len(secret), last)
+    return sorted(runs)
+
+
 def merge_edits(edits, placeholder):
     """Coalesce source edits (start, end, replacement) read in order of start: edits that overlap become one edit over their union,
     written as the placeholder unless both write the same text (fail closed). Touching edits stay apart. One forward pass."""
@@ -2421,7 +2473,7 @@ class Reference:
         candidate = base + question + "&".join(pairs) + hashmark + fragment
         return candidate != value and URL.fullmatch(candidate) is not None
 
-    def text(self, value, secrets, framed=False, structured=False):
+    def text(self, value, secrets, framed=False, structured=False, budget=None):
         def token(original, group, start):
             if group == "data":
                 return self.data_text(original)
@@ -2437,6 +2489,10 @@ class Reference:
         # URLs still frame literal data-URI queries before prose tokenization.
         whole_url = framed and self.is_url_value(value)
         if not whole_url:
+            if not structured:
+                # An escaped spelling of a registered secret that a raw replacement overlaps is replaced whole, together with that
+                # replacement, before the raw steps run (joined_edits). Every other text reaches the raw steps unchanged.
+                value = apply_edits(value, self.joined_edits(value, secrets, budget))
             value = substitute(TEXT, value, token)
             for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
                 value = "<redacted>".join(part.replace(secret, "<redacted>") for part in value.split("<redacted>"))
@@ -2527,28 +2583,7 @@ class Reference:
                 raise EscapedBudget("privacy text budget (escaped spellings)")
         redacted = self.credentials["replacement"]
         view, starts, ends, boundary = escaped_view(text)
-        edits = []
-        # reach[k]: the furthest end of a kept secret match that starts at view position k (0 when none starts there).
-        reach = [0] * len(view)
-        for secret in {s for s in secrets if len(s) >= 8 and s != redacted}:
-            found = view.find(secret)
-            while found >= 0:
-                end = found + len(secret)
-                if not any(boundary[found:end]):
-                    reach[found] = max(reach[found], end)
-                found = view.find(secret, found + 1)
-        covered_start, covered_end = -1, -1
-        for k, end in enumerate(reach):
-            if end <= k:
-                continue
-            if k < covered_end:
-                covered_end = max(covered_end, end)
-                continue
-            if covered_end > covered_start:
-                edits.append((starts[covered_start], ends[covered_end - 1], redacted))
-            covered_start, covered_end = k, end
-        if covered_end > covered_start:
-            edits.append((starts[covered_start], ends[covered_end - 1], redacted))
+        edits = [(starts[first], ends[last - 1], redacted) for first, last in secret_runs(view, boundary, secrets, redacted)]
         omissions = [match.start() for match in OMISSION_MARKERS.finditer(text)]
         for start, end, group in scan_text(TEXT, view):
             if group != "url" or all(ends[k] - starts[k] == 1 for k in range(start, end)):
@@ -2568,6 +2603,63 @@ class Reference:
                     edits.append((source_start, source_end, replacement))
         edits.sort()
         return merge_edits(edits, redacted)
+
+    def joined_edits(self, text, secrets, budget=None):
+        """The joined edits of a text before its raw steps (text(), a text that is not a whole URL value and not a JSON document), as
+        sorted, disjoint source edits (start, end, placeholder). An escaped spelling of a registered secret that a raw replacement
+        overlaps is replaced whole, together with that replacement, as ONE placeholder.
+
+        All three sets are read on this same text:
+        - escaped runs: the view matches of escaped_edits (the same decoder, boundaries and secret filter) whose source holds at least
+          one escape, overlapping ones coalesced (secret_runs);
+        - raw secret runs: the runs the raw secret pass replaces (raw_secret_runs);
+        - URL credential edits: the URL catalog's userinfo and sensitive query value edits (escaped_url_edits) of each URL token of
+          the text that an escaped run overlaps, a token's enclosing single quotes and omission markers handled as in escaped_edits.
+        They are merged by position as merge_edits merges (overlapping edits become one over their union; touching edits stay
+        apart). Each merged edit that holds an escaped run and a raw secret run or URL credential edit is returned; nothing else is,
+        so an escaped run that no raw replacement overlaps is left to export_text as before.
+
+        A text with no backslash, or with no registered secret of eight characters or more, is not read. Otherwise the read is
+        charged to the text budget (len(text)) before the view is built; exhaustion raises EscapedBudget, and the whole exported value
+        becomes the placeholder."""
+        redacted = self.credentials["replacement"]
+        if "\\" not in text or not any(len(s) >= 8 and s != redacted for s in secrets):
+            return []
+        if budget is not None:
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (escaped spellings)")
+        view, starts, ends, boundary = escaped_view(text)
+        escaped = [(starts[first], ends[last - 1]) for first, last in secret_runs(view, boundary, secrets, redacted, (starts, ends))]
+        if not escaped:
+            return []
+        raw = raw_secret_runs(text, secrets, redacted)
+        omissions = [match.start() for match in OMISSION_MARKERS.finditer(text)]
+        for start, end, group in scan_text(TEXT, text):
+            if group != "url" or not any(first < end and start < last for first, last in escaped):
+                continue
+            if start and text[start - 1] == "'" and text[end - 1] == "'":
+                end -= 1
+            for first, last, _ in self.escaped_url_edits(text[start:end]):
+                if first >= last:
+                    continue
+                source_start, source_end = start + first, start + last
+                for marker in omissions:
+                    if source_start <= marker < source_end:
+                        source_end = marker
+                        break
+                if source_end > source_start:
+                    raw.append((source_start, source_end))
+        # Each merged group: [start, end, holds an escaped run, holds a raw replacement].
+        merged = []
+        items = [(first, last, True) for first, last in escaped] + [(first, last, False) for first, last in raw]
+        for first, last, is_escaped in sorted(items):
+            if merged and first < merged[-1][1]:
+                held = merged[-1]
+                held[1], held[2], held[3] = max(held[1], last), held[2] or is_escaped, held[3] or not is_escaped
+            else:
+                merged.append([first, last, is_escaped, not is_escaped])
+        return [(first, last, redacted) for first, last, has_escaped, has_raw in merged if has_escaped and has_raw]
 
     def export_text(self, text, secrets, budget=None):
         """A final exported string that is not a JSON document: the escaped-spelling edits and the sweep's writes, both computed on
@@ -2601,7 +2693,7 @@ class Reference:
         replacement = self.media_string(name, "", framed=True)
         if replacement is not None:
             return replacement
-        key = self.text(name, secrets, framed=True)
+        key = self.text(name, secrets, framed=True, budget=budget)
         if final:
             return self.export_text(key, secrets, budget)
         return apply_edits(key, self.escaped_edits(key, secrets, budget))
@@ -2666,7 +2758,7 @@ class Reference:
                 clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget, _inner=True)
                 if clean != parsed:
                     value = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-        value = self.text(value, secrets, framed=framed, structured=structured)
+        value = self.text(value, secrets, framed=framed, structured=structured, budget=budget)
         if structured:
             # the sweep runs once on the final string, after every other step (a re-dumped or raw JSON document as a document). A
             # document's own escapes are its container's: its logical strings (leaves and keys) got their escaped-spelling edits
@@ -3859,6 +3951,30 @@ def golden_cases(catalog):
     # A map key is read the same way, before the collision check.
     add("escaped-spelling-map-key", "response_body", {"F" + bs + "u0041BLE" + slash + "123 note": "keep", "model": "keep"},
         {redacted + " note": "keep", "model": "keep"}, covers=covers + ["map-keys"], secrets=(fable,))
+    # Joined edits: an escaped spelling of a registered secret that a raw replacement of another registered secret overlaps is
+    # replaced whole, together with that replacement, as one placeholder (Reference.joined_edits). Synthetic secrets; each row is
+    # pinned in prose and at a JSON site, and check_cases pins that a second export is byte-identical.
+    joined_covers = covers + ["escaped-spellings-joined"]
+    long_secret, short_secret = "ABCDEFGHIJ", "J0123456"
+    for label, text, clean, secrets in (
+            # The raw hit starts inside the escaped spelling (its escaped 'A') and runs past its end.
+            ("end", bs + "u0041BCDEFGHIJ0123456 x", redacted + " x", (long_secret, short_secret)),
+            # The raw hit ends inside the escaped spelling (its escaped 'I'), which it starts before.
+            ("start", "56789ABCDEFGH" + bs + "u0049J x", redacted + " x", (long_secret, "56789ABC")),
+            # The raw hit is inside the escaped spelling (escaped 'A' and 'L').
+            ("inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + redacted + " y", ("ABCDEFGHIJKL", "CDEFGHIJ")),
+            # One raw hit overlaps two escaped spellings that touch each other: one placeholder for all three.
+            ("two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", redacted + " z", ("ABCDEFGH", "EFGHIJKL", "IJKLMNOP")),
+            # Controls: an escaped spelling that touches a raw hit without overlapping it stays its own placeholder, and a text with no
+            # backslash takes the raw steps alone.
+            ("control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", redacted + redacted + " z", ("ABCDEFGH", "IJKLMNOP")),
+            ("control-no-backslash", long_secret + " then " + short_secret + " x", redacted + " then " + redacted + " x",
+             (long_secret, short_secret))):
+        add("escaped-spelling-joined-" + label + "-prose", "free_text_urls", text, clean, covers=joined_covers, secrets=secrets)
+        add("escaped-spelling-joined-" + label + "-json", "response_body", {"message": text}, {"message": clean},
+            covers=joined_covers, secrets=secrets)
+    add("escaped-spelling-joined-map-key", "response_body", {bs + "u0041BCDEFGHIJ0123456 x": "keep", "model": "keep"},
+        {redacted + " x": "keep", "model": "keep"}, covers=joined_covers + ["map-keys"], secrets=(long_secret, short_secret))
     return cases
 
 
@@ -3891,7 +4007,7 @@ def check_cases(reference, cases):
                      "json-quoted-name-ruling", "url-path-pairs", "whole-url-pair-rule", "map-keys", "name-path-budget",
                      "bounded-names", "quoted-name-spellings", "pair-name-gaps", "omission-spans", "url-path-every-pair",
                      "credential-like-host", "encoded-name-read-back", "dashes-gap-whitespace", "dashes-colon-value",
-                     "encoded-gaps", "escaped-spellings"})
+                     "encoded-gaps", "escaped-spellings", "escaped-spellings-joined"})
     required.update("vocabulary:" + word for word in reference.credentials["vocabulary"]["words"])
     required.update("seed:" + name for name in reference.credentials["seed_names"])
     required.update("seed:" + name for item in reference.credentials["missed_name_sources"] for name in item["names"])
