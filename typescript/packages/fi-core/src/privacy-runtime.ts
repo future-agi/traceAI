@@ -1788,18 +1788,17 @@ function finalValue(value: any, secrets: readonly string[], budget: PrivacyBudge
   }
   return result;
 }
-// The export calls run their projection with carryingSpellings on (exporting); scrubValue, scrubText and scrubAttribute do not.
 export const exportValue = (...args: Parameters<typeof scrubValue>) => {
   const budget = args[5] ??= newBudget();
-  return emitValue(exporting(() => scrubValue(...args)), undefined, args[1], budget);
+  return emitValue(scrubValue(...args), undefined, args[1], budget);
 };
 export const exportText = (value: string, secrets: readonly string[] = [], depth = 0) => {
   const budget = newBudget();
-  return emitString(exporting(() => baseText(value, secrets, depth, budget)), "value", undefined, secrets, budget);
+  return emitString(baseText(value, secrets, depth, budget), "value", undefined, secrets, budget);
 };
 export const exportAttribute = (value: string, secrets: readonly string[] = [], incompleteURLs = false) => {
   const budget = newBudget();
-  return pathBudgeted(() => finalString(exporting(() => attributeText(value, secrets, incompleteURLs, budget)), "attribute", secrets, budget));
+  return pathBudgeted(() => finalString(attributeText(value, secrets, incompleteURLs, budget), "attribute", secrets, budget));
 };
 /** An output text built from kept and replaced pieces, recording by position every span the catalog replaced. */
 class Rewrite {
@@ -2430,17 +2429,6 @@ function scrubJSON(value: string, parsed: unknown, secrets: readonly string[], d
   const rendered = renderJSON(clean, numbers.output, extra(), depth, [], numbers.root);
   const numericOnly = renderJSON(parsed, numbers.input, extra(), depth, secrets, numbers.root);
   if (reuse && rendered === numericOnly) return value;
-  // A quoted prose owner may already have hidden this exact spelling via its decoded string.
-  // Preserve the original quotes and public escapes if the mapped edits give the identical
-  // logical result. Never substitute a weaker result for the owner's ordinary policy.
-  // Only an export call reads this (carryingSpellings); projection keeps the owner's rendering.
-  if (carryingSpellings && typeof parsed === "string" && typeof clean === "string" && value.includes("\\")) {
-    const edits = escapedEdits(value, secrets, budget);
-    if (edits.length) {
-      const candidate = replaceEdits(value, edits);
-      try { if (JSON.parse(candidate) === clean) return candidate; } catch { /* A match crossed syntax. Keep the owner. */ }
-    }
-  }
   return rendered;
 }
 /** Walk only plain, already-materialized data. The Node S1 boundary rejects proxies before calling. */
@@ -2640,41 +2628,6 @@ function escapedEdits(text: string, secrets: readonly string[], budget: PrivacyB
   }
   return mergeSourceEdits(hits, urls);
 }
-/** Whether a projection read runs inside an export call (exportValue, exportText, exportAttribute; see exporting). Only then are
- * the escaped spellings a raw replacement cuts carried (carryCutSpellings) and a quoted owner's escapes kept (scrubJSON).
- * scrubValue, scrubText and scrubAttribute on their own read the base text: raw matching keeps its existing input. */
-let carryingSpellings = false;
-/** Runs one export call's projection with carryingSpellings on, and restores the previous value however the read ends. */
-function exporting<T>(read: () => T): T {
-  const prior = carryingSpellings;
-  carryingSpellings = true;
-  try { return read(); } finally { carryingSpellings = prior; }
-}
-/** A raw replacement can cut an escaped occurrence before the final base exists. Carry only
- * those intersecting original owners, not a second sanitizer over the projected string.
- * Where the two reads cannot be placed on the same source, no partial credential is safe. */
-function carryCutSpellings(source: string, base: string, secrets: readonly string[], budget: PrivacyBudget): string {
-  if (!carryingSpellings) return base;
-  if (source === base || base === replacement || omission.test(base) || !source.includes("\\") || !secretIn(source, secrets) || jsonDocument(source)) return base;
-  const edits = escapedEdits(source, secrets, budget).filter(e => source.slice(e.start, e.end).includes("\\"));
-  if (!edits.length) return base;
-  const cut = new Uint8Array(edits.length);
-  for (const secret of prepareSecrets(secrets)) {
-    let first = 0, after = 0;
-    for (const start of secretStarts(source, secret)) {
-      const end = start + secret.length;
-      while (first < edits.length && edits[first].end <= start) first++;
-      while (after < edits.length && edits[after].start < end) after++;
-      // Sorted disjoint edits: only the first and last overlapping edits can extend outside this raw hit.
-      if (first < after) {
-        if (edits[first].start < start) cut[first] = 1;
-        if (edits[after - 1].end > end) cut[after - 1] = 1;
-      }
-    }
-  }
-  const owners = edits.filter((_, i) => cut[i]);
-  return owners.length ? positionalUnion(source, base, replaceEdits(source, owners)) ?? replacement : base;
-}
 function unspell(text: string): string {
   return text.includes("\\") ? text.replace(JSON_SPELLING, (_, hex: string | undefined, simple: string | undefined) => hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_SIMPLE[simple!]) : text;
 }
@@ -2801,7 +2754,7 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
         const lexeme = numbers?.input.get(value)?.get(name);
         const clean = masked ? replacement : walkValue(item, secrets, path ? `${path}.${name}` : name, depth + 1, inheritedAudio, budget, hints, true, inheritedMedia, incomplete, true, policy, exempt, numbers, lexeme);
         // A key goes through the export text rules of a framed string value.
-        const baseName = carryCutSpellings(name, mapKey(name, secrets, numbers?.incompleteURLs), secrets, budget);
+        const baseName = mapKey(name, secrets, numbers?.incompleteURLs);
         const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;
         // Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
         if (entries.has(cleanName)) { entries.set(cleanName, replacement); numericOutput.delete(cleanName); continue; }
@@ -3390,8 +3343,7 @@ function lessShown(clean: string, secrets: readonly string[], fallback: () => st
 /** S1's additional malformed/embedded JSON policy; recognition still delegates to S6. */
 function scrubEmbeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   if (typeof value !== "string" || !secretIn(value, secrets)) return embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested);
-  const base = onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
-  return carryCutSpellings(value, base, secrets, budget);
+  return onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
 let forcing = true, forcedCount = 0, deciding = false;

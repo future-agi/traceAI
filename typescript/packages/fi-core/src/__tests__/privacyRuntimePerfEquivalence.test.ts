@@ -703,9 +703,7 @@ function beforeEscapedSpellings(input: string): string {
   out = replaceSection(out, "  if (reuse && rendered === numericOnly) return value;", "\n}\n/** Walk only plain, already-materialized data.", "  return reuse && rendered === numericOnly ? value : rendered;");
   out = swapOnce(out, " || logicalText(token, secrets, budget) !== token", "");
   out = swapOnce(out, " || logicalText(textValue, secrets, budget) !== textValue", "");
-  const read = "onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested))";
-  out = swapOnce(out, `const base = ${read};\n  return carryCutSpellings(value, base, secrets, budget);`, `return ${read};`);
-  out = swapOnce(out, "const baseName = carryCutSpellings(name, mapKey(name, secrets, numbers?.incompleteURLs), secrets, budget);\n        const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;", "const cleanName = mapKey(name, secrets, numbers?.incompleteURLs);");
+  out = swapOnce(out, "const baseName = mapKey(name, secrets, numbers?.incompleteURLs);\n        const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;", "const cleanName = mapKey(name, secrets, numbers?.incompleteURLs);");
   out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
   return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
 }

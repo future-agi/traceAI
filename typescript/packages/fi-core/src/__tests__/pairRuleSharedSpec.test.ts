@@ -290,8 +290,8 @@ describe("escaped spellings at export", () => {
     expect(first).toBe(R + R);
     expect(scrubText(first, secrets)).toBe(first);
   });
-  test("a raw mask that cuts an escaped occurrence leaves no prefix in values or keys", () => {
-    const input = raw`pre F${bs}u0041BLE/1234 post`, secrets = [fable, "BLE/1234"], want = `pre ${R} post`;
+  test("a raw mask beside an escaped spelling matches the shared reference", () => {
+    const input = raw`pre F${bs}u0041BLE/1234 post`, secrets = [fable, "BLE/1234"], want = raw`pre F${bs}u0041${R} post`;
     expect(scrubText(input, secrets)).toBe(want);
     expect(scrubValue({ [input]: input }, secrets)).toEqual({ [want]: want });
     expect(scrubValue({ [want]: want }, secrets)).toEqual({ [want]: want });
