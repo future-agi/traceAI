@@ -59,7 +59,7 @@ func newPrivacyBudget() *privacyBudget {
 func (b *privacyBudget) text(value string, secrets []string, framed, structured bool) string {
 	// Registered secrets are masked whole with the listed known secrets, before
 	// the value shapes and the pair rule can split them around punctuation.
-	value = privacyText(value, secrets, framed, structured, b.cutText, b.mask)
+	value = privacyText(value, secrets, framed, structured, b.cutText, b, true)
 	if b.cutText {
 		value = truncatedPrivacyText(value)
 	}

@@ -628,23 +628,31 @@ final class PrivacyCatalog {
 
     /** Source edits in an escaped URL: only catalog userinfo and query values, never a rendered URL. */
     private void escapedUrl(String token, int offset, EscapedSpellings view) {
+        urlEdits(token, true, (start, end, written) -> view.urlEdit(offset + start, offset + end, written));
+    }
+
+    /** The catalog's userinfo and sensitive query value edits of one URL token, by position in the token (an edit may be empty): the
+     *  userinfo edit owns user:password only, a query value edit the value only (from a second-question cut to the value's end).
+     *  bareNames also passes each query name without '=' through the name path budget, as the escaped read does; the catalog's own
+     *  read of a raw token ({@link #framedUrl}) does not. */
+    void urlEdits(String token, boolean bareNames, EscapedSpellings.Writer edits) {
         int hash = token.indexOf('#');
         String target = hash < 0 ? token : token.substring(0, hash);
         int question = target.indexOf('?');
         String base = question < 0 ? target : target.substring(0, question);
         int end = userinfoEnd(base);
-        if (end >= 0) view.urlEdit(offset + base.indexOf("://") + 3, offset + end - 1, replacement);
+        if (end >= 0) edits.put(base.indexOf("://") + 3, end - 1, replacement);
         if (question < 0) return;
         List<QueryPair> parsed = queryPairs(target.substring(question + 1));
         Map<String, Hint> hints = queryHints(parsed);
-        int at = offset + question + 1;
+        int at = question + 1;
         for (QueryPair pair : parsed) {
             // addHint checks each name with an '='; bare names have the same path budget.
-            if (pair.equals.isEmpty()) path(pair.decodedName, true);
+            if (bareNames && pair.equals.isEmpty()) path(pair.decodedName, true);
             at += pair.name.length() + pair.equals.length();
             if (!pair.value.isEmpty()) {
                 QueryEdit edit = queryEdit(pair, hints);
-                if (edit != null) view.urlEdit(at + edit.cut, at + pair.value.length(), edit.written);
+                if (edit != null) edits.put(at + edit.cut, at + pair.value.length(), edit.written);
             }
             at += pair.value.length() + 1;
         }
@@ -705,14 +713,36 @@ final class PrivacyCatalog {
         framed.spans = moved;
     }
     /** The runs each value shape replaces, shape by shape, applied to the framed text in order (the spans move with them). */
-    void replaceValueShapes(Framed framed) {
+    void replaceValueShapes(Framed framed) { replaceValueShapes(framed, null); }
+    /** As {@link #replaceValueShapes(Framed)}; with {@code steps}, each shape that replaces anything is recorded as one step. */
+    void replaceValueShapes(Framed framed, List<EscapedSpellings.Step> steps) {
         for (Shape shape : valueShapes) {
             String text = framed.text.toString();
-            List<int[]> runs = new ArrayList<>();
-            if (shape.jwt()) jwtRuns(text, runs);
-            else { Matcher matcher = shape.pattern().matcher(text); while (matcher.find()) runs.add(new int[] {matcher.start(), matcher.end()}); }
+            List<int[]> runs = shapeRuns(shape, text);
             replaceRuns(framed, runs);
+            if (steps != null && !runs.isEmpty()) steps.add(new EscapedSpellings.Step(text, EscapedSpellings.placeholders(runs), framed.text.toString()));
         }
+    }
+    private static List<int[]> shapeRuns(Shape shape, String text) {
+        List<int[]> runs = new ArrayList<>();
+        if (shape.jwt()) jwtRuns(text, runs);
+        else { Matcher matcher = shape.pattern().matcher(text); while (matcher.find()) runs.add(new int[] {matcher.start(), matcher.end()}); }
+        return runs;
+    }
+    /** {@link #scrubValueShapes(String)} with each shape that replaces anything recorded as one step (its matches on the text it read).
+     *  The recorded steps must write exactly what the shapes write; otherwise the value fails closed. */
+    String scrubValueShapes(String text, List<EscapedSpellings.Step> steps) {
+        String expected = scrubValueShapes(text), value = text;
+        for (Shape shape : valueShapes) {
+            List<int[]> runs = shapeRuns(shape, value);
+            if (runs.isEmpty()) continue;
+            List<EscapedSpellings.Edit> edits = EscapedSpellings.placeholders(runs);
+            String after = EscapedSpellings.apply(value, edits);
+            steps.add(new EscapedSpellings.Step(value, edits, after));
+            value = after;
+        }
+        if (!value.equals(expected)) throw new IllegalStateException("Privacy overlap projection budget");
+        return value;
     }
     private static void jwtRuns(String text, List<int[]> runs) {
         Matcher starts = JWT_START.matcher(text);
@@ -833,11 +863,41 @@ final class PrivacyCatalog {
         return position;
     }
     private String dataText(String text) { return scan(text, false); }
-    String text(String value, boolean framed) { return framed && isUrlValue(value) ? urlValue(value) : scan(value, true); }
+    String text(String value, boolean framed) { return text(value, framed, null); }
+    /** A token the catalog rewrote, by position in the text it read: [start, end) its source (a URL token without an enclosing closing
+     *  single quote, which stays outside it), url its group (else a data URI), written its rewrite. */
+    record Rewritten(int start, int end, boolean url, String written) {}
+    /** {@link #text(String, boolean)}; with {@code written}, each token whose rewrite differs from its source is listed, in order. */
+    String text(String value, boolean framed, List<Rewritten> written) {
+        if (framed && isUrlValue(value)) {
+            String clean = urlValue(value);
+            if (written != null && !clean.equals(value)) written.add(new Rewritten(0, value.length(), true, clean));
+            return clean;
+        }
+        return scan(value, true, null, null, written);
+    }
+    interface UrlToken { void accept(int start, int end, int tokenEnd); }
+    /** Each URL token of the text as {@link #text} frames it: [start, end), and tokenEnd before an enclosing closing single quote. */
+    void urlTokens(String value, UrlToken tokens) {
+        for (int i = 0; i < value.length();) {
+            boolean url = httpPrefix(value, i) || (i == 0 || CredentialPairs.pySpace(value.charAt(i - 1))) && (value.charAt(i) == '/' || value.charAt(i) == '?');
+            if (url) {
+                int prefix = httpPrefix(value, i) ? value.indexOf("://", i) + 3 : i + 1;
+                int end = urlEnd(value, prefix);
+                if (end > prefix) {
+                    boolean quote = i > 0 && value.charAt(i - 1) == '\'' && value.charAt(end - 1) == '\'';
+                    tokens.accept(i, end, quote ? end - 1 : end);
+                    i = end; continue;
+                }
+            }
+            if (dataStart(value, i)) { i = dataUriEnd(value, i, dataMatchEnd(value, i)); continue; }
+            i++;
+        }
+    }
     // The optional observer measures the actual windows handed to the URL parser, not elapsed time.
-    void escapedUrls(EscapedSpellings view, java.util.function.IntConsumer window) { scan(view.text, true, view, window); }
-    private String scan(String value, boolean urls) { return scan(value, urls, null, null); }
-    private String scan(String value, boolean urls, EscapedSpellings escaped, java.util.function.IntConsumer window) {
+    void escapedUrls(EscapedSpellings view, java.util.function.IntConsumer window) { scan(view.text, true, view, window, null); }
+    private String scan(String value, boolean urls) { return scan(value, urls, null, null, null); }
+    private String scan(String value, boolean urls, EscapedSpellings escaped, java.util.function.IntConsumer window, List<Rewritten> written) {
         StringBuilder result = null; int copied = 0;
         for (int i = 0; i < value.length();) {
             boolean url = urls && (httpPrefix(value, i) || (i == 0 || CredentialPairs.pySpace(value.charAt(i - 1))) && (value.charAt(i) == '/' || value.charAt(i) == '?'));
@@ -855,7 +915,8 @@ final class PrivacyCatalog {
                         }
                         i = end; continue;
                     }
-                    String token = value.substring(i, tokenEnd), clean = urlValue(token) + (quote ? "'" : "");
+                    String token = value.substring(i, tokenEnd), rewritten = urlValue(token), clean = rewritten + (quote ? "'" : "");
+                    if (written != null && !rewritten.equals(token)) written.add(new Rewritten(i, tokenEnd, true, rewritten));
                     if (result == null) result = new StringBuilder();
                     result.append(value, copied, i).append(clean); copied = end; i = end; continue;
                 }
@@ -864,7 +925,10 @@ final class PrivacyCatalog {
                 int end = dataUriEnd(value, i, dataMatchEnd(value, i));
                 if (escaped != null) { i = end; continue; } // frame, but never sanitize a decoded data token here
                 String original = value.substring(i, end), clean = dataUri(original);
-                if (clean != null) { if (result == null) result = new StringBuilder(); result.append(value, copied, i).append(clean); copied = end; }
+                if (clean != null) {
+                    if (written != null && !clean.equals(original)) written.add(new Rewritten(i, end, false, clean));
+                    if (result == null) result = new StringBuilder(); result.append(value, copied, i).append(clean); copied = end;
+                }
                 i = end; continue;
             }
             i++;

@@ -155,6 +155,108 @@ public class PrivacyCatalogTests : InitIsolation
         Assert.True(JsonNode.DeepEquals(want,JsonNode.Parse(actual)),name);
         Assert.Equal(actual,Export(JsonNode.Parse(actual)!));
     }
+    // The reference's escaped-spelling-joined-* goldens (generate_privacy_fixtures.py: joined edits, the overlap union and the
+    // fail-closed rule for a URL token whose rewrite has no position record). Synthetic secrets. Each row is pinned in prose
+    // (free_text_urls, unframed) and at a JSON site ({"message": text} at response_body), and a second export is byte-identical.
+    private const string JoinedLong="ABCDEFGHIJ", JoinedShort="J0123456", PathUrl="https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
+    // One backslash: the texts below are built from it, as the reference builds them (bs + "u0041" is an escaped 'A').
+    private const string Bs="\\", JoinedEscaped=Bs+"u0041BCDEFGHIJ0123456 x";
+    private static IEnumerable<(string Label,string Text,string Clean,string[] Secrets)> JoinedCases()
+    {
+        // Joined edits: an escaped spelling that a raw hit of another registered secret shares text with is one placeholder.
+        yield return ("end",JoinedEscaped,Mask+" x",new[] { JoinedLong,JoinedShort });
+        yield return ("start","56789ABCDEFGH"+Bs+"u0049J x",Mask+" x",new[] { JoinedLong,"56789ABC" });
+        yield return ("inside","x "+Bs+"u0041BCDEFGHIJK"+Bs+"u004C y","x "+Mask+" y",new[] { "ABCDEFGHIJKL","CDEFGHIJ" });
+        yield return ("two-escaped",Bs+"u0041BCDEFGHIJKLMNO"+Bs+"u0050 z",Mask+" z",new[] { "ABCDEFGH","EFGHIJKL","IJKLMNOP" });
+        yield return ("control-adjacent",Bs+"u0041BCDEFGHIJKLMNOP z",Mask+Mask+" z",new[] { "ABCDEFGH","IJKLMNOP" });
+        yield return ("control-no-backslash",JoinedLong+" then "+JoinedShort+" x",Mask+" then "+Mask+" x",new[] { JoinedLong,JoinedShort });
+        // The overlap union: each run of overlapping occurrences (raw or escaped, self-overlapping included) is ONE placeholder;
+        // runs that only touch stay apart; the pair rule reads the names it read before the union.
+        yield return ("raw-overlap","ABCDEFGHIJ0123456 x",Mask+" x",new[] { JoinedLong,JoinedShort });
+        yield return ("raw-three","ABCDEFGHIJKLMNOPQRST z",Mask+" z",new[] { "ABCDEFGH","FGHIJKLMNO","MNOPQRST" });
+        yield return ("raw-self","ABABABABAB q",Mask+" q",new[] { "ABABABAB" });
+        yield return ("pair-protect-1","D1XDZ11Bauth=TAILV6",Mask+"th="+Mask,new[] { "XDZ11Bau","D1XDZ11B" });
+        yield return ("pair-protect-2","note YXXBDC1api_key: TAILV43 tail","note "+Mask+" "+Mask,new[] { "api_key:","YXXBDC1ap" });
+        yield return ("raw-escaped","ABCDEFGHIJKLMNO"+Bs+"u0050QRST z",Mask+" z",new[] { "ABCDEFGHIJ","HIJKLMNO","MNOPQRST" });
+        yield return ("control-raw-touching","ABCDEFGHIJK0123456 x",Mask+Mask+" x",new[] { JoinedLong,"K0123456" });
+        // Fail closed: a run that meets a URL token rewritten without a position record (a path pair) takes the whole token.
+        yield return ("url-path-run","see "+PathUrl+" next","see "+Mask,new[] { JoinedLong,JoinedShort });
+    }
+    public static IEnumerable<object[]> JoinedRows()
+    {
+        foreach(var (label,text,clean,secrets) in JoinedCases())
+            foreach(var site in new[] { "prose","json" })
+                yield return ["escaped-spelling-joined-"+label+"-"+site,text,clean,secrets];
+    }
+    private static string ExportProse(string text,string[] secrets)=>WirePrivacy.ExportScrubString(text,secrets,framed:false);
+    private static string ExportJson(JsonNode node,string[] secrets)=>(string)WirePrivacy.ExportScrub(node,secrets);
+    [Theory]
+    [MemberData(nameof(JoinedRows))]
+    public void JoinedEditsAndOverlapUnionMatchTheReferenceGoldens(string name,string input,string expected,string[] secrets)
+    {
+        if(name.EndsWith("-prose",StringComparison.Ordinal))
+        {
+            string actual=ExportProse(input,secrets);
+            Assert.Equal(expected,actual);
+            Assert.Equal(actual,ExportProse(actual,secrets));
+        }
+        else
+        {
+            string actual=ExportJson(new JsonObject { ["message"]=input },secrets);
+            Assert.True(JsonNode.DeepEquals(new JsonObject { ["message"]=expected },JsonNode.Parse(actual)),name+": "+actual);
+            Assert.Equal(actual,ExportJson(JsonNode.Parse(actual)!,secrets));
+        }
+    }
+    [Fact]
+    public void AWholeUrlValueWhoseRewriteHasNoPositionRecordIsOnePlaceholderWhenARunMeetsIt()
+    {
+        string[] secrets=[JoinedLong,JoinedShort];
+        // escaped-spelling-joined-url-whole-value-run-prose: the URL is the whole text, one URL token in prose.
+        string prose=ExportProse(PathUrl,secrets);
+        Assert.Equal(Mask,prose);
+        Assert.Equal(prose,ExportProse(prose,secrets));
+        // escaped-spelling-joined-url-whole-value-run-json: a whole URL value at a framed site.
+        string json=ExportJson(new JsonObject { ["url"]=PathUrl },secrets);
+        Assert.True(JsonNode.DeepEquals(new JsonObject { ["url"]=Mask },JsonNode.Parse(json)),json);
+        Assert.Equal(json,ExportJson(JsonNode.Parse(json)!,secrets));
+    }
+    [Theory]
+    [InlineData("escaped-spelling-joined-map-key",JoinedEscaped)]
+    [InlineData("escaped-spelling-joined-raw-overlap-map-key","ABCDEFGHIJ0123456 x")]
+    public void JoinedEditsAndOverlapUnionApplyToMapKeys(string name,string key)
+    {
+        string[] secrets=[JoinedLong,JoinedShort];
+        string actual=ExportJson(new JsonObject { [key]="keep",["model"]="keep" },secrets);
+        Assert.True(JsonNode.DeepEquals(new JsonObject { [Mask+" x"]="keep",["model"]="keep" },JsonNode.Parse(actual)),name+": "+actual);
+        Assert.Equal(actual,ExportJson(JsonNode.Parse(actual)!,secrets));
+    }
+    [Fact]
+    public void ASecondExportHidesEverythingTheFirstHidAndMayHideMore()
+    {
+        // The reference's fixed monotonic case: the pair rule reads "monkey" (an excluded name) before the union shortens it, and a
+        // second export reads "key" and hides its value. The third export changes nothing.
+        string[] secrets=["ABCDEFGH","DEFGHmon"];
+        string once=ExportProse("ABCDEFGHmonkey=val",secrets);
+        Assert.Equal(Mask+"key=val",once);
+        string twice=ExportProse(once,secrets);
+        Assert.Equal(Mask+"key="+Mask,twice);
+        Assert.Equal(twice,ExportProse(twice,secrets));
+    }
+    [Fact]
+    public void OverlapUnionIsChargedOnceWhenARunHoldsTwoOccurrences()
+    {
+        static PrivacyCatalog.Budget Left(int remaining) { var budget=new PrivacyCatalog.Budget(); budget.Text(PrivacyCatalog.MaxText-remaining); return budget; }
+        string[] overlap=[JoinedLong,JoinedShort], touchingSecrets=[JoinedLong,"K0123456"];
+        const string raw="ABCDEFGHIJ0123456 x", touching="ABCDEFGHIJK0123456 x", escaped=JoinedEscaped;
+        // A run of two raw occurrences: the text's length once.
+        Assert.Equal(Mask+" x",PrivacyCatalog.Text(raw,overlap,false,budget:Left(raw.Length)));
+        Assert.Throws<InvalidDataException>(()=>PrivacyCatalog.Text(raw,overlap,false,budget:Left(raw.Length-1)));
+        // Runs of one occurrence each: no charge.
+        Assert.Equal(Mask+Mask+" x",PrivacyCatalog.Text(touching,touchingSecrets,false,budget:Left(0)));
+        // A text with a backslash: the joined-edits read, then the union (a run of an escaped and a raw occurrence).
+        Assert.Equal(Mask+" x",PrivacyCatalog.Text(escaped,overlap,false,budget:Left(2*escaped.Length)));
+        Assert.Throws<InvalidDataException>(()=>PrivacyCatalog.Text(escaped,overlap,false,budget:Left(2*escaped.Length-1)));
+    }
     [Fact]
     public void SpellingViewOwnsOnlyUnionOfSecretAndUrlIntervals()
     {

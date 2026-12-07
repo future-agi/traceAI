@@ -304,10 +304,10 @@ public class PairRuleSharedSpecTests : InitIsolation
         }
     }
 
-    // the escaped-separator sweep with overlapping known secrets: an earlier secret leaves part of a later one visible, so the pair rule runs with
-    // fragments (the rewrites path of Fragments). The sweep runs once on the final string, after Fragments replaced the fragments.
-    // The reference keeps the fragment; this export also replaces it (more redacted).
-    // Row 1: the fragment "AAAA" is apart from the pair (reference: "AAAA" + R + " log password" + Eq + R): the value is hidden in one
+    // the escaped-separator sweep with overlapping known secrets: an earlier secret leaves part of a later one visible to the raw pass,
+    // and the overlap union then writes the run of both occurrences as one placeholder (PrivacyCatalog.Text). The sweep runs once on
+    // the final string, after the union.
+    // Row 1: the run "AAAABBBBCCCCSECRET" is apart from the pair (reference: R + " log password" + Eq + R): the value is hidden in one
     // pass, and a second pass changes nothing.
     [Fact]
     public void PairRuleEscapedSep_OverlappingSecretsApartFromThePairStillRunTheSweep()
@@ -317,27 +317,27 @@ public class PairRuleSharedSpecTests : InitIsolation
         foreach (var (path, framed) in new[] { ("", false), ("input.value", true) })
         {
             string actual = WirePrivacy.ExportScrubString(text, secrets, path, null, framed);
-            Assert.Equal(R + R + " log password" + Eq + R, actual);
+            Assert.Equal(R + " log password" + Eq + R, actual);
             Assert.DoesNotContain("TAIL", actual, StringComparison.Ordinal);
             Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, secrets, path, null, framed));
         }
     }
 
-    // Row 2: the fragment "au" is the start of the name "auth". The sweep reads the final string, where Fragments already replaced
-    // the fragment, so it reads the name "th" (no credential name) and the export equals the export without the sweep (BASE:
-    // R + R + "th" + Eq + "TAILV6"). The reference keeps the fragment and so reads "auth" (R + "auth" + Eq + R); this row is not a
-    // shared row. The export hides at least what BASE hides (BASE's text, or that text with the value after the separator hidden),
-    // never shows a character of either secret, and a second pass changes nothing.
+    // Row 2: the run "D1XDZ11Bau" holds the start of the name "auth". The overlap union writes it as one placeholder before the
+    // sweep reads the final string, so the sweep reads the name "th" (no credential name) and the export equals the export without
+    // the sweep (BASE: R + "th" + Eq + "TAILV6", which is also the reference's export: its union runs in text(), before the sweep
+    // in export_text). The export hides at least what BASE hides (BASE's text, or that text with the value after the separator
+    // hidden), never shows a character of either secret, and a second pass changes nothing.
     [Fact]
     public void PairRuleEscapedSep_OverlappingSecretsInTheNameHideAtLeastTheBase()
     {
         string text = "D1XDZ11Bauth" + Eq + "TAILV6";
         string[] secrets = ["XDZ11Bau", "D1XDZ11B"];
-        string baseText = R + R + "th" + Eq + "TAILV6";
+        string baseText = R + "th" + Eq + "TAILV6";
         foreach (var (path, framed) in new[] { ("", false), ("input.value", true) })
         {
             string actual = WirePrivacy.ExportScrubString(text, secrets, path, null, framed);
-            Assert.Contains(actual, new[] { baseText, R + R + "th" + Eq + R });
+            Assert.Contains(actual, new[] { baseText, R + "th" + Eq + R });
             Assert.DoesNotContain("D1X", actual, StringComparison.Ordinal);
             Assert.DoesNotContain("au", actual, StringComparison.Ordinal);
             Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, secrets, path, null, framed));

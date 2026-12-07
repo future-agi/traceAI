@@ -87,6 +87,90 @@ class PrivacyCatalogTest < Minitest::Test
     end
   end
 
+  # Joined edits and the overlap union (the reference goldens escaped-spelling-joined-*): an escaped spelling that a raw
+  # replacement overlaps is replaced whole with it, and each run of overlapping registered-secret occurrences of the text
+  # (raw, escaped, self-overlapping) is ONE placeholder; runs that only touch stay apart. The pair rule reads the names it
+  # read before (pair-protect), and a run that meets a URL token whose rewrite is not known by position takes the whole
+  # token. Each row at both fixture sites (prose, and {"message": ...} at a framed site), with a byte-identical second export.
+  long_secret = 'ABCDEFGHIJ'
+  short_secret = 'J0123456'
+  path_url = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
+  joined_rows = [
+    ['end', bs + 'u0041BCDEFGHIJ0123456 x', "#{r} x", [long_secret, short_secret]],
+    ['start', '56789ABCDEFGH' + bs + 'u0049J x', "#{r} x", [long_secret, '56789ABC']],
+    ['inside', 'x ' + bs + 'u0041BCDEFGHIJK' + bs + 'u004C y', "x #{r} y", %w[ABCDEFGHIJKL CDEFGHIJ]],
+    ['two-escaped', bs + 'u0041BCDEFGHIJKLMNO' + bs + 'u0050 z', "#{r} z", %w[ABCDEFGH EFGHIJKL IJKLMNOP]],
+    ['control-adjacent', bs + 'u0041BCDEFGHIJKLMNOP z', "#{r}#{r} z", %w[ABCDEFGH IJKLMNOP]],
+    ['control-no-backslash', 'ABCDEFGHIJ then J0123456 x', "#{r} then #{r} x", [long_secret, short_secret]],
+    ['raw-overlap', 'ABCDEFGHIJ0123456 x', "#{r} x", [long_secret, short_secret]],
+    ['raw-three', 'ABCDEFGHIJKLMNOPQRST z', "#{r} z", %w[ABCDEFGH FGHIJKLMNO MNOPQRST]],
+    ['raw-self', 'ABABABABAB q', "#{r} q", %w[ABABABAB]],
+    ['pair-protect-1', 'D1XDZ11Bauth=TAILV6', "#{r}th=#{r}", %w[XDZ11Bau D1XDZ11B]],
+    ['pair-protect-2', 'note YXXBDC1api_key: TAILV43 tail', "note #{r} #{r}", %w[api_key: YXXBDC1ap]],
+    ['raw-escaped', 'ABCDEFGHIJKLMNO' + bs + 'u0050QRST z', "#{r} z", %w[ABCDEFGHIJ HIJKLMNO MNOPQRST]],
+    ['control-raw-touching', 'ABCDEFGHIJK0123456 x', "#{r}#{r} x", [long_secret, 'K0123456']],
+    ['url-path-run', "see #{path_url} next", "see #{r}", [long_secret, short_secret]]
+  ]
+  joined_rows.each do |label, text, clean, secrets|
+    %w[prose json].each do |site|
+      name = "escaped-spelling-joined-#{label}-#{site}"
+      define_method("test_#{name.tr('-', '_')}") do
+        framed = site == 'json'
+        export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, framed) }
+        actual = export.call(framed ? {'message' => text} : text)
+        assert_equal(framed ? {'message' => clean} : clean, actual, name)
+        assert_equal actual, export.call(actual), "#{name}: second export"
+      end
+    end
+  end
+
+  # The same URL as the whole text in prose (one URL token) and as a whole URL value at a framed site: its path pair is a
+  # rewrite not known by position, so the run makes the whole value the placeholder.
+  def test_escaped_spelling_joined_url_whole_value_run_prose
+    secrets = %w[ABCDEFGHIJ J0123456]
+    export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, false) }
+    actual = export.call('https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b')
+    assert_equal P::REDACTED, actual
+    assert_equal actual, export.call(actual), 'second export'
+  end
+
+  def test_escaped_spelling_joined_url_whole_value_run_json
+    secrets = %w[ABCDEFGHIJ J0123456]
+    export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, true) }
+    actual = export.call({'url' => 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'})
+    assert_equal({'url' => P::REDACTED}, actual)
+    assert_equal actual, export.call(actual), 'second export'
+  end
+
+  # A map key is read the same way, before the collision check: an escaped spelling joined with a raw hit, and a raw run.
+  def test_escaped_spelling_joined_map_key
+    secrets = %w[ABCDEFGHIJ J0123456]
+    key = '\\' + 'u0041BCDEFGHIJ0123456 x'
+    assert_equal 24, key.length
+    actual = P.export_value({key => 'keep', 'model' => 'keep'}, secrets)
+    assert_equal({"#{P::REDACTED} x" => 'keep', 'model' => 'keep'}, actual)
+    assert_equal actual, P.export_value(actual, secrets), 'second export'
+  end
+
+  def test_escaped_spelling_joined_raw_overlap_map_key
+    secrets = %w[ABCDEFGHIJ J0123456]
+    actual = P.export_value({'ABCDEFGHIJ0123456 x' => 'keep', 'model' => 'keep'}, secrets)
+    assert_equal({"#{P::REDACTED} x" => 'keep', 'model' => 'keep'}, actual)
+    assert_equal actual, P.export_value(actual, secrets), 'second export'
+  end
+
+  # Monotonic second export (the reference's fixed case): ABCDEFGH is replaced first and the pair rule reads "monkey" (an
+  # excluded name), so "val" stays; the union then closes the run ABCDEFGHmon. A second export reads "key" and hides more,
+  # never less.
+  def test_overlap_union_second_export_hides_more_never_less
+    r = P::REDACTED
+    secrets = %w[ABCDEFGH DEFGHmon]
+    export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, false) }
+    once = export.call('ABCDEFGHmonkey=val')
+    assert_equal "#{r}key=val", once
+    assert_equal "#{r}key=#{r}", export.call(once)
+  end
+
   def test_escaped_spelling_map_key
     key = 'F\u0041BLE\/123 note'
     public_key = '<redacted> note'

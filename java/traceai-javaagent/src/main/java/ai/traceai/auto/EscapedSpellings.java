@@ -1,7 +1,9 @@
 package ai.traceai.auto;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.List;
 
 /** A recognition-only view of a logical string. All writes, including the separator sweep's,
@@ -127,6 +129,240 @@ final class EscapedSpellings {
         });
     }
     boolean hasEscape(int start, int end) { return sourceAt[end] - sourceAt[start] > end - start; }
+
+    /** Each escaped occurrence of a registered secret: a view match that holds no barrier and whose source holds at least one escape
+     *  (any other match is a raw occurrence), as its source span. Overlapping matches are all reported. */
+    void escapedOccurrences(KnownSecrets.Snapshot secrets, KnownSecrets.Hit hit) {
+        secrets.escapedMatches(text, barriers, (start, end) -> {
+            if (sourceAt[start] >= 0 && sourceAt[end] >= 0 && hasEscape(start, end)) hit.accept(sourceAt[start], sourceAt[end]);
+        });
+    }
+
+    // ---- Joined edits and the overlap union (the shared reference's Reference.joined_edits and Reference.close_overlaps) ----
+
+    /** One edit by position: the source [start, end) written as {@code write}. */
+    record Edit(int start, int end, String write) {}
+    /** One step of a text's passes, recorded for the overlap union: the text it read, its sorted, disjoint edits on that text, the
+     *  spans {start, end} of the edits whose rewrite is not known by position, and the text it wrote. */
+    record Step(String before, List<Edit> edits, List<int[]> opaque, String after) {
+        Step(String before, List<Edit> edits, String after) { this(before, edits, List.of(), after); }
+    }
+    private static final Comparator<Edit> EDIT_ORDER =
+        Comparator.comparingInt(Edit::start).thenComparingInt(Edit::end).thenComparing(Edit::write);
+
+    /** Each run {start, end} (sorted, disjoint) as a placeholder edit. */
+    static List<Edit> placeholders(List<int[]> runs) {
+        List<Edit> edits = new ArrayList<>(runs.size());
+        for (int[] run : runs) edits.add(new Edit(run[0], run[1], CredentialPairs.REDACTED));
+        return edits;
+    }
+    /** Write the sorted, disjoint edits once; every other character is copied in its original spelling. */
+    static String apply(String text, List<Edit> edits) {
+        if (edits.isEmpty()) return text;
+        StringBuilder out = new StringBuilder(text.length());
+        int copied = 0;
+        for (Edit edit : edits) { out.append(text, copied, edit.start).append(edit.write); copied = edit.end; }
+        return out.append(text, copied, text.length()).toString();
+    }
+    /** Coalesce edits read in order of start: overlapping edits become one over their union, written as the placeholder unless both
+     *  write the same text. Touching edits stay apart. */
+    static List<Edit> merge(List<Edit> sorted) {
+        List<Edit> merged = new ArrayList<>(sorted.size());
+        for (Edit edit : sorted) {
+            int last = merged.size() - 1;
+            if (last >= 0 && edit.start < merged.get(last).end) {
+                Edit held = merged.get(last);
+                merged.set(last, new Edit(held.start, Math.max(held.end, edit.end), held.write.equals(edit.write) ? held.write : CredentialPairs.REDACTED));
+            } else merged.add(edit);
+        }
+        return merged;
+    }
+
+    /** Source spans, each with whether it is a raw occurrence, packed for one sort: start, then end, then the raw flag. */
+    private static final class Spans {
+        long[] data = new long[16];
+        int size;
+        void add(int start, int end, boolean raw) {
+            if (size == data.length) data = Arrays.copyOf(data, size * 2);
+            data[size++] = (long)start << 32 | (long)end << 1 | (raw ? 1 : 0);
+        }
+        /** The maximal runs of overlapping spans: {start, end, count, raw (1 when the run holds a raw span)}, sorted. Runs that only
+         *  touch stay apart. */
+        List<int[]> runs() {
+            long[] spans = Arrays.copyOf(data, size);
+            Arrays.sort(spans);
+            List<int[]> runs = new ArrayList<>();
+            int[] run = null;
+            for (long span : spans) {
+                int start = (int)(span >>> 32), end = (int)((span & 0xFFFFFFFFL) >>> 1), raw = (int)(span & 1);
+                if (run != null && start < run[1]) { run[1] = Math.max(run[1], end); run[2]++; run[3] |= raw; continue; }
+                run = new int[] {start, end, 1, raw};
+                runs.add(run);
+            }
+            return runs;
+        }
+    }
+
+    /** The runs of overlapping registered-secret occurrences of {@code text} that the overlap union closes: {start, end, count},
+     *  sorted, each holding at least one raw occurrence (a run of escaped occurrences alone is left to the escaped-spelling edits).
+     *  Raw occurrences are every secret at every position ({@link KnownSecrets.Snapshot#everyRawMatch}); with {@code view} (the
+     *  escaped view of this same text) the escaped occurrences are added ({@link #escapedOccurrences}). The caller checks the scan
+     *  budget first. */
+    static List<int[]> occurrenceRuns(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view) {
+        Spans spans = new Spans();
+        secrets.everyRawMatch(text, (start, end) -> spans.add(start, end, true));
+        if (view != null) view.escapedOccurrences(secrets, (start, end) -> spans.add(start, end, false));
+        List<int[]> runs = new ArrayList<>();
+        for (int[] run : spans.runs()) if (run[3] == 1) runs.add(new int[] {run[0], run[1], run[2]});
+        return runs;
+    }
+
+    /** The joined edits of a text before its raw steps (a text value or key that is not a whole URL value and not a JSON document), on
+     *  this same text, as sorted, disjoint placeholder edits. An escaped spelling of a registered secret that a raw replacement overlaps
+     *  is replaced whole, together with that replacement, as ONE placeholder. Three sets are read: the escaped occurrences of this view,
+     *  overlapping ones coalesced; the runs the raw secret pass replaces ({@link KnownSecrets.Snapshot#rawRuns}); and the catalog's
+     *  userinfo and sensitive query value edits of each URL token that an escaped run overlaps (an enclosing closing single quote outside
+     *  the token, an edit that would reach an omission marker stopped before it). They merge by position (overlap joins, touching stays
+     *  apart), and each merged group that holds an escaped run and a raw replacement or URL edit is one edit. The caller charges the
+     *  text budget and checks the scan budget first. */
+    static List<Edit> joined(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view) {
+        Spans escapedSpans = new Spans();
+        view.escapedOccurrences(secrets, (start, end) -> escapedSpans.add(start, end, false));
+        List<int[]> escaped = escapedSpans.runs();
+        if (escaped.isEmpty()) return List.of();
+        List<int[]> raw = new ArrayList<>(secrets.rawRuns(text));
+        PrivacyCatalog.INSTANCE.urlTokens(text, (start, end, tokenEnd) -> {
+            if (!overlaps(escaped, start, end)) return;
+            PrivacyCatalog.INSTANCE.urlEdits(text.substring(start, tokenEnd), false, (first, last, written) -> {
+                if (first >= last) return;
+                int from = start + first, to = omissionCut(text, from, start + last);
+                if (to > from) raw.add(new int[] {from, to});
+            });
+        });
+        List<int[]> items = new ArrayList<>(escaped.size() + raw.size());
+        for (int[] run : escaped) items.add(new int[] {run[0], run[1], 1});
+        for (int[] run : raw) items.add(new int[] {run[0], run[1], 0});
+        items.sort(Comparator.<int[]>comparingInt(item -> item[0]).thenComparingInt(item -> item[1]).thenComparingInt(item -> item[2]));
+        List<Edit> edits = new ArrayList<>();
+        int groupStart = -1, groupEnd = -1;
+        boolean hasEscaped = false, hasRaw = false;
+        for (int[] item : items) {
+            if (groupStart >= 0 && item[0] < groupEnd) {
+                groupEnd = Math.max(groupEnd, item[1]); hasEscaped |= item[2] == 1; hasRaw |= item[2] == 0;
+                continue;
+            }
+            if (groupStart >= 0 && hasEscaped && hasRaw) edits.add(new Edit(groupStart, groupEnd, CredentialPairs.REDACTED));
+            groupStart = item[0]; groupEnd = item[1]; hasEscaped = item[2] == 1; hasRaw = item[2] == 0;
+        }
+        if (groupStart >= 0 && hasEscaped && hasRaw) edits.add(new Edit(groupStart, groupEnd, CredentialPairs.REDACTED));
+        return edits;
+    }
+    /** Whether a run of the sorted, disjoint runs overlaps [start, end). */
+    private static boolean overlaps(List<int[]> runs, int start, int end) {
+        int low = 0, high = runs.size();
+        while (low < high) { int mid = (low + high) >>> 1; if (runs.get(mid)[1] <= start) low = mid + 1; else high = mid; }
+        return low < runs.size() && runs.get(low)[0] < end;
+    }
+    /** The start of the first omission marker in text[start, end), else end. */
+    private static int omissionCut(String text, int start, int end) {
+        for (int marker = text.indexOf("<omitted: ", start); marker >= 0 && marker < end; marker = text.indexOf("<omitted: ", marker + 1))
+            if (PrivacyCatalog.markerEnd(text, marker) > marker) return marker;
+        return end;
+    }
+
+    /** The catalog's rewrites of {@code before} (the tokens {@link PrivacyCatalog#text(String, boolean, List)} rewrote, or one whole URL
+     *  value) as one step. A URL token whose userinfo and sensitive query value edits write exactly the catalog's rewrite gives those
+     *  edits; a token replaced whole by one placeholder or omission marker gives one edit over the token. Any other rewrite (a URL path
+     *  or fragment pair, a data URI inside a query value) gives one edit over the whole token that is also opaque: the overlap union
+     *  writes a run that meets it as one placeholder over the whole token. */
+    static Step catalogStep(String before, List<PrivacyCatalog.Rewritten> written, String after) {
+        List<Edit> edits = new ArrayList<>();
+        List<int[]> opaque = new ArrayList<>();
+        for (PrivacyCatalog.Rewritten token : written) {
+            if (token.url()) {
+                List<Edit> fine = new ArrayList<>();
+                PrivacyCatalog.INSTANCE.urlEdits(before.substring(token.start(), token.end()), false, (first, last, write) -> {
+                    if (first < last) fine.add(new Edit(first, last, write));
+                });
+                fine.sort(EDIT_ORDER);
+                List<Edit> merged = merge(fine);
+                if (apply(before.substring(token.start(), token.end()), merged).equals(token.written())) {
+                    for (Edit edit : merged) edits.add(new Edit(token.start() + edit.start, token.start() + edit.end, edit.write));
+                    continue;
+                }
+            }
+            edits.add(new Edit(token.start(), token.end(), token.written()));
+            String rewrite = token.written();
+            if (rewrite.isEmpty() || PrivacyCatalog.markerEnd(rewrite, 0) != rewrite.length()) opaque.add(new int[] {token.start(), token.end()});
+        }
+        return new Step(before, edits, opaque, after);
+    }
+
+    /** The overlap union, after every step: each run of overlapping registered-secret occurrences ({@link #occurrenceRuns}, on the
+     *  text the steps started from) becomes ONE placeholder in {@code value}, and nothing outside the runs changes but the tokens the
+     *  fail-closed rule replaces whole. Each step's edits must write its result (else the value fails closed). Each run is carried
+     *  through every step by position ({@link #image}), so its image holds exactly what its characters became; it is written as one
+     *  placeholder over its image unless one edit of some step held the whole run. A run that meets an opaque edit never counts as
+     *  held at that step, and its image widens to the whole written token. Images that overlap are written as one placeholder; images
+     *  that touch stay apart. */
+    static String close(String value, List<int[]> runs, List<Step> steps) {
+        if (runs.isEmpty()) return value;
+        int n = runs.size();
+        int[] starts = new int[n], ends = new int[n];
+        boolean[] kept = new boolean[n];
+        for (int i = 0; i < n; i++) { starts[i] = runs.get(i)[0]; ends[i] = runs.get(i)[1]; }
+        for (Step step : steps) {
+            List<Edit> edits = step.edits();
+            if (!apply(step.before(), edits).equals(step.after())) throw new IllegalStateException("Privacy overlap projection budget");
+            int m = edits.size();
+            int[] at = new int[m], shifts = new int[m + 1];
+            for (int k = 0; k < m; k++) {
+                Edit edit = edits.get(k);
+                at[k] = edit.start;
+                shifts[k + 1] = shifts[k] + edit.write.length() - (edit.end - edit.start);
+            }
+            for (int i = 0; i < n; i++) {
+                if (meets(step.opaque(), starts[i], ends[i])) continue;
+                int k = floor(at, starts[i]);
+                if (k >= 0 && edits.get(k).start <= starts[i] && ends[i] <= edits.get(k).end) kept[i] = true;
+            }
+            if (m == 0) continue;
+            for (int i = 0; i < n; i++) {
+                starts[i] = image(edits, at, shifts, starts[i], false);
+                ends[i] = image(edits, at, shifts, ends[i], true);
+            }
+        }
+        List<Edit> writes = new ArrayList<>();
+        int start = -1, end = -1;
+        for (int i = 0; i < n; i++) {
+            if (kept[i] || starts[i] >= ends[i]) continue;
+            if (start >= 0 && starts[i] < end) { end = Math.max(end, ends[i]); continue; }
+            if (start >= 0 && !value.substring(start, end).equals(CredentialPairs.REDACTED)) writes.add(new Edit(start, end, CredentialPairs.REDACTED));
+            start = starts[i]; end = ends[i];
+        }
+        if (start >= 0 && !value.substring(start, end).equals(CredentialPairs.REDACTED)) writes.add(new Edit(start, end, CredentialPairs.REDACTED));
+        return apply(value, writes);
+    }
+    private static boolean meets(List<int[]> opaque, int start, int end) {
+        for (int[] span : opaque) if (span[0] < end && start < span[1]) return true;
+        return false;
+    }
+    /** The index of the last edit that starts at or before {@code position}, or -1. */
+    private static int floor(int[] at, int position) {
+        int low = 0, high = at.length;
+        while (low < high) { int mid = (low + high) >>> 1; if (at[mid] <= position) low = mid + 1; else high = mid; }
+        return low - 1;
+    }
+    /** Where a span start or end moves in the text the sorted, disjoint edits write: one inside an edit's source moves to that edit's
+     *  written start (a start) or written end (an end), so the replacement is inside the image; every other position moves by the
+     *  length change of the edits before it. An edit that writes at a position without reading (start == end) is inside an image only
+     *  when the span holds the characters on both sides of that position. */
+    private static int image(List<Edit> edits, int[] at, int[] shifts, int position, boolean isEnd) {
+        int character = isEnd ? position - 1 : position;
+        int k = floor(at, character);
+        if (k >= 0 && character < edits.get(k).end) return edits.get(k).start + shifts[k] + (isEnd ? edits.get(k).write.length() : 0);
+        return character + shifts[k + 1] + (isEnd ? 1 : 0);
+    }
     void urlEdit(int start, int end, String replacement) {
         if (nextOmission >= 0 && nextOmission < start) nextOmission = omissions.nextSetBit(start);
         if (nextOmission >= start) end = Math.min(end, nextOmission);

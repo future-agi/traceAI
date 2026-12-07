@@ -293,11 +293,13 @@ def test_json_followed_by_text_keeps_no_marker(value):
 
 
 # Known secrets are applied one at a time, longest first, as the reference applies them: a credential name that an
-# overlapping or touching secret does not cover stays readable, and the value after it is replaced.
+# overlapping or touching secret does not cover stays readable, and the value after it is replaced. The overlap union then
+# writes each run of overlapping secret occurrences as one placeholder, over the part of the name a secret held too (the
+# reference's escaped-spelling-joined-pair-protect-1 and -2 rows; the third row is derived from the same rule).
 @pytest.mark.parametrize("value, secrets, expected", [
-    ("D1XDZ11Bauth=TAILV6", ("XDZ11Bau", "D1XDZ11B"), "<redacted>auth=<redacted>"),
-    ("note YXXBDC1api_key: TAILV43 tail", ("api_key:", "YXXBDC1ap"), "note <redacted>i_key: <redacted>"),
-    ("x AAAA-BBBB-01-CCCC password=TAILV7 y", ("AAAA-BBBB-01", "BBBB-01-CCCC"), "x <redacted>-CCCC password=<redacted>"),
+    ("D1XDZ11Bauth=TAILV6", ("XDZ11Bau", "D1XDZ11B"), "<redacted>th=<redacted>"),
+    ("note YXXBDC1api_key: TAILV43 tail", ("api_key:", "YXXBDC1ap"), "note <redacted> <redacted>"),
+    ("x AAAA-BBBB-01-CCCC password=TAILV7 y", ("AAAA-BBBB-01", "BBBB-01-CCCC"), "x <redacted> password=<redacted>"),
 ])
 def test_overlapping_known_secrets_leave_the_credential_pair_readable(value, secrets, expected):
     _check(value, "", False, secrets, expected)
@@ -727,8 +729,10 @@ def test_escaped_spelling_charges_remaining_value_budget(monkeypatch):
 
     text = r'FABLE\/123'
     value = {'a': [text, text]}
-    # The walk charges the key and both strings. Both mappings must fit the *same* remaining budget.
-    needed = 1 + 4 * len(text)
+    # The walk charges the key and both strings, and the joined-edit read of each string (a backslash and a known secret of
+    # eight characters or more); the emit charges the escaped-spelling read of each string. All of it must fit the *same*
+    # remaining budget.
+    needed = 1 + 6 * len(text)
     catalog = _privacy._catalog()
     monkeypatch.setattr(catalog, 'max_text', needed)
     assert _privacy.scrub(value, secrets=_FABLE) == {'a': [R, R]}
@@ -759,7 +763,7 @@ def test_escaped_spelling_malformed_regions_have_bounded_reads(monkeypatch):
 
     unit = r'\q"\u12 https:\/x '
     text = unit * 10_000 + r'FABLE\/123'
-    read = last = 0
+    read = last = views = 0
 
     class Counted(str):
         def __getitem__(self, index):
@@ -777,6 +781,169 @@ def test_escaped_spelling_malformed_regions_have_bounded_reads(monkeypatch):
         c, last = original(source, i)
         return c, last
 
+    original_view = _privacy._spelling_view
+
+    def view(text):
+        # Each spelling view is one forward read: the walk's joined-edit read (its view is reused by the overlap union) and the
+        # emit's escaped-spelling read are two, and each starts at the beginning of the text.
+        nonlocal last, views
+        last, views = 0, views + 1
+        return original_view(text)
+
     monkeypatch.setattr(_privacy, '_json_escape', counted)
+    monkeypatch.setattr(_privacy, '_spelling_view', view)
     assert _privacy.scrub(text, secrets=_FABLE, framed=False) == unit * 10_000 + R
+    assert views == 2
     assert 0 < read <= 2 * len(text)
+
+
+# Joined edits and the overlap union: the spec reference's escaped-spelling-joined-* rows (generate_privacy_fixtures.py), each
+# run in prose (free text) and as the "message" of a JSON body. _check also exports each result a second time with the same
+# secrets and asserts it is byte-identical. Every secret is synthetic.
+_LONG, _SHORT = 'ABCDEFGHIJ', 'J0123456'
+_JOINED = (
+    # The raw hit starts inside the escaped spelling (its escaped 'A') and runs past its end.
+    ('end', BS + 'u0041BCDEFGHIJ0123456 x', (_LONG, _SHORT), R + ' x'),
+    # The raw hit ends inside the escaped spelling (its escaped 'I'), which it starts before.
+    ('start', '56789ABCDEFGH' + BS + 'u0049J x', (_LONG, '56789ABC'), R + ' x'),
+    # The raw hit is inside the escaped spelling (escaped 'A' and 'L').
+    ('inside', 'x ' + BS + 'u0041BCDEFGHIJK' + BS + 'u004C y', ('ABCDEFGHIJKL', 'CDEFGHIJ'), 'x ' + R + ' y'),
+    # One raw hit overlaps two escaped spellings that touch each other: one placeholder for all three.
+    ('two-escaped', BS + 'u0041BCDEFGHIJKLMNO' + BS + 'u0050 z', ('ABCDEFGH', 'EFGHIJKL', 'IJKLMNOP'), R + ' z'),
+    # Controls: an escaped spelling that touches a raw hit without overlapping it stays its own placeholder, and a text with no
+    # backslash takes the raw steps alone.
+    ('control-adjacent', BS + 'u0041BCDEFGHIJKLMNOP z', ('ABCDEFGH', 'IJKLMNOP'), R + R + ' z'),
+    ('control-no-backslash', _LONG + ' then ' + _SHORT + ' x', (_LONG, _SHORT), R + ' then ' + R + ' x'),
+    # Two secrets that share "J": the longer is replaced first and the rest of the shorter is closed with it.
+    ('raw-overlap', 'ABCDEFGHIJ0123456 x', (_LONG, _SHORT), R + ' x'),
+    # A chain of three: the middle one is replaced first, and both ends are closed with it.
+    ('raw-three', 'ABCDEFGHIJKLMNOPQRST z', ('ABCDEFGH', 'FGHIJKLMNO', 'MNOPQRST'), R + ' z'),
+    # A self-overlapping secret, found at 0 and at 2 (I3).
+    ('raw-self', 'ABABABABAB q', ('ABABABAB',), R + ' q'),
+    # D1XDZ11B is replaced first, the pair rule reads "auth" (the value is replaced), then the run is closed, its "au" with it.
+    ('pair-protect-1', 'D1XDZ11Bauth=TAILV6', ('XDZ11Bau', 'D1XDZ11B'), R + 'th=' + R),
+    # The longer secret takes "ap" of "api_key"; the pair rule reads "i_key" (a credential name), so the value is replaced; then
+    # the run is closed over the rest of "api_key:".
+    ('pair-protect-2', 'note YXXBDC1api_key: TAILV43 tail', ('api_key:', 'YXXBDC1ap'), 'note ' + R + ' ' + R),
+    # Two raw occurrences and an escaped one (its escaped 'P') in one run.
+    ('raw-escaped', 'ABCDEFGHIJKLMNO' + BS + 'u0050QRST z', ('ABCDEFGHIJ', 'HIJKLMNO', 'MNOPQRST'), R + ' z'),
+    # Control: two occurrences that only touch stay two placeholders.
+    ('control-raw-touching', 'ABCDEFGHIJK0123456 x', (_LONG, 'K0123456'), R + R + ' x'),
+    # A run that meets a URL token whose rewrite is not known by position (a URL path pair) makes the whole token one
+    # placeholder; in prose the pair rule first runs the path pair's value to the end of the text.
+    ('url-path-run', 'see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next', (_LONG, _SHORT), 'see ' + R),
+)
+_PATH_URL = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
+
+
+@pytest.mark.parametrize('value,framed,secrets,expected', [
+    pytest.param(value if prose else {'message': value}, not prose, secrets, clean if prose else {'message': clean},
+                 id='escaped-spelling-joined-' + label + ('-prose' if prose else '-json'))
+    for label, value, secrets, clean in _JOINED
+    for prose in (True, False)
+] + [
+    # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
+    pytest.param(_PATH_URL, False, (_LONG, _SHORT), R, id='escaped-spelling-joined-url-whole-value-run-prose'),
+    pytest.param({'url': _PATH_URL}, True, (_LONG, _SHORT), {'url': R}, id='escaped-spelling-joined-url-whole-value-run-json'),
+    # Map keys go through the same text step, before the collision check.
+    pytest.param({BS + 'u0041BCDEFGHIJ0123456 x': 'keep', 'model': 'keep'}, True, (_LONG, _SHORT),
+                 {R + ' x': 'keep', 'model': 'keep'}, id='escaped-spelling-joined-map-key'),
+    pytest.param({'ABCDEFGHIJ0123456 x': 'keep', 'model': 'keep'}, True, (_LONG, _SHORT),
+                 {R + ' x': 'keep', 'model': 'keep'}, id='escaped-spelling-joined-raw-overlap-map-key'),
+])
+def test_escaped_spelling_joined_and_overlap_union(value, framed, secrets, expected):
+    _check(value, '', framed, secrets, expected)
+
+
+# The spec README's overlap-union table row that is not generated as a fixture row (two disjoint raw replacements joined by a
+# third occurrence that overlaps both), in prose and as the "message" of a JSON body.
+@pytest.mark.parametrize('value, secrets, expected', [
+    ('ABCDEFGHIJKLMNOPQRST z', ('ABCDEFGHIJ', 'HIJKLMNO', 'MNOPQRST'), R + ' z'),
+])
+def test_overlap_union_table(value, secrets, expected):
+    _check(value, '', False, secrets, expected)
+    _check({'message': value}, '', True, secrets, {'message': expected})
+
+
+def _monotonic(once, twice):
+    """The spec reference's monotonic check (check_overlap_invariant): twice (the export of once) hides at least every character
+    once hid. twice is split at its placeholders and omission markers into literal pieces; the pieces are found in once in order,
+    each on characters outside once's markers, the first piece at the start of once and the last at its end (greedy, earliest
+    match). A twice with no marker equals once."""
+    import re
+
+    markers = re.compile(r'<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>')
+    hidden = [False] * len(once)
+    for marker in markers.finditer(once):
+        hidden[marker.start():marker.end()] = [True] * (marker.end() - marker.start())
+    pieces = markers.split(twice)
+    if len(pieces) == 1:
+        return twice == once
+
+    def shown(at, piece):
+        return once.startswith(piece, at) and not any(hidden[at:at + len(piece)])
+
+    if not shown(0, pieces[0]):
+        return False
+    position = len(pieces[0])
+    for piece in pieces[1:-1]:
+        at = once.find(piece, position)
+        while at >= 0 and any(hidden[at:at + len(piece)]):
+            at = once.find(piece, at + 1)
+        if at < 0:
+            return False
+        position = at + len(piece)
+    last = len(once) - len(pieces[-1])
+    return last >= position and shown(last, pieces[-1])
+
+
+def test_the_monotonic_check_rejects_shown_or_added_text():
+    # The reference's own controls of the check.
+    assert _monotonic(R + 'key=val', R + 'key=' + R)
+    assert not _monotonic(R + 'key=' + R, R + 'key=val')
+    assert not _monotonic('x ' + R + ' y', 'x ' + R + ' y z')
+    assert not _monotonic('x ' + R + ' y', 'x y')
+
+
+def test_overlap_union_second_export_is_monotonic():
+    """The spec's monotonic second export example: the pair rule read "monkey" (an excluded name) before the union shortened it,
+    so a second export reads "key" and hides its value too; it hides more, and nothing the first export hid comes back."""
+    from fi_instrumentation.auto import _privacy
+
+    secrets = ('ABCDEFGH', 'DEFGHmon')
+    once = _privacy.scrub('ABCDEFGHmonkey=val', '', None, secrets, framed=False)
+    assert once == R + 'key=val'
+    twice = _privacy.scrub(once, '', None, secrets, framed=False)
+    assert twice == R + 'key=' + R
+    assert _monotonic(once, twice)
+    for label, value, secrets, clean in _JOINED:
+        again = _privacy.scrub(clean, '', None, secrets, framed=False)
+        assert _monotonic(clean, again), label
+
+
+@pytest.mark.parametrize('value, secrets, charges', [
+    # A run of two overlapping raw occurrences: the walk charges the string and the overlap-union read.
+    ('ABCDEFGHIJ0123456 x', (_LONG, _SHORT), 2),
+    # A backslash and a known secret: the walk charges the string, the joined-edit read and the overlap-union read (the raw and
+    # the escaped occurrence are one run); the emit reads "<redacted> x", which holds no backslash.
+    (BS + 'u0041BCDEFGHIJ0123456 x', (_LONG, _SHORT), 3),
+])
+def test_joined_edits_and_overlap_union_charge_the_text_budget(monkeypatch, value, secrets, charges):
+    from fi_instrumentation.auto import _privacy
+
+    catalog = _privacy._catalog()
+    needed = charges * len(value)
+    monkeypatch.setattr(catalog, 'max_text', needed)
+    assert _privacy.scrub(value, secrets=secrets, framed=False) == R + ' x'
+    # The last charge is the overlap-union read: its exhaustion fails closed, and the whole exported value is the placeholder.
+    monkeypatch.setattr(catalog, 'max_text', needed - 1)
+    assert _privacy.scrub(value, secrets=secrets, framed=False) == R
+
+
+def test_a_run_of_one_occurrence_is_not_charged(monkeypatch):
+    from fi_instrumentation.auto import _privacy
+
+    value = 'ABCDEFGHIJ x'
+    monkeypatch.setattr(_privacy._catalog(), 'max_text', len(value))
+    # The walk charges the string only: the overlap-union read of a run that holds one occurrence is not charged.
+    assert _privacy.scrub(value, secrets=(_LONG, _SHORT), framed=False) == R + ' x'

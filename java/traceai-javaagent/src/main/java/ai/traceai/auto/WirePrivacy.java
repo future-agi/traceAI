@@ -167,14 +167,16 @@ final class WirePrivacy {
         // A raw registry scan can return the marker on exhaustion. Do not mistake that fallback
         // for a successfully inspected escaped leaf and continue exporting its enclosing object.
         if (emit && text.indexOf('\\') >= 0) secrets.requireScanBudget(text.length());
-        if (!structured && framed && CATALOG.wholeUrl(text)) return exportText(original, wholeUrl(text), false, false);
-        return exportText(original, credentialText(CATALOG.text(text, framed), !structured), false, structured);
+        if (!structured && framed && CATALOG.wholeUrl(text)) return exportText(original, wholeUrl(text), false, false, true);
+        return exportText(original, scrubText(text, framed, structured, false), false, structured, false);
     }
     /** Do not change an inner string before the base walk has matched the original serialized
-     * document (a raw registered secret may cross member punctuation and whitespace). */
-    private String exportText(String original, String text, boolean key, boolean document) {
+     * document (a raw registered secret may cross member punctuation and whitespace). {@code carryAllowed} is false on the text path, whose
+     * joined edits ({@link #scrubText}) already replaced each escaped spelling a raw replacement overlaps; it stays on for a whole URL
+     * value, which has no joined edits. */
+    private String exportText(String original, String text, boolean key, boolean document, boolean carryAllowed) {
         if (!emit) return text;
-        boolean carry = !document && secrets.longest() > 0 && original.indexOf('\\') >= 0 && !original.equals(text);
+        boolean carry = carryAllowed && !document && secrets.longest() > 0 && original.indexOf('\\') >= 0 && !original.equals(text);
         if (!carry && (inner > 0 || text.indexOf('\\') < 0)) return text;
         if (document) {
             if (!boundedJson(text)) throw new IllegalStateException("Privacy document depth budget");
@@ -289,26 +291,96 @@ final class WirePrivacy {
         String media = CATALOG.mediaString(name, "", false, false, Map.of(), true);
         if (media != null) return media;
         if (emit && name.indexOf('\\') >= 0) secrets.requireScanBudget(name.length());
-        if (CATALOG.wholeUrl(name)) return exportText(name, wholeUrl(name), true, false);
-        return exportText(name, credentialText(CATALOG.text(name, true), true), true, false);
+        if (CATALOG.wholeUrl(name)) return exportText(name, wholeUrl(name), true, false, true);
+        return exportText(name, scrubText(name, true, false, true), true, false, false);
     }
     /**
      * A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value shapes
      * move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping only the
-     * placeholder spans still recorded. The skip never looks at placeholder text, and an omission span shields nothing.
+     * placeholder spans still recorded. The skip never looks at placeholder text, and an omission span shields nothing. The overlap
+     * union then closes the runs of overlapping raw registered-secret occurrences of the value (no joined edits, no escaped read); a
+     * run that meets a rewrite the catalog does not record by position makes the whole value the placeholder.
      */
     private String wholeUrl(String text) {
+        List<int[]> runs = overlapRuns(text, null);
+        List<EscapedSpellings.Step> steps = runs.isEmpty() ? null : new ArrayList<>();
         PrivacyCatalog.Framed framed = CATALOG.framedUrl(text);
-        if (!secrets.scrub(framed)) return "<redacted>";
-        CATALOG.replaceValueShapes(framed);
+        if (steps != null) {
+            String written = framed.text.toString();
+            List<PrivacyCatalog.Rewritten> rewrite = written.equals(text) ? List.of() : List.of(new PrivacyCatalog.Rewritten(0, text.length(), true, written));
+            steps.add(EscapedSpellings.catalogStep(text, rewrite, written));
+        }
+        if (!secrets.scrub(framed, steps)) return "<redacted>";
+        CATALOG.replaceValueShapes(framed, steps);
         String value = framed.text.toString();
-        if (!CredentialPairs.active()) return value;
-        int count = 0;
-        for (int[] span : framed.spans) if (span[2] == 0) count++;
-        int[] starts = new int[count], ends = new int[count];
-        int k = 0;
-        for (int[] span : framed.spans) if (span[2] == 0) { starts[k] = span[0]; ends[k++] = span[1]; }
-        return CredentialPairs.redactCredentialPairs(value, starts, ends);
+        if (CredentialPairs.active()) {
+            int count = 0;
+            for (int[] span : framed.spans) if (span[2] == 0) count++;
+            int[] starts = new int[count], ends = new int[count];
+            int k = 0;
+            for (int[] span : framed.spans) if (span[2] == 0) { starts[k] = span[0]; ends[k++] = span[1]; }
+            List<EscapedSpellings.Edit> pairs = steps == null ? null : new ArrayList<>();
+            String before = value;
+            value = CredentialPairs.redactCredentialPairs(value, starts, ends, pairs);
+            if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
+        }
+        return steps == null ? value : EscapedSpellings.close(value, runs, steps);
+    }
+    /**
+     * A text value or map key that is not a whole URL value, in the shared reference's order: the joined edits (not for a JSON
+     * document), the URL and data URI catalog, registered secrets (longest first), the catalog's credential value shapes, and the
+     * credential pair rule (not for a JSON document, whose leaves went through it on their own). Each step runs on exactly the text it
+     * read before; when the text holds a run of overlapping registered-secret occurrences, each step also records its edits, and the
+     * overlap union is written after the last step ({@link EscapedSpellings#close}).
+     */
+    private String scrubText(String source, boolean framed, boolean structured, boolean key) {
+        String value = source;
+        List<EscapedSpellings.Edit> joined = List.of();
+        EscapedSpellings view = null;
+        if (!structured && readable(source) && source.indexOf('\\') >= 0) {
+            // An escaped spelling that a raw replacement overlaps is replaced whole, with that replacement, before the raw steps. The
+            // read is charged to the text budget once, before the view is built.
+            chargeEscaped(source.length(), 0);
+            view = new EscapedSpellings(source, null, documents(source, key));
+            joined = EscapedSpellings.joined(secrets, source, view);
+            value = EscapedSpellings.apply(source, joined);
+        }
+        List<int[]> runs = overlapRuns(source, view);
+        List<EscapedSpellings.Step> steps = runs.isEmpty() ? null : new ArrayList<>();
+        if (steps != null) steps.add(new EscapedSpellings.Step(source, joined, value));
+        List<PrivacyCatalog.Rewritten> written = steps == null ? null : new ArrayList<>();
+        String before = value;
+        value = CATALOG.text(value, framed, written);
+        if (steps != null) steps.add(EscapedSpellings.catalogStep(before, written, value));
+        before = value;
+        value = secrets.scrub(value);
+        if (steps != null) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(secrets.rawRuns(before)), value));
+        value = steps == null ? CATALOG.scrubValueShapes(value) : CATALOG.scrubValueShapes(value, steps);
+        if (!structured && CredentialPairs.active()) {
+            List<EscapedSpellings.Edit> pairs = steps == null ? null : new ArrayList<>();
+            before = value;
+            value = CredentialPairs.redactCredentialPairs(value, null, null, pairs);
+            if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
+        }
+        return steps == null ? value : EscapedSpellings.close(value, runs, steps);
+    }
+    /** Whether a text is read for registered-secret occurrences: the snapshot holds a secret, and the text is within the raw scan
+     *  budget (past it the raw pass writes the whole text as the placeholder). */
+    private boolean readable(String text) { return secrets.longest() > 0 && secrets.withinScanBudget(text.length()); }
+    /** The runs the overlap union closes in {@code source} ({@link EscapedSpellings#occurrenceRuns}; with {@code view}, escaped
+     *  occurrences too). The read is charged to the text budget once, exactly when one of these runs holds two or more occurrences. */
+    private List<int[]> overlapRuns(String source, EscapedSpellings view) {
+        if (!readable(source)) return List.of();
+        List<int[]> runs = EscapedSpellings.occurrenceRuns(secrets, source, view);
+        for (int[] run : runs) if (run[2] >= 2) { chargeEscaped(source.length(), 0); break; }
+        return runs;
+    }
+    /** The JSON fragments of a text that hold a backslash, which the escaped view reads as barriers (as {@link #spellingEdits} does). */
+    private static List<int[]> documents(String text, boolean key) {
+        List<int[]> documents = new ArrayList<>();
+        if (!key && !fragments(text, (start, end, fragment, parsed) -> { if (fragment.indexOf('\\') >= 0) documents.add(new int[]{start, end}); }))
+            throw new IllegalStateException("Privacy document depth budget");
+        return documents;
     }
     /** The re-written JSON of a structured string spells U+2028 and U+2029 as the characters themselves, as the shared reference writes
      *  them (the JSON writer escapes them); an escape that a backslash itself escapes is text and is kept. */
@@ -326,8 +398,6 @@ final class WirePrivacy {
         }
         return out.toString();
     }
-    /** Registered secrets first (longest first), then the catalog's credential value shapes, then the credential pair rule. */
-    private String credentialText(String text, boolean pairs) { return pairs ? CredentialPairs.scrub(secrets, text) : CATALOG.scrubValueShapes(secrets.scrub(text)); }
     private static boolean imageKey(String key) {
         String name = PrivacyCatalog.normalize(key);
         return name.contains("image") || IMAGE_FILES.contains(name)

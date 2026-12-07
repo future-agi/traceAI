@@ -2172,7 +2172,11 @@ function wholeUrlText(value: string, secrets: readonly string[], incomplete: boo
 }
 /** A map key goes through the export rules of a string value at a framed site that need no context. */
 function mapKey(name: string, secrets: readonly string[], incomplete = false): string {
-  return mediaReplacement(name, "", noHints, true) ?? text(name, secrets, true, incomplete, true);
+  const media = mediaReplacement(name, "", noHints, true);
+  if (media !== undefined) return media;
+  // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
+  const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
+  return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
 }
 const privateKeyIndex = catalog.credentials.value_shapes.findIndex(item => item.id === "private-key-pem");
 const privateKeyShape = privateKeyIndex < 0 ? undefined : valueShapes[privateKeyIndex];
@@ -2217,6 +2221,340 @@ function movedSpans(spans: readonly Span[], edits: readonly SourceRange[]): Span
   }
   for (; k < spans.length; k++) moved.push({ start: spans[k].start + shift, end: spans[k].end + shift, omission: spans[k].omission });
   return moved;
+}
+// Joined edits and the overlap union (generate_privacy_fixtures.py: Reference.joined_edits, overlap_runs, catalog_edits and
+// close_overlaps), for one text the export text rules read on its own: a string value (scrubEmbeddedText) or a map key (mapKey).
+/** The error a joined-edits or overlap-union read throws when the text budget runs out. The whole exported value then becomes the
+ * placeholder (pathBudgeted). The message is not a /^Privacy .*budget$/ one, so no read in between fails closed for one text only. */
+const UNION_BUDGET = "Privacy text budget (escaped spellings)";
+/** Whether a text read on its own is being read (scrubEmbeddedText): a text its passes read inside it (a JSON owner or literal, a key of
+ * one) takes no joined edits or union of its own. The reference reads such a text as part of the text that holds it. */
+let unionReading = false;
+function unionCharge(budget: PrivacyBudget | undefined, length: number): void {
+  if (budget && (budget.text -= length) < 0) throw new Error(UNION_BUDGET);
+}
+/** The registered values the joined edits and the overlap union read: each string of eight code points or more that is not the
+ * placeholder, once, in the order given. A secrets value that is not an array holds none. */
+function unionSecrets(secrets: readonly string[]): string[] {
+  if (!Array.isArray(secrets)) return [];
+  const kept = new Set<string>();
+  for (const secret of secrets) {
+    if (typeof secret !== "string" || secret === replacement || kept.has(secret)) continue;
+    let points = 0;
+    for (let i = 0; i < secret.length && points < 8; i++) {
+      points++;
+      const c = secret.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < secret.length && secret.charCodeAt(i + 1) >= 0xdc00 && secret.charCodeAt(i + 1) <= 0xdfff) i++;
+    }
+    if (points >= 8) kept.add(secret);
+  }
+  return [...kept];
+}
+/** Calls `found` with every start of `secret` in `text`, overlapping starts included, in order (Knuth-Morris-Pratt: linear). */
+function eachStart(text: string, secret: string, found: (start: number) => void): void {
+  if (!secret || text.indexOf(secret) < 0) return;
+  const size = secret.length, back = new Int32Array(size);
+  for (let i = 1, m = 0; i < size; i++) {
+    while (m && secret.charCodeAt(i) !== secret.charCodeAt(m)) m = back[m - 1];
+    if (secret.charCodeAt(i) === secret.charCodeAt(m)) m++;
+    back[i] = m;
+  }
+  for (let i = 0, m = 0; i < text.length; i++) {
+    while (m && text.charCodeAt(i) !== secret.charCodeAt(m)) m = back[m - 1];
+    if (text.charCodeAt(i) === secret.charCodeAt(m)) m++;
+    if (m === size) { found(i + 1 - size); m = back[m - 1]; }
+  }
+}
+type UnionView = ReturnType<typeof escapedView>;
+/** The source span of an occurrence at [start, end) of the decoded view when it holds no boundary and its source holds at least one
+ * escape (any other occurrence is a raw one, or none); otherwise undefined. */
+function escapedSpan(view: UnionView, start: number, end: number): [number, number] | undefined {
+  const from = view.offsets[start], to = view.offsets[end];
+  return view.blocked[start] === view.blocked[end] && from >= 0 && to >= 0 && to - from > end - start ? [from, to] : undefined;
+}
+/** A maximal run of overlapping registered-value occurrences of a text: how many occurrences it holds, and whether one is escaped. */
+interface UnionRun { start: number; end: number; count: number; escaped: boolean }
+/** Every occurrence of the registered values in `text`, at every position (overlapping and self-overlapping ones included), grouped
+ * into maximal runs of overlapping occurrences (runs that only touch stay apart), sorted; only the runs that hold at least one raw
+ * occurrence are returned. A raw occurrence that holds a character of a placeholder already in the text is not one. With `view` (the
+ * decoded view of the text), an occurrence there that holds no boundary and whose source holds an escape is one too, over its source. */
+function unionRuns(text: string, list: readonly string[], view?: UnionView): UnionRun[] {
+  const held: number[] = [], spans: [number, number, boolean][] = [];
+  for (let at = text.indexOf(replacement); at >= 0; at = text.indexOf(replacement, at + replacement.length)) held.push(at);
+  for (const secret of list) {
+    let h = 0;
+    eachStart(text, secret, start => {
+      const end = start + secret.length;
+      while (h < held.length && held[h] + replacement.length <= start) h++;
+      if (h === held.length || held[h] >= end) spans.push([start, end, true]);
+    });
+    if (view) eachStart(view.view, secret, start => { const span = escapedSpan(view, start, start + secret.length); if (span) spans.push([span[0], span[1], false]); });
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const runs: UnionRun[] = [];
+  let run: UnionRun | undefined, raw = false;
+  for (const [start, end, isRaw] of spans) {
+    if (run && start < run.end) { run.end = Math.max(run.end, end); run.count++; run.escaped ||= !isRaw; raw ||= isRaw; continue; }
+    if (run && raw) runs.push(run);
+    run = { start, end, count: 1, escaped: !isRaw }; raw = isRaw;
+  }
+  if (run && raw) runs.push(run);
+  return runs;
+}
+/** The reference's order of the registered values: longest first in code points, equal lengths by code point. */
+function unionOrder(a: string, b: string): number {
+  const p = Array.from(a), q = Array.from(b);
+  if (p.length !== q.length) return q.length - p.length;
+  for (let i = 0; i < p.length; i++) { const x = p[i].codePointAt(0)!, y = q[i].codePointAt(0)!; if (x !== y) return x - y; }
+  return 0;
+}
+/** The runs (start, end) the raw known-secret pass replaces, by position: the registered values in the reference's order, each found
+ * left to right without overlap in every stretch of `text` that holds no placeholder and no run an earlier value took. */
+function rawPassRuns(text: string, list: readonly string[]): [number, number][] {
+  const taken: [number, number][] = [], runs: [number, number][] = [];
+  for (let at = text.indexOf(replacement); at >= 0; at = text.indexOf(replacement, at + replacement.length)) taken.push([at, at + replacement.length]);
+  for (const secret of [...list].sort(unionOrder)) {
+    if (text.indexOf(secret) < 0) continue;
+    const free: [number, number][] = [];
+    let position = 0;
+    for (const [start, end] of [...taken, ...runs].sort((a, b) => a[0] - b[0])) { if (start > position) free.push([position, start]); position = Math.max(position, end); }
+    free.push([position, text.length]);
+    for (const [first, last] of free) {
+      for (let at = text.indexOf(secret, first); at >= 0 && at + secret.length <= last; at = text.indexOf(secret, at + secret.length)) runs.push([at, at + secret.length]);
+    }
+  }
+  return runs.sort((a, b) => a[0] - b[0]);
+}
+/** The URL catalog's userinfo and sensitive query value edits of one URL token, as positions in the token (start, end, written): the
+ * userinfo edit owns user:password only, a query value edit the value only (or, for a credential pair after a second '?', the rest of
+ * the value from that pair). An empty value is no edit. Path pairs, fragment pairs and data URIs inside a value are not read here. */
+function urlCredentialEdits(token: string, incomplete: boolean): [number, number, string][] {
+  const edits: [number, number, string][] = [];
+  const [target] = partition(token, "#"), [base, question, query] = partition(target, "?");
+  const userinfo = userinfoRange(base);
+  if (userinfo) edits.push([userinfo.start, userinfo.end, replacement]);
+  if (!question) return edits;
+  const { pairs, hints } = catalogQuery(query, incomplete);
+  let at = base.length + 1;
+  for (const pair of pairs) {
+    at += pair.name.length + pair.equals.length;
+    const edit = pair.equals && pair.value ? queryValueEdit(pair, hints, incomplete) : undefined;
+    if (edit && edit.start < edit.end) edits.push([at + edit.start, at + edit.end, edit.text ?? replacement]);
+    at += pair.value.length + 1;
+  }
+  return edits;
+}
+/** `text` with the sorted, disjoint edits (start, end, written) written once; every other character is copied as it is. */
+function writeRanges(text: string, edits: readonly (readonly [number, number, string])[]): string {
+  if (!edits.length) return text;
+  let out = "", copied = 0;
+  for (const [start, end, written] of edits) { out += text.slice(copied, start) + written; copied = end; }
+  return out + text.slice(copied);
+}
+/** The joined edits of a text before its passes (a text that is not a whole URL value and not a JSON document), as sorted, disjoint
+ * source ranges, each written as one placeholder. Three sets are read on this same text: the escaped runs (view occurrences that hold no
+ * boundary and whose source holds an escape, overlapping ones joined on the view), the runs the raw pass replaces, and the URL catalog's
+ * userinfo and sensitive query value edits of each URL token an escaped run overlaps (an edit stops before an omission marker). They
+ * merge by position (overlapping ones join, touching ones stay apart); each merged range that holds an escaped run and a raw run or URL
+ * edit is returned. */
+function joinedRanges(text: string, list: readonly string[], view: UnionView): [number, number][] {
+  const reach = new Int32Array(view.view.length);
+  let any = false;
+  for (const secret of list) eachStart(view.view, secret, start => {
+    const end = start + secret.length;
+    if (end > reach[start] && escapedSpan(view, start, end)) { reach[start] = end; any = true; }
+  });
+  if (!any) return [];
+  const items: [number, number, boolean][] = [], escaped: [number, number][] = [];
+  for (let i = 0; i < reach.length; i++) {
+    if (!reach[i]) continue;
+    let end = reach[i];
+    for (let j = i + 1; j < end; j++) if (reach[j] > end) end = reach[j];
+    escaped.push([view.offsets[i], view.offsets[end]]);
+    items.push([view.offsets[i], view.offsets[end], true]);
+    i = end - 1;
+  }
+  for (const [start, end] of rawPassRuns(text, list)) items.push([start, end, false]);
+  let e = 0;
+  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {
+    while (e < escaped.length && escaped[e][1] <= start) e++;
+    if (data || e >= escaped.length || escaped[e][0] >= stop) continue;
+    const end = start > 0 && text[start - 1] === "'" && text[stop - 1] === "'" ? stop - 1 : stop;
+    for (const [first, last] of urlCredentialEdits(text.slice(start, end), false)) {
+      let to = start + last;
+      for (const marker of view.omissions) if (start + first <= marker && marker < to) { to = marker; break; }
+      if (to > start + first) items.push([start + first, to, false]);
+    }
+  }
+  items.sort((a, b) => a[0] - b[0] || a[1] - b[1] || Number(a[2]) - Number(b[2]));
+  const joined: [number, number][] = [];
+  let group: [number, number, boolean, boolean] | undefined;
+  for (const [start, end, isEscaped] of items) {
+    if (group && start < group[1]) { group[1] = Math.max(group[1], end); if (isEscaped) group[2] = true; else group[3] = true; continue; }
+    if (group && group[2] && group[3]) joined.push([group[0], group[1]]);
+    group = [start, end, isEscaped, !isEscaped];
+  }
+  if (group && group[2] && group[3]) joined.push([group[0], group[1]]);
+  return joined;
+}
+/** Whether `text` is one placeholder or one omission marker. */
+function wholeMarker(text: string): boolean {
+  return new RegExp(`^(?:${PLACEHOLDER_SOURCE})$`).test(text);
+}
+/** Whether the catalog rewrites a URL token (or a whole URL value) without a record of positions: its userinfo and sensitive query value
+ * edits do not write the catalog's result, and the catalog did not replace it whole with one marker (a URL path or fragment pair, a data
+ * URI inside a query value, an inserted placeholder). */
+function opaqueUrl(core: string, incomplete: boolean): boolean {
+  const rewritten = framedUrl(core, incomplete)[0];
+  return rewritten !== core && !wholeMarker(rewritten) && writeRanges(core, urlCredentialEdits(core, incomplete)) !== rewritten;
+}
+/** The tokens of `text` (the text the catalog reads) that the catalog rewrites without a record of positions, as sorted ranges of
+ * `text`: a URL token as the text grammar frames it (an enclosing closing single quote stays outside), a data URI whose rewrite is not
+ * one marker, or, for a whole URL value, the whole value. */
+function opaqueTokens(text: string, whole: boolean, incomplete: boolean): [number, number][] {
+  if (whole) return opaqueUrl(text, incomplete) ? [[0, text.length]] : [];
+  const tokens: [number, number][] = [];
+  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {
+    const original = text.slice(start, stop);
+    if (data) {
+      const clean = dataText(original);
+      if (clean !== original && !wholeMarker(clean)) tokens.push([start, stop]);
+      continue;
+    }
+    const end = start > 0 && text[start - 1] === "'" && original.endsWith("'") ? stop - 1 : stop;
+    if (opaqueUrl(text.slice(start, end), incomplete)) tokens.push([start, end]);
+  }
+  return tokens;
+}
+/** Where a position of the text the joined edits wrote stands in the text they read: a start (end) inside a placeholder they wrote stands
+ * for the start (end) of the range it replaced. */
+function sourcePosition(joined: readonly [number, number][], p: number, end: boolean): number {
+  let shift = 0;
+  for (const [from, to] of joined) {
+    const at = from + shift;
+    if (end ? p <= at : p < at) break;
+    if (end ? p <= at + replacement.length : p < at + replacement.length) return end ? to : from;
+    shift += replacement.length - (to - from);
+  }
+  return p - shift;
+}
+/** An output placed in the text it was read from: the output is that text with stretches written as markers (the placeholder, the
+ * omission markers, or, in the second form, those with the quotes a read writes around them). Kept piece k is the output's text
+ * at[k]..at[k] + size[k], which stands at from[k] in the text; count[k] markers stand for the stretch after it (none or more characters). */
+interface ReadPlacement { from: number[]; at: number[]; size: number[]; count: number[] }
+/** The one placement of `output` in `original`, or undefined where there is none or more than one (each kept piece is placed at its
+ * first place after the one before it and, read backwards, at its last place before the one after it; the two must agree). Linear. */
+function placeRead(original: string, output: string): ReadPlacement | undefined {
+  if (output === original) return { from: [0], at: [0], size: [original.length], count: [] };
+  for (const form of [PLACEHOLDERS[0], PLACEHOLDERS[1]]) {
+    const marker = new RegExp(form.source, "g"), pieces: [number, number][] = [], count: number[] = [];
+    let copied = 0;
+    for (let match = marker.exec(output); match; match = marker.exec(output)) {
+      if (!match[0].length) { marker.lastIndex++; continue; }
+      if (count.length && match.index === copied) count[count.length - 1]++;
+      else { pieces.push([copied, match.index]); count.push(1); }
+      copied = match.index + match[0].length;
+    }
+    if (!count.length) continue;
+    pieces.push([copied, output.length]);
+    const n = pieces.length, size = pieces.map(([start, end]) => end - start), from: number[] = new Array(n).fill(0);
+    const piece = (k: number) => output.slice(pieces[k][0], pieces[k][1]);
+    from[n - 1] = original.length - size[n - 1];
+    if (from[n - 1] < size[0] || !original.startsWith(piece(0)) || !original.endsWith(piece(n - 1))) continue;
+    let cursor = size[0], placed = true;
+    for (let k = 1; placed && k < n - 1; k++) {
+      const at = indexFrom(original, piece(k), cursor);
+      if (at < 0) placed = false; else { from[k] = at; cursor = at + size[k]; }
+    }
+    if (!placed || cursor > from[n - 1]) continue;
+    for (let k = n - 2, limit = from[n - 1]; placed && k >= 1; k--) { const at = indexBefore(original, piece(k), limit); placed = at === from[k]; limit = at; }
+    if (placed) return { from, at: pieces.map(([start]) => start), size, count };
+  }
+  return undefined;
+}
+/** The kept piece at or before character c of the placed text. */
+function placedPiece(placed: ReadPlacement, c: number): number {
+  let low = 0, high = placed.from.length;
+  while (low < high) { const mid = (low + high) >> 1; if (placed.from[mid] <= c) low = mid + 1; else high = mid; }
+  return low - 1;
+}
+/** The stretch (the kept piece before it) that holds character c of the placed text when a marker stands for c; -1 where c is kept. */
+function hiddenAt(placed: ReadPlacement, c: number): number {
+  const k = placedPiece(placed, c);
+  return c < placed.from[k] + placed.size[k] ? -1 : k;
+}
+/** Where a position of the placed text stands in the output: a start (end) a marker stands for moves to the start (end) of the markers
+ * of its stretch, so they are inside the image. */
+function imageOf(placed: ReadPlacement, p: number, end: boolean): number {
+  const c = end ? p - 1 : p, k = placedPiece(placed, c);
+  if (c < placed.from[k] + placed.size[k]) return placed.at[k] + c - placed.from[k] + (end ? 1 : 0);
+  return end ? placed.at[k + 1] : placed.at[k] + placed.size[k];
+}
+/** The overlap union, after every pass of the text: each run of overlapping registered-value occurrences of `source` (the text as the
+ * read received it) is written as ONE placeholder over its image in `output`, unless a single marker already stands for the whole run.
+ * A run that meets (overlaps by one character or more) an opaque token (opaqueTokens, as ranges of `source`) takes the whole token.
+ * Images that overlap are written as one placeholder; images that touch stay apart. Where the output cannot be placed in the source
+ * (placeRead), a run of two occurrences or more, one with an escaped occurrence or one that meets an opaque token makes the whole text
+ * the placeholder; a run of one raw occurrence is left as the passes wrote it. */
+function closeRuns(source: string, output: string, runs: readonly UnionRun[], opaque: readonly [number, number][]): string {
+  const spans: { start: number; end: number; count: number; escaped: boolean; met: boolean }[] = [];
+  let t = 0;
+  for (const run of runs) {
+    let start = run.start, end = run.end, met = false;
+    while (t < opaque.length && opaque[t][1] <= run.start) t++;
+    for (let u = t; u < opaque.length && opaque[u][0] < run.end; u++) { start = Math.min(start, opaque[u][0]); end = Math.max(end, opaque[u][1]); met = true; }
+    spans.push({ start, end, count: run.count, escaped: run.escaped, met });
+  }
+  const placed = placeRead(source, output);
+  if (!placed) return spans.some(span => span.count > 1 || span.escaped || span.met) ? replacement : output;
+  const writes: [number, number][] = [];
+  for (const span of spans) {
+    // One marker stands for the whole run (it was inside one replacement); a single raw occurrence the markers of one stretch stand for
+    // is hidden whole as well.
+    const first = hiddenAt(placed, span.start);
+    if (first >= 0 && first === hiddenAt(placed, span.end - 1) && (placed.count[first] === 1 || span.count === 1 && !span.met)) continue;
+    writes.push([imageOf(placed, span.start, false), imageOf(placed, span.end, true)]);
+  }
+  writes.sort((a, b) => a[0] - b[0]);
+  const edits: [number, number, string][] = [];
+  for (const [start, end] of writes) {
+    const last = edits[edits.length - 1];
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else edits.push([start, end, replacement]);
+  }
+  return writeRanges(output, edits.filter(([start, end]) => output.slice(start, end) !== replacement));
+}
+/** The joined edits and the overlap union of one text the export text rules read on its own (not a JSON document: each of its strings
+ * is read on its own; `container` false reads a map key, which is never one). `text` is what the passes read (the joined edits written)
+ * and `close` writes the union on their output; undefined where neither changes anything.
+ * - Joined edits (joinedRanges): a text with a backslash, not a whole URL value and not a whole media value, when a registered value of
+ *   eight code points or more is given. The read is charged once to the text budget (the text's length).
+ * - Overlap union (unionRuns, closeRuns): the runs of `value` that hold a raw occurrence, with the escaped occurrences of the decoded
+ *   view the joined edits read (none for a whole URL value). The read is charged once more exactly when such a run holds two
+ *   occurrences or more.
+ * A text with no registered value of eight code points or more, or with no backslash and no raw occurrence, is not read. A budget that
+ * runs out throws UNION_BUDGET; `budget` undefined (a map key) is not charged. */
+function overlapUnion(value: string, secrets: readonly string[], budget: PrivacyBudget | undefined, framed: boolean, incomplete: boolean, container = true): { text: string; close: (output: string) => string } | undefined {
+  const list = unionSecrets(secrets);
+  if (!list.length) return undefined;
+  const slash = value.includes("\\");
+  if (!slash && !list.some(secret => value.indexOf(secret) >= 0)) return undefined;
+  if (container && wholeContainer(value)) return undefined;
+  const whole = framed && isURLValue(value);
+  let text = value, joined: [number, number][] = [], view: UnionView | undefined;
+  if (slash && !whole && !(framed && mediaReplacement(value) !== undefined)) {
+    unionCharge(budget, value.length);
+    view = escapedView(value);
+    joined = joinedRanges(value, list, view);
+    text = writeRanges(value, joined.map(([start, end]) => [start, end, replacement] as const));
+  }
+  const runs = unionRuns(value, list, view);
+  if (runs.some(run => run.count > 1)) unionCharge(budget, value.length);
+  if (!runs.length) return text === value ? undefined : { text, close: output => output };
+  return {
+    text,
+    close: output => closeRuns(value, output, runs, opaqueTokens(text, whole, incomplete).map(([start, end]) => [sourcePosition(joined, start, false), sourcePosition(joined, end, true)] as [number, number])),
+  };
 }
 // ---- End of the shared privacy spec v4 section. ----
 export interface PrivacyBudget { nodes: number; text: number; seen: WeakSet<object> }
@@ -2724,7 +3062,7 @@ export function scrubValue(value: any, secrets: readonly string[] = [], path = "
 }
 /** A name (a path, a map key, a pair name in text) of more than max_depth components exports the whole value as the placeholder. */
 function pathBudgeted<T>(scrub: () => T): T | string {
-  try { return scrub(); } catch (error) { if (error instanceof PrivacyPathBudget) return replacement; throw error; }
+  try { return scrub(); } catch (error) { if (error instanceof PrivacyPathBudget || error instanceof Error && error.message === UNION_BUDGET) return replacement; throw error; }
 }
 function walkValue(value: any, secrets: readonly string[], path: string, depth: number, inheritedAudio: boolean, budget: PrivacyBudget, hints: PrivacyHints, framed: boolean, inheritedMedia: boolean, incomplete: boolean, ambiguousBase64: boolean, policy?: ResponsePolicy, exemptToken = false, numbers?: JsonNumbers, numericLexeme?: string): any {
   // The name path budget first: a path of more than limits.max_depth components exports the whole value as the placeholder,
@@ -3342,8 +3680,18 @@ function lessShown(clean: string, secrets: readonly string[], fallback: () => st
 }
 /** S1's additional malformed/embedded JSON policy; recognition still delegates to S6. */
 function scrubEmbeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
-  if (typeof value !== "string" || !secretIn(value, secrets)) return embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested);
-  return onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
+  // A text read on its own takes the joined edits before its passes and the overlap union after them (overlapUnion); the texts its own
+  // passes read inside it (its JSON owners and literals) do not.
+  const union = nested || unionReading || typeof value !== "string" ? undefined : overlapUnion(value, secrets, budget, framed, incomplete || incompleteURLs);
+  if (union) value = union.text;
+  const outer = unionReading;
+  unionReading = true;
+  let out: string;
+  try {
+    out = typeof value !== "string" || !secretIn(value, secrets) ? embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested)
+      : onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
+  } finally { unionReading = outer; }
+  return union ? union.close(out) : out;
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
 let forcing = true, forcedCount = 0, deciding = false;

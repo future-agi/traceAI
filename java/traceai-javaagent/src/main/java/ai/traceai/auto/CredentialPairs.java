@@ -470,6 +470,14 @@ final class CredentialPairs {
      */
     static String redactCredentialPairs(String text, int[] starts, int[] ends) { return new Pass(text, starts, ends, false, false).run(); }
 
+    /** The base pass, as {@link #redactCredentialPairs(String, int[], int[])} (starts and ends may be null); with {@code record}, each
+     *  write is also listed there by position in {@code text}, in order (an empty value writes at one position). */
+    static String redactCredentialPairs(String text, int[] starts, int[] ends, java.util.List<EscapedSpellings.Edit> record) {
+        Pass pass = new Pass(text, starts, ends, false, false);
+        pass.record = record;
+        return pass.run();
+    }
+
     /**
      * hide the value of a credential pair written with a JSON-escaped '=' or ':' ({@link #escapedSeparatorWidth}). It runs once
      * on each final exported string, after every other step, so every step before it reads exactly the text it reads without it, and it
@@ -514,6 +522,8 @@ final class CredentialPairs {
         int nextMark = -1;
         java.util.function.IntConsumer window;
         EscapedSpellings.Edits edits;
+        /** The writes of a rendered pass, listed by position for the overlap union; null when not asked for. */
+        java.util.List<EscapedSpellings.Edit> record;
         int closeFrom = Integer.MAX_VALUE, closeAt = -1;
         boolean closeKey;
 
@@ -860,6 +870,7 @@ final class CredentialPairs {
                 if (start >= copied && stop >= start) {
                     if (edits != null) edits.add(start, stop, replacement);
                     else {
+                        if (record != null) record.add(new EscapedSpellings.Edit(start, stop, replacement));
                         if (out == null) out = new StringBuilder(length);
                         out.append(text, copied, start).append(replacement);
                     }

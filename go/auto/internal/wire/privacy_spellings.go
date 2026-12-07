@@ -150,7 +150,43 @@ func (v spellingView) secretEdits(secrets []string) []sourceEdit {
 	if len(secrets) == 0 {
 		return nil
 	}
+	var edits []sourceEdit
+	for _, run := range v.secretRuns(secrets, false) {
+		edits = append(edits, sourceEdit{run[0], run[1], CredentialRedacted})
+	}
+	return edits
+}
+
+// secretRuns is the union of the secret matches of the view (secretMatches), as sorted source spans: overlapping matches
+// coalesce into one span, and matches that only touch stay apart.
+func (v spellingView) secretRuns(secrets []string, escaped bool) [][2]int {
 	var reach []int
+	v.secretMatches(secrets, escaped, func(first, last int) {
+		if reach == nil {
+			reach = make([]int, len(v.text))
+		}
+		reach[first] = max(reach[first], last)
+	})
+	var runs [][2]int
+	for k := 0; k < len(reach); k++ {
+		end := reach[k]
+		if end == 0 {
+			continue
+		}
+		from := k
+		for k++; k < end; k++ {
+			end = max(end, reach[k])
+		}
+		runs = append(runs, [2]int{v.source[from], v.source[end]})
+		k--
+	}
+	return runs
+}
+
+// secretMatches visits every match [first, last) of the view (view byte positions) of every secret, at every position: a
+// match never holds a boundary (an invalid escape or a marker) or a byte of an escaped scalar it does not hold whole. With
+// escaped, only a match whose source holds at least one escape (its source is longer than the match) is visited.
+func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(first, last int)) {
 	match := func(first, last int) {
 		for _, secret := range secrets {
 			if secret == "" || secret == CredentialRedacted {
@@ -169,10 +205,9 @@ func (v spellingView) secretEdits(secrets []string) []sourceEdit {
 					k++
 					continue
 				}
-				if reach == nil {
-					reach = make([]int, len(v.text))
+				if !escaped || v.source[end]-v.source[k] > end-k {
+					visit(k, end)
 				}
-				reach[k] = max(reach[k], end)
 				k++
 			}
 		}
@@ -183,20 +218,6 @@ func (v spellingView) secretEdits(secrets []string) []sourceEdit {
 		start = bound[1]
 	}
 	match(start, len(v.text))
-	var edits []sourceEdit
-	for k := 0; k < len(reach); k++ {
-		end := reach[k]
-		if end == 0 {
-			continue
-		}
-		from := k
-		for k++; k < end; k++ {
-			end = max(end, reach[k])
-		}
-		edits = append(edits, sourceEdit{v.source[from], v.source[end], CredentialRedacted})
-		k--
-	}
-	return edits
 }
 
 // Only userinfo and query values have owners on this read. In particular a

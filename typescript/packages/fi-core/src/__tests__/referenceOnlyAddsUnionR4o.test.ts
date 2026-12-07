@@ -100,7 +100,9 @@ describe("two overlapping registered values of which the URL catalog cuts one, i
   // Both occurrences are hidden whole with the replaced value, as one placeholder from the first of them.
   const cases: [string, string[], string][] = [
     ["& https://e.invalid/p?q=1&api_key=PLNTV8nrrx5WJ&b=2 log", ["5WJ&b=2 log", "://e.invalid/p?q=1&api_key=PLNT", "tps://e.invalid/p?q=1&api_key="], "& ht<redacted>"],
-    ["= https://e.invalid/p#access_token=PLNTkZFbBi3NCLePU x", ["n=PLNTkZFbBi3NCL", "ttps://e.invalid/p#access_token=", "TkZFbBi3NCLePU x"], "= h<redacted>"],
+    // The fragment pair rewrite has no position record: the run meets the URL token, which is one placeholder with the rest of the run
+    // (Reference.close_overlaps, fail closed on a rewritten URL token).
+    ["= https://e.invalid/p#access_token=PLNTkZFbBi3NCLePU x", ["n=PLNTkZFbBi3NCL", "ttps://e.invalid/p#access_token=", "TkZFbBi3NCLePU x"], "= <redacted>"],
   ];
   test.each(cases)("%s", (text, secrets, expected) => {
     expect(scrubText(text, secrets)).toBe(expected);

@@ -135,6 +135,102 @@ func TestPrivacyEscapedSpellings(t *testing.T) {
 	})
 }
 
+// Pin the joined-edit and overlap-union rows (escaped-spelling-joined-…) of the reference at both export sites independently of
+// when the generated bundle is installed. Each expected value is exported again (checkSpellingExport): the second export is
+// byte-identical.
+func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
+	const r, bs = CredentialRedacted, `\`
+	const long, short = "ABCDEFGHIJ", "J0123456"
+	const pathURL = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
+	for _, c := range []struct {
+		label, input, want string
+		secrets            []string
+	}{
+		// Joined edits: an escaped spelling that a raw replacement overlaps is one placeholder with it.
+		{"end", bs + "u0041BCDEFGHIJ0123456 x", r + " x", []string{long, short}},
+		{"start", "56789ABCDEFGH" + bs + "u0049J x", r + " x", []string{long, "56789ABC"}},
+		{"inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + r + " y", []string{"ABCDEFGHIJKL", "CDEFGHIJ"}},
+		{"two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", r + " z", []string{"ABCDEFGH", "EFGHIJKL", "IJKLMNOP"}},
+		{"control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", r + r + " z", []string{"ABCDEFGH", "IJKLMNOP"}},
+		{"control-no-backslash", long + " then " + short + " x", r + " then " + r + " x", []string{long, short}},
+		// The overlap union: each run of overlapping occurrences is one placeholder; runs that only touch stay apart.
+		{"raw-overlap", "ABCDEFGHIJ0123456 x", r + " x", []string{long, short}},
+		{"raw-three", "ABCDEFGHIJKLMNOPQRST z", r + " z", []string{"ABCDEFGH", "FGHIJKLMNO", "MNOPQRST"}},
+		{"raw-self", "ABABABABAB q", r + " q", []string{"ABABABAB"}},
+		{"pair-protect-1", "D1XDZ11Bauth=TAILV6", r + "th=" + r, []string{"XDZ11Bau", "D1XDZ11B"}},
+		{"pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + r + " " + r, []string{"api_key:", "YXXBDC1ap"}},
+		{"raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", r + " z", []string{"ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST"}},
+		{"control-raw-touching", "ABCDEFGHIJK0123456 x", r + r + " x", []string{long, "K0123456"}},
+		// Fail closed: a run that meets a URL token rewritten without a position record makes the whole token one placeholder.
+		{"url-path-run", "see " + pathURL + " next", "see " + r, []string{long, short}},
+	} {
+		for _, site := range []string{"prose", "json"} {
+			t.Run("escaped-spelling-joined-"+c.label+"-"+site, func(t *testing.T) {
+				var input, expected any = c.input, c.want
+				if site == "json" {
+					input = map[string]any{"message": c.input}
+					expected = map[string]any{"message": c.want}
+				}
+				checkSpellingExport(t, input, expected, c.secrets, site == "json")
+			})
+		}
+	}
+	// The same URL as the whole text in prose, and as a whole URL value at a JSON site.
+	t.Run("escaped-spelling-joined-url-whole-value-run-prose", func(t *testing.T) {
+		checkSpellingExport(t, pathURL, r, []string{long, short}, false)
+	})
+	t.Run("escaped-spelling-joined-url-whole-value-run-json", func(t *testing.T) {
+		checkSpellingExport(t, map[string]any{"url": pathURL}, map[string]any{"url": r}, []string{long, short}, true)
+	})
+	t.Run("escaped-spelling-joined-map-key", func(t *testing.T) {
+		checkSpellingExport(t, map[string]any{bs + "u0041BCDEFGHIJ0123456 x": "keep", "model": "keep"},
+			map[string]any{r + " x": "keep", "model": "keep"}, []string{long, short}, true)
+	})
+	t.Run("escaped-spelling-joined-raw-overlap-map-key", func(t *testing.T) {
+		checkSpellingExport(t, map[string]any{"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
+			map[string]any{r + " x": "keep", "model": "keep"}, []string{long, short}, true)
+	})
+	// A second export may hide more, never less: the pair rule read "monkey" (an excluded name) before the union shortened it to
+	// "key", which the second export reads as a credential name.
+	t.Run("overlap-union-monotonic-second-export", func(t *testing.T) {
+		secrets := []string{"ABCDEFGH", "DEFGHmon"}
+		once := privacyExportWalk("ABCDEFGHmonkey=val", "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, false)
+		twice := privacyExportWalk(once, "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, false)
+		if once != r+"key=val" || twice != r+"key="+r {
+			t.Fatalf("exports %q then %q", once, twice)
+		}
+	})
+}
+
+// The registered masker's entry point: the registered values are the occurrences the union reads, and the masker's writes are
+// carried by position. Each expected value is exported again.
+func TestPrivacyOverlapUnionMasker(t *testing.T) {
+	const r = CredentialRedacted
+	for _, c := range []struct {
+		input, want string
+		registered  []string
+	}{
+		{"ABABABABAB q", r + " q", []string{"ABABABAB"}},
+		{"ABCDEFGHIJ0123456 x", r + " x", []string{"ABCDEFGHIJ", "J0123456"}},
+		{`ABCDEFGHIJ0123456 x`, r + " x", []string{"ABCDEFGHIJ", "J0123456"}},
+	} {
+		mask := func(s string) string {
+			for _, secret := range c.registered {
+				s = strings.ReplaceAll(s, secret, r)
+			}
+			return s
+		}
+		v := c.input
+		for pass := 1; pass <= 2; pass++ {
+			base := PrivacyAttributeStringWithMasker("message", v, mask, c.registered...)
+			v = (PrivacyEmitter{Registered: c.registered}).String(base)
+			if v != c.want {
+				t.Fatalf("%q export %d: %q; want %q", c.input, pass, v, c.want)
+			}
+		}
+	}
+}
+
 func checkSpellingExport(t *testing.T, input, expected any, secrets []string, framed bool) {
 	t.Helper()
 	for pass := 1; pass <= 2; pass++ {

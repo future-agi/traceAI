@@ -2222,6 +2222,277 @@ module TraceAI
         end
         best
       end
+
+      # ---- Joined edits and the overlap union (spec README: "Joined edits", "Overlap union", "Fail closed on a rewritten URL
+      # token"; Reference.joined_edits, overlap_runs, catalog_edits, close_overlaps) ----
+      # Positions are character indices. An edit is [start, stop, replacement] on the text one step reads; one step's edits are
+      # sorted and disjoint, and writing them (apply_edits) gives exactly that step's result. clean_string records the edits of
+      # every step only for a text that holds a run of registered-secret occurrences; any other text takes the steps as before.
+      UNION_MARKER = Regexp.new('\\A(?:' + SPELLING_MARKERS.source + ')\\z')
+
+      # Write sorted, disjoint edits once; every other character keeps its original spelling.
+      def apply_edits(text, edits, chars = nil)
+        return text if edits.empty?
+        chars ||= text.chars
+        out = +''
+        copied = 0
+        edits.each do |start, stop, replacement|
+          out << sub(chars, copied, start) << replacement
+          copied = stop
+        end
+        out << sub(chars, copied, chars.length)
+      end
+
+      # Coalesce edits read in order of start: edits that overlap become one over their union, written as the placeholder
+      # unless both write the same text. Touching edits stay apart.
+      def merge_edits(edits)
+        merged = []
+        edits.each do |start, stop, replacement|
+          if !merged.empty? && start < merged[-1][1]
+            first, last, written = merged[-1]
+            merged[-1] = [first, [last, stop].max, written == replacement ? written : REDACTED]
+          else
+            merged << [start, stop, replacement]
+          end
+        end
+        merged
+      end
+
+      # The text budget charge of the joined edits and of the overlap union; exhaustion makes the whole exported value the
+      # placeholder, as for the escaped spellings.
+      def charge_text(budget, amount)
+        budget.spend(amount)
+      rescue Limit
+        raise EscapedBudget
+      end
+
+      # The character spans [start, stop] of the hits of secret in a text, left to right; overlapping hits too when overlap is
+      # true. bytes is the text's binary copy (made once per text), to_char its byte-to-character map (nil when ASCII only).
+      def char_hits(bytes, secret, overlap, to_char)
+        hits = []
+        needle = secret.b
+        from = 0
+        while (at = bytes.index(needle, from))
+          stop = at + needle.bytesize
+          hits << (to_char ? [to_char[at], to_char[stop]] : [at, stop])
+          from = at + (overlap ? 1 : needle.bytesize)
+        end
+        hits
+      end
+
+      # The source spans [start, stop] of every registered secret matched on an escaped view (escaped_view), at every position,
+      # whose source holds at least one escape. A match that holds a boundary is none.
+      def escaped_occurrences(view, plain)
+        found = []
+        owners = view.source_at
+        bytes = view.text.b
+        to_char = view.text.ascii_only? ? nil : offset_maps(view.text)[1]
+        plain.each do |secret|
+          boundary = 0
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            boundary += 1 while boundary < view.boundaries.length && view.boundaries[boundary][1] <= first
+            next if boundary < view.boundaries.length && view.boundaries[boundary][0] < last
+            found << [owners[first], owners[last]] if owners[last] - owners[first] > last - first
+          end
+        end
+        found
+      end
+
+      # The runs [start, stop] the raw secret pass replaces, by position: the secrets in the pass's order, each found left to
+      # right without overlap where the text holds no placeholder and no run of an earlier secret. Writing the placeholder over
+      # these runs gives the raw pass's result on the same text.
+      def raw_secret_runs(text, plain)
+        bytes = text.b
+        to_char = text.ascii_only? ? nil : offset_maps(text)[1]
+        taken = char_hits(bytes, REDACTED, false, to_char)
+        runs = []
+        plain.each do |secret|
+          found = []
+          cursor = 0
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            next if first < cursor
+            k = (taken.bsearch_index { |start, _| start >= last } || taken.length) - 1
+            next if k >= 0 && taken[k][1] > first
+            found << [first, last]
+            cursor = last
+          end
+          next if found.empty?
+          runs.concat(found)
+          taken = (taken + found).sort
+        end
+        runs.sort
+      end
+
+      # Every registered-secret occurrence of text grouped into maximal runs of overlapping occurrences, sorted:
+      # [start, stop, raw, count]. Raw occurrences are found at every position (self-overlapping ones included); one that holds a
+      # character of a placeholder already in the text is none. With view (the escaped view of the same text) the escaped
+      # occurrences are added by their source spans. raw: the run holds a raw occurrence; count: its occurrences. Runs that only
+      # touch stay apart.
+      def overlap_occurrences(text, plain, view)
+        bytes = text.b
+        to_char = text.ascii_only? ? nil : offset_maps(text)[1]
+        held = char_hits(bytes, REDACTED, false, to_char).map(&:first)
+        size = REDACTED.length
+        spans = []
+        plain.each do |secret|
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            k = held.bsearch_index { |at| at >= first - size + 1 }
+            spans << [first, last, 1] if k.nil? || held[k] >= last
+          end
+        end
+        escaped_occurrences(view, plain).each { |first, last| spans << [first, last, 0] } if view
+        runs = []
+        spans.sort.each do |first, last, raw|
+          if !runs.empty? && first < runs[-1][1]
+            run = runs[-1]
+            run[1] = last if last > run[1]
+            run[2] ||= raw == 1
+            run[3] += 1
+          else
+            runs << [first, last, raw == 1, 1]
+          end
+        end
+        runs
+      end
+
+      # The runs the overlap union closes: those that hold a raw occurrence (a run of escaped occurrences alone is left to the
+      # escaped spellings, as before). The read is charged to the text budget (the text's bytes, as the escaped read is)
+      # once, exactly when one of these runs holds two or more occurrences.
+      def overlap_runs(text, plain, budget, view)
+        return [] if plain.empty?
+        runs = overlap_occurrences(text, plain, view).select { |run| run[2] }
+        charge_text(budget, text.bytesize) if runs.any? { |run| run[3] >= 2 }
+        runs
+      end
+
+      # The joined edits of a text before its raw steps (not a whole URL value, not a JSON document): an escaped spelling of a
+      # registered secret that a raw replacement overlaps is replaced whole, together with that replacement, as one placeholder.
+      # Three sets are read on this same text: the escaped occurrences (overlapping ones coalesced), the runs the raw secret pass
+      # replaces, and the URL catalog's userinfo and sensitive query value edits of each URL token an escaped occurrence
+      # overlaps (an enclosing closing quote outside the token, an edit cut before an omission marker). They merge by position
+      # (overlap joins, touching stays apart); each merged group that holds an escaped occurrence and one of the others is
+      # returned as one placeholder edit, and nothing else.
+      def joined_edits(text, chars, view, plain)
+        escaped = []
+        escaped_occurrences(view, plain).sort.each do |first, last|
+          if !escaped.empty? && first < escaped[-1][1]
+            escaped[-1][1] = last if last > escaped[-1][1]
+          else
+            escaped << [first, last]
+          end
+        end
+        return [] if escaped.empty?
+        raw = raw_secret_runs(text, plain)
+        scan_text(TEXT, text, false).each do |start, stop, kind|
+          next unless kind == :url && escaped.any? { |first, last| first < stop && start < last }
+          stop -= 1 if start.positive? && chars[start - 1] == "'" && chars[stop - 1] == "'"
+          escaped_url_edits(sub(chars, start, stop), Budget.new) do |first, last, _replacement|
+            next unless first < last
+            left = start + first
+            right = start + last
+            marker = view.omissions.find { |at| left <= at && at < right }
+            right = marker if marker
+            raw << [left, right] if right > left
+          end
+        end
+        merged = []
+        (escaped.map { |first, last| [first, last, 1] } + raw.map { |first, last| [first, last, 0] }).sort.each do |first, last, flag|
+          if !merged.empty? && first < merged[-1][1]
+            group = merged[-1]
+            group[1] = last if last > group[1]
+            group[2] ||= flag == 1
+            group[3] ||= flag.zero?
+          else
+            merged << [first, last, flag == 1, flag.zero?]
+          end
+        end
+        merged.filter_map { |first, last, has_escaped, has_raw| [first, last, REDACTED] if has_escaped && has_raw }
+      end
+
+      # The URL and data URI catalog's rewrites of text as edits on it: [edits, opaque]. written holds each rewritten token
+      # [start, original, kind, replacement] in order. A URL token whose userinfo and sensitive query value edits
+      # (escaped_url_edits) write exactly the catalog's replacement gives those edits; a token replaced whole with the
+      # placeholder or an omission marker gives one edit over the token. Any other rewrite (a URL path or fragment pair, a data
+      # URI inside a query value, anything else not known by position) is one edit over the whole token, listed in opaque too.
+      # An enclosing closing single quote stays outside a URL token.
+      def catalog_edits(text, written)
+        chars = text.chars
+        edits = []
+        opaque = []
+        written.each do |start, original, kind, replacement|
+          closing = kind == :url && start.positive? && chars[start - 1] == "'" && original.end_with?("'") ? 1 : 0
+          stop = start + original.length - closing
+          replacement = replacement[0, replacement.length - closing]
+          if kind == :url
+            core = original[0, original.length - closing]
+            fine = []
+            escaped_url_edits(core, Budget.new) { |first, last, piece| fine << [first, last, piece] if first < last }
+            fine = merge_edits(fine.sort_by { |first, last, _| [first, last] })
+            if apply_edits(core, fine) == replacement
+              fine.each { |first, last, piece| edits << [start + first, start + last, piece] }
+              next
+            end
+          end
+          edits << [start, stop, replacement]
+          opaque << [start, stop] unless UNION_MARKER.match?(replacement)
+        end
+        [edits, opaque]
+      end
+
+      # The image of each span [start, stop] of a text in the text that sorted, disjoint edits write from it: the smallest span
+      # that holds every character the span's characters became. A span end inside an edit moves to that edit's written start
+      # (a start) or written end (an end); any other position moves by the length change of the edits before it. An edit that
+      # writes without reading (start == stop) is inside an image only when the span holds the characters on both sides of it.
+      def map_spans(spans, edits)
+        return spans if edits.empty?
+        starts = edits.map(&:first)
+        shifts = [0]
+        edits.each { |start, stop, replacement| shifts << shifts[-1] + replacement.length - (stop - start) }
+        image = lambda do |position, is_end|
+          character = is_end ? position - 1 : position
+          k = (starts.bsearch_index { |at| at > character } || starts.length) - 1
+          if k >= 0 && character < edits[k][1]
+            edits[k][0] + shifts[k] + (is_end ? edits[k][2].length : 0)
+          else
+            character + shifts[k + 1] + (is_end ? 1 : 0)
+          end
+        end
+        spans.map { |start, stop| [image.call(start, false), image.call(stop, true)] }
+      end
+
+      # The overlap union, after every step: each run of overlapping registered-secret occurrences (overlap_runs, on the text
+      # clean_string received) becomes ONE placeholder in value. steps holds each step's [edits, opaque] in order; each run is
+      # carried through every step by position, so its image holds exactly what its characters became. A run is not written
+      # when one edit of some step held the whole run (it is inside that edit's placeholder, omission marker or quoted
+      # placeholder), except that a run meeting an opaque catalog edit never counts as held there: its image then widens to the
+      # whole written token, which becomes one placeholder with the rest of the run. Images that overlap are written as one
+      # placeholder; images that touch stay apart. Nothing outside the images changes.
+      def close_overlaps(value, runs, steps)
+        spans = runs.map { |run| [run[0], run[1]] }
+        keep = Array.new(spans.length, false)
+        steps.each do |edits, opaque|
+          starts = edits.map(&:first)
+          spans.each_with_index do |(start, stop), index|
+            next if keep[index] || opaque.any? { |first, last| first < stop && start < last }
+            k = (starts.bsearch_index { |at| at > start } || starts.length) - 1
+            keep[index] = true if k >= 0 && edits[k][0] <= start && stop <= edits[k][1]
+          end
+          spans = map_spans(spans, edits)
+        end
+        writes = []
+        spans.each_with_index do |(start, stop), index|
+          next if keep[index] || start >= stop
+          if !writes.empty? && start < writes[-1][1]
+            writes[-1][1] = stop if stop > writes[-1][1]
+          else
+            writes << [start, stop]
+          end
+        end
+        return value if writes.empty?
+        chars = value.chars
+        apply_edits(value, writes.filter_map { |start, stop| [start, stop, REDACTED] unless sub(chars, start, stop) == REDACTED }, chars)
+      end
+
       # Every exported string: the URL catalog and data URIs, then known secrets, then value shapes, then the pair rule.
       # structured: the text is the re-dumped JSON of a structured string, whose leaf strings already went through the pair
       # rule one by one; it is not read again. A whole URL value at a framed site keeps, by position, the spans the catalog
@@ -2233,8 +2504,10 @@ module TraceAI
         text = value.encode('UTF-8', invalid: :replace, undef: :replace)
         replacement = media_replacement(text, '', false, false, {}, framed)
         return replacement if replacement
-        # Secrets one at a time, longest first (the caller's order), none matching across a placeholder; after the pair
-        # rule, whatever of an overlapping secret the first pass left beside a placeholder (see close_fragments).
+        # Secrets one at a time, longest first (the caller's order), none matching across a placeholder. After the pair rule
+        # the overlap union (close_overlaps) writes each run of overlapping registered-secret occurrences of the text as one
+        # placeholder, by position; then whatever of a secret is left beside a placeholder that was already in the text is
+        # closed (see close_fragments).
         # Secrets are read as the registry reads them (invalid bytes become U+FFFD), never skipped for their bytes.
         plain = if secrets.instance_of?(NormalizedSecrets)
                   secrets.plain
@@ -2242,9 +2515,13 @@ module TraceAI
                   normalize_secrets(secrets).select { |secret| secret != REDACTED && !secret.include?(REDACTED) }
                 end
         if framed && url_value?(text)
+          # A whole URL value: no joined edits and no escaped occurrences. The catalog's rewrite of the value is one token at 0.
+          source = text
+          runs = overlap_runs(source, plain, budget, nil)
           text, spans = framed_url(text, budget)
+          steps = runs.empty? ? nil : [catalog_edits(source, text == source ? [] : [[0, source, :url, text]])]
           plain.each do |secret|
-            runs = []
+            found = []
             offset = 0
             text.split(REDACTED, -1).each do |part|
               to_char = nil
@@ -2253,36 +2530,92 @@ module TraceAI
                   to_char ||= offset_maps(part)[1]
                   first = to_char[first]; last = to_char[last]
                 end
-                runs << [offset + first, offset + last]
+                found << [offset + first, offset + last]
               end
               offset += part.length + REDACTED.length
             end
-            text, spans = replace_runs(text, runs, spans)
+            text, spans = replace_runs(text, found, spans)
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
           end
-          VALUE_SHAPES.each { |shape| text, spans = replace_runs(text, shape_runs(shape, text), spans) }
-          # The pair rule reads the text the secrets left, one secret at a time; whatever of an overlapping secret is left
-          # beside a placeholder is closed after it (close_fragments only adds redaction).
-          return close_fragments(pair_rule(text, spans), plain, [0, 0, budget])
-        end
-        original_text = text
-        text = substitute(TEXT, text, false) do |original, kind, _start, byte_start|
-          if kind == :data
-            data_text(original)
+          VALUE_SHAPES.each do |shape|
+            found = shape_runs(shape, text)
+            text, spans = replace_runs(text, found, spans)
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
+          end
+          # The pair rule reads the text the secrets left, one secret at a time; the overlap union is written after it.
+          if steps
+            edits = []
+            pair_pass(text, spans, false) { |first, last, piece| edits << [first, last, piece] }
+            steps << [edits, []]
+            text = close_overlaps(apply_edits(text, edits), runs, steps)
           else
-            # Retain enclosing single quotes in prose without treating internal apostrophes as delimiters.
-            closing_quote = ''
-            if byte_start.positive? && original_text.byteslice(byte_start - 1, 1) == "'" && original.end_with?("'")
-              original = original[0...-1]
-              closing_quote = "'"
-            end
-            url_value(original, budget) + closing_quote
+            text = pair_rule(text, spans)
+          end
+          return close_fragments(text, plain, [0, 0, budget])
+        end
+        source = text
+        view = nil
+        joined = []
+        if !structured && !plain.empty? && text.include?('\\')
+          # Joined edits, read on the original text before the raw steps; charged before the escaped view is built.
+          charge_text(budget, text.bytesize)
+          chars = text.chars
+          view = escaped_view(text, chars)
+          joined = joined_edits(text, chars, view, plain)
+          text = apply_edits(text, joined, chars)
+        end
+        # The runs of the text as received (the escaped occurrences on the view the joined edits read). Each step below
+        # records its edits only when there is a run to close.
+        runs = overlap_runs(source, plain, budget, view)
+        steps = runs.empty? ? nil : [[joined, []]]
+        written = steps ? [] : nil
+        original_text = text
+        text = substitute(TEXT, text, false) do |original, kind, start, byte_start|
+          replaced = if kind == :data
+                       data_text(original)
+                     else
+                       # Retain enclosing single quotes in prose without treating internal apostrophes as delimiters.
+                       token = original
+                       closing_quote = ''
+                       if byte_start.positive? && original_text.byteslice(byte_start - 1, 1) == "'" && token.end_with?("'")
+                         token = token[0...-1]
+                         closing_quote = "'"
+                       end
+                       url_value(token, budget) + closing_quote
+                     end
+          written << [start, original, kind, replaced] if written && replaced != original
+          replaced
+        end
+        if steps
+          steps << catalog_edits(original_text, written)
+          edits = raw_secret_runs(text, plain).map { |first, last| [first, last, REDACTED] }
+          text = apply_edits(text, edits)
+          steps << [edits, []]
+        else
+          plain.each do |secret|
+            text = text.split(REDACTED, -1).map { |part| part.gsub(secret, REDACTED) }.join(REDACTED)
           end
         end
-        plain.each do |secret|
-          text = text.split(REDACTED, -1).map { |part| part.gsub(secret, REDACTED) }.join(REDACTED)
+        VALUE_SHAPES.each do |shape|
+          if steps
+            edits = shape_runs(shape, text).map { |first, last| [first, last, REDACTED] }
+            text = apply_edits(text, edits)
+            steps << [edits, []]
+          else
+            text = shape_gsub(shape, text)
+          end
         end
-        VALUE_SHAPES.each { |shape| text = shape_gsub(shape, text) }
-        text = pair_rule(text) unless structured
+        unless structured
+          if steps
+            edits = []
+            pair_pass(text, [], false) { |first, last, piece| edits << [first, last, piece] }
+            text = apply_edits(text, edits)
+            steps << [edits, []]
+          else
+            text = pair_rule(text)
+          end
+        end
+        text = close_overlaps(text, runs, steps) if steps
         close_fragments(text, plain, [0, 0, budget])
       end
     end

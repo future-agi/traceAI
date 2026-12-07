@@ -1316,7 +1316,11 @@ func (p *pairScan) scanSweep(document, pieces bool, pending []sourceEdit, valueE
 // basePairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the
 // spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts inside one is left as the
 // catalog wrote it. An omission span shields nothing.
-func basePairs(s string, skip []pairSpan) string {
+func basePairs(s string, skip []pairSpan) string { return basePairsEdits(s, skip, nil) }
+
+// basePairsEdits is basePairs that also appends each of its writes to *edits (when edits is not nil), as a source edit on s in
+// bytes, in order: a value it replaces (an empty one included) and the text it writes there.
+func basePairsEdits(s string, skip []pairSpan, edits *[]sourceEdit) string {
 	p := newPairScan(s, skip)
 	t := p.t
 	length, copied, i := len(t), 0, 0
@@ -1443,6 +1447,9 @@ func basePairs(s string, skip []pairSpan) string {
 		if start >= copied && stop >= start {
 			out.WriteString(string(t[copied:start]))
 			out.WriteString(replacement)
+			if edits != nil {
+				*edits = append(*edits, sourceEdit{p.bytes[start], p.bytes[stop], replacement})
+			}
 			changed = true
 			copied = stop
 			i = max(stop, i+1)

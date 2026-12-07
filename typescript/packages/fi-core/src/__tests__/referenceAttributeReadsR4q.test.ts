@@ -95,7 +95,8 @@ describe("a quoted JSON-string attribute whose raw-bytes read cannot be placed i
   // spells it, so neither replaces it on the raw bytes).
   test("a registered value spelled with an astral character and a tab, escaped in the attribute", () => {
     const input = "\n\"jfFRNgQqM\\ud83d\\udd11j\\tDDxZ+\"", secrets = ["jfFRNgQqM", "gQqM\u{1F511}j\tDDxZ+"];
-    expect(scrubAttribute(input, secrets)).toBe("\n\"<redacted>\\ud83d\\udd11j\\tDDxZ+\"");
+    // The second value's escaped spelling shares text with the raw replacement of the first: one placeholder (Reference.joined_edits).
+    expect(scrubAttribute(input, secrets)).toBe("\n\"<redacted>\"");
     expect(scrubAttribute(input, secrets)).toBe(scrubValue(input, secrets));
   });
   test("a credential pair after an escape: the raw-bytes read is kept only where it shows nothing the read with no registered value hides", () => {

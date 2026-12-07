@@ -82,8 +82,96 @@ class PrivacyCatalogTest {
         assertEquals(expected, privacy.text(text));
         assertEquals(expected, privacy.text(expected));
         assertEquals(Map.of("m", expected), privacy.clean(Map.of("m", text)));
-        assertEquals(R, privacy.text(WireCore.dump(Map.of("m", text))));
-        assertTrue(privacy.failed);
+        // The leaf of the JSON document gets its joined edits on its own, before the document is serialized again.
+        assertEquals(WireCore.dump(Map.of("m", expected)), privacy.text(WireCore.dump(Map.of("m", text))));
+        assertFalse(privacy.failed);
+    }
+
+    private static Object export(List<String> secrets, Object input, boolean framed) {
+        var registry = new KnownSecrets();
+        for (String secret : secrets) registry.register(secret);
+        return new WirePrivacy(registry.snapshot(), false).clean("", input, WirePrivacy.Scope.EMPTY, framed);
+    }
+    /** The export of input with the registered secrets, then a second export of that export with the same snapshot: byte-identical. */
+    private static void checkJoined(List<String> secrets, Object input, Object expected, boolean framed) {
+        Object first = export(secrets, input, framed);
+        assertEquals(expected, first);
+        assertEquals(WireCore.dump(first), WireCore.dump(export(secrets, first, framed)));
+    }
+    private record Joined(String label, String input, String expected, List<String> secrets) {}
+
+    /** The shared reference's escaped-spelling-joined goldens (generate_privacy_fixtures.py), each in prose and as {"message": ...} at
+     *  a JSON site, with a second export that is byte-identical. */
+    @TestFactory Collection<DynamicTest> joinedEditsAndOverlapUnion() {
+        String bs = "\\", longSecret = "ABCDEFGHIJ", shortSecret = "J0123456";
+        String pathUrl = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
+        var tests = new ArrayList<DynamicTest>();
+        for (Joined row : List.of(
+            // Joined edits: an escaped spelling that a raw replacement overlaps is one placeholder with it.
+            new Joined("end", bs + "u0041BCDEFGHIJ0123456 x", R + " x", List.of(longSecret, shortSecret)),
+            new Joined("start", "56789ABCDEFGH" + bs + "u0049J x", R + " x", List.of(longSecret, "56789ABC")),
+            new Joined("inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + R + " y", List.of("ABCDEFGHIJKL", "CDEFGHIJ")),
+            new Joined("two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", R + " z", List.of("ABCDEFGH", "EFGHIJKL", "IJKLMNOP")),
+            new Joined("control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", R + R + " z", List.of("ABCDEFGH", "IJKLMNOP")),
+            new Joined("control-no-backslash", longSecret + " then " + shortSecret + " x", R + " then " + R + " x", List.of(longSecret, shortSecret)),
+            // The overlap union: each run of overlapping occurrences is one placeholder; runs that only touch stay apart.
+            new Joined("raw-overlap", "ABCDEFGHIJ0123456 x", R + " x", List.of(longSecret, shortSecret)),
+            new Joined("raw-three", "ABCDEFGHIJKLMNOPQRST z", R + " z", List.of("ABCDEFGH", "FGHIJKLMNO", "MNOPQRST")),
+            new Joined("raw-self", "ABABABABAB q", R + " q", List.of("ABABABAB")),
+            new Joined("pair-protect-1", "D1XDZ11Bauth=TAILV6", R + "th=" + R, List.of("XDZ11Bau", "D1XDZ11B")),
+            new Joined("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, List.of("api_key:", "YXXBDC1ap")),
+            new Joined("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", List.of("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
+            new Joined("control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", List.of(longSecret, "K0123456")),
+            // Fail closed: a run that meets a URL token whose rewrite is not recorded by position (a path pair) takes the whole token.
+            new Joined("url-path-run", "see " + pathUrl + " next", "see " + R, List.of(longSecret, shortSecret)))) {
+            String name = "escaped-spelling-joined-" + row.label;
+            tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkJoined(row.secrets, row.input, row.expected, false)));
+            tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkJoined(row.secrets, Map.of("message", row.input),
+                Map.of("message", row.expected), true)));
+        }
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-map-key", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of(bs + "u0041BCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-raw-overlap-map-key", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of("ABCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
+        // The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site.
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-prose", () -> checkJoined(List.of(longSecret, shortSecret),
+            pathUrl, R, false)));
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-json", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of("url", pathUrl), Map.of("url", R), true)));
+        return tests;
+    }
+
+    /** I3: a self-overlapping secret found at 0 and at 2 is ONE placeholder, and no character of either occurrence survives. */
+    @Test void aSelfOverlappingSecretIsOnePlaceholder() {
+        Object out = export(List.of("ABABABAB"), "ABABABABAB q", false);
+        assertEquals(R + " q", out);
+        assertEquals(1, ((String)out).split(R, -1).length - 1);
+    }
+
+    /** I2: secrets that overlap neither each other nor a credential name export as without the union; where overlapping secrets run
+     *  into a credential name, only the run before the separator changes and the pair rule's value is what it was. */
+    @Test void thePairRuleOutputIsUnchangedWhereNoSecretOverlapsAName() {
+        var registry = new KnownSecrets();
+        registry.register("ABCDEFGH"); registry.register("01234567");
+        // No URL and no backslash: the export without the union is the raw pass, the value shapes and the pair rule alone.
+        for (String text : List.of("log ABCDEFGH 01234567 api_key=TAILV67", "log ABCDEFGH01234567 api_key=TAILV67",
+                "log ABCDEFGH01234567 token=TAILV89 then ABCDEFGH", "log ABCDEFGH password=TAILV6789")) {
+            String without = CredentialPairs.scrub(registry.snapshot(), text);
+            assertEquals(without, export(List.of("ABCDEFGH", "01234567"), text, false), text);
+            assertFalse(without.contains("TAILV"), without);
+        }
+        assertEquals(R + "th=" + R, export(List.of("XDZ11Bau", "D1XDZ11B"), "D1XDZ11Bauth=TAILV6", false));
+    }
+
+    /** Monotonic second export: the union can leave a shorter name before the '=' that a second export reads as a credential name.
+     *  The second export hides more, never less, and shows nothing the first export hid. */
+    @Test void aSecondExportHidesMoreNeverLess() {
+        List<String> secrets = List.of("ABCDEFGH", "DEFGHmon");
+        Object once = export(secrets, "ABCDEFGHmonkey=val", false);
+        assertEquals(R + "key=val", once);
+        Object twice = export(secrets, once, false);
+        assertEquals(R + "key=" + R, twice);
+        assertEquals(twice, export(secrets, twice, false));
     }
 
     @Test void shortEscapesAreExactAndMalformedEscapesAreNotSecretCharacters() {

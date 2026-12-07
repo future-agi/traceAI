@@ -746,7 +746,11 @@ func privacyTokens(s string, urls bool, visit func(start, end int, url bool)) {
 	}
 }
 
-func scanPrivacyText(s string, urls, cut bool) string {
+func scanPrivacyText(s string, urls, cut bool) string { return scanPrivacyTokens(s, urls, cut, nil) }
+
+// scanPrivacyTokens is scanPrivacyText that reports each token it rewrote to written (when written is not nil): its span in s
+// in bytes (a URL token without an enclosing closing single quote), whether it is a URL token, and the text written for it.
+func scanPrivacyTokens(s string, urls, cut bool, written func(start, end int, url bool, replacement string)) string {
 	var out strings.Builder
 	last := 0
 	privacyTokens(s, urls, func(start, end int, url bool) {
@@ -758,6 +762,9 @@ func scanPrivacyText(s string, urls, cut bool) string {
 			if replacement, ok = dataURI(s[start:end]); !ok {
 				return
 			}
+		}
+		if written != nil && replacement != s[start:end] {
+			written(start, end, url, replacement)
 		}
 		out.WriteString(s[last:start])
 		out.WriteString(replacement)
@@ -861,10 +868,51 @@ func runeSpans(value string, spans []pairSpan) []pairSpan {
 // a structured string (each of its leaf strings went through the rule on its own). For a whole URL value at a framed site, the
 // pair rule reads the URL text and skips only the spans the catalog itself replaced, recorded by position. The pair rule is the
 // base pass alone; the escaped-separator sweep runs only on the finished export view.
-func privacyText(s string, secrets []string, framed, structured, cut bool, mask func(string) string) string {
+//
+// Before the raw steps of a text that is neither a whole URL value nor a JSON document, the joined edits (joinedEdits) are
+// written. After every step, the overlap union (closeOverlaps) writes each run of overlapping registered-secret occurrences of
+// the text as received (overlapRuns) as one placeholder; each step that rewrote the text records its edits by position for it,
+// only when the text holds such a run. The registered secrets are b.registered (the masker's admitted values), or else the
+// listed secrets. b (never nil) carries the masker; the reads are charged to it only with charge.
+func privacyText(s string, secrets []string, framed, structured, cut bool, b *privacyBudget, charge bool) string {
 	ordered := orderedSecrets(secrets)
+	mask := b.mask
+	snapshot := ordered
+	if b.registered != nil {
+		snapshot = admittedSecrets(b.registered)
+	}
+	var payer *privacyBudget
+	if charge {
+		payer = b
+	}
+	source := s
+	var steps []overlapStep
 	if !(framed && isURLValue(s)) {
-		s = scanPrivacyText(s, true, cut)
+		var runs []overlapRun
+		if structured {
+			runs = overlapRuns(source, snapshot, nil, payer)
+		} else {
+			joined, view := joinedEdits(source, snapshot, payer)
+			s = applySourceEdits(source, joined)
+			runs = overlapRuns(source, snapshot, view, payer)
+			if len(runs) > 0 {
+				steps = append(steps, overlapStep{edits: joined})
+			}
+		}
+		union := len(runs) > 0
+		var written []writtenToken
+		var record func(start, end int, url bool, replacement string)
+		if union {
+			record = func(start, end int, url bool, replacement string) {
+				written = append(written, writtenToken{start, end, url, replacement})
+			}
+		}
+		before := s
+		s = scanPrivacyTokens(s, true, cut, record)
+		if union {
+			steps = append(steps, catalogStep(before, written))
+		}
+		before = s
 		for _, secret := range ordered {
 			parts := strings.Split(s, CredentialRedacted)
 			for i := range parts {
@@ -872,18 +920,50 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, mask 
 			}
 			s = strings.Join(parts, CredentialRedacted)
 		}
+		if union {
+			steps = append(steps, checkedStep(before, s, runEdits(rawSecretRuns(before, ordered))))
+		}
 		if mask != nil {
+			before = s
 			s = mask(s)
+			if union {
+				steps = append(steps, maskStep(before, s, mask, runs, steps, snapshot))
+			}
 		}
-		s = redactValueShapes(s)
+		if union {
+			for k := range privacyRules.shapes {
+				if edits := runEdits(shapeRuns(k, s)); len(edits) > 0 {
+					steps = append(steps, overlapStep{edits: edits})
+					s = applySourceEdits(s, edits)
+				}
+			}
+		} else {
+			s = redactValueShapes(s)
+		}
 		if structured {
-			return s
+			return closeOverlaps(s, runs, steps)
 		}
-		return basePairs(s, nil)
+		if !union {
+			return basePairs(s, nil)
+		}
+		var edits []sourceEdit
+		before = s
+		s = basePairsEdits(s, nil, &edits)
+		steps = append(steps, checkedStep(before, s, edits))
+		return closeOverlaps(s, runs, steps)
 	}
-	value, spans := framedURL(s, cut)
+	runs := overlapRuns(source, snapshot, nil, payer)
+	union := len(runs) > 0
+	value, spans := framedURL(source, cut)
+	if union {
+		var written []writtenToken
+		if value != source {
+			written = append(written, writtenToken{0, len(source), true, value})
+		}
+		steps = append(steps, catalogStep(source, written))
+	}
 	for _, secret := range ordered {
-		var runs [][2]int
+		var hits [][2]int
 		offset := 0
 		for _, part := range strings.Split(value, CredentialRedacted) {
 			for found := 0; ; {
@@ -891,20 +971,553 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, mask 
 				if at < 0 {
 					break
 				}
-				runs = append(runs, [2]int{offset + found + at, offset + found + at + len(secret)})
+				hits = append(hits, [2]int{offset + found + at, offset + found + at + len(secret)})
 				found += at + len(secret)
 			}
 			offset += len(part) + len(CredentialRedacted)
 		}
-		value, spans = replaceRuns(value, runs, spans)
+		if union {
+			steps = append(steps, overlapStep{edits: runEdits(hits)})
+		}
+		value, spans = replaceRuns(value, hits, spans)
 	}
 	if mask != nil {
+		before := value
 		value, spans = maskOutsideSpans(value, spans, mask)
+		if union {
+			steps = append(steps, maskStep(before, value, mask, runs, steps, snapshot))
+		}
 	}
 	for k := range privacyRules.shapes {
-		value, spans = replaceRuns(value, shapeRuns(k, value), spans)
+		shaped := shapeRuns(k, value)
+		if union {
+			steps = append(steps, overlapStep{edits: runEdits(shaped)})
+		}
+		value, spans = replaceRuns(value, shaped, spans)
 	}
-	return basePairs(value, runeSpans(value, spans))
+	if !union {
+		return basePairs(value, runeSpans(value, spans))
+	}
+	var edits []sourceEdit
+	before := value
+	value = basePairsEdits(value, runeSpans(value, spans), &edits)
+	steps = append(steps, checkedStep(before, value, edits))
+	return closeOverlaps(value, runs, steps)
+}
+
+// admittedSecrets is a masker's admitted values as given (their order is the masker's), each once, without the empty string and
+// the placeholder.
+func admittedSecrets(registered []string) []string {
+	admitted := make([]string, 0, len(registered))
+	seen := make(map[string]bool, len(registered))
+	for _, secret := range registered {
+		if secret != "" && secret != CredentialRedacted && !seen[secret] {
+			seen[secret] = true
+			admitted = append(admitted, secret)
+		}
+	}
+	return admitted
+}
+
+// overlapRun is a run of overlapping spans of a text (groupSpans): raw is true when it holds a raw occurrence or replacement,
+// escaped when it holds an escaped occurrence; count is the number of spans in it.
+type overlapRun struct {
+	start, end   int
+	raw, escaped bool
+	count        int
+}
+
+// secretSpan is a span of a text; raw is false for an escaped occurrence of a registered secret.
+type secretSpan struct {
+	start, end int
+	raw        bool
+}
+
+// overlapStep is one step of privacyText as edits (sorted, disjoint, in bytes) on the text the step read: applying them gives
+// the step's result. opaque holds the source spans of the edits whose rewrite is not known by position (a URL or data URI token
+// rewritten as a whole, a whole URL value, a masker's write that is not one marker).
+type overlapStep struct {
+	edits  []sourceEdit
+	opaque [][2]int
+}
+
+// writtenToken is a token the URL and data URI catalog rewrote: its span in bytes and the text written for it.
+type writtenToken struct {
+	start, end  int
+	url         bool
+	replacement string
+}
+
+// groupSpans groups spans into maximal runs of overlapping spans, in order of start; spans that only touch stay apart.
+func groupSpans(spans []secretSpan) []overlapRun {
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end < spans[j].end
+	})
+	var runs []overlapRun
+	for _, span := range spans {
+		if n := len(runs); n > 0 && span.start < runs[n-1].end {
+			run := &runs[n-1]
+			run.end = max(run.end, span.end)
+			run.raw = run.raw || span.raw
+			run.escaped = run.escaped || !span.raw
+			run.count++
+			continue
+		}
+		runs = append(runs, overlapRun{span.start, span.end, span.raw, !span.raw, 1})
+	}
+	return runs
+}
+
+// runEdits writes the placeholder over each run (sorted, disjoint byte spans).
+func runEdits(runs [][2]int) []sourceEdit {
+	var edits []sourceEdit
+	for _, run := range runs {
+		edits = append(edits, sourceEdit{run[0], run[1], CredentialRedacted})
+	}
+	return edits
+}
+
+// placeholderStarts are the starts of the placeholders in text, found left to right without overlap.
+func placeholderStarts(text string) []int {
+	var starts []int
+	for at := 0; ; {
+		k := strings.Index(text[at:], CredentialRedacted)
+		if k < 0 {
+			return starts
+		}
+		starts = append(starts, at+k)
+		at += k + len(CredentialRedacted)
+	}
+}
+
+// omissionStarts are the starts of the omission markers in text, left to right.
+func omissionStarts(text string) []int {
+	var starts []int
+	for at := 0; ; {
+		k := strings.Index(text[at:], "<omitted: ")
+		if k < 0 {
+			return starts
+		}
+		at += k
+		if n := markerEnd(text[at:]); n > 0 {
+			starts = append(starts, at)
+			at += n
+		} else {
+			at++
+		}
+	}
+}
+
+// rawSecretRuns are the runs of text the raw secret pass replaces, by position (sorted byte spans): the secrets in order (longest
+// first), each found left to right without overlap in every stretch of text that holds no placeholder and no run an earlier
+// secret took. Writing the placeholder over these runs gives the raw pass's result on the same text.
+func rawSecretRuns(text string, secrets []string) [][2]int {
+	var taken [][2]int
+	for _, at := range placeholderStarts(text) {
+		taken = append(taken, [2]int{at, at + len(CredentialRedacted)})
+	}
+	var runs [][2]int
+	for _, secret := range secrets {
+		blocked := append(append([][2]int(nil), taken...), runs...)
+		sort.Slice(blocked, func(i, j int) bool {
+			return blocked[i][0] < blocked[j][0] || blocked[i][0] == blocked[j][0] && blocked[i][1] < blocked[j][1]
+		})
+		search := func(first, last int) {
+			for first < last {
+				k := strings.Index(text[first:last], secret)
+				if k < 0 {
+					return
+				}
+				runs = append(runs, [2]int{first + k, first + k + len(secret)})
+				first += k + len(secret)
+			}
+		}
+		position := 0
+		for _, block := range blocked {
+			if block[0] > position {
+				search(position, block[0])
+			}
+			position = max(position, block[1])
+		}
+		search(position, len(text))
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i][0] < runs[j][0] })
+	return runs
+}
+
+// secretOccurrences groups every occurrence of the registered secrets in text into maximal runs of overlapping occurrences;
+// runs that only touch stay apart. A raw occurrence is each secret found at every position (overlapping and self-overlapping
+// ones included); one that holds a byte of a placeholder already in text is not one. With view (the decoded view of text), an
+// escaped occurrence is a secret match of the view whose source holds at least one escape (secretMatches); its source span is
+// the occurrence.
+func secretOccurrences(text string, secrets []string, view *spellingView) []overlapRun {
+	held := placeholderStarts(text)
+	var spans []secretSpan
+	for _, secret := range secrets {
+		for at := 0; ; {
+			k := strings.Index(text[at:], secret)
+			if k < 0 {
+				break
+			}
+			start := at + k
+			end := start + len(secret)
+			// The first placeholder that ends after start: the occurrence is kept when it starts at or after end.
+			h := sort.SearchInts(held, start-len(CredentialRedacted)+1)
+			if h == len(held) || held[h] >= end {
+				spans = append(spans, secretSpan{start, end, true})
+			}
+			at = start + 1
+		}
+	}
+	if view != nil {
+		view.secretMatches(secrets, true, func(first, last int) {
+			spans = append(spans, secretSpan{view.source[first], view.source[last], false})
+		})
+	}
+	return groupSpans(spans)
+}
+
+// overlapRuns are the runs of overlapping registered-secret occurrences of text (as privacyText receives it) that the overlap
+// union closes: the runs of secretOccurrences that hold at least one raw occurrence. view adds the escaped occurrences (the view
+// joinedEdits read for this same text). A text with no registered secret is not read. The read is charged to the text budget
+// (the text's length in bytes), once, exactly when one of these runs holds two or more occurrences; exhaustion fails closed.
+func overlapRuns(text string, secrets []string, view *spellingView, charge *privacyBudget) []overlapRun {
+	if len(secrets) == 0 {
+		return nil
+	}
+	var runs []overlapRun
+	several := false
+	for _, run := range secretOccurrences(text, secrets, view) {
+		if run.raw {
+			runs = append(runs, run)
+			several = several || run.count >= 2
+		}
+	}
+	if several && charge != nil {
+		charge.chargeSpellings(len(text))
+	}
+	return runs
+}
+
+// joinedEdits are the joined edits of a text before its raw steps (a text that is neither a whole URL value nor a JSON
+// document), as sorted, disjoint edits that each write the placeholder: an escaped spelling of a registered secret that a raw
+// replacement overlaps is replaced whole, together with that replacement, as one placeholder. Three sets are read on text: the
+// escaped runs (secret matches of the decoded view whose source holds an escape, overlapping ones coalesced), the runs the raw
+// secret pass replaces (rawSecretRuns), and the URL catalog's userinfo and sensitive query value edits (spellingURL) of each URL
+// token that an escaped run overlaps (an enclosing closing single quote outside the token; an edit stops before an omission
+// marker). They are grouped by position (overlap joins, touching stays apart), and each group that holds an escaped run and a
+// raw replacement or URL edit is returned; nothing else is.
+//
+// A text with no backslash, or with no registered secret, is not read. Otherwise the read is charged to the text budget (the
+// text's length in bytes) before the view is built; exhaustion fails closed. The view read is returned for overlapRuns.
+func joinedEdits(text string, secrets []string, charge *privacyBudget) ([]sourceEdit, *spellingView) {
+	if !strings.Contains(text, `\`) || len(secrets) == 0 {
+		return nil, nil
+	}
+	if charge != nil {
+		charge.chargeSpellings(len(text))
+	}
+	v := newSpellingView(text)
+	escaped := v.secretRuns(secrets, true)
+	if len(escaped) == 0 {
+		return nil, &v
+	}
+	var spans []secretSpan
+	for _, run := range escaped {
+		spans = append(spans, secretSpan{run[0], run[1], false})
+	}
+	for _, run := range rawSecretRuns(text, secrets) {
+		spans = append(spans, secretSpan{run[0], run[1], true})
+	}
+	omissions := omissionStarts(text)
+	privacyTokens(text, true, func(start, stop int, url bool) {
+		if !url {
+			return
+		}
+		// privacyTokens leaves an enclosing closing single quote outside the token; the overlap test reads the token with it.
+		end := stop
+		if stop < len(text) && text[stop] == '\'' && start > 0 && text[start-1] == '\'' {
+			end++
+		}
+		meets := false
+		for _, run := range escaped {
+			if run[0] < end && start < run[1] {
+				meets = true
+				break
+			}
+		}
+		if !meets {
+			return
+		}
+		spellingURL(text[start:stop], func(first, last int, _ string) {
+			if first >= last {
+				return
+			}
+			first, last = start+first, start+last
+			for _, marker := range omissions {
+				if first <= marker && marker < last {
+					last = marker
+					break
+				}
+			}
+			if last > first {
+				spans = append(spans, secretSpan{first, last, true})
+			}
+		})
+	})
+	var edits []sourceEdit
+	for _, group := range groupSpans(spans) {
+		if group.escaped && group.raw {
+			edits = append(edits, sourceEdit{group.start, group.end, CredentialRedacted})
+		}
+	}
+	return edits, &v
+}
+
+// wholeMarker reports that s is exactly one placeholder or omission marker.
+func wholeMarker(s string) bool { return s != "" && markerEnd(s) == len(s) }
+
+// catalogStep is the URL and data URI catalog's rewrite of text as a step. A token's edits are exact when known by position: a
+// URL token whose userinfo and sensitive query value edits (spellingURL) write exactly the catalog's replacement gives those
+// edits, and a token replaced whole by one marker gives one edit. Any other rewrite (a URL path or fragment pair, a data URI in a
+// query value, anything else not recorded by position) is one edit over the whole token (or the whole URL value), and opaque.
+func catalogStep(text string, written []writtenToken) overlapStep {
+	var step overlapStep
+	for _, token := range written {
+		if token.url {
+			core := text[token.start:token.end]
+			var fine []sourceEdit
+			spellingURL(core, func(first, last int, replacement string) {
+				if first < last {
+					fine = append(fine, sourceEdit{first, last, replacement})
+				}
+			})
+			sort.Slice(fine, func(i, j int) bool {
+				if fine[i].start != fine[j].start {
+					return fine[i].start < fine[j].start
+				}
+				if fine[i].end != fine[j].end {
+					return fine[i].end < fine[j].end
+				}
+				return fine[i].text < fine[j].text
+			})
+			fine = coalesceEdits(fine)
+			if applySourceEdits(core, fine) == token.replacement {
+				for _, e := range fine {
+					step.edits = append(step.edits, sourceEdit{token.start + e.start, token.start + e.end, e.text})
+				}
+				continue
+			}
+		}
+		step.edits = append(step.edits, sourceEdit{token.start, token.end, token.replacement})
+		if !wholeMarker(token.replacement) {
+			step.opaque = append(step.opaque, [2]int{token.start, token.end})
+		}
+	}
+	return step
+}
+
+// coalesceEdits merges sorted edits that overlap into one edit over their union, written as the placeholder unless both write
+// the same text. Touching edits stay apart.
+func coalesceEdits(edits []sourceEdit) []sourceEdit {
+	var merged []sourceEdit
+	for _, e := range edits {
+		if n := len(merged); n > 0 && e.start < merged[n-1].end {
+			last := &merged[n-1]
+			last.end = max(last.end, e.end)
+			if last.text != e.text {
+				last.text = CredentialRedacted
+			}
+			continue
+		}
+		merged = append(merged, e)
+	}
+	return merged
+}
+
+// checkedStep is a step whose edits on before are expected to write after. When they do not (a write the edits do not describe),
+// the step is one opaque edit over the bytes that differ (diffStep): fail closed.
+func checkedStep(before, after string, edits []sourceEdit) overlapStep {
+	if applySourceEdits(before, edits) == after {
+		return overlapStep{edits: edits}
+	}
+	return diffStep(before, after)
+}
+
+// diffStep is one opaque edit from the first to the last byte where before and after differ, on rune boundaries.
+func diffStep(before, after string) overlapStep {
+	if before == after {
+		return overlapStep{}
+	}
+	prefix := 0
+	for prefix < len(before) && prefix < len(after) && before[prefix] == after[prefix] {
+		prefix++
+	}
+	for prefix > 0 && (prefix < len(before) && !utf8.RuneStart(before[prefix]) || prefix < len(after) && !utf8.RuneStart(after[prefix])) {
+		prefix--
+	}
+	suffix := 0
+	for suffix < len(before)-prefix && suffix < len(after)-prefix && before[len(before)-1-suffix] == after[len(after)-1-suffix] {
+		suffix++
+	}
+	for suffix > 0 && (!utf8.RuneStart(before[len(before)-suffix]) || !utf8.RuneStart(after[len(after)-suffix])) {
+		suffix--
+	}
+	end := len(before) - suffix
+	return overlapStep{
+		edits:  []sourceEdit{{prefix, end, after[prefix : len(after)-suffix]}},
+		opaque: [][2]int{{prefix, end}},
+	}
+}
+
+// maskStep is the registered masker's rewrite of before (into after) as a step. The masker is applied to each piece it may
+// rewrite on its own: the image in before of each run (the runs mapped through the steps so far), and each run of overlapping
+// raw occurrences of the registered secrets in before; overlapping pieces are one piece. A piece the masker writes as exactly
+// one marker is an edit known by position; any other write is opaque, so a run it holds becomes one placeholder over the whole
+// written piece. When the pieces do not reproduce after, the step is one opaque edit over the bytes that differ (diffStep).
+func maskStep(before, after string, mask func(string) string, runs []overlapRun, steps []overlapStep, secrets []string) overlapStep {
+	if before == after {
+		return overlapStep{}
+	}
+	pieces := runImages(runs, steps)
+	for _, run := range secretOccurrences(before, secrets, nil) {
+		pieces = append(pieces, [2]int{run.start, run.end})
+	}
+	sort.Slice(pieces, func(i, j int) bool { return pieces[i][0] < pieces[j][0] })
+	var merged [][2]int
+	for _, piece := range pieces {
+		if piece[0] >= piece[1] {
+			continue
+		}
+		if n := len(merged); n > 0 && piece[0] < merged[n-1][1] {
+			merged[n-1][1] = max(merged[n-1][1], piece[1])
+			continue
+		}
+		merged = append(merged, piece)
+	}
+	var step overlapStep
+	for _, piece := range merged {
+		original := before[piece[0]:piece[1]]
+		masked := mask(original)
+		if masked == original {
+			continue
+		}
+		step.edits = append(step.edits, sourceEdit{piece[0], piece[1], masked})
+		if !wholeMarker(masked) {
+			step.opaque = append(step.opaque, piece)
+		}
+	}
+	if applySourceEdits(before, step.edits) == after {
+		return step
+	}
+	return diffStep(before, after)
+}
+
+// runImages are the runs' spans carried through the steps (mapSpans), in the text the last step wrote.
+func runImages(runs []overlapRun, steps []overlapStep) [][2]int {
+	spans := make([][2]int, len(runs))
+	for i, run := range runs {
+		spans[i] = [2]int{run.start, run.end}
+	}
+	for _, step := range steps {
+		spans = mapSpans(spans, step.edits)
+	}
+	return spans
+}
+
+// mapSpans is the image of each span of a text in the text the sorted, disjoint edits write from it: the smallest span that
+// holds every byte the span's bytes became. A span end inside an edit's source moves to that edit's written start (a start) or
+// written end (an end); every other position moves by the length change of the edits before it. An edit that writes without
+// reading (an empty source) is inside an image only when the span holds the bytes on both sides of it.
+func mapSpans(spans [][2]int, edits []sourceEdit) [][2]int {
+	if len(edits) == 0 {
+		return spans
+	}
+	shifts := make([]int, len(edits)+1)
+	for k, e := range edits {
+		shifts[k+1] = shifts[k] + len(e.text) - (e.end - e.start)
+	}
+	image := func(position int, isEnd bool) int {
+		character := position
+		if isEnd {
+			character--
+		}
+		k := sort.Search(len(edits), func(j int) bool { return edits[j].start > character }) - 1
+		if k >= 0 && character < edits[k].end {
+			if isEnd {
+				return edits[k].start + shifts[k] + len(edits[k].text)
+			}
+			return edits[k].start + shifts[k]
+		}
+		if isEnd {
+			return character + shifts[k+1] + 1
+		}
+		return character + shifts[k+1]
+	}
+	out := make([][2]int, len(spans))
+	for i, span := range spans {
+		out[i] = [2]int{image(span[0], false), image(span[1], true)}
+	}
+	return out
+}
+
+// closeOverlaps is the overlap union, after every step of privacyText: each run of overlapping registered-secret occurrences
+// (overlapRuns, on the text privacyText received) becomes one placeholder in value, and nothing outside the runs changes but the
+// tokens the fail-closed rule replaces whole. Each run is carried through every step by position (mapSpans). It is written as
+// one placeholder over its image unless, at some step, one edit's source holds the whole run (it is then inside that edit's
+// marker). A run whose span meets an opaque edit of a step (a rewrite not known by position) is never kept at that step: its
+// image then holds the whole written token or value, which becomes one placeholder with the rest of the run. Images that overlap
+// are written as one placeholder; images that touch stay apart.
+func closeOverlaps(value string, runs []overlapRun, steps []overlapStep) string {
+	if len(runs) == 0 {
+		return value
+	}
+	spans := make([][2]int, len(runs))
+	for i, run := range runs {
+		spans[i] = [2]int{run.start, run.end}
+	}
+	keep := make([]bool, len(runs))
+	for _, step := range steps {
+		edits := step.edits
+		for i, span := range spans {
+			opaque := false
+			for _, o := range step.opaque {
+				if o[0] < span[1] && span[0] < o[1] {
+					opaque = true
+					break
+				}
+			}
+			if opaque {
+				continue
+			}
+			k := sort.Search(len(edits), func(j int) bool { return edits[j].start > span[0] }) - 1
+			if k >= 0 && edits[k].start <= span[0] && span[1] <= edits[k].end {
+				keep[i] = true
+			}
+		}
+		spans = mapSpans(spans, edits)
+	}
+	var writes []sourceEdit
+	for i, span := range spans {
+		if keep[i] || span[0] >= span[1] {
+			continue
+		}
+		if n := len(writes); n > 0 && span[0] < writes[n-1].end {
+			writes[n-1].end = max(writes[n-1].end, span[1])
+			continue
+		}
+		writes = append(writes, sourceEdit{span[0], span[1], CredentialRedacted})
+	}
+	edits := writes[:0]
+	for _, w := range writes {
+		if value[w.start:w.end] != CredentialRedacted {
+			edits = append(edits, w)
+		}
+	}
+	return applySourceEdits(value, edits)
 }
 
 // querySecrets uses the same framing/name decoding as export-time URL handling.
