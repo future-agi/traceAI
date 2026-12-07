@@ -144,8 +144,9 @@ wire spans, plus desired native sources such as `"OpenAI.*"`). Its sampler, reso
 processors and original export views remain host-owned. `Init(o => o.Provider = host)`
 only enables capture hooks and bounded flushes; it does not add an FI exporter even
 when FI credentials exist. An explicitly supplied `Exporter` alongside that provider
-adds only that detached/privacy-protected destination, with separate project routing
-on its resource snapshot. Shutdown disables agent hooks and its added destination,
+adds only that destination. It receives privacy-protected spans with separate project
+routing; an OTLP exporter also receives a protected resource snapshot, while any other
+exporter reads the host provider's resource as described below. Shutdown disables agent hooks and its added destination,
 flushes the host within the deadline, and never shuts down the host provider.
 
 A supplied exporter always receives the final (swept) spans. An OTLP exporter also receives
