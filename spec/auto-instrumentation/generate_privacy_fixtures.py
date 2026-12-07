@@ -537,6 +537,74 @@ def apply_edits(text, edits):
     return "".join(out)
 
 
+def secret_occurrences(text, secrets, placeholder, view=None):
+    """Every occurrence of the registered secrets (secrets: already filtered, eight characters or more, not the placeholder) in text,
+    grouped into maximal runs of overlapping occurrences: sorted lists [start, end, raw, count]. Runs that only touch stay apart.
+
+    - Raw occurrences: each secret found at every position (overlapping and self-overlapping matches included); one that holds a
+      character of a placeholder already in text (found left to right, without overlap, as raw_secret_runs finds them) is not kept.
+    - Escaped occurrences, with view (escaped_view of text): each secret found at every position of the decoded view, a match that
+      holds a boundary dropped, and only a match whose source holds at least one escape kept (any other match is a raw occurrence
+      already); its source interval is the occurrence.
+    raw is true for a run that holds at least one raw occurrence; count is the number of occurrences in the run."""
+    held, found = [], text.find(placeholder)
+    while found >= 0:
+        held.append(found)
+        found = text.find(placeholder, found + len(placeholder))
+    spans = []
+    for secret in secrets:
+        found = text.find(secret)
+        while found >= 0:
+            end = found + len(secret)
+            # The first placeholder that ends after found; the occurrence is kept when it starts at or after end.
+            k = bisect.bisect_left(held, found - len(placeholder) + 1)
+            if k == len(held) or held[k] >= end:
+                spans.append((found, end, True))
+            found = text.find(secret, found + 1)
+    if view is not None:
+        chars, starts, ends, boundary = view
+        for secret in secrets:
+            found = chars.find(secret)
+            while found >= 0:
+                end = found + len(secret)
+                if not any(boundary[found:end]) and ends[end - 1] - starts[found] > end - found:
+                    spans.append((starts[found], ends[end - 1], False))
+                found = chars.find(secret, found + 1)
+    runs = []
+    for start, end, raw in sorted(spans):
+        if runs and start < runs[-1][1]:
+            run = runs[-1]
+            run[1], run[2], run[3] = max(run[1], end), run[2] or raw, run[3] + 1
+        else:
+            runs.append([start, end, raw, 1])
+    return runs
+
+
+def map_spans(spans, edits):
+    """The image of each span (start, end) of a text (non-empty) in the text the sorted, disjoint edits (start, end, replacement)
+    write from it: (start', end'), the smallest span of the written text that holds every character the span's characters became.
+
+    A span end inside an edit's source moves to that edit's written start (a start) or written end (an end): the replacement is
+    then inside the image. Every other position moves by the length change of the edits before it. An edit that writes at a
+    position without reading (start == end, as the pair rule writes an empty value) is inside an image only when the span holds the
+    characters on both sides of that position. Each image is read with two binary searches over the edits."""
+    if not edits:
+        return list(spans)
+    starts, shifts = [edit[0] for edit in edits], [0]
+    for start, end, replacement in edits:
+        shifts.append(shifts[-1] + len(replacement) - (end - start))
+
+    def image(position, is_end):
+        character = position - 1 if is_end else position
+        k = bisect.bisect_right(starts, character) - 1
+        if k >= 0 and character < edits[k][1]:
+            start, _, replacement = edits[k]
+            return start + shifts[k] + (len(replacement) if is_end else 0)
+        return character + shifts[k + 1] + (1 if is_end else 0)
+
+    return [(image(start, False), image(end, True)) for start, end in spans]
+
+
 def separator_value_end(text, k, size, limit=None):
     """The true end of the value of the pair whose separator (of size) is at k, as the separator branch reads it: up to 8 spaces after
     the separator, then pair_value_end, or the line end after a list header name (read back over name characters). With a limit (the
@@ -1487,6 +1555,10 @@ def replace_runs(value, runs, spans, replacement="<redacted>"):
 
 
 class Reference:
+    # The overlap union of text() (close_overlaps). check_overlap_invariant switches it off on one instance to read the export
+    # without it; every export writes it.
+    overlap_union = True
+
     def __init__(self, catalog):
         self.catalog = catalog
         self.credentials = catalog["credentials"]
@@ -2484,40 +2556,172 @@ class Reference:
                 original, closing_quote = original[:-1], "'"
             return self.url_value(original) + closing_quote
 
+        # The tokens the catalog rewrites, recorded for the overlap union only: (start, original, group, written).
+        written = []
+
+        def recorded(original, group, start):
+            replacement = token(original, group, start)
+            if replacement != original:
+                written.append((start, original, group, replacement))
+            return replacement
+
         # An outer scalar boundary does not prove the value is a single URL:
         # messages/errors may start with one URL and contain several more. Exact
         # URLs still frame literal data-URI queries before prose tokenization.
         whole_url = framed and self.is_url_value(value)
+        # The overlap union (close_overlaps) reads the text as this call receives it. Each step below records its edits on the
+        # text it reads, only when that text holds a run of occurrences to close; no step reads anything else for it.
+        source, steps = value, []
         if not whole_url:
+            joined = []
             if not structured:
                 # An escaped spelling of a registered secret that a raw replacement overlaps is replaced whole, together with that
                 # replacement, before the raw steps run (joined_edits). Every other text reaches the raw steps unchanged.
-                value = apply_edits(value, self.joined_edits(value, secrets, budget))
-            value = substitute(TEXT, value, token)
+                joined = self.joined_edits(value, secrets, budget)
+                value = apply_edits(value, joined)
+            runs = self.overlap_runs(source, secrets, budget, escaped=not structured)
+            if runs:
+                steps.append((source, joined, (), value))
+            before = value
+            value = substitute(TEXT, value, recorded if runs else token)
+            if runs:
+                steps.append((before,) + self.catalog_edits(before, written) + (value,))
+            before = value
             for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
                 value = "<redacted>".join(part.replace(secret, "<redacted>") for part in value.split("<redacted>"))
+            if runs:
+                raw = [(start, end, "<redacted>") for start, end in raw_secret_runs(before, secrets, "<redacted>")]
+                steps.append((before, raw, (), value))
             for shape in self.credentials["value_shapes"]:
-                value = re.sub(shape["regex"], "<redacted>", value, flags=re.I if "i" in shape["flags"] else 0)
+                before, flags = value, re.I if "i" in shape["flags"] else 0
+                value = re.sub(shape["regex"], "<redacted>", value, flags=flags)
+                if runs:
+                    matched = [match.span() + ("<redacted>",) for match in re.finditer(shape["regex"], before, flags=flags)]
+                    steps.append((before, matched, (), value))
             # The pair rule runs last, after known secrets and value shapes. Re-dumped JSON of a structured string is not read
             # again: each of its leaf strings went through the rule on its own.
-            return value if structured else self.credential_pairs(value)
+            if structured:
+                return self.close_overlaps(value, runs, steps)
+            before, edits = value, ([] if runs else None)
+            value = self._pairs(value, (), False, False, edits)   # credential_pairs(value), with its writes recorded
+            if runs:
+                steps.append((before, edits, (), value))
+            return self.close_overlaps(value, runs, steps)
         # A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value
         # shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping
         # only the spans still recorded. The skip never looks at placeholder text.
+        runs = self.overlap_runs(source, secrets, budget, escaped=False)
         value, spans = self.framed_url(value)
+        if runs:
+            catalog = [] if value == source else [(0, source, "url", value)]
+            steps.append((source,) + self.catalog_edits(source, catalog) + (value,))
         for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
-            runs, offset = [], 0
+            found_runs, offset = [], 0
             for part in value.split("<redacted>"):
                 found = part.find(secret)
                 while found >= 0:
-                    runs.append((offset + found, offset + found + len(secret)))
+                    found_runs.append((offset + found, offset + found + len(secret)))
                     found = part.find(secret, found + len(secret))
                 offset += len(part) + len("<redacted>")
-            value, spans = replace_runs(value, runs, spans)
+            before = value
+            value, spans = replace_runs(value, found_runs, spans)
+            if runs:
+                steps.append((before, [(start, end, "<redacted>") for start, end in found_runs], (), value))
         for shape in self.credentials["value_shapes"]:
-            runs = [match.span() for match in re.finditer(shape["regex"], value, flags=re.I if "i" in shape["flags"] else 0)]
-            value, spans = replace_runs(value, runs, spans)
-        return self.credential_pairs(value, spans)
+            shape_runs = [match.span() for match in re.finditer(shape["regex"], value, flags=re.I if "i" in shape["flags"] else 0)]
+            before = value
+            value, spans = replace_runs(value, shape_runs, spans)
+            if runs:
+                steps.append((before, [(start, end, "<redacted>") for start, end in shape_runs], (), value))
+        before, edits = value, ([] if runs else None)
+        value = self._pairs(value, spans, False, False, edits)   # credential_pairs(value, spans), with its writes recorded
+        if runs:
+            steps.append((before, edits, (), value))
+        return self.close_overlaps(value, runs, steps)
+
+    def overlap_runs(self, text, secrets, budget=None, escaped=True):
+        """The runs of overlapping registered-secret occurrences in text (as text() receives it) that the overlap union closes: the
+        runs of secret_occurrences that hold at least one raw occurrence. A run of escaped occurrences alone is left to export_text,
+        as before. escaped (a text that is neither a whole URL value nor a JSON document, which joined_edits reads) adds the escaped
+        occurrences when the text holds a backslash: the view is the one joined_edits read and charged for this same text (built
+        again here; a port reuses it).
+
+        A text with no registered secret of eight characters or more is not read. Otherwise the occurrence read is charged to the
+        text budget (len(text)) exactly when one of these runs holds two or more occurrences, once per text; exhaustion raises
+        EscapedBudget, and the whole exported value becomes the placeholder."""
+        redacted = self.credentials["replacement"]
+        filtered = sorted({s for s in secrets if len(s) >= 8 and s != redacted})
+        if not filtered or not self.overlap_union:
+            return []
+        view = escaped_view(text) if escaped and "\\" in text else None
+        runs = [run for run in secret_occurrences(text, filtered, redacted, view) if run[2]]
+        if budget is not None and any(run[3] >= 2 for run in runs):
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (overlapping secrets)")
+        return runs
+
+    def catalog_edits(self, text, written):
+        """The URL and data URI catalog's rewrites of text (substitute over TEXT, or framed_url over a whole URL value) as edits on
+        text: (edits, opaque). written holds each rewritten token (start, original, group, replacement), in order.
+
+        A token's edits are exact when they are known by position:
+        - a URL token whose userinfo and sensitive query value edits (escaped_url_edits, enclosing single quotes handled as in
+          text()) write exactly the catalog's replacement: those edits;
+        - a token the catalog replaced whole with the placeholder or an omission marker: one edit over the token.
+        Any other rewrite (a URL path or fragment pair, a data URI inside a query value) is one edit over the whole token, listed in
+        opaque too: the overlap union leaves a run whose span meets it as the steps wrote it."""
+        redacted = self.credentials["replacement"]
+        edits, opaque = [], []
+        for start, original, group, replacement in written:
+            end = start + len(original)
+            if group == "url":
+                closing = "'" if start and text[start - 1] == "'" and original.endswith("'") else ""
+                core = original[:len(original) - len(closing)]
+                fine = merge_edits(sorted(edit for edit in self.escaped_url_edits(core) if edit[0] < edit[1]), redacted)
+                if apply_edits(core, fine) + closing == replacement:
+                    edits.extend((start + first, start + last, written_text) for first, last, written_text in fine)
+                    continue
+            edits.append((start, end, replacement))
+            if not MARKERS.fullmatch(replacement):
+                opaque.append((start, end))
+        return edits, opaque
+
+    def close_overlaps(self, value, runs, steps):
+        """The overlap union, after every step of text(): each run of overlapping registered-secret occurrences (overlap_runs, on the
+        text text() received) becomes ONE placeholder in the result, and nothing outside the runs changes.
+
+        steps holds each step's edits on the text it read, in order: (before, edits, opaque, after), with
+        apply_edits(before, edits) == after (checked). Each run is carried through every step by position (map_spans), so its image
+        in value holds exactly what its characters became. A run is written as one placeholder over its image unless:
+        - at some step one edit's source holds the whole run (the run is then inside that edit's placeholder, omission marker or
+          quoted placeholder, and nothing of it is left); or
+        - its span meets an opaque catalog edit (catalog_edits), whose rewrite is not known by position.
+        Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
+        if not runs:
+            return value
+        redacted = self.credentials["replacement"]
+        spans = [(start, end) for start, end, _, _ in runs]
+        keep = [False] * len(spans)
+        for before, edits, opaque, after in steps:
+            assert apply_edits(before, edits) == after, "overlap union: a step's edits do not write its result"
+            starts = [edit[0] for edit in edits]
+            for i, (start, end) in enumerate(spans):
+                if any(first < end and start < last for first, last in opaque):
+                    keep[i] = True
+                k = bisect.bisect_right(starts, start) - 1
+                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                    keep[i] = True
+            spans = map_spans(spans, edits)
+        writes = []
+        for (start, end), kept in zip(spans, keep):
+            if kept or start >= end:
+                continue
+            if writes and start < writes[-1][1]:
+                writes[-1][1] = max(writes[-1][1], end)
+            else:
+                writes.append([start, end])
+        return apply_edits(value, [(start, end, redacted) for start, end in writes if value[start:end] != redacted])
 
     def escaped_url_edits(self, token):
         """The URL catalog's edits on one decoded URL token, as (start, end, replacement) positions in the token, never its rendered
@@ -3975,6 +4179,34 @@ def golden_cases(catalog):
             covers=joined_covers, secrets=secrets)
     add("escaped-spelling-joined-map-key", "response_body", {bs + "u0041BCDEFGHIJ0123456 x": "keep", "model": "keep"},
         {redacted + " x": "keep", "model": "keep"}, covers=joined_covers + ["map-keys"], secrets=(long_secret, short_secret))
+    # The overlap union (Reference.close_overlaps): no character of any registered-secret occurrence of the text survives, overlapping
+    # and self-overlapping occurrences included, raw or escaped, and each run of overlapping occurrences is ONE placeholder; runs that
+    # only touch stay apart. The longest-first raw pass and the pair rule run as before, so the pair rule reads the names it read
+    # before (D1XDZ11B is replaced first and the pair rule still reads "auth"); the union is written after them, over the run only.
+    # Synthetic secrets; each row is pinned in prose and at a JSON site, and check_cases pins that a second export is byte-identical.
+    union_covers = ["escaped-spellings-joined"]
+    for label, text, clean, secrets in (
+            # Two secrets that share "J": the longer is replaced first and the rest of the shorter is closed with it.
+            ("raw-overlap", "ABCDEFGHIJ0123456 x", redacted + " x", (long_secret, short_secret)),
+            # A chain of three: the middle one is replaced first, and both ends are closed with it.
+            ("raw-three", "ABCDEFGHIJKLMNOPQRST z", redacted + " z", ("ABCDEFGH", "FGHIJKLMNO", "MNOPQRST")),
+            # A self-overlapping secret, found at 0 and at 2.
+            ("raw-self", "ABABABABAB q", redacted + " q", ("ABABABAB",)),
+            # Two overlapping raw occurrences, the second holding "au" of the name "auth": D1XDZ11B is replaced first, the pair rule
+            # reads "auth" (the value is replaced), then the run is closed, the "au" it holds with it.
+            ("pair-protect-1", "D1XDZ11Bauth=TAILV6", redacted + "th=" + redacted, ("XDZ11Bau", "D1XDZ11B")),
+            # The longer secret takes "ap" of "api_key"; the pair rule reads "i_key" (still a credential name), so the value is
+            # replaced; then the run is closed over the rest of "api_key:".
+            ("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + redacted + " " + redacted, ("api_key:", "YXXBDC1ap")),
+            # Two raw occurrences and an escaped one (its escaped 'P') in one run.
+            ("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", redacted + " z", ("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
+            # Control: two occurrences that only touch stay two placeholders.
+            ("control-raw-touching", "ABCDEFGHIJK0123456 x", redacted + redacted + " x", (long_secret, "K0123456"))):
+        add("escaped-spelling-joined-" + label + "-prose", "free_text_urls", text, clean, covers=union_covers, secrets=secrets)
+        add("escaped-spelling-joined-" + label + "-json", "response_body", {"message": text}, {"message": clean},
+            covers=union_covers, secrets=secrets)
+    add("escaped-spelling-joined-raw-overlap-map-key", "response_body", {"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
+        {redacted + " x": "keep", "model": "keep"}, covers=union_covers + ["map-keys"], secrets=(long_secret, short_secret))
     return cases
 
 
@@ -4026,6 +4258,139 @@ def check_cases(reference, cases):
     required.update({"threshold", "audio-arrays", "data-uri"})
     assert required <= coverage, "unpinned catalog rules: " + repr(sorted(required - coverage))
     print(f"privacy golden cases: {len(cases)} passed; idempotency: {len(cases)} passed; coverage: {len(required)} rules/sites pinned")
+
+
+def check_overlap_invariant(reference, count=50):
+    """Seeded property check of the overlap union over count cases of each of four families (Reference.close_overlaps). The
+    expected exports are built from the parts of each case with a brute-force union (every secret tried at every position), never
+    from the reference's own helpers:
+    - I1 and I3: no character of any registered-secret occurrence of the original text survives, and each maximal run of overlapping
+      occurrences is exactly one placeholder (runs that only touch stay apart); self-overlapping secrets included;
+    - I2: where no registered secret overlaps another or a credential name, the export equals the export without the union (the
+      pair rule's output as before); where secrets run into a credential name, the pair rule's value is what it was without the
+      union, and only the runs before the separator change.
+    Families: A raw chains, contained and self-overlapping secrets and touching occurrences in prose; B the same with some characters
+    of the run written as \\u escapes (escaped and raw occurrences in one run); C non-overlapping secrets beside a credential pair; D
+    overlapping secrets that run into a credential name before its '='. A and B are read in prose and at a JSON site, and a second
+    export of A, B and C is byte-identical."""
+    redacted = reference.credentials["replacement"]
+    state = [20261207]
+
+    def draw(n):
+        # A 64-bit linear congruential generator: the same cases on every platform and Python version.
+        state[0] = (state[0] * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (state[0] >> 33) % n
+
+    def pick(alphabet, size):
+        return "".join(alphabet[draw(len(alphabet))] for _ in range(size))
+
+    def union(text, secrets):
+        covered = sorted((i, i + len(secret)) for secret in secrets for i in range(len(text) - len(secret) + 1)
+                         if text[i:i + len(secret)] == secret)
+        runs = []
+        for start, end in covered:
+            if runs and start < runs[-1][1]:
+                runs[-1][1] = max(runs[-1][1], end)
+            else:
+                runs.append([start, end])
+        return runs
+
+    def close(text, runs):
+        out, copied = [], 0
+        for start, end in runs:
+            out.append(text[copied:start] + redacted)
+            copied = end
+        return "".join(out) + text[copied:]
+
+    def export(text, secrets, union_on=True):
+        reference.overlap_union = union_on
+        try:
+            return reference.scrub(text, "", None, tuple(secrets), framed=False)
+        finally:
+            del reference.overlap_union
+
+    def chained(core):
+        # Two to four secrets of eight to twelve characters along core, each one starting inside the one before.
+        secrets, start = [], draw(max(1, len(core) - 16))
+        for _ in range(2 + draw(3)):
+            end = min(len(core), start + 8 + draw(5))
+            if end - start < 8:
+                break
+            secrets.append(core[start:end])
+            start = start + 1 + draw(end - start - 1)
+        return secrets
+
+    letters, digits, cases = "ABCDEFGH", "012345", 0
+    for _ in range(count):
+        # A: raw chains, a contained secret, a self-overlapping secret, touching occurrences.
+        kind = draw(4)
+        if kind == 0:
+            core = pick(letters + digits, 16 + draw(12))
+            secrets = chained(core)
+        elif kind == 1:
+            core = pick(letters + digits, 14 + draw(8))
+            outer = core[draw(4):][:12]
+            secrets = [outer, outer[1 + draw(3):][:8]]
+        elif kind == 2:
+            unit = pick(letters, 1 + draw(3))
+            secrets = [(unit * 12)[:8 + draw(4)]]
+            core = unit * (12 + draw(6))
+        else:
+            first, second = pick(letters, 8 + draw(3)), pick(digits, 8 + draw(3))
+            secrets, core = [first, second], first + second + (first if draw(2) else "")
+        text = "x " + core + " yz " + core[:len(core) // 2] + " end"
+        expected = close(text, union(text, secrets))
+        assert export(text, secrets) == expected, f"overlap union A: {text!r} {secrets!r}"
+        assert export(expected, secrets) == expected, f"overlap union A, second export: {text!r} {secrets!r}"
+        json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
+        assert json_site == {"message": expected}, f"overlap union A, JSON site: {text!r} {secrets!r}"
+        cases += 1
+
+        # B: some characters of the run written as \u escapes of their code point; letters only, so no escape spells a raw match.
+        decoded = pick(letters, 16 + draw(10))
+        secrets = chained(decoded)
+        spelled, starts, ends = [], [], []
+        for character in "x " + decoded + " end":
+            starts.append(sum(len(part) for part in spelled))
+            spelled.append("\\u%04X" % ord(character) if character in letters and draw(3) == 0 else character)
+            ends.append(starts[-1] + len(spelled[-1]))
+        text = "".join(spelled)
+        runs = [[starts[start], ends[end - 1]] for start, end in union("x " + decoded + " end", secrets)]
+        expected = close(text, runs)
+        assert export(text, secrets) == expected, f"overlap union B: {text!r} {secrets!r}"
+        assert export(expected, secrets) == expected, f"overlap union B, second export: {text!r} {secrets!r}"
+        json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
+        assert json_site == {"message": expected}, f"overlap union B, JSON site: {text!r} {secrets!r}"
+        cases += 1
+
+        # C: secrets that overlap neither each other nor a credential name, beside a credential pair (touching or apart): the
+        # export is the one without the union.
+        name = ("api_key", "password", "token", "auth", "secret_key")[draw(5)]
+        first, second = pick(letters, 8 + draw(3)), pick(digits, 8 + draw(3))
+        gap = " " if draw(2) else ""
+        value = "TAILV" + pick("6789", 2 + draw(3))
+        text = "log " + first + gap + second + " " + name + "=" + value + (" then " + first if draw(2) else "")
+        before = export(text, (first, second), union_on=False)
+        assert export(text, (first, second)) == before, f"overlap union C: {text!r}"
+        assert value not in before and first not in before and second not in before, f"overlap union C, pair rule: {text!r}"
+        assert export(before, (first, second)) == before, f"overlap union C, second export: {text!r}"
+        cases += 1
+
+        # D: overlapping secrets that run into a credential name before its '=' (as pair-protect-1 and -2): only the runs before
+        # the separator change; the pair rule's value is what it was without the union.
+        name = ("api_key", "auth", "password", "token")[draw(4)]
+        full = pick(letters + digits, 10 + draw(6)) + name
+        secrets = chained(full) if draw(2) else [full[-len(name) - 6:][:8 + draw(3)], full[-len(name) - 9:][:9]]
+        secrets = [secret for secret in secrets if len(secret) >= 8]
+        value = "TAILV" + pick("6789", 2 + draw(3))
+        text = "note " + full + "=" + value
+        separator = len("note " + full)
+        before = export(text, secrets, union_on=False)
+        expected = close(text[:separator], union(text, secrets)) + before[before.rindex("="):]
+        assert all(end <= separator for _, end in union(text, secrets)), f"overlap union D, case: {text!r} {secrets!r}"
+        assert export(text, secrets) == expected, f"overlap union D: {text!r} {secrets!r}"
+        cases += 1
+    print(f"overlap union property cases: {cases} passed (families A-D, seeded)")
 
 
 def changed_leaves(before, after, path=""):
@@ -4101,6 +4466,7 @@ def main():
     reference = Reference(catalog)
     cases = golden_cases(catalog)
     check_cases(reference, cases)
+    check_overlap_invariant(reference)
     check_wire(reference)
     committed = SPEC / "privacy.json"
     current_catalog = committed.exists() and committed.read_bytes() == catalog_bytes(catalog)

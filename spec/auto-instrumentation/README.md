@@ -639,6 +639,64 @@ top of the existing charges, and exhaustion fails closed as above. The reference
 `Reference.joined_edits`, `secret_runs` and `raw_secret_runs`; the cases are
 `escaped-spelling-joined-…` (`covers: ["escaped-spellings", "escaped-spellings-joined"]`).
 
+**Overlap union.** The same text value (not a JSON document's escapes; a whole URL value
+included) satisfies three invariants:
+
+- **I1, coverage.** No character of any registered-secret occurrence in the text as the step
+  receives it survives in the export: every occurrence at every position, overlapping and
+  self-overlapping ones included, raw and (through joined edits and the escaped-spelling edits)
+  escaped. A placeholder already in the text is a boundary: an occurrence that holds one of its
+  characters is not one. The occurrences form a union of spans, and each maximal run of
+  overlapping occurrences becomes exactly **one** `<redacted>`; runs that only touch may stay
+  separate placeholders.
+- **I2, the pair rule is unchanged.** The longest-first raw pass and the pair rule run exactly
+  as before, on exactly the text they read before, so credential names are read before any
+  union is written and every output the pair rule produces is unchanged wherever no registered
+  secret overlaps another one or a credential name.
+- **I3, self-overlap.** With `ABABABAB` registered, `ABABABABAB q` exports `R q`.
+
+The union is written after the pair rule. Each run of the text that holds at least one raw
+occurrence is carried through every step that rewrote the text (joined edits, the URL and data
+URI catalog, the raw pass, each value shape, the pair rule) by position, as that step's edits;
+the image of the run in the result holds exactly what its characters became. The image is
+written as one `<redacted>` unless one edit of some step already held the whole run (it is then
+inside that edit's placeholder, omission marker or quoted placeholder), and images that overlap
+are written as one. Nothing outside the images changes: a name the pair rule read and its
+`<redacted>` value stay, unless a registered-secret occurrence held part of that name, in which
+case that part is covered with the run. A run of escaped occurrences alone is replaced by the
+escaped-spelling edits as before.
+
+| Input | Registered secrets | Export |
+|---|---|---|
+| `ABCDEFGHIJ0123456 x` | `ABCDEFGHIJ`, `J0123456` | `R x` |
+| `ABCDEFGHIJKLMNOPQRST z` | `ABCDEFGH`, `FGHIJKLMNO`, `MNOPQRST` | `R z` |
+| `ABCDEFGHIJK0123456 x` | `ABCDEFGHIJ`, `K0123456` | `RR x` (touching) |
+| `D1XDZ11Bauth=TAILV6` | `XDZ11Bau`, `D1XDZ11B` | `Rth=R` |
+| `note YXXBDC1api_key: TAILV43 tail` | `api_key:`, `YXXBDC1ap` | `note R R` |
+| `ABCDEFGHIJKLMNOPQRST z` | `ABCDEFGHIJ`, `HIJKLMNO`, `MNOPQRST` | `R z` |
+
+In `D1XDZ11Bauth=TAILV6` the raw pass replaces `D1XDZ11B` first, the pair rule reads `auth` and
+replaces `TAILV6`, and the run `D1XDZ11Bau` is then one placeholder. In the `api_key:` row the
+raw pass replaces `YXXBDC1ap`, the pair rule reads `i_key` (a credential name) and replaces the
+value, and the run `YXXBDC1api_key:` is then one placeholder. A second export of such a result
+reads the shortened name; it can hide more, never less.
+
+A URL or data URI rewrite is known by position when the token's userinfo and sensitive query
+value edits write exactly the catalog's result, or when the catalog replaced the whole token with
+a placeholder or an omission marker. Any other rewrite (a URL path or fragment pair, a data URI
+inside a query value) is not, and a run that meets such a token is left as the steps wrote it.
+
+Work: a text with no registered secret of eight characters or more is not read. Otherwise the
+occurrences are found at every position (the escaped ones on the view the joined-edits read
+already built), and the read is charged once to `limits.max_text_chars` (the text's length)
+exactly when a run that holds a raw occurrence holds two or more occurrences. Exhaustion fails
+closed as above. The reference is `Reference.overlap_runs`, `catalog_edits`, `close_overlaps`,
+`secret_occurrences` and `map_spans`; `check_overlap_invariant` checks I1 to I3 over 200 seeded
+cases on every `--check`. The cases are `escaped-spelling-joined-raw-overlap`, `-raw-three`,
+`-raw-self`, `-control-raw-touching`, `-pair-protect-1`, `-pair-protect-2`, `-raw-escaped`
+(each `-prose` and `-json`) and `-raw-overlap-map-key`
+(`covers: ["escaped-spellings-joined"]`).
+
 | Case id prefix (`escaped-spelling-…`) | Registered secret | Input | Expected |
 |---|---|---|---|
 | `mixed-escape` | `FABLE/123` | `pre "F\u0041BLE\/123" post` | `pre "R" post` |
