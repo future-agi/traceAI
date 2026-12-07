@@ -660,8 +660,9 @@ occurrence is carried through every step that rewrote the text (joined edits, th
 URI catalog, the raw pass, each value shape, the pair rule) by position, as that step's edits;
 the image of the run in the result holds exactly what its characters became. The image is
 written as one `<redacted>` unless one edit of some step already held the whole run (it is then
-inside that edit's placeholder, omission marker or quoted placeholder), and images that overlap
-are written as one. Nothing outside the images changes: a name the pair rule read and its
+inside that edit's placeholder, omission marker or quoted placeholder; the edit of a token whose
+rewrite is not known by position never counts, see below), and images that overlap are written
+as one. Nothing outside the images changes: a name the pair rule read and its
 `<redacted>` value stay, unless a registered-secret occurrence held part of that name, in which
 case that part is covered with the run. A run of escaped occurrences alone is replaced by the
 escaped-spelling edits as before.
@@ -679,12 +680,42 @@ In `D1XDZ11Bauth=TAILV6` the raw pass replaces `D1XDZ11B` first, the pair rule r
 replaces `TAILV6`, and the run `D1XDZ11Bau` is then one placeholder. In the `api_key:` row the
 raw pass replaces `YXXBDC1ap`, the pair rule reads `i_key` (a credential name) and replaces the
 value, and the run `YXXBDC1api_key:` is then one placeholder. A second export of such a result
-reads the shortened name; it can hide more, never less.
+reads the shortened name; it can hide more, never less (monotonic second export, below).
 
 A URL or data URI rewrite is known by position when the token's userinfo and sensitive query
 value edits write exactly the catalog's result, or when the catalog replaced the whole token with
 a placeholder or an omission marker. Any other rewrite (a URL path or fragment pair, a data URI
-inside a query value) is not, and a run that meets such a token is left as the steps wrote it.
+inside a query value, anything else the catalog changes without recording positions) is not.
+
+**Fail closed on a rewritten URL token.** A run that meets (overlaps by at least one character)
+a token whose rewrite is not known by position makes that **whole token** one `<redacted>`,
+together with the rest of the run. The unit is the smallest one the reference locates in the
+output for such a rewrite: the URL or data URI token as the text grammar frames it (an enclosing
+closing single quote stays outside a URL token, as in prose), or the whole value for a whole URL
+value, which then exports as `<redacted>`. No query value is located on its own for such a rewrite, so a
+data URI inside a query value also takes the whole URL token. A run that only touches the token
+leaves it as it is. Over-redaction is accepted; a surviving character of any registered-secret
+occurrence is not. With `ABCDEFGHIJ` and `J0123456` registered:
+
+| Input | Export |
+|---|---|
+| `see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next` | `see R` |
+| `https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b` (prose, or a whole URL value) | `R` |
+
+In prose the pair rule first runs the path pair's value to the end of the text (as in
+`pair-rule-1b-path-mid`); without this rule `0123456`, the tail of `J0123456`, would survive
+after the raw replacement of `ABCDEFGHIJ`.
+
+**Monotonic second export.** For every case `x` of the property families, with `e1` the export
+of `x` and `e2` the export of `e1` (the same snapshot), `e2` hides every character `e1` hid and
+may hide more. Precisely:
+split `e2` at its placeholders and omission markers into literal pieces; the pieces are found in
+`e1` in order, each on characters outside `e1`'s markers, the first at the start of `e1` and the
+last at its end. So `e2` is `e1` with some stretches (every marker of `e1` inside one) written as
+one marker each, and `e2` holds no text that `e1` did not hold outside its markers. `e2` may
+differ from `e1`: with `ABCDEFGH` and `DEFGHmon` registered, `ABCDEFGHmonkey=val` exports
+`Rkey=val` (the pair rule read `monkey`, an excluded name, before the union shortened it), and
+a second export reads `key` and gives `Rkey=R`.
 
 Work: a text with no registered secret of eight characters or more is not read. Otherwise the
 occurrences are found at every position (the escaped ones on the view the joined-edits read
@@ -692,9 +723,10 @@ already built), and the read is charged once to `limits.max_text_chars` (the tex
 exactly when a run that holds a raw occurrence holds two or more occurrences. Exhaustion fails
 closed as above. The reference is `Reference.overlap_runs`, `catalog_edits`, `close_overlaps`,
 `secret_occurrences` and `map_spans`; `check_overlap_invariant` checks I1 to I3 over 200 seeded
-cases on every `--check`. The cases are `escaped-spelling-joined-raw-overlap`, `-raw-three`,
-`-raw-self`, `-control-raw-touching`, `-pair-protect-1`, `-pair-protect-2`, `-raw-escaped`
-(each `-prose` and `-json`) and `-raw-overlap-map-key`
+cases and the monotonic second export over those and one fixed case on every `--check`. The
+cases are `escaped-spelling-joined-raw-overlap`, `-raw-three`, `-raw-self`,
+`-control-raw-touching`, `-pair-protect-1`, `-pair-protect-2`, `-raw-escaped`,
+`-url-path-run`, `-url-whole-value-run` (each `-prose` and `-json`) and `-raw-overlap-map-key`
 (`covers: ["escaped-spellings-joined"]`).
 
 | Case id prefix (`escaped-spelling-…`) | Registered secret | Input | Expected |

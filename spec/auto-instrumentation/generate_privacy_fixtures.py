@@ -2669,17 +2669,21 @@ class Reference:
         - a URL token whose userinfo and sensitive query value edits (escaped_url_edits, enclosing single quotes handled as in
           text()) write exactly the catalog's replacement: those edits;
         - a token the catalog replaced whole with the placeholder or an omission marker: one edit over the token.
-        Any other rewrite (a URL path or fragment pair, a data URI inside a query value) is one edit over the whole token, listed in
-        opaque too: the overlap union leaves a run whose span meets it as the steps wrote it."""
+        Any other rewrite (a URL path or fragment pair, a data URI inside a query value, anything else whose positions are not
+        recorded) is one edit over the whole token, listed in opaque too. The token is the smallest unit located in the output for
+        such a rewrite: a URL token as TEXT frames it (an enclosing closing single quote stays outside it, as in text()), or the
+        whole value for a whole URL value. The overlap union writes a run that meets it as one placeholder over the whole token."""
         redacted = self.credentials["replacement"]
         edits, opaque = [], []
         for start, original, group, replacement in written:
-            end = start + len(original)
+            # text() keeps an enclosing closing single quote after the URL it rewrites; the quote is no part of the token's edit.
+            closing = "'" if group == "url" and start and text[start - 1] == "'" and original.endswith("'") else ""
+            end = start + len(original) - len(closing)
+            replacement = replacement[:len(replacement) - len(closing)]
             if group == "url":
-                closing = "'" if start and text[start - 1] == "'" and original.endswith("'") else ""
                 core = original[:len(original) - len(closing)]
                 fine = merge_edits(sorted(edit for edit in self.escaped_url_edits(core) if edit[0] < edit[1]), redacted)
-                if apply_edits(core, fine) + closing == replacement:
+                if apply_edits(core, fine) == replacement:
                     edits.extend((start + first, start + last, written_text) for first, last, written_text in fine)
                     continue
             edits.append((start, end, replacement))
@@ -2689,14 +2693,19 @@ class Reference:
 
     def close_overlaps(self, value, runs, steps):
         """The overlap union, after every step of text(): each run of overlapping registered-secret occurrences (overlap_runs, on the
-        text text() received) becomes ONE placeholder in the result, and nothing outside the runs changes.
+        text text() received) becomes ONE placeholder in the result, and nothing outside the runs changes but the tokens the
+        fail-closed rule below replaces whole.
 
         steps holds each step's edits on the text it read, in order: (before, edits, opaque, after), with
         apply_edits(before, edits) == after (checked). Each run is carried through every step by position (map_spans), so its image
-        in value holds exactly what its characters became. A run is written as one placeholder over its image unless:
-        - at some step one edit's source holds the whole run (the run is then inside that edit's placeholder, omission marker or
-          quoted placeholder, and nothing of it is left); or
-        - its span meets an opaque catalog edit (catalog_edits), whose rewrite is not known by position.
+        in value holds exactly what its characters became. A run is written as one placeholder over its image unless at some step
+        one edit's source holds the whole run (the run is then inside that edit's placeholder, omission marker or quoted
+        placeholder, and nothing of it is left).
+
+        Fail closed: a run whose span meets an opaque catalog edit (catalog_edits: a token whose rewrite is not known by position)
+        is never kept at that step, even when that edit's source holds the whole run. map_spans moves a span end inside an edit to
+        the edit's written start or end, so the run's image then holds the whole written token (the URL token, or the whole URL
+        value), and the token becomes one placeholder together with the rest of the run.
         Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
         if not runs:
             return value
@@ -2708,7 +2717,8 @@ class Reference:
             starts = [edit[0] for edit in edits]
             for i, (start, end) in enumerate(spans):
                 if any(first < end and start < last for first, last in opaque):
-                    keep[i] = True
+                    # The image widens to the whole written token below; the token is replaced whole.
+                    continue
                 k = bisect.bisect_right(starts, start) - 1
                 if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
                     keep[i] = True
@@ -4207,6 +4217,22 @@ def golden_cases(catalog):
             covers=union_covers, secrets=secrets)
     add("escaped-spelling-joined-raw-overlap-map-key", "response_body", {"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
         {redacted + " x": "keep", "model": "keep"}, covers=union_covers + ["map-keys"], secrets=(long_secret, short_secret))
+    # Fail closed: a run that meets a URL token whose rewrite is not known by position (here a URL path pair) makes that whole
+    # token ONE placeholder, together with the rest of the run; a whole URL value with such a rewrite becomes the placeholder as a
+    # whole value. Over-redaction is accepted; no character of a registered-secret occurrence survives (without the rule, the
+    # "0123456" tail of J0123456 would be left after the raw replacement of ABCDEFGHIJ). In prose the pair rule runs the path
+    # pair's value to the end of the text first, as for pair-rule-1b-path-mid.
+    path_url = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
+    path_covers = union_covers + ["url-path-pairs"]
+    add("escaped-spelling-joined-url-path-run-prose", "free_text_urls", "see " + path_url + " next", "see " + redacted,
+        covers=path_covers, secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-path-run-json", "response_body", {"message": "see " + path_url + " next"},
+        {"message": "see " + redacted}, covers=path_covers, secrets=(long_secret, short_secret))
+    # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
+    add("escaped-spelling-joined-url-whole-value-run-prose", "free_text_urls", path_url, redacted, covers=path_covers,
+        secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-whole-value-run-json", "response_body", {"url": path_url}, {"url": redacted},
+        covers=path_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
     return cases
 
 
@@ -4261,20 +4287,59 @@ def check_cases(reference, cases):
 
 
 def check_overlap_invariant(reference, count=50):
-    """Seeded property check of the overlap union over count cases of each of four families (Reference.close_overlaps). The
-    expected exports are built from the parts of each case with a brute-force union (every secret tried at every position), never
-    from the reference's own helpers:
+    """Seeded property check of the overlap union over count cases of each of four families and one fixed case
+    (Reference.close_overlaps). The expected exports are built from the parts of each case with a brute-force union (every secret
+    tried at every position), never from the reference's own helpers:
     - I1 and I3: no character of any registered-secret occurrence of the original text survives, and each maximal run of overlapping
       occurrences is exactly one placeholder (runs that only touch stay apart); self-overlapping secrets included;
     - I2: where no registered secret overlaps another or a credential name, the export equals the export without the union (the
       pair rule's output as before); where secrets run into a credential name, the pair rule's value is what it was without the
       union, and only the runs before the separator change.
+    - monotonic second export, over every case of every family: with e1 the export of the case and e2 the export of e1 (the same
+      snapshot), e2 hides every character e1 hid and holds no text that e1 did not hold outside its placeholders and omission
+      markers (monotonic below); e2 may hide more.
     Families: A raw chains, contained and self-overlapping secrets and touching occurrences in prose; B the same with some characters
     of the run written as \\u escapes (escaped and raw occurrences in one run); C non-overlapping secrets beside a credential pair; D
-    overlapping secrets that run into a credential name before its '='. A and B are read in prose and at a JSON site, and a second
-    export of A, B and C is byte-identical."""
+    overlapping secrets that run into a credential name before its '='; E one fixed case whose second export hides more (the union
+    leaves a shorter name before the '=' that the second export reads as a credential name). A and B are read in prose and at a
+    JSON site, and a second export of A, B and C is byte-identical."""
     redacted = reference.credentials["replacement"]
     state = [20261207]
+
+    def monotonic(once, twice):
+        """Whether twice (the export of once) hides at least every character once hid. twice is split at its placeholders and
+        omission markers into literal pieces; the pieces must be found in once in order, each on characters outside once's markers,
+        the first piece at the start of once and the last at its end (greedy, earliest match). Then twice is once with some
+        stretches written as one marker each, and every marker of once lies inside such a stretch: twice never shows a character
+        once hid, and holds no text once did not hold outside its markers. A twice with no marker must equal once."""
+        hidden = [False] * len(once)
+        for marker in MARKERS.finditer(once):
+            hidden[marker.start():marker.end()] = [True] * (marker.end() - marker.start())
+        pieces = MARKERS.split(twice)
+        if len(pieces) == 1:
+            return twice == once
+
+        def shown(at, piece):
+            return once.startswith(piece, at) and not any(hidden[at:at + len(piece)])
+
+        if not shown(0, pieces[0]):
+            return False
+        position = len(pieces[0])
+        for piece in pieces[1:-1]:
+            at = once.find(piece, position)
+            while at >= 0 and any(hidden[at:at + len(piece)]):
+                at = once.find(piece, at + 1)
+            if at < 0:
+                return False
+            position = at + len(piece)
+        last = len(once) - len(pieces[-1])
+        return last >= position and shown(last, pieces[-1])
+
+    # The check itself rejects a second export that shows text again or adds text.
+    assert monotonic(redacted + "key=val", redacted + "key=" + redacted), "monotonic: hiding more"
+    assert not monotonic(redacted + "key=" + redacted, redacted + "key=val"), "monotonic: a hidden value shown again"
+    assert not monotonic("x " + redacted + " y", "x " + redacted + " y z"), "monotonic: added text"
+    assert not monotonic("x " + redacted + " y", "x y"), "monotonic: a marker dropped"
 
     def draw(n):
         # A 64-bit linear congruential generator: the same cases on every platform and Python version.
@@ -4340,8 +4405,11 @@ def check_overlap_invariant(reference, count=50):
             secrets, core = [first, second], first + second + (first if draw(2) else "")
         text = "x " + core + " yz " + core[:len(core) // 2] + " end"
         expected = close(text, union(text, secrets))
-        assert export(text, secrets) == expected, f"overlap union A: {text!r} {secrets!r}"
-        assert export(expected, secrets) == expected, f"overlap union A, second export: {text!r} {secrets!r}"
+        once = export(text, secrets)
+        assert once == expected, f"overlap union A: {text!r} {secrets!r}"
+        twice = export(once, secrets)
+        assert twice == expected, f"overlap union A, second export: {text!r} {secrets!r}"
+        assert monotonic(once, twice), f"overlap union A, monotonic second export: {text!r} {secrets!r}"
         json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
         assert json_site == {"message": expected}, f"overlap union A, JSON site: {text!r} {secrets!r}"
         cases += 1
@@ -4357,8 +4425,11 @@ def check_overlap_invariant(reference, count=50):
         text = "".join(spelled)
         runs = [[starts[start], ends[end - 1]] for start, end in union("x " + decoded + " end", secrets)]
         expected = close(text, runs)
-        assert export(text, secrets) == expected, f"overlap union B: {text!r} {secrets!r}"
-        assert export(expected, secrets) == expected, f"overlap union B, second export: {text!r} {secrets!r}"
+        once = export(text, secrets)
+        assert once == expected, f"overlap union B: {text!r} {secrets!r}"
+        twice = export(once, secrets)
+        assert twice == expected, f"overlap union B, second export: {text!r} {secrets!r}"
+        assert monotonic(once, twice), f"overlap union B, monotonic second export: {text!r} {secrets!r}"
         json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
         assert json_site == {"message": expected}, f"overlap union B, JSON site: {text!r} {secrets!r}"
         cases += 1
@@ -4371,9 +4442,12 @@ def check_overlap_invariant(reference, count=50):
         value = "TAILV" + pick("6789", 2 + draw(3))
         text = "log " + first + gap + second + " " + name + "=" + value + (" then " + first if draw(2) else "")
         before = export(text, (first, second), union_on=False)
-        assert export(text, (first, second)) == before, f"overlap union C: {text!r}"
+        once = export(text, (first, second))
+        assert once == before, f"overlap union C: {text!r}"
         assert value not in before and first not in before and second not in before, f"overlap union C, pair rule: {text!r}"
-        assert export(before, (first, second)) == before, f"overlap union C, second export: {text!r}"
+        twice = export(once, (first, second))
+        assert twice == before, f"overlap union C, second export: {text!r}"
+        assert monotonic(once, twice), f"overlap union C, monotonic second export: {text!r}"
         cases += 1
 
         # D: overlapping secrets that run into a credential name before its '=' (as pair-protect-1 and -2): only the runs before
@@ -4388,9 +4462,23 @@ def check_overlap_invariant(reference, count=50):
         before = export(text, secrets, union_on=False)
         expected = close(text[:separator], union(text, secrets)) + before[before.rindex("="):]
         assert all(end <= separator for _, end in union(text, secrets)), f"overlap union D, case: {text!r} {secrets!r}"
-        assert export(text, secrets) == expected, f"overlap union D: {text!r} {secrets!r}"
+        once = export(text, secrets)
+        assert once == expected, f"overlap union D: {text!r} {secrets!r}"
+        # The second export reads the shortened name before the '='; it may hide more, never less.
+        assert monotonic(once, export(once, secrets)), f"overlap union D, monotonic second export: {text!r} {secrets!r}"
         cases += 1
-    print(f"overlap union property cases: {cases} passed (families A-D, seeded)")
+
+    # E: the second export hides more. ABCDEFGH is replaced first and the pair rule reads "monkey" (an excluded name), so "val"
+    # stays; the union then closes the run ABCDEFGHmon, which leaves "key" before the '='. The second export reads "key", a
+    # credential name, and replaces "val". e2 hides more than e1 and shows nothing e1 hid.
+    text, secrets = "ABCDEFGHmonkey=val", ("ABCDEFGH", "DEFGHmon")
+    once = export(text, secrets)
+    twice = export(once, secrets)
+    assert once == redacted + "key=val", f"overlap union E: {once!r}"
+    assert twice == redacted + "key=" + redacted, f"overlap union E, second export: {twice!r}"
+    assert twice != once and monotonic(once, twice), f"overlap union E, monotonic second export: {once!r} {twice!r}"
+    cases += 1
+    print(f"overlap union property cases: {cases} passed (families A-D seeded, E fixed; monotonic second export on every case)")
 
 
 def changed_leaves(before, after, path=""):
