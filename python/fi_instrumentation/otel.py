@@ -1964,7 +1964,6 @@ _DEFAULT_HTTP_MAX_REQUEST_BYTES = 15 * 1024 * 1024
 _HTTP_MAX_REQUEST_BYTES_ENV = "FI_OTLP_HTTP_MAX_REQUEST_BYTES"
 _span_encoder_warning_lock = threading.Lock()
 _span_encoder_missing_warned = False
-_span_encoder_fallback_warned = False
 # One oversize-span warning per this many seconds per exporter, so SimpleSpanProcessor (one export per span) cannot
 # flood the log; the drops in between are still counted and the next warning reports them.
 _OVERSIZE_WARNING_INTERVAL_SECONDS = 60.0
@@ -1999,39 +1998,13 @@ def _upstream_span_encoder() -> Any:
 
     Its ``export`` looks ``encode_spans`` up in its own module globals when it runs, so reading the
     same global here measures with the very function that builds the request body. If a release stops
-    importing it under that name, the common package's ``trace_encoder.encode_spans`` (the one every
-    supported release imports) is used, with a warning once per process. Resolved on every export, so nothing
-    fails at import time.
+    exposing it under that name, the result is None and batches are sent whole, as before this bound, with a
+    warning once per process: any other encoder is not proven to build the body. Resolved on every export, so
+    nothing fails at import time.
     """
     module = sys.modules.get(_HTTPSpanExporter.__module__)
     encoder = getattr(module, "encode_spans", None)
-    if callable(encoder):
-        return encoder
-    try:
-        from opentelemetry.exporter.otlp.proto.common.trace_encoder import (
-            encode_spans,
-        )
-    except Exception:
-        return None
-    if not callable(encode_spans):
-        return None
-    _warn_span_encoder_fallback()
-    return encode_spans
-
-
-def _warn_span_encoder_fallback() -> None:
-    # The fallback is not proven to be the function that builds the body, so a size it reports is not pinned to the
-    # request; say so once rather than measure silently with it.
-    global _span_encoder_fallback_warned
-    with _span_encoder_warning_lock:
-        if _span_encoder_fallback_warned:
-            return
-        _span_encoder_fallback_warned = True
-    logger.warning(
-        "The OTLP/HTTP span exporter module does not expose encode_spans, so HTTP span batches are measured against "
-        "the %s size bound with a fallback encoder (opentelemetry.exporter.otlp.proto.common.trace_encoder).",
-        _HTTP_MAX_REQUEST_BYTES_ENV,
-    )
+    return encoder if callable(encoder) else None
 
 
 def _warn_span_encoder_missing() -> None:

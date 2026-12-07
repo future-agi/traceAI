@@ -46,9 +46,8 @@ def local_http_env(monkeypatch, clean_env):
         "FI_OTLP_HTTP_MAX_REQUEST_BYTES",
     ):
         monkeypatch.delenv(name, raising=False)
-    # The missing- and fallback-encoder warnings are once per process; each case starts before them.
+    # The missing-encoder warning is once per process; each case starts before it.
     monkeypatch.setattr(otel, "_span_encoder_missing_warned", False)
-    monkeypatch.setattr(otel, "_span_encoder_fallback_warned", False)
 
 
 def _spans(*lengths):
@@ -418,20 +417,32 @@ def test_missing_encoder_sends_the_batch_whole_and_warns_once(monkeypatch, caplo
     assert len(warnings) == 1
 
 
-def test_encoder_falls_back_to_the_common_module_and_warns_once(monkeypatch, caplog):
+def test_exporter_module_without_its_encoder_sends_the_batch_whole_and_warns_once(monkeypatch, caplog):
+    # The common encoder still imports, but it is not the function the exporter builds the body with, so the
+    # batch is not measured with it: it goes out whole, as before the bound.
     monkeypatch.delattr(trace_exporter, "encode_spans", raising=False)
-    with caplog.at_level(logging.WARNING, logger=otel.__name__):
-        assert otel._upstream_span_encoder() is common_encode_spans
-        assert otel._upstream_span_encoder() is common_encode_spans
-    warnings = [r.getMessage() for r in _records(caplog) if "fallback encoder" in r.getMessage()]
+    assert otel._upstream_span_encoder() is None
+    upstream = Upstream()
+    _stub_upstream(monkeypatch, upstream)
+    spans = _spans(*([2048] * 4))
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=max(_size([s]) for s in spans))
+    try:
+        with caplog.at_level(logging.WARNING, logger=otel.__name__):
+            assert exporter.export(spans) == SUCCESS
+            assert exporter.export(spans) == SUCCESS
+    finally:
+        exporter.shutdown()
+    assert len(upstream.calls) == 2
+    assert all(part is spans for part, _ in upstream.calls)
+    warnings = [r.getMessage() for r in _records(caplog) if "encoder" in r.getMessage()]
     assert len(warnings) == 1
     assert MARKER not in warnings[0]
 
 
-def test_encoder_present_in_the_exporter_module_logs_no_fallback_warning(caplog):
+def test_encoder_present_in_the_exporter_module_logs_no_encoder_warning(caplog):
     with caplog.at_level(logging.WARNING, logger=otel.__name__):
         assert otel._upstream_span_encoder() is trace_exporter.encode_spans
-    assert not [r for r in _records(caplog) if "fallback encoder" in r.getMessage()]
+    assert not [r for r in _records(caplog) if "encoder" in r.getMessage()]
 
 
 # ---- the transport is not touched ---------------------------------------------------------------------------------------
