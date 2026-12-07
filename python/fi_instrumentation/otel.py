@@ -1964,6 +1964,10 @@ _DEFAULT_HTTP_MAX_REQUEST_BYTES = 15 * 1024 * 1024
 _HTTP_MAX_REQUEST_BYTES_ENV = "FI_OTLP_HTTP_MAX_REQUEST_BYTES"
 _span_encoder_warning_lock = threading.Lock()
 _span_encoder_missing_warned = False
+_span_encoder_fallback_warned = False
+# One oversize-span warning per this many seconds per exporter, so SimpleSpanProcessor (one export per span) cannot
+# flood the log; the drops in between are still counted and the next warning reports them.
+_OVERSIZE_WARNING_INTERVAL_SECONDS = 60.0
 # The split path reads the clock through this name so tests can drive the shared deadline without sleeping.
 _monotonic = time.monotonic
 
@@ -1996,7 +2000,8 @@ def _upstream_span_encoder() -> Any:
     Its ``export`` looks ``encode_spans`` up in its own module globals when it runs, so reading the
     same global here measures with the very function that builds the request body. If a release stops
     importing it under that name, the common package's ``trace_encoder.encode_spans`` (the one every
-    supported release imports) is used. Resolved on every export, so nothing fails at import time.
+    supported release imports) is used, with a warning once per process. Resolved on every export, so nothing
+    fails at import time.
     """
     module = sys.modules.get(_HTTPSpanExporter.__module__)
     encoder = getattr(module, "encode_spans", None)
@@ -2008,7 +2013,25 @@ def _upstream_span_encoder() -> Any:
         )
     except Exception:
         return None
-    return encode_spans if callable(encode_spans) else None
+    if not callable(encode_spans):
+        return None
+    _warn_span_encoder_fallback()
+    return encode_spans
+
+
+def _warn_span_encoder_fallback() -> None:
+    # The fallback is not proven to be the function that builds the body, so a size it reports is not pinned to the
+    # request; say so once rather than measure silently with it.
+    global _span_encoder_fallback_warned
+    with _span_encoder_warning_lock:
+        if _span_encoder_fallback_warned:
+            return
+        _span_encoder_fallback_warned = True
+    logger.warning(
+        "The OTLP/HTTP span exporter module does not expose encode_spans, so HTTP span batches are measured against "
+        "the %s size bound with a fallback encoder (opentelemetry.exporter.otlp.proto.common.trace_encoder).",
+        _HTTP_MAX_REQUEST_BYTES_ENV,
+    )
 
 
 def _warn_span_encoder_missing() -> None:
@@ -2085,6 +2108,9 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         self._fi_max_request_bytes = _http_max_request_bytes(max_request_bytes)
         self._fi_drop_lock = threading.Lock()
         self._fi_oversize_spans_dropped = 0
+        # When the last oversize-span warning was logged (None: not yet), and the drops since then that it did not report.
+        self._fi_drop_warned_at: Optional[float] = None
+        self._fi_drops_unreported = 0
         self._fi_shut_down = False
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
         self._fi_timeout = bound_args.arguments.get("timeout")
@@ -2136,8 +2162,14 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         A batch whose encoded body exceeds ``max_request_bytes`` is sent as several requests, in span order; see the class
         docstring. The first request that fails ends the export with ``FAILURE`` and the rest are not sent. The requests share
         one deadline, the exporter's timeout from the start of this call. When the installed release's ``export`` accepts
-        ``timeout_millis``, each request receives what is left of it. Otherwise the deadline is checked before each request
-        only, so the request in flight can run past it by up to the exporter's own per-request timeout."""
+        ``timeout_millis``, each request receives what is left of it. Otherwise the deadline is checked only between
+        requests, so the one upstream export in flight, including its own retries with backoff, can run past it.
+
+        After ``shutdown()`` every export returns ``FAILURE`` at once: nothing is measured, counted or sent."""
+        # First, on every path: a batch handed over after shutdown is not encoded, counted as dropped or sent.
+        if self._fi_is_shut_down():
+            logger.warning("OTLP/HTTP exporter already shut down; the batch was not sent.")
+            return SpanExportResult.FAILURE
         started = _monotonic()
         # Only a sized sequence can be measured and then sent; an iterator would be used up by measuring it.
         if not isinstance(spans, (list, tuple)) or not spans:
@@ -2201,19 +2233,44 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         kept = [(span, n) for span, n in zip(spans, sizes) if n <= limit]
         oversize = [n for n in sizes if n > limit]
         if oversize:
+            # Every drop is counted; only the warning is rate-limited.
+            unreported = 0
             with self._fi_drop_lock:
                 self._fi_oversize_spans_dropped += len(oversize)
-            # Counts and sizes only: span names, attributes and content stay out of logs.
-            logger.warning(
-                "Dropped %d of %d spans whose OTLP/HTTP request alone would exceed %d bytes (largest %d bytes, %d bytes in "
-                "total). Raise %s or register(max_request_bytes=...) if the collector accepts larger requests.",
-                len(oversize),
-                total,
-                limit,
-                max(oversize),
-                sum(oversize),
-                _HTTP_MAX_REQUEST_BYTES_ENV,
-            )
+                at = _monotonic()
+                last = self._fi_drop_warned_at
+                report = last is None or at - last >= _OVERSIZE_WARNING_INTERVAL_SECONDS
+                if report:
+                    self._fi_drop_warned_at = at
+                    unreported, self._fi_drops_unreported = self._fi_drops_unreported, 0
+                else:
+                    self._fi_drops_unreported += len(oversize)
+            if report:
+                configured = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
+                # _fi_request_limit only goes below the configured limit for the release's own request-size limit,
+                # which our setting cannot raise, so the advice names that limit instead.
+                if limit < configured:
+                    advice = (
+                        "This is the installed OpenTelemetry exporter's own request size limit (_max_request_size), "
+                        "which is lower than max_request_bytes."
+                    )
+                else:
+                    advice = (
+                        f"Raise {_HTTP_MAX_REQUEST_BYTES_ENV} or register(max_request_bytes=...) if the collector "
+                        "accepts larger requests."
+                    )
+                # Counts and sizes only: span names, attributes and content stay out of logs.
+                logger.warning(
+                    "Dropped %d of %d spans whose OTLP/HTTP request alone would exceed %d bytes (largest %d bytes, %d bytes "
+                    "in total; %d more dropped since the last such warning, which is logged at most once a minute). %s",
+                    len(oversize),
+                    total,
+                    limit,
+                    max(oversize),
+                    sum(oversize),
+                    unreported,
+                    advice,
+                )
 
         # A request for one span repeats the resource and scope that a shared request holds once, so the sum of
         # single-span sizes bounds the size of their shared request from above; each chunk is still measured

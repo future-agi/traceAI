@@ -46,8 +46,9 @@ def local_http_env(monkeypatch, clean_env):
         "FI_OTLP_HTTP_MAX_REQUEST_BYTES",
     ):
         monkeypatch.delenv(name, raising=False)
-    # The missing-encoder warning is once per process; each case starts before it.
+    # The missing- and fallback-encoder warnings are once per process; each case starts before them.
     monkeypatch.setattr(otel, "_span_encoder_missing_warned", False)
+    monkeypatch.setattr(otel, "_span_encoder_fallback_warned", False)
 
 
 def _spans(*lengths):
@@ -243,6 +244,56 @@ def test_single_oversize_span_is_not_sent_and_the_count_accumulates(monkeypatch)
     assert exporter.oversize_spans_dropped == 2
 
 
+def _drop_warnings(caplog):
+    return [r.getMessage() for r in _records(caplog) if r.levelno == logging.WARNING and "Dropped" in r.getMessage()]
+
+
+def test_oversize_warning_is_logged_at_most_once_a_minute_and_every_drop_is_counted(monkeypatch, caplog):
+    clock = Clock()
+    monkeypatch.setattr(otel, "_monotonic", clock)
+    upstream = Upstream()
+    _stub_upstream(monkeypatch, upstream)
+    small, big = _spans(64, 16384)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=_size([small]))
+    try:
+        with caplog.at_level(logging.WARNING, logger=otel.__name__):
+            # One span per export, as SimpleSpanProcessor sends: 100 s, 130 s and 159 s, then 160 s.
+            for at in (100.0, 130.0, 159.0, 160.0):
+                clock.seconds = at
+                assert exporter.export((big,)) == FAILURE
+    finally:
+        exporter.shutdown()
+    assert upstream.calls == []
+    assert exporter.oversize_spans_dropped == 4
+    drops = _drop_warnings(caplog)
+    assert len(drops) == 2
+    assert "0 more dropped since the last such warning" in drops[0]
+    assert "2 more dropped since the last such warning" in drops[1]
+
+
+def test_oversize_warning_names_the_exporters_own_limit_when_it_is_lower(monkeypatch, caplog):
+    upstream = Upstream()
+    _stub_upstream(monkeypatch, upstream)
+    spans = _spans(64, 16384, 64)
+    native = max(_size([spans[0]]), _size([spans[2]]))
+    big = _size([spans[1]])
+    assert big > native
+    # The configured limit fits every span, so only the release's own limit can drop one.
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=2 * big)
+    exporter._max_request_size = int(native)
+    try:
+        with caplog.at_level(logging.WARNING, logger=otel.__name__):
+            assert exporter.export(spans) == FAILURE
+    finally:
+        exporter.shutdown()
+    assert _same_spans(upstream.sent(), [spans[0], spans[2]])
+    assert exporter.oversize_spans_dropped == 1
+    drops = _drop_warnings(caplog)
+    assert len(drops) == 1
+    assert str(native) in drops[0] and "_max_request_size" in drops[0]
+    assert "FI_OTLP_HTTP_MAX_REQUEST_BYTES" not in drops[0]
+
+
 # ---- failures, shutdown and the shared timeout ---------------------------------------------------------------------------
 
 
@@ -271,6 +322,32 @@ def test_nothing_is_sent_after_shutdown_during_a_split_export(monkeypatch):
     assert len(upstream.calls) == 1
     assert exporter.export(spans) == FAILURE
     assert len(upstream.calls) == 1
+
+
+@pytest.mark.parametrize("over_limit", [False, True], ids=["within-limit", "over-limit-with-oversize-span"])
+def test_export_after_shutdown_encodes_counts_and_sends_nothing(monkeypatch, caplog, over_limit):
+    upstream = Upstream()
+    _stub_upstream(monkeypatch, upstream)
+    encoded = []
+    real = trace_exporter.encode_spans
+
+    def counting(batch):
+        encoded.append(len(batch))
+        return real(batch)
+
+    spans = _spans(64, 16384, 64)
+    limit = max(_size([spans[0]]), _size([spans[2]])) if over_limit else _size(spans)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=limit)
+    exporter.shutdown()
+    # Counted from here, so only the export after shutdown is observed.
+    monkeypatch.setattr(trace_exporter, "encode_spans", counting)
+    with caplog.at_level(logging.WARNING, logger=otel.__name__):
+        assert exporter.export(spans) == FAILURE
+        assert exporter.export(tuple(spans)) == FAILURE
+    assert upstream.calls == []
+    assert encoded == []
+    assert exporter.oversize_spans_dropped == 0
+    assert _drop_warnings(caplog) == []
 
 
 def test_nothing_reaches_the_collector_after_shutdown():
@@ -341,9 +418,20 @@ def test_missing_encoder_sends_the_batch_whole_and_warns_once(monkeypatch, caplo
     assert len(warnings) == 1
 
 
-def test_encoder_falls_back_to_the_common_module(monkeypatch):
+def test_encoder_falls_back_to_the_common_module_and_warns_once(monkeypatch, caplog):
     monkeypatch.delattr(trace_exporter, "encode_spans", raising=False)
-    assert otel._upstream_span_encoder() is common_encode_spans
+    with caplog.at_level(logging.WARNING, logger=otel.__name__):
+        assert otel._upstream_span_encoder() is common_encode_spans
+        assert otel._upstream_span_encoder() is common_encode_spans
+    warnings = [r.getMessage() for r in _records(caplog) if "fallback encoder" in r.getMessage()]
+    assert len(warnings) == 1
+    assert MARKER not in warnings[0]
+
+
+def test_encoder_present_in_the_exporter_module_logs_no_fallback_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger=otel.__name__):
+        assert otel._upstream_span_encoder() is trace_exporter.encode_spans
+    assert not [r for r in _records(caplog) if "fallback encoder" in r.getMessage()]
 
 
 # ---- the transport is not touched ---------------------------------------------------------------------------------------
@@ -454,11 +542,16 @@ def test_register_splits_with_the_configured_limit(monkeypatch, batch, explicit)
     assert _names(server.collected) == ["first", "second", "third"]
 
 
-def test_grpc_and_caller_exporters_are_not_wrapped():
+# Kept apart from the gRPC case below so that a CI profile deselecting tests named for gRPC still runs this one.
+def test_caller_supplied_exporter_is_not_wrapped():
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     supplied = InMemorySpanExporter()
     processor = otel.SimpleSpanProcessor(span_exporter=supplied, max_request_bytes=1)
     assert processor.span_exporter is supplied
-    if otel._GRPC_INSTALLED:
-        assert not hasattr(otel.GRPCSpanExporter, "oversize_spans_dropped")
+
+
+def test_grpc_exporter_is_not_wrapped():
+    if not otel._GRPC_INSTALLED:
+        pytest.skip("the gRPC exporter is not installed")
+    assert not hasattr(otel.GRPCSpanExporter, "oversize_spans_dropped")
