@@ -214,8 +214,9 @@ def test_other_pii_patterns_keep_order_and_complete_output(pii_module):
     _scanner(pii_module)
     assert pii_module.redact_pii_in_string(MIXED_INPUT) == MIXED_EXPECTED
     assert pii_module.redact_pii_in_string(MIXED_INPUT.split(" | ", 1)[1]) == MIXED_EXPECTED.split(" | ", 1)[1]
+    # Cards have their own pass, which runs before email and these patterns.
     assert [token for _, token in pii_module._PII_PATTERNS] == [
-        "<SSN>", "<CREDIT_CARD>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
+        "<SSN>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
     ]
 
 
@@ -275,6 +276,7 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
         if isinstance(value, str) and text in value:
             oracle = value
             if enabled:
+                oracle = pii_module._redact_credit_cards(oracle)
                 oracle = LEGACY_EMAIL.sub(TOKEN, oracle)
                 for pattern, replacement in pii_module._PII_PATTERNS:
                     oracle = pattern.sub(replacement, oracle)

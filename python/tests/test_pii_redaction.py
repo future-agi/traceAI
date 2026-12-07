@@ -12,6 +12,7 @@ from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlag
 from fi_instrumentation.instrumentation._tracers import FITracer
 from fi_instrumentation.instrumentation.config import TraceConfig
 from fi_instrumentation.instrumentation.pii_redaction import (
+    _PII_STRUCTURED_PREFIXES,
     key_carries_free_text,
     redact_pii_in_string,
     redact_pii_in_value,
@@ -32,17 +33,29 @@ def test_card_and_identifier_policy_parity(clean_env, case):
     assert config.mask(case["key"], case["input"]) == case["expected"]
 
 
+@pytest.mark.parametrize(
+    "case", CARD_AND_ID_CASES, ids=[case["name"] for case in CARD_AND_ID_CASES]
+)
+def test_card_and_identifier_exemption_is_by_key_not_by_matcher(clean_env, case):
+    key, text = case["key"], case["input"]
+    if TraceConfig(pii_redaction=False).mask(key, text) != text:
+        return  # The image cap decides this row, with or without PII redaction.
+    if key_carries_free_text(key):
+        # The content scan alone gives the fixture output for every scanned key.
+        assert redact_pii_in_string(text) == case["expected"]
+    else:
+        # The same value under any other key is redacted: only the key is exempt.
+        assert case["expected"] == text
+        assert "<CREDIT_CARD>" in redact_pii_in_string(text)
+
+
 EMAIL = "jane@example.com"
 UUID = "73630065-0794-4450-a1f9-8cc987a02b09"
 PHONE = "+1 415 555 0100"
-# Identifier fields are exempt from PII redaction (#195). Metadata is free-form and
-# stays redacted when the flag is on (the scope agreed in #244).
-ID_KEYS = (
-    "session.id",
-    "user.id",
-    "gen_ai.conversation.id",
-    "conversation.id",
-)
+# Correlation identifier fields are exempt from PII redaction by key name. The
+# metadata value and its other fields are free-form and stay redacted when the
+# flag is on.
+ID_KEYS = _PII_STRUCTURED_PREFIXES
 METADATA_KEYS = (
     "metadata",
     "metadata.request_id",
@@ -81,6 +94,18 @@ def test_phone_after_a_json_escape_in_metadata_is_redacted(clean_env, escape):
     assert config.mask("metadata", value) == '{"contact": "call' + escape + '<PHONE_NUMBER>"}'
     # A long identifier after an escape is still not a phone number.
     assert config.mask("metadata", '{"id": "x' + escape + '9123456789012"}') == '{"id": "x' + escape + '9123456789012"}'
+
+
+@pytest.mark.parametrize("escape", ("\\n", "\\t", "\\r"))
+@pytest.mark.parametrize(
+    "card", ("4111111111111111", "4111 1111 1111 1111", "5555-5555-5555-4444", "3782 822463 10005")
+)
+def test_card_after_a_json_escape_is_redacted_whole(clean_env, escape, card):
+    # Serialized messages and metadata hold a line break before a card as backslash-n.
+    config = TraceConfig(pii_redaction=True)
+    for key in ("gen_ai.input.messages", "metadata", "input.value"):
+        value = '{"content": "card:' + escape + card + '"}'
+        assert config.mask(key, value) == '{"content": "card:' + escape + '<CREDIT_CARD>"}'
 
 
 @pytest.mark.parametrize("key", METADATA_KEYS)
@@ -161,11 +186,65 @@ def test_valid_card_candidates_are_redacted(text):
 @pytest.mark.parametrize(
     "text",
     (
+        "4111111111111111",
+        "4111 1111 1111 1111",
+        "5555-5555-5555-4444",
+        "3782 822463 10005",
+        "４１１１ １１１１ １１１１ １１１１",
+    ),
+)
+@pytest.mark.parametrize(
+    "before,after",
+    (
+        ("", ""),
+        ("2 ", ""),
+        ("", " 12"),
+        ("2026-11-30 ", " 7"),
+        ("212-555-0199 ", "-99"),
+        ("1 2 3 ", " 4 5 6"),
+    ),
+)
+def test_whole_joined_digit_run_around_a_card_is_one_token(text, before, after):
+    assert redact_pii_in_string("pay " + before + text + after + " now") == "pay <CREDIT_CARD> now"
+
+
+@pytest.mark.parametrize(
+    "space",
+    # No-break, figure, narrow no-break and ideographic spaces (category Zs).
+    (0x00A0, 0x2007, 0x202F, 0x3000),
+)
+def test_card_grouped_with_unicode_spaces_is_one_token(space):
+    card = chr(space).join(("4111", "1111", "1111", "1111"))
+    assert redact_pii_in_string("pay " + card + " now") == "pay <CREDIT_CARD> now"
+    run = chr(space).join(("2", "4111", "1111", "1111", "1111", "9"))
+    assert redact_pii_in_string("pay " + run + " now") == "pay <CREDIT_CARD> now"
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    (("ref_", "x"), ("card_", ""), ("sess-", ""), ("id", "_v2")),
+)
+def test_card_digits_glued_to_words_are_redacted(before, after):
+    for card in ("4111111111111111", "4111-1111-1111-1111"):
+        assert redact_pii_in_string(before + card + after) == before + "<CREDIT_CARD>" + after
+
+
+def test_tab_ends_a_card_digit_run():
+    text = "pay 4111\t1111\t1111\t1111 now"
+    assert redact_pii_in_string(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
         "request 20240115103045123 failed",
         "request 1234567890123 failed",
         "request 4111111111111112 failed",
         "request " + UUID + " failed",
         "request 1234567890123456789012345 failed",
+        # An unbroken digit group is checked whole, not searched for a card inside it.
+        "acct 124111111111111111 ok",
+        "card 41111111111111110125 exp",
     ),
 )
 def test_non_card_numeric_content_survives_both_card_and_phone_passes(text):
@@ -177,9 +256,14 @@ def test_phone_boundary_keeps_complete_phone_replacement(phone):
     assert redact_pii_in_string("call " + phone + " today") == "call <PHONE_NUMBER> today"
 
 
-def test_card_followed_by_phone_keeps_both_redactions():
-    assert redact_pii_in_string("4111 1111 1111 1111 212-555-0199") == (
-        "<CREDIT_CARD> <PHONE_NUMBER>"
+def test_card_and_phone_in_one_run_are_one_card_token():
+    assert redact_pii_in_string("4111 1111 1111 1111 212-555-0199") == "<CREDIT_CARD>"
+    assert redact_pii_in_string("212-555-0199 4111 1111 1111 1111") == "<CREDIT_CARD>"
+
+
+def test_card_and_phone_in_separate_runs_keep_both_redactions():
+    assert redact_pii_in_string("4111 1111 1111 1111, 212-555-0199") == (
+        "<CREDIT_CARD>, <PHONE_NUMBER>"
     )
 
 

@@ -94,17 +94,38 @@ function redactEmailAddresses(text: string): string {
   return parts.join("");
 }
 
-// Match Python's Unicode word boundaries and prefer a complete 17–19 digit
-// grouped card before the generic candidate can end at the fourth group.
-const FOUR_GROUPS = `${DECIMAL}{4}(?:[ -]${DECIMAL}{4}){3}`;
+// Card digit groups are joined by a hyphen or a space: the ASCII space or one of
+// the Unicode space separators (category Zs: no-break, figure, narrow no-break,
+// ideographic and the other typographic spaces). A tab or a line break ends a
+// digit run. Python keeps the same code points in pii_redaction.py.
+const CARD_SPACE_CODE_POINTS = [
+  0x0020, 0x00a0, 0x1680,
+  ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), // U+2000..U+200A
+  0x202f, 0x205f, 0x3000,
+];
+const CARD_SEPARATOR = `[${String.fromCodePoint(...CARD_SPACE_CODE_POINTS)}\\-]`;
+const CARD_SEPARATOR_RUN = new RegExp(`${CARD_SEPARATOR}+`, "u");
+const CARD_GROUP_SEPARATOR = new RegExp(`${CARD_SEPARATOR}+(?=${DECIMAL})`, "gu");
+
+// A candidate starts and ends at the edge of a digit group, as in Python: only
+// another digit extends a group. Letters, underscores and JSON escapes (a
+// backslash and n, t or r in serialized text) beside the digits do not stop a
+// card from being found. Prefer a complete 17–19 digit grouped card before the
+// generic candidate can end at the fourth group.
+const FOUR_GROUPS = `${DECIMAL}{4}(?:${CARD_SEPARATOR}${DECIMAL}{4}){3}`;
 const CARD_CANDIDATE = new RegExp(
-  `(?<!${WORD})(?:${FOUR_GROUPS}[ -]${DECIMAL}{1,3}(?!${WORD})` +
-    `|(?:${DECIMAL}[ -]*?){13,19}(?:(?<=${WORD})(?!${WORD})|(?<!${WORD})(?=${WORD})))`,
+  `(?<!${DECIMAL})(?:${FOUR_GROUPS}${CARD_SEPARATOR}${DECIMAL}{1,3}(?!${DECIMAL})` +
+    `|(?:${DECIMAL}${CARD_SEPARATOR}*?){13,19}(?!${DECIMAL}))`,
   "gu",
 );
 
-// A plus-prefixed phone can overlap a card or dotted IP candidate. Match the
-// whole phone before those passes, but don't change the order for bare numbers.
+// A maximal run of decimal digit groups joined by card group separators. A
+// separate regex object from CARD_CANDIDATE: each keeps its own forward cursor.
+const DIGIT_RUN = new RegExp(`${DECIMAL}+(?:${CARD_SEPARATOR}+${DECIMAL}+)*`, "gu");
+
+// A plus-prefixed phone can overlap a dotted IP candidate. Match the whole
+// phone before that pass, but don't change the order for bare numbers. The card
+// pass runs before this one, so a card run next to a phone is one card token.
 // Single separators are internal; punctuation or repeated spaces delimit it.
 const INTERNATIONAL_PHONE = new RegExp(
   `(?:(?<!${WORD})|(?<=\\\\[ntr]))` +
@@ -124,7 +145,7 @@ function decimalValue(digit: string): number {
 }
 
 function isCardLike(candidate: string): boolean {
-  const groups = candidate.split(/[ -]+/).filter(Boolean).map((group) => Array.from(group));
+  const groups = candidate.split(CARD_SEPARATOR_RUN).filter(Boolean).map((group) => Array.from(group));
   const digits = groups.flat();
   if (digits.length < 13 || digits.length > 19) return false;
   if (groups.length > 1) {
@@ -145,19 +166,31 @@ function isCardLike(candidate: string): boolean {
   return total % 10 === 0;
 }
 
-// After a rejected candidate, resume at its next group rather than after the
-// entire match. An earlier short number must not hide a later card.
+/**
+ * Replace the whole joined digit run around each card number, as Python's
+ * `_redact_credit_cards` does. A card is a run of whole digit groups that passes
+ * `isCardLike`. After a rejected candidate, resume at its next group rather than
+ * after the entire match: an earlier short number must not hide a later card.
+ * An unbroken group is checked whole: digits glued to a card with no separator
+ * make one longer number. The maximal run of digits joined by spaces or hyphens
+ * (CARD_SEPARATOR) that holds the card is replaced by one token, so no digit of
+ * the card and no neighbouring group of its run stays readable. Letters or
+ * escapes beside the run are kept. Runs are visited forward only, once each.
+ */
 function redactCreditCards(text: string): string {
   CARD_CANDIDATE.lastIndex = 0;
+  DIGIT_RUN.lastIndex = 0;
   const parts: string[] = [];
   let copiedUntil = 0;
+  let runStart = 0;
+  let runEnd = 0;
   for (let match = CARD_CANDIDATE.exec(text); match; match = CARD_CANDIDATE.exec(text)) {
     const candidate = match[0];
     let length = 0;
     if (isCardLike(candidate)) length = candidate.length;
     if (length === 0) {
       // Try shorter whole-group prefixes before moving to the next start.
-      const separators = Array.from(candidate.matchAll(/[ -]+(?=\p{Nd})/gu));
+      const separators = Array.from(candidate.matchAll(CARD_GROUP_SEPARATOR));
       for (let i = separators.length - 1; i >= 0; i--) {
         const end = separators[i].index!;
         if (isCardLike(candidate.slice(0, end))) {
@@ -170,8 +203,20 @@ function redactCreditCards(text: string): string {
       }
     }
     if (length > 0) {
-      parts.push(text.slice(copiedUntil, match.index), CREDIT_CARD);
-      copiedUntil = match.index + length;
+      // Every card lies inside exactly one run; find it.
+      while (runEnd <= match.index) {
+        const run = DIGIT_RUN.exec(text);
+        if (run === null) {
+          // Unreachable: keep at least the card itself.
+          runStart = match.index;
+          runEnd = match.index + length;
+        } else {
+          runStart = run.index;
+          runEnd = run.index + run[0].length;
+        }
+      }
+      parts.push(text.slice(copiedUntil, runStart), CREDIT_CARD);
+      copiedUntil = runEnd;
       CARD_CANDIDATE.lastIndex = copiedUntil;
     }
   }
@@ -181,16 +226,13 @@ function redactCreditCards(text: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Remaining PII patterns — email is handled first, then this order is preserved.
+// Remaining PII patterns — cards and email are handled first, then this order
+// is preserved.
 // ---------------------------------------------------------------------------
 const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   {
     regex: /\b\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/g,
     replacement: "<SSN>",
-  },
-  {
-    regex: CARD_CANDIDATE,
-    replacement: CREDIT_CARD,
   },
   {
     regex: /\b(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}\b/g,
@@ -219,13 +261,13 @@ export function redactPiiInString(text: string): string {
   if (!text || (!text.includes("@") && !QUICK_CHECK.test(text))) {
     return text;
   }
-  let result = redactEmailAddresses(text);
+  // Cards first: the whole joined digit run around a card becomes one token
+  // before any email, phone, SSN or IP pass can take part of that run.
+  let result = redactEmailAddresses(redactCreditCards(text));
   if (result.includes("+")) result = result.replace(INTERNATIONAL_PHONE, "<PHONE_NUMBER>");
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
-    result = regex === CARD_CANDIDATE
-      ? redactCreditCards(result)
-      : result.replace(regex, replacement);
+    result = result.replace(regex, replacement);
   }
   return result;
 }

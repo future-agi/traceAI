@@ -105,6 +105,23 @@ describe("PII redaction of events, exceptions and the status", () => {
       parent.end();
     });
 
+    it("replaces the whole joined digit run around a card in event attributes", () => {
+      const span = tracerWith(config).startSpan("llm");
+      span.addEvent("retry", {
+        "retry.reason": "card 4111 1111 1111 1111 212-555-0199 declined",
+        "retry.note": "ref 2026-5555555555554444-07 and 4111111111111111, 212-555-0199",
+        // A JSON escape (backslash and n) and an underscore sit right beside the digits.
+        "retry.body": String.raw`line one\n4111 1111 1111 1111 then ref_5555555555554444x`,
+      });
+      span.end();
+      const [event] = onlySpan().events;
+      expect(event.attributes).toEqual({
+        "retry.reason": "card <CREDIT_CARD> declined",
+        "retry.note": "ref <CREDIT_CARD> and <CREDIT_CARD>, <PHONE_NUMBER>",
+        "retry.body": String.raw`line one\n<CREDIT_CARD> then ref_<CREDIT_CARD>x`,
+      });
+    });
+
     it("a thrown string is redacted", () => {
       const span = tracerWith(config).startSpan("llm");
       span.recordException(`no account for ${EMAIL}`);

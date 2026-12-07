@@ -9,12 +9,24 @@ import re
 from typing import Any, Optional
 
 # ---------------------------------------------------------------------------
+# Card digit groups are joined by a hyphen or a space: the ASCII space or one of
+# the Unicode space separators (category Zs: no-break, figure, narrow no-break,
+# ideographic and the other typographic spaces). A tab or a line break ends a
+# digit run. TypeScript keeps the same code points in piiRedaction.ts.
+# ---------------------------------------------------------------------------
+_CARD_SPACE_CODE_POINTS = (
+    0x0020, 0x00A0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000
+)
+_CARD_SEPARATOR = "[" + "".join(map(chr, _CARD_SPACE_CODE_POINTS)) + r"\-]"
+_CARD_SEPARATOR_RUN_RE = re.compile(_CARD_SEPARATOR + "+")
+
+# ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
 # If it doesn't match and there is no @, skip all PII passes entirely.
 # ---------------------------------------------------------------------------
 _QUICK_CHECK = re.compile(
     r"\b\d{3}[\-\.\s]?\d{2}[\-\.\s]?\d{4}\b"  # SSN-like
-    r"|\b(?:\d[ \-]*?){13,19}\b"  # credit-card-like
+    r"|(?<!\d)(?:\d" + _CARD_SEPARATOR + r"*?){13,19}(?!\d)"  # credit-card-like
     r"|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"  # IPv4
     r"|(?:sk|pk)[-_](?:live|test|prod)[-_]"  # API key prefix
     r"|\(?\+?\d{1,4}\)?[\s\-\.]?\(?\d"  # phone-like
@@ -111,13 +123,16 @@ _SSN_RE = re.compile(
     r"\b\d{3}[\-\.\s]\d{2}[\-\.\s]\d{4}\b"
 )
 
-# This regex identifies candidates, not confirmed cards. Keep card validation
-# in its existing ordered pass, after SSN and before API-key/IP/phone redaction.
+# This regex identifies candidates, not confirmed cards. Card validation runs
+# in its own pass, before every other pass (see redact_pii_in_string).
+# A candidate starts and ends at the edge of a digit group: only another digit
+# extends a group. Letters, underscores and JSON escapes (a backslash and n, t
+# or r in serialized text) beside the digits do not stop a card from being found.
 _CREDIT_CARD_RE = re.compile(
-    # Prefer a complete 17-19 digit card over its first four groups. The
-    # generic candidate otherwise stops at the word boundary after digit 16.
-    r"\b\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b"
-    r"|\b(?:\d[ \-]*?){13,19}\b"
+    # Prefer a complete 17-19 digit card over its first four groups.
+    r"(?<!\d)\d{4}(?:" + _CARD_SEPARATOR + r"\d{4}){3}"
+    + _CARD_SEPARATOR + r"\d{1,3}(?!\d)"
+    r"|(?<!\d)(?:\d" + _CARD_SEPARATOR + r"*?){13,19}(?!\d)"
 )
 
 # Do not match the last ten/eleven digits of a longer identifier. A negative
@@ -128,8 +143,9 @@ _PHONE_RE = re.compile(
     r"(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\w)"
 )
 
-# A plus-prefixed phone can overlap a card or dotted IP candidate. Match the
-# whole phone before those passes, but don't change the order for bare numbers.
+# A plus-prefixed phone can overlap a dotted IP candidate. Match the whole
+# phone before that pass, but don't change the order for bare numbers. The card
+# pass runs before this one, so a card run next to a phone is one card token.
 # Single separators are internal; punctuation or repeated spaces delimit it.
 _INTERNATIONAL_PHONE_RE = re.compile(
     r"(?:(?<!\w)|(?<=\\[ntr]))\+[1-9](?:[ .-]?\d){6,14}(?!\w|[ .-]\d)"
@@ -143,10 +159,9 @@ _API_KEY_RE = re.compile(
     r"\b(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}\b"
 )
 
-# After email: most specific → least specific to avoid partial overlaps.
+# After cards and email: most specific → least specific to avoid partial overlaps.
 _PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (_SSN_RE, "<SSN>"),
-    (_CREDIT_CARD_RE, "<CREDIT_CARD>"),
     (_API_KEY_RE, "<API_KEY>"),
     (_IP_RE, "<IP_ADDRESS>"),
     (_PHONE_RE, "<PHONE_NUMBER>"),
@@ -176,8 +191,8 @@ def _is_card_like(candidate: str) -> bool:
     digits = "".join(char for char in candidate if char.isdecimal())
     if not 13 <= len(digits) <= 19:
         return False
-    if " " in candidate or "-" in candidate:
-        groups = candidate.strip().replace("-", " ").split()
+    groups = [group for group in _CARD_SEPARATOR_RUN_RE.split(candidate) if group]
+    if len(groups) > 1:
         if not all(group.isdecimal() for group in groups):
             return False
         full_groups = all(4 <= len(group) <= 6 for group in groups)
@@ -190,13 +205,29 @@ def _is_card_like(candidate: str) -> bool:
     return _luhn_ok(digits)
 
 
-_CARD_GROUP_SEPARATOR_RE = re.compile(r"[ -]+(?=\d)")
+_CARD_GROUP_SEPARATOR_RE = re.compile(_CARD_SEPARATOR + r"+(?=\d)")
+
+# A maximal run of decimal digit groups joined by card group separators.
+_DIGIT_RUN_RE = re.compile(r"\d+(?:" + _CARD_SEPARATOR + r"+\d+)*")
 
 
 def _redact_credit_cards(text: str) -> str:
-    """Retry at each digit-group start when a greedy candidate is rejected."""
+    """Replace the whole joined digit run around each card number.
+
+    A card is a run of whole digit groups that passes ``_is_card_like``; the
+    candidate is retried at each digit-group start when it is rejected. An
+    unbroken group is checked whole: digits glued to a card with no separator
+    make one longer number. The maximal run of digits joined by spaces or
+    hyphens (``_CARD_SEPARATOR``) that holds the card is replaced by one
+    ``<CREDIT_CARD>`` token, so no digit of the card and no neighbouring group
+    of its run stays readable. Letters or escapes beside the run are kept.
+    Runs are visited forward only, once each, so the pass stays linear in the
+    text.
+    """
     parts = []
     copied_until = search_from = 0
+    runs = _DIGIT_RUN_RE.finditer(text)
+    run_start = run_end = 0
     while (match := _CREDIT_CARD_RE.search(text, search_from)) is not None:
         candidate = match.group(0)
         search_from = match.end()
@@ -211,25 +242,37 @@ def _redact_credit_cards(text: str) -> str:
             if not length and separators:
                 search_from = match.start() + separators[0].end()
         if length:
-            parts.extend((text[copied_until:match.start()], "<CREDIT_CARD>"))
-            copied_until = search_from = match.start() + length
+            # Every card lies inside exactly one run; find it.
+            while run_end <= match.start():
+                run = next(runs, None)
+                if run is None:  # Unreachable: keep at least the card itself.
+                    run_start, run_end = match.start(), match.start() + length
+                else:
+                    run_start, run_end = run.span()
+            parts.extend((text[copied_until:run_start], "<CREDIT_CARD>"))
+            copied_until = search_from = run_end
     if not parts:
         return text
     parts.append(text[copied_until:])
     return "".join(parts)
 
 
-# Exempt the correlation identifier fields from issue #195, not an allowlist
-# of content fields. Dev also protects arbitrary event/link/sampler attributes,
-# raw payloads, error text, prompt variables and newer semantic conventions.
-# An allowlist would silently remove that existing PII protection. Metadata is
-# free-form and is where opted-in users put emails and phone numbers, so it
-# stays redacted (the scope agreed in #244).
+# The one list of correlation identifier keys exempt from the PII pass, by key
+# name (each key and its dot-delimited descendants). Exempting keys, not
+# weakening the matchers, keeps every other attribute fully scanned: event,
+# link and sampler attributes, raw payloads, error text, prompt variables and
+# newer semantic conventions. An allowlist of content fields would silently
+# drop that protection. The free-form ``metadata`` value and its other fields
+# (``metadata.request_id``, ...) are where opted-in users put emails and phone
+# numbers, so they stay scanned; only the flattened session and user id
+# fields are exempt. TypeScript keeps the same list in maskingRules.ts.
 _PII_STRUCTURED_PREFIXES = (
     "session.id",
     "user.id",
     "gen_ai.conversation.id",
     "conversation.id",
+    "metadata.session_id",
+    "metadata.user_id",
 )
 
 
@@ -250,15 +293,15 @@ def redact_pii_in_string(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
     if not text or ("@" not in text and not _QUICK_CHECK.search(text)):
         return text
+    # Cards first: the whole joined digit run around a card becomes one token
+    # before any email, phone, SSN or IP pass can take part of that run.
+    text = _redact_credit_cards(text)
     if "@" in text:
         text = _redact_email_addresses(text)
     if "+" in text:
         text = _INTERNATIONAL_PHONE_RE.sub("<PHONE_NUMBER>", text)
     for pattern, replacement in _PII_PATTERNS:
-        if pattern is _CREDIT_CARD_RE:
-            text = _redact_credit_cards(text)
-        else:
-            text = pattern.sub(replacement, text)
+        text = pattern.sub(replacement, text)
     return text
 
 

@@ -2,22 +2,30 @@ import { expect, it } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { generateTraceConfig } from "../trace/trace-config";
-import { mask } from "../trace/trace-config/maskingRules";
+import { isPiiExemptKey, mask } from "../trace/trace-config/maskingRules";
 import { redactPiiInString } from "../trace/trace-config/piiRedaction";
 
 // Built at runtime so the source holds no literal in a provider key format.
 const stripeTestShaped = (rest: string): string => ["sk", "test", rest].join("_");
 
-// Snapshots recorded with the unmodified caf938b6 implementation.
-const sharedCases: Array<{ key: string; input: string }> = JSON.parse(
+// The snapshots below hold the expected output of every pass. Card rule: the
+// whole run of digits joined by spaces or hyphens that holds a card number is
+// one <CREDIT_CARD> token. The shared fixture rows are checked against their
+// explicit expectations instead of a snapshot.
+const sharedCases: Array<{ name: string; key: string; input: string; expected: string }> = JSON.parse(
   readFileSync(resolve(__dirname, "../../../../../spec/pii-redaction/card-and-ids.json"), "utf8"),
 );
 
-it("preserves the baseline output for the shared card and identifier policy", () => {
-  const config = generateTraceConfig({ piiRedaction: true });
-  expect(sharedCases.map(({ key, input }) => [
-    redactPiiInString(input), mask({ config, key, value: input }),
-  ])).toMatchSnapshot();
+it("gives the shared fixture output for the card and identifier policy", () => {
+  const on = generateTraceConfig({ piiRedaction: true });
+  const off = generateTraceConfig({ piiRedaction: false });
+  for (const { name, key, input, expected } of sharedCases) {
+    expect([name, mask({ config: on, key, value: input })]).toEqual([name, expected]);
+    // The content scan, quick check included, gives the same output for every scanned key.
+    if (!isPiiExemptKey(key) && mask({ config: off, key, value: input }) === input) {
+      expect([name, redactPiiInString(input)]).toEqual([name, expected]);
+    }
+  }
 });
 
 it("preserves the baseline output for existing PII examples", () => {
@@ -47,6 +55,10 @@ it("preserves the baseline output for existing PII examples", () => {
   }
 });
 
+// Card runs in the seeded strings are one token each: "0000 0000 0000 0000 0000"
+// and "4111 1111 1111 1111 999" are "<CREDIT_CARD>", with no trailing group left.
+// A card glued to letters or an underscore is still found ("ref_<13-19 zeros>x"
+// is "ref_<CREDIT_CARD>x"); a tab ends a digit run ("0000\t0000 0000 0" stays).
 it("preserves the baseline output for seeded numeric strings", () => {
   let state = 0x806cdf;
   const next = (bound: number) => {
