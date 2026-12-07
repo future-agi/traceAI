@@ -68,7 +68,8 @@ const scm = {
   const SDK = 'csharp/src/FIInstrumentation', HOOK = 'csharp/src/TraceAI.AutoInstrumentation';
   assert.equal(next[HOOK], next[SDK], 'an SDK feature releases the hook at the same version');
   assert(updates.get(`${HOOK}/TraceAI.AutoInstrumentation.csproj`).includes(`<Version>${next[HOOK]}</Version>`));
-  assert(updates.has(`${HOOK}/CHANGELOG.md`) && updates.has(`${SDK}/CHANGELOG.md`), 'both csharp changelogs are written');
+  // skip-changelog: release PRs bump versions only; no CHANGELOG.md anywhere is written.
+  assert(![...updates.keys()].some(p => p.endsWith('CHANGELOG.md')), 'no changelog is written');
   assert(!next.java.includes('SNAPSHOT'), 'one release PR, no Maven snapshot PR');
   assert(updates.get('go/bedrock/client.go').includes(`Version   = "${next['go/bedrock']}"`), 'Bedrock runtime instrumentation version follows release');
   assert.match(updates.get('java/pom.xml'), new RegExp(`<version>${next.java.replaceAll('.', '\\.')}</version>`));

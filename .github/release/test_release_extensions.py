@@ -331,7 +331,7 @@ class ExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'a.whl').write_text('not the old registry wheel')
             env = {'TAG': 'tag', 'NAME': 'a', 'VERSION': '1.0.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'a' * 40, 'REGISTRY_PUBLISHED': 'true'}
-            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch.object(github_release, 'release_commits', return_value=(None, None)), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
                 github_release.main()
                 command = run.call_args.args[0]
                 self.assertNotIn(str(Path(d) / 'a.whl'), command)
