@@ -121687,6 +121687,666 @@
       "expected": {
         "message": "cfg \\\"model\\u003d\" keep"
       }
+    },
+    {
+      "name": "escaped-spelling-mixed-escape-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "pre \"F\\u0041BLE\\/123\" post",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "pre \"<redacted>\" post"
+    },
+    {
+      "name": "escaped-spelling-mixed-escape-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "pre \"F\\u0041BLE\\/123\" post"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "pre \"<redacted>\" post"
+      }
+    },
+    {
+      "name": "escaped-spelling-backslash-quoted-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "pre \\\"FABLE\\/123\\\" post",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "pre \\\"<redacted>\\\" post"
+    },
+    {
+      "name": "escaped-spelling-backslash-quoted-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "pre \\\"FABLE\\/123\\\" post"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "pre \\\"<redacted>\\\" post"
+      }
+    },
+    {
+      "name": "escaped-spelling-unicode-escape-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "xF\\u0041BLE/123y",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "x<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-unicode-escape-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "xF\\u0041BLE/123y"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "x<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-surrogate-pair-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "xFABLE\\uD83D\\uDE80123y",
+        "known_secrets": [
+          "FABLE🚀123"
+        ]
+      },
+      "expected": "x<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-surrogate-pair-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "xFABLE\\uD83D\\uDE80123y"
+        },
+        "known_secrets": [
+          "FABLE🚀123"
+        ]
+      },
+      "expected": {
+        "message": "x<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-quote-backslash-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "xFABLE\\\"\\\\123y",
+        "known_secrets": [
+          "FABLE\"\\123"
+        ]
+      },
+      "expected": "x<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-quote-backslash-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "xFABLE\\\"\\\\123y"
+        },
+        "known_secrets": [
+          "FABLE\"\\123"
+        ]
+      },
+      "expected": {
+        "message": "x<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-public-escape-beside-hit-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "\"a\\/b\" F\\u0041BLE\\/123",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "\"a\\/b\" <redacted>"
+    },
+    {
+      "name": "escaped-spelling-public-escape-beside-hit-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "\"a\\/b\" F\\u0041BLE\\/123"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "\"a\\/b\" <redacted>"
+      }
+    },
+    {
+      "name": "escaped-spelling-unpaired-high-surrogate-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "x\\uD83D\\u0046ABLE\\/123y",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "x\\uD83D<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-unpaired-high-surrogate-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "x\\uD83D\\u0046ABLE\\/123y"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "x\\uD83D<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-unpaired-low-surrogate-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "x\\uDE80F\\u0041BLE\\/123y",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "x\\uDE80<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-unpaired-low-surrogate-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "x\\uDE80F\\u0041BLE\\/123y"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "x\\uDE80<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-invalid-escape-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "x\\qF\\u0041BLE\\/123y",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "x\\q<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-invalid-escape-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "x\\qF\\u0041BLE\\/123y"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "x\\q<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-truncated-escape-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "x\\u12F\\u0041BLE\\/123y",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "x\\u12<redacted>y"
+    },
+    {
+      "name": "escaped-spelling-truncated-escape-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "x\\u12F\\u0041BLE\\/123y"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "x\\u12<redacted>y"
+      }
+    },
+    {
+      "name": "escaped-spelling-userinfo-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\/\\/user:pass@host/ now"
+      },
+      "expected": "go https:\\/\\/<redacted>@host/ now"
+    },
+    {
+      "name": "escaped-spelling-userinfo-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\/\\/user:pass@host/ now"
+        }
+      },
+      "expected": {
+        "message": "go https:\\/\\/<redacted>@host/ now"
+      }
+    },
+    {
+      "name": "escaped-spelling-userinfo-escaped-colon-at-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go HTTPS:\\/\\/al\\u003Apw\\u0040h.invalid\\/p now"
+      },
+      "expected": "go HTTPS:\\/\\/<redacted>\\u0040h.invalid\\/p now"
+    },
+    {
+      "name": "escaped-spelling-userinfo-escaped-colon-at-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go HTTPS:\\/\\/al\\u003Apw\\u0040h.invalid\\/p now"
+        }
+      },
+      "expected": {
+        "message": "go HTTPS:\\/\\/<redacted>\\u0040h.invalid\\/p now"
+      }
+    },
+    {
+      "name": "escaped-spelling-query-value-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\/\\/h.invalid\\/p?s\\u0076=demo&model=ok#f"
+      },
+      "expected": "go https:\\/\\/h.invalid\\/p?s\\u0076=<redacted>&model=ok#f"
+    },
+    {
+      "name": "escaped-spelling-query-value-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\/\\/h.invalid\\/p?s\\u0076=demo&model=ok#f"
+        }
+      },
+      "expected": {
+        "message": "go https:\\/\\/h.invalid\\/p?s\\u0076=<redacted>&model=ok#f"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-double-escaped-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "a FABLE\\\\/123 b F\\\\u0041BLE/123 c",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "a FABLE\\\\/123 b F\\\\u0041BLE/123 c"
+    },
+    {
+      "name": "escaped-spelling-control-double-escaped-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "a FABLE\\\\/123 b F\\\\u0041BLE/123 c"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "a FABLE\\\\/123 b F\\\\u0041BLE/123 c"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-case-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "fABLE\\/123 and F\\u0061BLE\\/123",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "fABLE\\/123 and F\\u0061BLE\\/123"
+    },
+    {
+      "name": "escaped-spelling-control-case-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "fABLE\\/123 and F\\u0061BLE\\/123"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "fABLE\\/123 and F\\u0061BLE\\/123"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-double-escaped-url-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\\\/\\\\/user:pass@host/ now"
+      },
+      "expected": "go https:\\\\/\\\\/user:pass@host/ now"
+    },
+    {
+      "name": "escaped-spelling-control-double-escaped-url-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\\\/\\\\/user:pass@host/ now"
+        }
+      },
+      "expected": {
+        "message": "go https:\\\\/\\\\/user:pass@host/ now"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-userinfo-name-only-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\/\\/name@h.invalid\\/p now"
+      },
+      "expected": "go https:\\/\\/name@h.invalid\\/p now"
+    },
+    {
+      "name": "escaped-spelling-control-userinfo-name-only-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\/\\/name@h.invalid\\/p now"
+        }
+      },
+      "expected": {
+        "message": "go https:\\/\\/name@h.invalid\\/p now"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-plain-backslashes-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2",
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2"
+    },
+    {
+      "name": "escaped-spelling-control-plain-backslashes-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "message": "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2"
+      }
+    },
+    {
+      "name": "escaped-spelling-control-budget-at-max-prose",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+      },
+      "expected": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+    },
+    {
+      "name": "escaped-spelling-control-budget-at-max-json",
+      "covers": [
+        "escaped-spellings"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+        }
+      },
+      "expected": {
+        "message": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+      }
+    },
+    {
+      "name": "escaped-spelling-budget-over-max-prose",
+      "covers": [
+        "escaped-spellings",
+        "name-path-budget"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+      },
+      "expected": "<redacted>"
+    },
+    {
+      "name": "escaped-spelling-budget-over-max-json",
+      "covers": [
+        "escaped-spellings",
+        "name-path-budget"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "go https:\\/\\/h.invalid\\/p?0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002e0\\u002efield=demo now"
+        }
+      },
+      "expected": "<redacted>"
+    },
+    {
+      "name": "escaped-spelling-map-key",
+      "covers": [
+        "escaped-spellings",
+        "map-keys"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "F\\u0041BLE\\/123 note": "keep",
+          "model": "keep"
+        },
+        "known_secrets": [
+          "FABLE/123"
+        ]
+      },
+      "expected": {
+        "<redacted> note": "keep",
+        "model": "keep"
+      }
     }
   ]
 }
