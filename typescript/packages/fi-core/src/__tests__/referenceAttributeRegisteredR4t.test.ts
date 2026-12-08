@@ -200,10 +200,10 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
     expect(aboveValue(row.input, row.registered)).toEqual([]);
     expect(isJSONString(scrubAttribute(row.input, row.registered))).toBe(true);
   });
-  test("the generated family: no window above scrubValue (or, for a row read by the reference, above whichever of the two shows more) where scrubValue does not hide the whole string; JSON kept; no throw", () => {
+  test("the generated family: no window beyond scrubValue's output, or (a row the reference was read on) beyond the reference output, where scrubValue does not hide the whole string; JSON kept; no throw", () => {
     const cases = familyR4t();
     expect(cases.length).toBe(23040);
-    // The rows the reference was read on (FAMILY_REFERENCE): a window the reference output shows is allowed as well.
+    // The rows the reference was read on (FAMILY_REFERENCE): their windows may fit within the reference output instead of scrubValue's.
     const references = new Map(FAMILY_REFERENCE.map(row => [row.id, row.reference]));
     const above: number[] = [], invalid: number[] = [];
     for (const c of cases) {

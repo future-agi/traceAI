@@ -68,8 +68,8 @@ const quotedRoots: [string, string, string[], string, string][] = [
   ["two layers, a secret outside the basic plane, the secrets in the other order", JSON.stringify(`{"k": "${astralLeaf}"}`), [AB, AA], AA, JSON.stringify(`{"k": "<redacted>a\u{1F600}bZ\u{1F600}bc\\u00e9"}`)],
 ];
 
-/** Rows scrubAttribute writes with more hidden than the reference output, or with the root's white space left out: bounded by the
- * reference output and scrubValue's output instead of equal to them. */
+/** Rows scrubAttribute writes with more hidden than the reference output, or with the root's white space left out: bounded by one of
+ * the two outputs (the reference output, which scrubValue's output equals) instead of equal to them. */
 const HIDES_MORE = new Set([
   "a \\u escape, with JSON white space around it",
   "two layers, a \\u escape",
@@ -94,7 +94,8 @@ describe("an attribute that is one JSON string with overlapping known secrets sp
       const attribute = scrubAttribute(input, secrets), value = scrubValue(input, secrets);
       expect(typeof JSON.parse(attribute.trim())).toBe("string");
       const within = (oracle: string) => secrets.every(secret => { const allowed = new Set(shownRuns(oracle, secret)); return shownRuns(attribute, secret).every(run => allowed.has(run)); });
-      expect(within(reference) || within(value)).toBe(true);
+      // scrubValue's output equals the reference output (above), so the one oracle is checked on both.
+      expect(within(reference) && within(value)).toBe(true);
     }
   });
 });
