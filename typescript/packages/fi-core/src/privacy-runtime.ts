@@ -2188,10 +2188,11 @@ function privateKeyText(value: string): string {
  * re-dumped text as well. */
 function structuredText(scrubbed: string, parsed: unknown, secrets: readonly string[], framed: boolean, incomplete: boolean): string {
   if (typeof parsed !== "object" || parsed === null) return scrubbed;
-  // A document read on its own is read again as one text, as the reference reads it once its leaves are scrubbed: the joined edits
-  // before the passes and the overlap union after them, so registered values that overlap across its members are hidden together.
-  // A document read as part of a larger text takes neither (unionReading).
-  const union = unionReading ? undefined : overlapUnion(scrubbed, secrets, undefined, framed, incomplete, false);
+  // A document read on its own is read again as one text, as the reference reads it once its leaves are scrubbed (structured text):
+  // the overlap union over its raw occurrences after the passes, so registered values that overlap across its members are hidden
+  // together. No joined edits and no escaped occurrences, as in the reference. A document read as part of a larger text takes no union
+  // (unionReading).
+  const union = unionReading ? undefined : overlapUnion(scrubbed, secrets, undefined, framed, incomplete, false, true);
   const out = text(union ? union.text : scrubbed, secrets, framed, incomplete, false, false);
   return union ? union.close(out) : out;
 }
@@ -2539,11 +2540,12 @@ function closeRuns(source: string, output: string, runs: readonly UnionRun[], op
  *   view the joined edits read (none for a whole URL value). The read is charged once more exactly when such a run holds two
  *   occurrences or more.
  * A text with no registered value of eight code points or more, or with no backslash and no raw occurrence, is not read. A budget that
- * runs out throws UNION_BUDGET; `budget` undefined (a map key) is not charged. */
-function overlapUnion(value: string, secrets: readonly string[], budget: PrivacyBudget | undefined, framed: boolean, incomplete: boolean, container = true): { text: string; close: (output: string) => string } | undefined {
+ * runs out throws UNION_BUDGET; `budget` undefined (a map key) is not charged. `structured` reads a scrubbed JSON document as the
+ * reference reads structured text: its raw occurrences only, with no decoded view and no joined edits. */
+function overlapUnion(value: string, secrets: readonly string[], budget: PrivacyBudget | undefined, framed: boolean, incomplete: boolean, container = true, structured = false): { text: string; close: (output: string) => string } | undefined {
   const list = unionSecrets(secrets);
   if (!list.length) return undefined;
-  const slash = value.includes("\\");
+  const slash = !structured && value.includes("\\");
   if (!slash && !list.some(secret => value.indexOf(secret) >= 0)) return undefined;
   if (container && wholeContainer(value)) return undefined;
   const whole = framed && isURLValue(value);
