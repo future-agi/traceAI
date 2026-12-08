@@ -52,10 +52,10 @@ describe("the read of a JSON text held by a JSON string literal has a node budge
 test("an array of secrets changed in place between two calls is read with the secrets it holds", () => {
   const text = 'k "a\\nBCDEFGHI PQRSTUVWXYZ" QRS1 end';
   const secrets = ["nBCDEFGHI", 'PQRSTUVWXYZ"', "zzzzzzzzzz"];
-  // The scrubber's own output: it hides the closing quote the earlier pin showed as well (no reference run covers this row).
+  // The registered value PQRSTUVWXYZ" ends with the string's closing quote, so the quote is hidden with it.
   expect(scrubValue(text, secrets)).toBe('k "<redacted> QRS1 end');
   secrets[2] = 'XYZ" QRS1';
-  // The third secret, XYZ" QRS1, runs into QRS1, so the run is hidden through it (the earlier pin showed QRS1).
+  // The third registered value, XYZ" QRS1, runs from the closing quote into QRS1, so the run is hidden through it.
   expect(scrubValue(text, secrets)).toBe("k <redacted> end");
   expect(scrubValue(text, [...secrets])).toBe("k <redacted> end");
 });

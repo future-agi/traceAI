@@ -92,6 +92,7 @@ describe("an attribute that is one JSON string with overlapping known secrets sp
       // scrubAttribute writes these rows differently (it hides the whole leaf, or writes the root without its white space): it shows no
       // run of a known secret that neither the reference output nor scrubValue's output shows.
       const attribute = scrubAttribute(input, secrets), value = scrubValue(input, secrets);
+      expect(typeof JSON.parse(attribute.trim())).toBe("string");
       for (const secret of secrets) {
         const allowed = new Set([...shownRuns(reference, secret), ...shownRuns(value, secret)]);
         expect(shownRuns(attribute, secret).filter(run => !allowed.has(run))).toEqual([]);

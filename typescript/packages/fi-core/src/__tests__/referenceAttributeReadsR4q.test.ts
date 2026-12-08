@@ -91,7 +91,8 @@ describe("a quoted JSON-string attribute where the read of the string is kept an
 describe("a quoted JSON-string attribute whose raw-bytes read cannot be placed in it", () => {
   // The read of the string writes the escapes again as JSON writes them, so its kept parts do not stand in the attribute. The raw-bytes
   // read hides every character the read with no registered value hides and shows nothing it does not show, read as the strings they
-  // encode: it is kept, as scrubValue and the reference export it (the second registered value is spelled only as the decoded string
+  // encode: it is kept, with the text scrubValue and the reference export, the root written without the white space around it (the
+  // second registered value is spelled only as the decoded string
   // spells it, so neither replaces it on the raw bytes).
   test("a registered value spelled with an astral character and a tab, escaped in the attribute", () => {
     const input = "\n\"jfFRNgQqM\\ud83d\\udd11j\\tDDxZ+\"", secrets = ["jfFRNgQqM", "gQqM\u{1F511}j\tDDxZ+"];

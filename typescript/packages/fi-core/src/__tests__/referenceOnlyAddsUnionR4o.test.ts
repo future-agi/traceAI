@@ -137,7 +137,8 @@ describe("two reads whose kept parts could stand at more than one place", () => 
 
 describe("two reads of which one writes more than placeholders, neither hiding all the other hides", () => {
   // The joined read rewrites quotes, so it cannot be placed on the text; the reference-order read shows 4 characters of a part the
-  // joined read forced, so the text is the placeholder.
+  // joined read forced, so the text is the placeholder. Where the reference's own output shows text neither read forces, the row is
+  // pinned to that output instead.
   const cases: [string, string[], string][] = [
     ['}["TAILVD9E0F93B"] pwd="]"="Authorization" password=', ["MK181385", '="Author', '9E0F93B"] pwd="]"'], "<redacted>"],
     ['\\":\\"key\\" password=a b,\\""=MK051B424C x \\true pwd=', ["MK051B424C", '\\"key\\" p'], "<redacted>"],

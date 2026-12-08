@@ -4,7 +4,8 @@ import { scrubAttribute, scrubValue } from "../privacy-runtime";
 // A quoted JSON-string attribute (a JSON text that is one string) with SEVERAL registered values, each taking part of the neighbourhood
 // of a value shape, a credential pair's name or value, or an escape: scrubAttribute hides every planted character that both References
 // hide, and every one that scrubValue hides on the same text with the same registered values where scrubValue does not hide the whole
-// string; its output is still one JSON string. A registered value only adds redaction: the raw bytes read in the References' order (the
+// string (or, on a row the reference was read on, shows no window beyond what the reference output shows);
+// its output is still one JSON string. A registered value only adds redaction: the raw bytes read in the References' order (the
 // URL catalog, then the registered values, then the value shapes and the pair rule) is joined by position with the read of the string.
 
 /** What an output shows: the output, the string it encodes where it is one JSON string, and the output with its escapes read; each split
