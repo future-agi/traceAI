@@ -216,6 +216,28 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
   }, 300000);
 });
 
+/** Family rows with the reference output for each (Reference.scrub with the row's registered values, framed and unframed alike), and
+ * the row's text and registered values as the reference read them. */
+const FAMILY_REFERENCE: { id: number; input: string; registered: string[]; reference: string }[] = [
+  {"id": 14488, "input": "\"n  --secret PLNTL8L3fmqucexf\\\\ ghp_PLNTEqjen9TLWPAh4yxQ5faB3qetzGy5p7yX  + ; AKIAPLNTGVS4VYFE4ST5 ordinary update remains \"", "registered": ["p7yX  + ; AKIAP", "\\ ghp_PLNT", "n  --secre"], "reference": "\"<redacted>t PLNTL8L3fmqucexf<redacted>Eqjen9TLWPAh4yxQ5faB3qetzGy5<redacted>LNTGVS4VYFE4ST5 ordinary update remains \""},
+  {"id": 14496, "input": "\"\\u006e \\u2003--secret PLNTgnc9WbGWyjj7\\\\ ghp_PLNT4bMjPSFe8aqp5Mex9UQPLgKwFHNmVAMR\\u2003 + ; AKIAPLNTNBCB3MDV4PMS ordinary update remains\\u2003\"", "registered": ["VAMR  + ; AKIAP", "\\ ghp_PLNT", "n  --secre"], "reference": "\"<redacted>t <redacted> + ; <redacted> ordinary update remains\\u2003\""},
+  {"id": 14504, "input": "\r\n\"n  --secret PLNTYaaiG2WvDDcL\\\\ ghp_PLNTCKA5L2itGkNyAeYuYZhSmQciiMrpLSU4  + ; AKIAPLNTCSX86M5TZGUJ ordinary update remains \"  \t\r\n", "registered": ["LSU4  + ; AKIAP", "\\ ghp_PLNT", "n  --secre"], "reference": "\r\n\"<redacted>t PLNTYaaiG2WvDDcL<redacted>CKA5L2itGkNyAeYuYZhSmQciiMrp<redacted>LNTCSX86M5TZGUJ ordinary update remains \"  \t\r\n"},
+];
+
+describe("scrubAttribute and scrubValue on family rows: no planted window beyond the reference output", () => {
+  test.each(FAMILY_REFERENCE)("family row $id", expected => {
+    const row = familyR4t().find(c => c.id === expected.id);
+    expect(row).toBeDefined();
+    if (!row) return;
+    expect(row.input).toBe(expected.input);
+    expect(row.registered).toEqual(expected.registered);
+    const values = plants(row.input), allowed = windowsShown(expected.reference, values);
+    for (const output of [scrubAttribute(row.input, row.registered), scrubValue(row.input, row.registered)]) {
+      expect([...windowsShown(output, values)].filter(window => !allowed.has(window)).sort()).toEqual([]);
+    }
+  }, 300000);
+});
+
 describe("scrubAttribute: many registered values that the attribute does not hold", () => {
   // 1,024 and 2,000 registered values, none in the attribute; URL tokens the raw bytes separate with an escaped é: the attribute is read
   // as with no registered value (the URL's key value hidden), not made the placeholder by the work of locating absent values.

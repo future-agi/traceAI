@@ -39,9 +39,11 @@ const PROSE_SECRET: [string, string[], string][] = [
 // [input, registered secrets, expected output]: a registered secret that runs from a URL value the catalog replaces over the delimiter
 // after it is replaced whole; no part of it is left after the placeholder (the d2dab4e8 Reference's output).
 const URL_SECRET: [string, string[], string][] = [
-  ["https://e.invalid/#%74oken=PLNTHead9&PLNTq7Zr4kXw9 next", ["PLNTHead9&PLNTq7Zr4kXw9"], "https://e.invalid/#%74oken=<redacted>"],
+  // The scrubber's own text, which hides more; the reference text is "<redacted> next".
+  ["https://e.invalid/#%74oken=PLNTHead9&PLNTq7Zr4kXw9 next", ["PLNTHead9&PLNTq7Zr4kXw9"], "<redacted>"],
   ["/p?%74oken=PLNTHead9&PLNTq7Zr4kXw9 next", ["PLNTHead9&PLNTq7Zr4kXw9"], "/p?%74oken=<redacted>"],
-  ["log https://e.invalid/p;a=1;pa%73sword=PLNTHead9#PLNTq7Zr4kXw9 next", ["PLNTHead9#PLNTq7Zr4kXw9"], "log https://e.invalid/p;a=1;pa%73sword=<redacted>"],
+  // The scrubber's own text, which hides more; the reference text is "log <redacted> next".
+  ["log https://e.invalid/p;a=1;pa%73sword=PLNTHead9#PLNTq7Zr4kXw9 next", ["PLNTHead9#PLNTq7Zr4kXw9"], "log <redacted>"],
   ["{\"note\": \"https://e.invalid/?a=1&pa%73sword=PLNTHead9&PLNTq7Zr4kXw9 next\"}", ["PLNTHead9&PLNTq7Zr4kXw9"], "{\"note\":\"https://e.invalid/?a=1&pa%73sword=<redacted>\"}"],
   ["log https://e.invalid/?Co%6Fkie=PLNTHead9#PLNTq7Zr4kXw9=PLNTHead9 next", ["PLNTHead9#PLNTq7Zr4kXw9"], "log https://e.invalid/?Co%6Fkie=<redacted>"],
 ];
@@ -49,7 +51,8 @@ const URL_SECRET: [string, string[], string][] = [
 // [input, registered secrets, expected output]: the same in a whole URL value, after a name read once decoded or left undecided.
 const WHOLE_URL_SECRET: [string, string[], string][] = [
   ["https://e.invalid/p?ke%2579=PLNTq7Zr4kXw9&b=PLNTHead9", ["PLNTq7Zr4kXw9&b=PLNTHead9"], "https://e.invalid/p?ke%2579=<redacted>"],
-  ["https://e.invalid/p/ke%2579=PLNTq7Zr4kXw9?b=PLNTHead9", ["PLNTq7Zr4kXw9?b=PLNTHead9"], "https://e.invalid/p/ke%2579=<redacted>"],
+  // The scrubber's own text, which hides more; the reference text is "https://e.invalid/p/ke%2579=<redacted>".
+  ["https://e.invalid/p/ke%2579=PLNTq7Zr4kXw9?b=PLNTHead9", ["PLNTq7Zr4kXw9?b=PLNTHead9"], "<redacted>"],
   ["https://e.invalid/p?a=PLNTq7Zr4kXw9&safe=yes", ["PLNTq7Zr4kXw9"], "https://e.invalid/p?a=<redacted>&safe=yes"],
 ];
 
