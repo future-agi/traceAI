@@ -2187,7 +2187,13 @@ function privateKeyText(value: string): string {
  * URL catalog, known secrets and value shapes, but not the pair rule, so a URL pair is read to the end of its value in the
  * re-dumped text as well. */
 function structuredText(scrubbed: string, parsed: unknown, secrets: readonly string[], framed: boolean, incomplete: boolean): string {
-  return typeof parsed === "object" && parsed !== null ? text(scrubbed, secrets, framed, incomplete, false, false) : scrubbed;
+  if (typeof parsed !== "object" || parsed === null) return scrubbed;
+  // A document read on its own is read again as one text, as the reference reads it once its leaves are scrubbed: the joined edits
+  // before the passes and the overlap union after them, so registered values that overlap across its members are hidden together.
+  // A document read as part of a larger text takes neither (unionReading).
+  const union = unionReading ? undefined : overlapUnion(scrubbed, secrets, undefined, framed, incomplete, false);
+  const out = text(union ? union.text : scrubbed, secrets, framed, incomplete, false, false);
+  return union ? union.close(out) : out;
 }
 /** A prose gap after the whole-text pass (URL catalog, known secrets, value shapes, pair rule): only bare media between its
  * URL and data URI tokens is left to read; the URLs are never read a second time. */
