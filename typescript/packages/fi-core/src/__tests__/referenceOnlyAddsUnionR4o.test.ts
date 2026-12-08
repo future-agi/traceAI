@@ -138,12 +138,13 @@ describe("two reads whose kept parts could stand at more than one place", () => 
 describe("two reads of which one writes more than placeholders, neither hiding all the other hides", () => {
   // The joined read rewrites quotes, so it cannot be placed on the text; the reference-order read shows 4 characters of a part the
   // joined read forced, so the text is the placeholder.
-  const cases: [string, string[]][] = [
-    ['}["TAILVD9E0F93B"] pwd="]"="Authorization" password=', ["MK181385", '="Author', '9E0F93B"] pwd="]"']],
-    ['\\":\\"key\\" password=a b,\\""=MK051B424C x \\true pwd=', ["MK051B424C", '\\"key\\" p']],
-    ['"={{\\": pwd=client_secret\\"wd": "MK523BE86C56"} pwd=', ['": pwd=client_sec']],
+  const cases: [string, string[], string][] = [
+    ['}["TAILVD9E0F93B"] pwd="]"="Authorization" password=', ["MK181385", '="Author', '9E0F93B"] pwd="]"'], "<redacted>"],
+    ['\\":\\"key\\" password=a b,\\""=MK051B424C x \\true pwd=', ["MK051B424C", '\\"key\\" p'], "<redacted>"],
+    // Not the placeholder: this row is pinned to the reference's output (Reference.scrub, framed), which shows the value after "wd".
+    ['"={{\\": pwd=client_secret\\"wd": "MK523BE86C56"} pwd=', ['": pwd=client_sec'], '"={{<redacted>ret\\"wd": "MK523BE86C56"} pwd=<redacted>'],
   ];
-  test.each(cases)("%s", (text, secrets) => {
-    expect(scrubText(text, secrets)).toBe("<redacted>");
+  test.each(cases)("%s", (text, secrets, expected) => {
+    expect(scrubText(text, secrets)).toBe(expected);
   });
 });

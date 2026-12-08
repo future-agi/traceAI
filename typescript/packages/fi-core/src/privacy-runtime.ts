@@ -2564,6 +2564,21 @@ function overlapUnion(value: string, secrets: readonly string[], budget: Privacy
     close: output => closeRuns(value, output, runs, opaqueTokens(text, whole, incomplete).map(([start, end]) => [sourcePosition(joined, start, false), sourcePosition(joined, end, true)] as [number, number])),
   };
 }
+/** Whether the joined edits or the overlap union change a framed text read on its own (overlapUnion): a joined range, or a run of two
+ * occurrences or more, or a run with an escaped occurrence. Nothing is charged. */
+function unionFires(value: string, secrets: readonly string[]): boolean {
+  const list = unionSecrets(secrets);
+  if (!list.length) return false;
+  const slash = value.includes("\\");
+  if (!slash && !list.some(secret => value.indexOf(secret) >= 0)) return false;
+  if (wholeContainer(value)) return false;
+  let view: UnionView | undefined;
+  if (slash && !isURLValue(value) && mediaReplacement(value) === undefined) {
+    view = escapedView(value);
+    if (joinedRanges(value, list, view).length) return true;
+  }
+  return unionRuns(value, list, view).some(run => run.count > 1 || run.escaped);
+}
 // ---- End of the shared privacy spec v4 section. ----
 export interface PrivacyBudget { nodes: number; text: number; seen: WeakSet<object> }
 const newBudget = (): PrivacyBudget => ({ nodes: catalog.limits.max_nodes, text: catalog.limits.max_text_chars, seen: new WeakSet() });
@@ -3944,8 +3959,8 @@ function writeMasked(mask: Uint8Array, write: (from: number, to: number) => stri
 /** Reads of a quoted root decided on the string it encodes (`text`), where they cannot be placed in the root's raw bytes: each read that
  * is a JSON string is read as the string it encodes, each of `spelled` (reads that only replace parts of the raw bytes, a placeholder
  * written with the quotes of what it replaces, SPELLED_PLACEHOLDERS) by where its hidden bytes spell characters of `text`, and the union
- * of what all of them hide by position (positionalUnion) is written once as a JSON string, with the whitespace the first read writes
- * around it (the first read as it is, where it hides all the others hide). Undefined where a read is neither, or cannot be placed in
+ * of what all of them hide by position (positionalUnion) is written once as a JSON string, with the JSON whitespace around the root
+ * (the first read as it is, with that whitespace, where it hides all the others hide). Undefined where a read is neither, or cannot be placed in
  * `text`. Linear in the root and the reads. */
 function decodedUnion(value: string, text: string, reads: readonly string[], spelled: readonly string[]): string | undefined {
   let union: string | undefined, first: string | undefined;
@@ -3965,9 +3980,13 @@ function decodedUnion(value: string, text: string, reads: readonly string[], spe
     }
   }
   if (union === undefined) return undefined;
-  // The first read is kept as it is written where it hides all the others hide; otherwise the union is written with its whitespace.
-  if (union === first) return reads[0];
-  const space = /^[ \t\r\n]*/.exec(reads[0])![0], after = /[ \t\r\n]*$/.exec(reads[0])![0];
+  // The first read is kept as it is written where it hides all the others hide; otherwise the union is written. The JSON whitespace
+  // around either is the root's own (`value`): a read written again as JSON may drop it.
+  const space = /^[ \t\r\n]*/.exec(value)![0], after = /[ \t\r\n]*$/.exec(value)![0];
+  if (union === first) {
+    const lead = /^[ \t\r\n]*/.exec(reads[0])![0], trail = /[ \t\r\n]*$/.exec(reads[0])![0];
+    return lead === space && trail === after ? reads[0] : space + reads[0].slice(lead.length, reads[0].length - trail.length) + after;
+  }
   return space + JSON.stringify(union) + after;
 }
 /** A union of reads of a quoted root, written on its raw bytes, kept one JSON string: where it is not one (it took the root's opening or
@@ -4465,6 +4484,17 @@ function windowKeys(text: string, each: (key: number) => boolean): boolean {
 function unescapedRun(run: string): string {
   return run.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_, hex: string | undefined, c: string | undefined) => hex ? String.fromCharCode(parseInt(hex, 16)) : ({ b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" } as Record<string, string>)[c!] ?? c!);
 }
+/** The text read of a quoted root's raw bytes, as scrubValue reads a top-level string (walkValue, then scrubEmbeddedText with the joined
+ * edits and the overlap union), on a budget of its own; the reference reads a quoted root so, never parsing it. It is kept one JSON string
+ * with the root's quotes and whitespace (rootString), or is the quoted placeholder where it cannot be placed in the root. */
+function rawTextRead(value: string, text: string, secrets: readonly string[], incompleteURLs: boolean): string {
+  const urlContext: JsonNumbers | undefined = incompleteURLs ? { input: new WeakMap(), output: new WeakMap(), incompleteURLs } : undefined;
+  const outer = unionReading;
+  unionReading = false;
+  let read: unknown;
+  try { read = walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext); } finally { unionReading = outer; }
+  return typeof read === "string" ? rootString(value, text, read) ?? JSON.stringify(replacement) : JSON.stringify(replacement);
+}
 /** The read of a quoted root (a JSON text that is one string) whose raw bytes hold a known secret: the read of the string it encodes and
  * the read of the raw bytes in the reference's order, decided and joined as below. */
 function quotedRoot(value: string, parsed: string, secrets: readonly string[], incompleteURLs: boolean, read: (source: string, node: unknown) => string, rulesRead: () => string): string {
@@ -4473,10 +4503,20 @@ function quotedRoot(value: string, parsed: string, secrets: readonly string[], i
   // that read of the raw bytes does, the raw-bytes read is taken; where the text is then not one JSON string, it is the quoted
   // placeholder. A known secret is never replaced on the raw bytes before the catalog reads them: it could take out the scheme, the
   // userinfo '@' or the name the catalog needs, and leave the credential the catalog hides.
-  const clean = read(value, parsed);
+  // The reference never parses a quoted root, so it takes no joined edits or overlap union on the strings it encodes: the read of the
+  // string runs with none (unionReading). Where that changes the read of the string, or where the joined edits or the union change the
+  // raw bytes, the raw-bytes read is the text read of the raw bytes, written in place (rawTextRead).
+  const text = parsed as string, placeholder = JSON.stringify(replacement);
+  const clean = ((): string => {
+    const outer = unionReading;
+    unionReading = true;
+    try { return read(value, parsed); } finally { unionReading = outer; }
+  })();
+  const ported = unionFires(value, secrets) || clean !== read(value, parsed);
   let fallback: string | undefined;
   const bytesRead = () => {
     if (fallback !== undefined) return fallback;
+    if (ported) return fallback = rawTextRead(value, text, secrets, incompleteURLs);
     const bytes = knownSecretText(catalogText(value, incompleteURLs, [])[0], secrets);
     let node: unknown;
     try { node = JSON.parse(bytes); } catch { node = undefined; }
@@ -4496,8 +4536,9 @@ function quotedRoot(value: string, parsed: string, secrets: readonly string[], i
   // the read of the string is kept as it is (it shows no run of a known secret more often); the raw-bytes read only where, both read as the
   // strings they encode, it hides at least every character the read with no known secret hides and shows no 4 characters together that it
   // does not show; otherwise the text is the quoted placeholder. A raw-bytes read that is the quoted placeholder (the raw bytes are not one
-  // JSON string once the known secrets are replaced) adds nothing to a kept read of the string.
-  const text = parsed as string, placeholder = JSON.stringify(replacement);
+  // JSON string once the known secrets are replaced) adds nothing to a kept read of the string. A text read of the raw bytes that cannot be
+  // kept one JSON string makes the root the quoted placeholder.
+  if (ported && bytes === placeholder) return placeholder;
   if (kept) {
     // Every occurrence of a known secret as the raw bytes spell it is hidden whole as well: the catalog can cut one that runs from URL text
     // into a credential, so the raw-bytes read replaces only the part the catalog left.
@@ -4512,7 +4553,9 @@ function quotedRoot(value: string, parsed: string, secrets: readonly string[], i
     });
   }
   const rules = rulesRead();
-  const joined = positionalUnion(value, bytes, rules);
+  // Where the raw-bytes read is the text read of the raw bytes, a read with no known secret that writes no marker hides nothing and is
+  // passed over (as keptWithin passes it over): it writes the string again as JSON writes it, so it could not be placed in the raw bytes.
+  const joined = ported && !PLACEHOLDERS[0].test(rules) ? bytes : positionalUnion(value, bytes, rules);
   const union = joined === undefined ? undefined : positionalUnion(value, joined, heldOccurrences(value, secrets));
   if (union !== undefined) return rootString(value, text, union) ?? placeholder;
   const spelledUnion = bytes === placeholder ? undefined : decodedUnion(value, text, [bytes, rules, JSON.stringify(heldOccurrences(text, secrets))], [heldOccurrences(value, secrets)]);
@@ -4570,7 +4613,12 @@ function withValueRead(value: string, text: string, secrets: readonly string[], 
     // reads above replace only the part the catalog left, so every occurrence as the raw bytes spell it is joined by position too.
     if (joined === placeholder) return joined;
     const spelled = heldOccurrences(value, secrets);
-    return spelled === value ? joined : joinRead(value, text, joined, spelled);
+    const whole = spelled === value ? joined : joinRead(value, text, joined, spelled);
+    // Where the joined edits or the overlap union change the raw bytes, the text read of the raw bytes (rawTextRead, as scrubValue reads
+    // them) is joined by position too, so the root hides at least what that read hides. A root they leave as it is reads as before.
+    if (whole === placeholder || !unionFires(value, secrets)) return whole;
+    const raw = rawTextRead(value, text, secrets, incompleteURLs);
+    return raw === placeholder ? placeholder : joinRead(value, text, whole, raw);
   });
 }
 

@@ -131,8 +131,9 @@ describe("an attribute that is one JSON string with no secret spelled apart by i
     // Overlapping known secrets where the read of the decoded string hides at least what the read on the escaped bytes hides; every
     // occurrence of each is hidden, so two that cover the string hide it whole.
     ["overlapping secrets that cover the string, the decoded read hiding the shorter one", '"p\\u00e9 LQ64F0FD13"', [A, "pé LQ64F0F"], '"<redacted>"'],
-    // The escaped spelling of the longer secret is joined with the shorter one's raw replacement (Reference.joined_edits).
-    ["overlapping secrets ending at a surrogate pair", '"LQ64F0FD13\\ud83d\\ude00 pxx"', [A, "F0FD13\u{1F600}"], '"<redacted> pxx"'],
+    // The second secret has 7 code points, so it takes no joined edits (Reference.joined_edits reads 8 or more): only the first is hidden.
+    // The reference writes the same text in place, "<redacted>😀 pxx"; the read of the string writes the pair as one character.
+    ["overlapping secrets ending at a surrogate pair", '"LQ64F0FD13\\ud83d\\ude00 pxx"', [A, "F0FD13\u{1F600}"], '"<redacted>\u{1F600} pxx"'],
   ];
   test.each(kept)("%s", (_, input, secrets, expected) => {
     expect(scrubAttribute(input, secrets)).toBe(expected);

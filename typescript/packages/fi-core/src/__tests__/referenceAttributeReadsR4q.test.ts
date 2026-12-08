@@ -113,7 +113,9 @@ describe("a quoted JSON-string attribute whose reads cannot be placed in it, whe
     expect(scrubAttribute("\"https:\\//PLNT0N4rtZCI2X:PLNTpDwicsglg8xVjmAWkYTQ@example.invalid/x?mode=none\"", ["AWkYTQ@examp","8xVjmAWkYTQ@example.inv"])).toBe("\"https://<redacted>alid/x?mode=none\"");
   });
   test("a URL with escaped solidi: a registered value spelled as the string spells it is hidden with what the raw-bytes read hides", () => {
-    expect(scrubAttribute("\n  \"detail \\\\\\n https:\\/\\/example.invalid\\/x?mode=debug#tag=ok&access_token=PLNT0WKExLjXJ8uL5KjfrGRx&keep=world ;  \\u00e9 fin\"", ["mode=debug#ta","//example.invalid/x?mod"])).toBe("\"detail \\\\\\n https:<redacted>g=ok&access_token=<redacted>\"");
+    // The reference (framed) writes the same text without the closing quote, which its pair value runs over; the attribute stays one
+    // JSON string with the whitespace around it.
+    expect(scrubAttribute("\n  \"detail \\\\\\n https:\\/\\/example.invalid\\/x?mode=debug#tag=ok&access_token=PLNT0WKExLjXJ8uL5KjfrGRx&keep=world ;  \\u00e9 fin\"", ["mode=debug#ta","//example.invalid/x?mod"])).toBe("\n  \"detail \\\\\\n https:<redacted>g=ok&access_token=<redacted>\"");
   });
   test("escaped solidus in a URL path: read as the strings they encode, the raw-bytes read is kept", () => {
     expect(scrubAttribute("\n  \"http://PLNTvu2qxc4hbi:PLNTXN4xfb48yG1hotaA5cMS@example.invalid\\/x?mode=none\"\n", ["@example.invalid\\/x?mode","4hbi:PLNTXN4xfb48yG1hotaA5cMS@exampl","1hotaA5cMS@example.i"])).toBe("\n  \"http://<redacted><redacted>=none\"\n");
