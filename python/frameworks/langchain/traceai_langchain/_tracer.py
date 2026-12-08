@@ -5,8 +5,9 @@ import math
 import re
 import time
 import traceback
+from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from itertools import chain
 from threading import RLock
@@ -23,6 +24,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -51,7 +53,7 @@ from fi_instrumentation.fi_types import (
 from fi_instrumentation.instrumentation._tracers import FITracer
 from langchain_core.documents import Document
 from pydantic import BaseModel as PydanticBaseModel
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.messages.human import HumanMessage
 from langchain_core.tracers import BaseTracer, LangChainTracer
 from langchain_core.tracers.schemas import Run
@@ -67,6 +69,13 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 _AUDIT_TIMING = False
+
+# Per-step attach slot used by BaseChatModel.stream / astream wrappers so the
+# LLM span started inline during on_chat_model_start becomes current for the
+# underlying SDK call and is detached before yielding to the consumer.
+_stream_attach_slot: ContextVar[Optional[List[Any]]] = ContextVar(
+    "traceai_langchain_stream_attach_slot", default=None
+)
 
 
 @wrapt.decorator  # type: ignore
@@ -115,6 +124,7 @@ class _DictWithLock(ObjectProxy, Generic[K, V]):  # type: ignore
 
 
 class FiTracer(BaseTracer):
+    run_inline = True
     __slots__ = ("_tracer", "_spans_by_run", "_context_by_run")
 
     def _extract_content(self, data: Any) -> Any:
@@ -201,6 +211,9 @@ class FiTracer(BaseTracer):
         self._errors_by_run: Dict[UUID, BaseException] = _DictWithLock[
             UUID, BaseException
         ]()
+        # Propagated child tool errors keyed by ancestor run_id so parent
+        # chain/agent spans reflect tool failures even when caught by ToolNode.
+        self._child_errors_by_run: Dict[UUID, str] = _DictWithLock[UUID, str]()
 
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
@@ -243,6 +256,10 @@ class FiTracer(BaseTracer):
         with self._lock:
             self._spans_by_run[run.id] = span
 
+        slot = _stream_attach_slot.get()
+        if slot is not None and slot[0] == run.id and slot[1] is None:
+            slot[1] = context_api.attach(trace_api.set_span_in_context(span))
+
         # Send initial span data with input
         input_data = None
         if run.inputs:
@@ -259,6 +276,21 @@ class FiTracer(BaseTracer):
         #     output_data=None  # Output not available at start
         # )
 
+    def _propagate_child_error(self, run: Run, description: str) -> None:
+        visited: Set[UUID] = set()
+        parent_id = run.parent_run_id
+        while parent_id is not None and parent_id not in visited:
+            visited.add(parent_id)
+            if (
+                self._spans_by_run.get(parent_id) is not None
+                and self._child_errors_by_run.get(parent_id) is None
+            ):
+                self._child_errors_by_run[parent_id] = description
+            parent_run = self.run_map.get(str(parent_id))
+            if parent_run is None:
+                break
+            parent_id = parent_run.parent_run_id
+
     @audit_timing  # type: ignore
     def _end_trace(self, run: Run) -> None:
         self.run_map.pop(str(run.id), None)
@@ -268,12 +300,34 @@ class FiTracer(BaseTracer):
         captured_context = self._context_by_run.pop(run.id, {})
         is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
         error = self._errors_by_run.pop(run.id, None)
+        child_error = self._child_errors_by_run.pop(run.id, None)
         if span is None:
             return
 
         # Skip the export/processing work while suppressed, but still end the span —
         # an already-started span must be closed or it leaks.
         if not context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None
+            run_type = (run.run_type or "").lower()
+            if not is_interrupt and run.error is None:
+                if run_type == "tool":
+                    tool_output_error = _extract_tool_error(run.outputs, is_tool=True)
+                elif run_type == "chain":
+                    tool_output_error = _extract_tool_error(
+                        run.outputs, inputs=run.inputs, is_tool=False
+                    )
+            if not is_interrupt:
+                if run_type == "tool" and run.error is not None:
+                    detail = _error_description(error, run.error)
+                    self._propagate_child_error(
+                        run, _format_child_tool_error(run.name, detail)
+                    )
+                elif tool_output_error is not None:
+                    tool_name, detail = tool_output_error
+                    resolved_name = tool_name or (run.name if run_type == "tool" else None)
+                    self._propagate_child_error(
+                        run, _format_child_tool_error(resolved_name, detail)
+                    )
             try:
                 _update_span(
                     span,
@@ -281,6 +335,8 @@ class FiTracer(BaseTracer):
                     captured_context,
                     is_interrupt=is_interrupt,
                     error=error,
+                    tool_output_error=tool_output_error,
+                    child_error=child_error,
                 )
 
                 # Send final span data with both input and output
@@ -505,6 +561,158 @@ def _error_description(
     return run_error.split(_TRACEBACK_MARKER, 1)[0].strip() or None
 
 
+_MAX_TOOL_ERROR_DEPTH = 8
+
+
+def _format_child_tool_error(
+    tool_name: Optional[str], detail: Optional[str]
+) -> str:
+    if tool_name and detail:
+        return f"Tool '{tool_name}' failed: {detail}"
+    if detail:
+        return detail
+    if tool_name:
+        return f"Tool '{tool_name}' failed"
+    return "Tool execution failed"
+
+
+def _extract_message_text(content: Any) -> Optional[str]:
+    if isinstance(content, str):
+        return content.strip() or None
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, Mapping):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        if parts:
+            return "\n".join(parts)
+    if content is None:
+        return None
+    text = _safe_json_dumps(content).strip()
+    return text or None
+
+
+def _match_error_tool_message(
+    obj: Any,
+) -> Optional[Tuple[Optional[str], Optional[str], Tuple[Any, ...]]]:
+    """Return (tool_name, error_text, identity_key) if obj is an error ToolMessage."""
+    if isinstance(obj, ToolMessage):
+        if getattr(obj, "status", None) == "error":
+            name = getattr(obj, "name", None)
+            content = getattr(obj, "content", None)
+            identity = (
+                getattr(obj, "id", None),
+                getattr(obj, "tool_call_id", None),
+                name,
+                content if isinstance(content, str) else None,
+            )
+            return name, _extract_message_text(content), identity
+        return None
+    if isinstance(obj, Mapping):
+        if obj.get("status") == "error" and obj.get("type", obj.get("role")) == "tool":
+            name = obj.get("name")
+            content = obj.get("content")
+            identity = (
+                obj.get("id"),
+                obj.get("tool_call_id"),
+                name,
+                content if isinstance(content, str) else None,
+            )
+            return (
+                name if isinstance(name, str) else None,
+                _extract_message_text(content),
+                identity,
+            )
+        id_parts = obj.get("id")
+        kwargs = obj.get("kwargs")
+        if (
+            isinstance(id_parts, list)
+            and id_parts
+            and str(id_parts[-1]).startswith("ToolMessage")
+            and isinstance(kwargs, Mapping)
+            and kwargs.get("status") == "error"
+        ):
+            name = kwargs.get("name")
+            content = kwargs.get("content")
+            identity = (
+                kwargs.get("id"),
+                kwargs.get("tool_call_id"),
+                name,
+                content if isinstance(content, str) else None,
+            )
+            return (
+                name if isinstance(name, str) else None,
+                _extract_message_text(content),
+                identity,
+            )
+    return None
+
+
+def _iter_error_tool_messages(
+    value: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
+) -> Iterator[Tuple[Optional[str], Optional[str], Tuple[Any, ...]]]:
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return
+    if _depth > _MAX_TOOL_ERROR_DEPTH:
+        return
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if obj_id in _seen:
+        return
+    _seen.add(obj_id)
+    try:
+        matched = _match_error_tool_message(value)
+        if matched is not None:
+            yield matched
+            return
+        if isinstance(value, BaseMessage):
+            return
+        if isinstance(value, Mapping):
+            for v in value.values():
+                yield from _iter_error_tool_messages(v, _depth + 1, _seen)
+            return
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                yield from _iter_error_tool_messages(item, _depth + 1, _seen)
+            return
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            for f in dataclasses.fields(value):
+                yield from _iter_error_tool_messages(
+                    getattr(value, f.name, None), _depth + 1, _seen
+                )
+            return
+        if isinstance(value, PydanticBaseModel):
+            fields = getattr(type(value), "model_fields", None)
+            if isinstance(fields, Mapping):
+                for name in fields:
+                    yield from _iter_error_tool_messages(
+                        getattr(value, name, None), _depth + 1, _seen
+                    )
+    finally:
+        _seen.discard(obj_id)
+
+
+def _extract_tool_error(
+    outputs: Any, *, inputs: Any = None, is_tool: bool = False
+) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    if not outputs:
+        return None
+    prior_keys: Set[Tuple[Any, ...]] = set()
+    if not is_tool and inputs is not None:
+        for _, _, identity in _iter_error_tool_messages(inputs):
+            prior_keys.add(identity)
+    for tool_name, error_text, identity in _iter_error_tool_messages(outputs):
+        if not is_tool and identity in prior_keys:
+            continue
+        return tool_name, error_text
+    return None
+
+
 @audit_timing  # type: ignore
 def _update_span(
     span: Span,
@@ -512,15 +720,27 @@ def _update_span(
     captured_context: Dict[str, Any],
     is_interrupt: bool = False,
     error: Optional[BaseException] = None,
+    tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None,
+    child_error: Optional[str] = None,
 ) -> None:
-    failed = run.error is not None and not is_interrupt
+    own_error = run.error is not None and not is_interrupt
+    output_failed = tool_output_error is not None and not is_interrupt
+    child_failed = child_error is not None and not is_interrupt
+    failed = own_error or output_failed or child_failed
     if not failed:
         span.set_status(trace_api.StatusCode.OK)
     else:
+        if own_error:
+            description = _error_description(error, run.error)
+        elif output_failed and tool_output_error is not None:
+            tool_name, detail = tool_output_error
+            description = detail or _format_child_tool_error(tool_name, None)
+        else:
+            description = child_error
         span.set_status(
             trace_api.Status(
                 trace_api.StatusCode.ERROR,
-                None if _legacy_hides_error_details(span) else _error_description(error, run.error),
+                None if _legacy_hides_error_details(span) else description,
             )
         )
     # Failed model outputs contain provider error bodies, headers and request
@@ -819,7 +1039,7 @@ def _echoes_input(inputs: Any, outputs: Any) -> bool:
         _string_leaves(inputs, in_strings, [0], children_of=_input_children)
         _string_leaves(outputs, out_strings, [0])
         text = "\x00".join(out_strings)
-        rendered = safe_json_dumps(outputs)
+        rendered = _safe_json_dumps(outputs)
         for leaf in in_strings:
             if len(leaf) >= _MIN_ECHO_LENGTH and (leaf in text or leaf in rendered or safe_json_dumps(leaf)[1:-1] in rendered):
                 return True
@@ -896,24 +1116,173 @@ def _as_eval_input(values: Iterable[str]) -> Iterator[Tuple[str, str]]:
     yield INPUT_VALUE, json.dumps(values)
 
 
+_MAX_JSON_DEPTH = 32
+
+_MESSAGE_TYPE_TO_ROLE = {
+    "human": "user",
+    "HumanMessageChunk": "user",
+    "ai": "assistant",
+    "AIMessageChunk": "assistant",
+    "system": "system",
+    "SystemMessageChunk": "system",
+    "tool": "tool",
+    "ToolMessageChunk": "tool",
+    "function": "function",
+    "FunctionMessageChunk": "function",
+}
+
+
+def _serialize_base_message(
+    msg: BaseMessage, depth: int, seen: Set[int]
+) -> Dict[str, Any]:
+    msg_type = getattr(msg, "type", None) or ""
+    if msg_type in ("chat", "ChatMessageChunk"):
+        role = getattr(msg, "role", None) or "chat"
+    else:
+        role = _MESSAGE_TYPE_TO_ROLE.get(
+            msg_type, msg_type or type(msg).__name__.lower()
+        )
+    result: Dict[str, Any] = {
+        "role": role,
+        "content": _to_jsonable(getattr(msg, "content", ""), depth + 1, seen),
+    }
+    for field in (
+        "name",
+        "id",
+        "tool_call_id",
+        "status",
+        "tool_calls",
+        "invalid_tool_calls",
+        "artifact",
+        "usage_metadata",
+        "additional_kwargs",
+        "response_metadata",
+    ):
+        val = getattr(msg, field, None)
+        if val is None:
+            continue
+        if isinstance(val, (dict, list)) and not val:
+            continue
+        result[field] = _to_jsonable(val, depth + 1, seen)
+    return result
+
+
+def _to_jsonable(
+    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
+) -> Any:
+    """Convert LangChain messages, documents, dataclasses, and Pydantic models into clean JSON values."""
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, Enum):
+        return _to_jsonable(obj.value, _depth + 1, _seen)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, UUID):
+        return str(obj)
+    if _depth >= _MAX_JSON_DEPTH:
+        return str(obj)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(obj)
+    if obj_id in _seen:
+        return "<circular>"
+    _seen.add(obj_id)
+    try:
+        if isinstance(obj, BaseMessage):
+            return _serialize_base_message(obj, _depth, _seen)
+        if isinstance(obj, Document):
+            doc: Dict[str, Any] = {
+                "page_content": getattr(obj, "page_content", ""),
+                "metadata": _to_jsonable(getattr(obj, "metadata", {}), _depth + 1, _seen),
+            }
+            if (doc_id := getattr(obj, "id", None)) is not None:
+                doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen)
+            return doc
+        if isinstance(obj, Mapping):
+            return {
+                str(k): _to_jsonable(v, _depth + 1, _seen)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            return {
+                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
+                for f in dataclasses.fields(obj)
+            }
+        if isinstance(obj, PydanticBaseModel):
+            fields = getattr(type(obj), "model_fields", None)
+            if isinstance(fields, Mapping):
+                out: Dict[str, Any] = {}
+                for field_name in fields:
+                    out[field_name] = _to_jsonable(
+                        getattr(obj, field_name, None), _depth + 1, _seen
+                    )
+                extra = getattr(obj, "model_extra", None)
+                if isinstance(extra, Mapping):
+                    for ek, ev in extra.items():
+                        out[str(ek)] = _to_jsonable(ev, _depth + 1, _seen)
+                computed = getattr(type(obj), "model_computed_fields", None)
+                if isinstance(computed, Mapping):
+                    for ck in computed:
+                        try:
+                            out[ck] = _to_jsonable(getattr(obj, ck), _depth + 1, _seen)
+                        except Exception:
+                            pass
+                return out
+            for method_name in ("model_dump", "dict"):
+                dumper = getattr(obj, method_name, None)
+                if callable(dumper):
+                    try:
+                        return _to_jsonable(dumper(), _depth + 1, _seen)
+                    except Exception:
+                        continue
+        for method_name in ("model_dump", "to_dict"):
+            dumper = getattr(obj, method_name, None)
+            if callable(dumper) and type(obj).__module__ != "unittest.mock":
+                try:
+                    dumped = dumper()
+                except Exception:
+                    continue
+                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
+                    return _to_jsonable(dumped, _depth + 1, _seen)
+        return str(obj)
+    finally:
+        _seen.discard(obj_id)
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    return safe_json_dumps(_to_jsonable(obj))
+
+
 def _as_raw_input_output(
     run: Run, outputs: Optional[Mapping[str, Any]]
 ) -> Iterator[Tuple[str, Any]]:
     if raw_input := run.inputs:
-        if isinstance(raw_input, dict):
-            yield INPUT_VALUE, safe_json_dumps(_replace_image_blocks(raw_input))
+        if isinstance(raw_input, (Mapping, BaseMessage, PydanticBaseModel)) or (
+            dataclasses.is_dataclass(raw_input) and not isinstance(raw_input, type)
+        ):
+            yield INPUT_VALUE, safe_json_dumps(
+                _replace_image_blocks(_to_jsonable(raw_input))
+            )
         elif hasattr(raw_input, "__dict__"):
-            yield INPUT_VALUE, safe_json_dumps(_replace_image_blocks(raw_input.__dict__))
+            yield INPUT_VALUE, safe_json_dumps(
+                _replace_image_blocks(_to_jsonable(raw_input.__dict__))
+            )
     if raw_output := outputs:
-        if isinstance(raw_output, dict):
-            yield OUTPUT_VALUE, safe_json_dumps(raw_output)
+        if isinstance(raw_output, (Mapping, BaseMessage, PydanticBaseModel)) or (
+            dataclasses.is_dataclass(raw_output) and not isinstance(raw_output, type)
+        ):
+            yield OUTPUT_VALUE, _safe_json_dumps(raw_output)
         elif hasattr(raw_output, "__dict__"):
-            yield OUTPUT_VALUE, safe_json_dumps(raw_output.__dict__)
+            yield OUTPUT_VALUE, _safe_json_dumps(raw_output.__dict__)
 
 
 def _as_query(values: Iterable[str]) -> Iterator[Tuple[str, str]]:
     if values:
-        yield INPUT_VALUE, safe_json_dumps(values)
+        yield INPUT_VALUE, _safe_json_dumps(values)
 
 
 def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
@@ -924,7 +1293,7 @@ def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
         yield value
     else:
         obj = dict(_replace_nan(obj))
-        yield safe_json_dumps(obj)
+        yield _safe_json_dumps(obj)
         yield FiMimeTypeValues.JSON.value
 
 
@@ -1174,7 +1543,7 @@ def _parse_prompt_template(
                 if (value := inputs.get(variable)) is not None:
                     template_variables[variable] = value
             if template_variables:
-                yield GEN_AI_PROMPT_TEMPLATE_VARIABLES, safe_json_dumps(template_variables)
+                yield GEN_AI_PROMPT_TEMPLATE_VARIABLES, _safe_json_dumps(template_variables)
 
 
 @stop_on_exception
@@ -1189,7 +1558,7 @@ def _invocation_parameters(run: Run) -> Iterator[Tuple[str, str]]:
         assert isinstance(
             invocation_parameters, Mapping
         ), f"expected Mapping, found {type(invocation_parameters)}"
-        yield GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(invocation_parameters)
+        yield GEN_AI_REQUEST_PARAMETERS, _safe_json_dumps(invocation_parameters)
 
 
 @stop_on_exception
@@ -1387,7 +1756,7 @@ def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
         yield GEN_AI_CONVERSATION_ID, legacy_session_id
 
     # Also include the full metadata as JSON for completeness
-    yield METADATA, safe_json_dumps(metadata)
+    yield METADATA, _safe_json_dumps(metadata)
 
 
 @stop_on_exception
@@ -1426,7 +1795,7 @@ def _as_document(document: Any) -> Iterator[Tuple[str, Any]]:
         assert isinstance(
             metadata, Mapping
         ), f"expected Mapping, found {type(metadata)}"
-        yield DOCUMENT_METADATA, safe_json_dumps(metadata)
+        yield DOCUMENT_METADATA, _safe_json_dumps(metadata)
 
 
 def _as_utc_nano(dt: datetime) -> int:
