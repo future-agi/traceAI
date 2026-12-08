@@ -211,9 +211,12 @@ class FiTracer(BaseTracer):
         self._errors_by_run: Dict[UUID, BaseException] = _DictWithLock[
             UUID, BaseException
         ]()
-        # Propagated child tool errors keyed by ancestor run_id so parent
-        # chain/agent spans reflect tool failures even when caught by ToolNode.
-        self._child_errors_by_run: Dict[UUID, str] = _DictWithLock[UUID, str]()
+        # Propagated child tool errors keyed by ancestor run_id as
+        # (tool_name, detail, from_output) so parent chain/agent spans reflect
+        # tool failures even when caught by ToolNode while respecting hide_outputs.
+        self._child_errors_by_run: Dict[
+            UUID, Tuple[Optional[str], Optional[str], bool]
+        ] = _DictWithLock[UUID, Tuple[Optional[str], Optional[str], bool]]()
 
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
@@ -276,31 +279,45 @@ class FiTracer(BaseTracer):
         #     output_data=None  # Output not available at start
         # )
 
-    def _propagate_child_error(self, run: Run, description: str) -> None:
+    def _propagate_child_error(
+        self,
+        run: Run,
+        tool_name: Optional[str],
+        detail: Optional[str],
+        *,
+        from_output: bool,
+    ) -> None:
         visited: Set[UUID] = set()
         parent_id = run.parent_run_id
-        while parent_id is not None and parent_id not in visited:
-            visited.add(parent_id)
-            if (
-                self._spans_by_run.get(parent_id) is not None
-                and self._child_errors_by_run.get(parent_id) is None
-            ):
-                self._child_errors_by_run[parent_id] = description
-            parent_run = self.run_map.get(str(parent_id))
-            if parent_run is None:
-                break
-            parent_id = parent_run.parent_run_id
+        with self._lock:
+            while parent_id is not None and parent_id not in visited:
+                visited.add(parent_id)
+                if (
+                    self._spans_by_run.get(parent_id) is not None
+                    and self._child_errors_by_run.get(parent_id) is None
+                ):
+                    self._child_errors_by_run[parent_id] = (
+                        tool_name,
+                        detail,
+                        from_output,
+                    )
+                parent_run = self.run_map.get(str(parent_id))
+                if parent_run is None:
+                    break
+                parent_id = parent_run.parent_run_id
 
     @audit_timing  # type: ignore
     def _end_trace(self, run: Run) -> None:
-        self.run_map.pop(str(run.id), None)
-        # Drain all per-run bookkeeping BEFORE any early return so nothing leaks if
-        # instrumentation is suppressed only at end time (started unsuppressed).
-        span = self._spans_by_run.pop(run.id, None)
-        captured_context = self._context_by_run.pop(run.id, {})
-        is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
-        error = self._errors_by_run.pop(run.id, None)
-        child_error = self._child_errors_by_run.pop(run.id, None)
+        # Drain all per-run bookkeeping atomically under self._lock BEFORE any
+        # early return so concurrent child propagation cannot re-insert an entry
+        # after teardown and nothing leaks under suppression.
+        with self._lock:
+            self.run_map.pop(str(run.id), None)
+            span = self._spans_by_run.pop(run.id, None)
+            captured_context = self._context_by_run.pop(run.id, {})
+            is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
+            error = self._errors_by_run.pop(run.id, None)
+            child_error = self._child_errors_by_run.pop(run.id, None)
         if span is None:
             return
 
@@ -320,13 +337,13 @@ class FiTracer(BaseTracer):
                 if run_type == "tool" and run.error is not None:
                     detail = _error_description(error, run.error)
                     self._propagate_child_error(
-                        run, _format_child_tool_error(run.name, detail)
+                        run, run.name, detail, from_output=False
                     )
                 elif tool_output_error is not None:
                     tool_name, detail = tool_output_error
                     resolved_name = tool_name or (run.name if run_type == "tool" else None)
                     self._propagate_child_error(
-                        run, _format_child_tool_error(resolved_name, detail)
+                        run, resolved_name, detail, from_output=True
                     )
             try:
                 _update_span(
@@ -596,36 +613,39 @@ def _extract_message_text(content: Any) -> Optional[str]:
     return text or None
 
 
+def _hides_output_content(span: Span) -> bool:
+    config = getattr(span, "_self_config", None)
+    return isinstance(config, TraceConfig) and any(
+        getattr(config, name, False)
+        for name in ("hide_outputs", "hide_output_messages", "hide_output_text")
+    )
+
+
 def _match_error_tool_message(
     obj: Any,
-) -> Optional[Tuple[Optional[str], Optional[str], Tuple[Any, ...]]]:
-    """Return (tool_name, error_text, identity_key) if obj is an error ToolMessage."""
+) -> Optional[Tuple[Optional[str], Optional[str], Any, Any]]:
+    """Return (tool_name, error_text, msg_id, tool_call_id) if obj is an error ToolMessage."""
     if isinstance(obj, ToolMessage):
         if getattr(obj, "status", None) == "error":
             name = getattr(obj, "name", None)
             content = getattr(obj, "content", None)
-            identity = (
+            text = _extract_message_text(content)
+            return (
+                name if isinstance(name, str) else None,
+                text,
                 getattr(obj, "id", None),
                 getattr(obj, "tool_call_id", None),
-                name,
-                content if isinstance(content, str) else None,
             )
-            return name, _extract_message_text(content), identity
         return None
     if isinstance(obj, Mapping):
         if obj.get("status") == "error" and obj.get("type", obj.get("role")) == "tool":
             name = obj.get("name")
-            content = obj.get("content")
-            identity = (
-                obj.get("id"),
-                obj.get("tool_call_id"),
-                name,
-                content if isinstance(content, str) else None,
-            )
+            text = _extract_message_text(obj.get("content"))
             return (
                 name if isinstance(name, str) else None,
-                _extract_message_text(content),
-                identity,
+                text,
+                obj.get("id"),
+                obj.get("tool_call_id"),
             )
         id_parts = obj.get("id")
         kwargs = obj.get("kwargs")
@@ -637,24 +657,19 @@ def _match_error_tool_message(
             and kwargs.get("status") == "error"
         ):
             name = kwargs.get("name")
-            content = kwargs.get("content")
-            identity = (
-                kwargs.get("id"),
-                kwargs.get("tool_call_id"),
-                name,
-                content if isinstance(content, str) else None,
-            )
+            text = _extract_message_text(kwargs.get("content"))
             return (
                 name if isinstance(name, str) else None,
-                _extract_message_text(content),
-                identity,
+                text,
+                kwargs.get("id"),
+                kwargs.get("tool_call_id"),
             )
     return None
 
 
 def _iter_error_tool_messages(
     value: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
-) -> Iterator[Tuple[Optional[str], Optional[str], Tuple[Any, ...]]]:
+) -> Iterator[Tuple[Optional[str], Optional[str], Any, Any]]:
     if value is None or isinstance(value, (bool, int, float, str, bytes)):
         return
     if _depth > _MAX_TOOL_ERROR_DEPTH:
@@ -702,13 +717,19 @@ def _extract_tool_error(
 ) -> Optional[Tuple[Optional[str], Optional[str]]]:
     if not outputs:
         return None
-    prior_keys: Set[Tuple[Any, ...]] = set()
+    prior_exact: Set[Tuple[Any, Any, Any, Any]] = set()
+    prior_without_id: Set[Tuple[Any, Any, Any]] = set()
     if not is_tool and inputs is not None:
-        for _, _, identity in _iter_error_tool_messages(inputs):
-            prior_keys.add(identity)
-    for tool_name, error_text, identity in _iter_error_tool_messages(outputs):
-        if not is_tool and identity in prior_keys:
-            continue
+        for tool_name, error_text, msg_id, tool_call_id in _iter_error_tool_messages(inputs):
+            prior_exact.add((msg_id, tool_call_id, tool_name, error_text))
+            if msg_id is None:
+                prior_without_id.add((tool_call_id, tool_name, error_text))
+    for tool_name, error_text, msg_id, tool_call_id in _iter_error_tool_messages(outputs):
+        if not is_tool:
+            if (msg_id, tool_call_id, tool_name, error_text) in prior_exact:
+                continue
+            if (tool_call_id, tool_name, error_text) in prior_without_id:
+                continue
         return tool_name, error_text
     return None
 
@@ -721,7 +742,7 @@ def _update_span(
     is_interrupt: bool = False,
     error: Optional[BaseException] = None,
     tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None,
-    child_error: Optional[str] = None,
+    child_error: Optional[Tuple[Optional[str], Optional[str], bool]] = None,
 ) -> None:
     own_error = run.error is not None and not is_interrupt
     output_failed = tool_output_error is not None and not is_interrupt
@@ -730,13 +751,23 @@ def _update_span(
     if not failed:
         span.set_status(trace_api.StatusCode.OK)
     else:
+        hide_output_detail = _hides_output_content(span)
         if own_error:
             description = _error_description(error, run.error)
         elif output_failed and tool_output_error is not None:
             tool_name, detail = tool_output_error
-            description = detail or _format_child_tool_error(tool_name, None)
+            if hide_output_detail:
+                description = _format_child_tool_error(tool_name, None)
+            else:
+                description = detail or _format_child_tool_error(tool_name, None)
+        elif child_error is not None:
+            tool_name, detail, from_output = child_error
+            if from_output and hide_output_detail:
+                description = _format_child_tool_error(tool_name, None)
+            else:
+                description = _format_child_tool_error(tool_name, detail)
         else:
-            description = child_error
+            description = None
         span.set_status(
             trace_api.Status(
                 trace_api.StatusCode.ERROR,
@@ -1173,6 +1204,8 @@ def _to_jsonable(
     """Convert LangChain messages, documents, dataclasses, and Pydantic models into clean JSON values."""
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(obj)}>"
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, Enum):
@@ -1216,7 +1249,12 @@ def _to_jsonable(
             fields = getattr(type(obj), "model_fields", None)
             if isinstance(fields, Mapping):
                 out: Dict[str, Any] = {}
-                for field_name in fields:
+                for field_name, field_info in fields.items():
+                    if (
+                        getattr(field_info, "exclude", None) is True
+                        or getattr(field_info, "repr", None) is False
+                    ):
+                        continue
                     out[field_name] = _to_jsonable(
                         getattr(obj, field_name, None), _depth + 1, _seen
                     )
@@ -1226,7 +1264,9 @@ def _to_jsonable(
                         out[str(ek)] = _to_jsonable(ev, _depth + 1, _seen)
                 computed = getattr(type(obj), "model_computed_fields", None)
                 if isinstance(computed, Mapping):
-                    for ck in computed:
+                    for ck, cinfo in computed.items():
+                        if getattr(cinfo, "repr", None) is False:
+                            continue
                         try:
                             out[ck] = _to_jsonable(getattr(obj, ck), _depth + 1, _seen)
                         except Exception:
@@ -1239,7 +1279,7 @@ def _to_jsonable(
                         return _to_jsonable(dumper(), _depth + 1, _seen)
                     except Exception:
                         continue
-        for method_name in ("model_dump", "to_dict"):
+        for method_name in ("model_dump", "to_dict", "dict"):
             dumper = getattr(obj, method_name, None)
             if callable(dumper) and type(obj).__module__ != "unittest.mock":
                 try:

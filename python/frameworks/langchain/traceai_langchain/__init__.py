@@ -213,11 +213,22 @@ class _BaseCallbackManagerInit:
             instance.add_handler(self._tracer, True)
 
 
+def _coerce_run_id(raw_id: Any) -> Optional[UUID]:
+    if isinstance(raw_id, UUID):
+        return raw_id
+    if isinstance(raw_id, str):
+        try:
+            return UUID(raw_id)
+        except ValueError:
+            return None
+    return None
+
+
 def _extract_run_id_from_manager(args: Any, kwargs: Any) -> Optional[UUID]:
     run_manager = kwargs.get("run_manager")
     if run_manager is None and len(args) >= 3:
         run_manager = args[2]
-    return getattr(run_manager, "run_id", None)
+    return _coerce_run_id(getattr(run_manager, "run_id", None))
 
 
 def _extract_run_id_from_managers(args: Any, kwargs: Any) -> Optional[UUID]:
@@ -225,24 +236,24 @@ def _extract_run_id_from_managers(args: Any, kwargs: Any) -> Optional[UUID]:
     if run_managers is None and len(args) >= 3:
         run_managers = args[2]
     if isinstance(run_managers, list) and len(run_managers) == 1:
-        return getattr(run_managers[0], "run_id", None)
+        return _coerce_run_id(getattr(run_managers[0], "run_id", None))
     return None
 
 
 def _inject_stream_run_id(
     args: Tuple[Any, ...], kwargs: Dict[str, Any]
 ) -> Tuple[UUID, Tuple[Any, ...], Dict[str, Any]]:
-    """Copy the call's config dict with a known run_id without mutating caller state."""
+    """Copy the call's config dict with a UUID run_id without mutating caller state."""
     if len(args) >= 2:
         cfg = dict(args[1]) if isinstance(args[1], Mapping) else {}
-        run_id = cfg.get("run_id") or uuid4()
+        run_id = _coerce_run_id(cfg.get("run_id")) or uuid4()
         cfg["run_id"] = run_id
         new_args = (*args[:1], cfg, *args[2:])
         return run_id, new_args, kwargs
     new_kwargs = dict(kwargs)
     raw_cfg = new_kwargs.get("config")
     cfg = dict(raw_cfg) if isinstance(raw_cfg, Mapping) else {}
-    run_id = cfg.get("run_id") or uuid4()
+    run_id = _coerce_run_id(cfg.get("run_id")) or uuid4()
     cfg["run_id"] = run_id
     new_kwargs["config"] = cfg
     return run_id, args, new_kwargs
@@ -402,7 +413,9 @@ class _ChatModelStreamWrapper:
             except StopIteration:
                 return
             finally:
-                gen.close()
+                close = getattr(gen, "close", None)
+                if callable(close):
+                    close()
 
         return _iter()
 
@@ -449,7 +462,9 @@ class _ChatModelAsyncStreamWrapper:
             except StopAsyncIteration:
                 return
             finally:
-                await gen.aclose()
+                aclose = getattr(gen, "aclose", None)
+                if callable(aclose):
+                    await aclose()
 
         return _aiter()
 

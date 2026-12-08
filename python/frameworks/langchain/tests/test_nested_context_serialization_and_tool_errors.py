@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 import logging
 from typing import Any, AsyncIterator, Iterator, List, Optional
+from uuid import uuid4
 
 import pytest
 from fi_instrumentation import TraceConfig
@@ -26,6 +27,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from pydantic import BaseModel, Field, computed_field
 
 from traceai_langchain import LangChainInstrumentor
 
@@ -275,10 +277,67 @@ async def test_chat_model_exception_detaches_otel_context():
 
 
 @pytest.mark.asyncio
+async def test_chat_model_stream_and_astream_accept_string_run_id():
+    with _instrumented() as (provider, exporter, _):
+        model = _ChildSpanChatModel(provider=provider)
+        chunks = [c.content async for c in model.astream([HumanMessage(content="hi")], config={"run_id": str(uuid4())})]
+        assert "".join(chunks) == "part-1 part-2"
+        assert not trace_api.get_current_span().get_span_context().is_valid
+
+    spans = exporter.get_finished_spans()
+    by_name = {s.name: s for s in spans}
+    assert len({s.context.trace_id for s in spans}) == 1
+    assert by_name["AsyncMessagesStream"].parent is not None
+    assert by_name["AsyncMessagesStream"].parent.span_id == by_name["_ChildSpanChatModel"].context.span_id
+
+    with _instrumented() as (provider, exporter, _):
+        model = _ChildSpanChatModel(provider=provider)
+        chunks = [c.content for c in model.stream([HumanMessage(content="hi")], config={"run_id": str(uuid4())})]
+        assert "".join(chunks) == "part-1 part-2"
+        assert not trace_api.get_current_span().get_span_context().is_valid
+
+    spans = exporter.get_finished_spans()
+    by_name = {s.name: s for s in spans}
+    assert len({s.context.trace_id for s in spans}) == 1
+    assert by_name["MessagesStream"].parent is not None
+    assert by_name["MessagesStream"].parent.span_id == by_name["_ChildSpanChatModel"].context.span_id
+
+
+def test_uninstrument_and_reinstrument_restores_chat_and_llm_wrappers():
+    from langchain_core.language_models.llms import BaseLLM
+
+    orig_chat_gen = BaseChatModel._generate_with_cache
+    orig_chat_agen = BaseChatModel._agenerate_with_cache
+    orig_chat_stream = BaseChatModel.stream
+    orig_chat_astream = BaseChatModel.astream
+    orig_llm_gen = BaseLLM._generate_helper
+    orig_llm_agen = BaseLLM._agenerate_helper
+
+    for _ in range(2):
+        with _instrumented() as (provider, exporter, _):
+            assert BaseChatModel._generate_with_cache is not orig_chat_gen
+            assert BaseChatModel._agenerate_with_cache is not orig_chat_agen
+            assert BaseChatModel.stream is not orig_chat_stream
+            assert BaseChatModel.astream is not orig_chat_astream
+            assert BaseLLM._generate_helper is not orig_llm_gen
+            assert BaseLLM._agenerate_helper is not orig_llm_agen
+            _ChildSpanChatModel(provider=provider).invoke([HumanMessage(content="ok")])
+            assert len({s.context.trace_id for s in exporter.get_finished_spans()}) == 1
+
+        assert BaseChatModel._generate_with_cache is orig_chat_gen
+        assert BaseChatModel._agenerate_with_cache is orig_chat_agen
+        assert BaseChatModel.stream is orig_chat_stream
+        assert BaseChatModel.astream is orig_chat_astream
+        assert BaseLLM._generate_helper is orig_llm_gen
+        assert BaseLLM._agenerate_helper is orig_llm_agen
+
+
+@pytest.mark.asyncio
 async def test_async_anthropic_inside_langchain_chat_model_nests_without_warnings(caplog):
     anthropic = pytest.importorskip("anthropic")
     httpx = pytest.importorskip("httpx")
-    from traceai_anthropic import AnthropicInstrumentor
+    traceai_anthropic = pytest.importorskip("traceai_anthropic")
+    AnthropicInstrumentor = traceai_anthropic.AnthropicInstrumentor
 
     payload = {
         "id": "msg_nested",
@@ -396,12 +455,13 @@ def test_chain_and_tool_io_serialize_messages_and_dataclasses_as_json():
         assert "response_metadata={" not in raw_json
 
     agent_in = json.loads(agent_attrs["input.value"])
-    assert agent_in["input"]["messages"] == [
-        {"role": "user", "content": "What is the weather in Tokyo?"}
-    ]
+    assert len(agent_in["input"]["messages"]) == 1
+    assert agent_in["input"]["messages"][0]["role"] == "user"
+    assert agent_in["input"]["messages"][0]["content"] == "What is the weather in Tokyo?"
 
     agent_out = json.loads(agent_attrs["output.value"])
-    assert agent_out["messages"][0] == {"role": "user", "content": "What is the weather in Tokyo?"}
+    assert agent_out["messages"][0]["role"] == "user"
+    assert agent_out["messages"][0]["content"] == "What is the weather in Tokyo?"
     assert agent_out["messages"][1]["role"] == "tool"
     assert agent_out["messages"][1]["name"] == "lookup"
     assert agent_out["messages"][1]["content"] == "Found result for tokyo"
@@ -414,6 +474,44 @@ def test_chain_and_tool_io_serialize_messages_and_dataclasses_as_json():
     tool_out = json.loads(tool_attrs["output.value"])
     assert tool_out["output"]["role"] == "tool"
     assert tool_out["output"]["content"] == "Found result for tokyo"
+
+
+def test_pydantic_excluded_and_non_repr_fields_and_bytes_are_not_leaked():
+    class _SecretState(BaseModel):
+        public_label: str
+        messages: list[BaseMessage]
+        payload: bytes
+        api_token: str = Field(exclude=True)
+        internal_secret: str = Field(repr=False)
+
+        @computed_field(repr=False)
+        @property
+        def hidden_computed(self) -> str:
+            return "SECRET_COMPUTED_VAL"
+
+    state = _SecretState(
+        public_label="ok",
+        messages=[HumanMessage(content="hello")],
+        payload=b"\x00\x01\x02\x03",
+        api_token="SECRET_EXCLUDED_TOKEN",
+        internal_secret="SECRET_REPR_FALSE",
+    )
+
+    with _instrumented() as (_, exporter, _):
+        RunnableLambda(lambda s: s).with_config(run_name="SecretChain").invoke(state)
+
+    span = next(s for s in exporter.get_finished_spans() if s.name == "SecretChain")
+    for attr_key in ("input.value", "output.value"):
+        raw = span.attributes[attr_key]
+        assert "SECRET_EXCLUDED_TOKEN" not in raw
+        assert "SECRET_REPR_FALSE" not in raw
+        assert "SECRET_COMPUTED_VAL" not in raw
+        parsed = json.loads(raw)
+        body = parsed.get("input", parsed.get("output", parsed))
+        assert body["public_label"] == "ok"
+        assert body["payload"] == "<bytes len=4>"
+        assert body["messages"][0]["role"] == "user"
+        assert body["messages"][0]["content"] == "hello"
 
 
 def test_self_referential_io_does_not_crash_serialization():
@@ -531,6 +629,89 @@ def test_tool_node_error_message_without_child_tool_marks_ancestors_and_not_down
     assert by_name["tools"].status.status_code is StatusCode.ERROR
     assert by_name["ReAct Agent"].status.status_code is StatusCode.ERROR
     assert by_name["format_reply"].status.status_code is StatusCode.OK
+
+
+def test_passthrough_with_assigned_id_stays_ok_and_multimodal_new_error_detected():
+    with _instrumented() as (_, exporter, _):
+        # Input has id=None; reducer assigns an id in output -> still passthrough (OK).
+        def reducer_passthrough(state):
+            old = state["messages"][0]
+            assigned = old.model_copy(update={"id": "lc_auto_assigned_1"})
+            return {"messages": [assigned, AIMessage(content="ack")]}
+
+        RunnableLambda(reducer_passthrough).with_config(run_name="PassthroughWithNewId").invoke(
+            {
+                "messages": [
+                    ToolMessage(
+                        content="prior error",
+                        name="search",
+                        tool_call_id="c_same",
+                        id=None,
+                        status="error",
+                    )
+                ]
+            }
+        )
+
+        # Input has multimodal error; output produces a distinct multimodal error with same tool_call_id -> ERROR.
+        def new_multimodal_error(state):
+            return {
+                "messages": [
+                    ToolMessage(
+                        content=[{"type": "text", "text": "fresh rate-limit error"}],
+                        name="search",
+                        tool_call_id="c_same",
+                        status="error",
+                    )
+                ]
+            }
+
+        RunnableLambda(new_multimodal_error).with_config(run_name="FreshMultimodalError").invoke(
+            {
+                "messages": [
+                    ToolMessage(
+                        content=[{"type": "text", "text": "older error"}],
+                        name="search",
+                        tool_call_id="c_same",
+                        status="error",
+                    )
+                ]
+            }
+        )
+
+    by_name = {s.name: s for s in exporter.get_finished_spans()}
+    assert by_name["PassthroughWithNewId"].status.status_code is StatusCode.OK
+    assert by_name["FreshMultimodalError"].status.status_code is StatusCode.ERROR
+    assert "fresh rate-limit error" in (by_name["FreshMultimodalError"].status.description or "")
+
+
+def test_hide_outputs_does_not_leak_tool_error_content_in_status_description():
+    if not NATIVE_ERROR_POLICY:
+        pytest.skip("explicit hide_error_details=False requires core >=1.2")
+
+    secret = "SECRET_OUTPUT_ERROR_7744"
+
+    @tool
+    def search(query: str) -> str:
+        """Search web."""
+        raise ToolException(f"failed with {secret}")
+
+    search.handle_tool_error = True
+
+    with _instrumented(TraceConfig(hide_outputs=True, hide_error_details=False)) as (_, exporter, _):
+        def agent(_):
+            msg = search.invoke({"name": "search", "args": {"query": "q"}, "id": "c_hide", "type": "tool_call"})
+            return {"messages": [msg]}
+
+        RunnableLambda(agent).with_config(run_name="ReAct Agent").invoke({"input": "q"})
+
+    by_name = {s.name: s for s in exporter.get_finished_spans()}
+    for name in ("search", "ReAct Agent"):
+        span = by_name[name]
+        assert span.status.status_code is StatusCode.ERROR
+        assert secret not in (span.status.description or "")
+        for val in (span.attributes or {}).values():
+            assert secret not in str(val)
 
 
 @pytest.mark.parametrize(

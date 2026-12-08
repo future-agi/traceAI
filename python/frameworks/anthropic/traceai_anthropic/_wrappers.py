@@ -515,6 +515,8 @@ def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) ->
     """Recursively convert SDK models and dataclasses into plain JSON-serializable values."""
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(obj)}>"
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, Enum):
