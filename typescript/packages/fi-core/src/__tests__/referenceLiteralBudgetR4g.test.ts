@@ -55,6 +55,7 @@ test("an array of secrets changed in place between two calls is read with the se
   // The scrubber's own output: it hides the closing quote the earlier pin showed as well (no reference run covers this row).
   expect(scrubValue(text, secrets)).toBe('k "<redacted> QRS1 end');
   secrets[2] = 'XYZ" QRS1';
-  expect(scrubValue(text, secrets)).toBe("k <redacted> QRS1 end");
-  expect(scrubValue(text, [...secrets])).toBe("k <redacted> QRS1 end");
+  // The third secret, XYZ" QRS1, runs into QRS1, so the run is hidden through it (the earlier pin showed QRS1).
+  expect(scrubValue(text, secrets)).toBe("k <redacted> end");
+  expect(scrubValue(text, [...secrets])).toBe("k <redacted> end");
 });
