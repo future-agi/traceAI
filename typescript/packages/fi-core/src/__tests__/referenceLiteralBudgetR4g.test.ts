@@ -52,10 +52,19 @@ describe("the read of a JSON text held by a JSON string literal has a node budge
 test("an array of secrets changed in place between two calls is read with the secrets it holds", () => {
   const text = 'k "a\\nBCDEFGHI PQRSTUVWXYZ" QRS1 end';
   const secrets = ["nBCDEFGHI", 'PQRSTUVWXYZ"', "zzzzzzzzzz"];
-  // The registered value PQRSTUVWXYZ" ends with the string's closing quote, so the quote is hidden with it.
-  expect(scrubValue(text, secrets)).toBe('k "<redacted> QRS1 end');
+  // No reference run covers this text, so the outputs are not pinned: each call reads the secrets the array holds at that call (the same
+  // output as a fresh copy of the array), the two arrays read differently, and neither output shows four code points of a registered value.
+  const runsShown = (output: string, registered: readonly string[]) => registered.flatMap(value => {
+    const points = Array.from(value), runs: string[] = [];
+    for (let i = 0; i + 4 <= points.length; i++) if (output.includes(points.slice(i, i + 4).join(""))) runs.push(points.slice(i, i + 4).join(""));
+    return runs;
+  });
+  const before = scrubValue(text, [...secrets]);
+  expect(scrubValue(text, secrets)).toBe(before);
+  expect(runsShown(before, secrets)).toEqual([]);
   secrets[2] = 'XYZ" QRS1';
-  // The third registered value, XYZ" QRS1, runs from the closing quote into QRS1, so the run is hidden through it.
-  expect(scrubValue(text, secrets)).toBe("k <redacted> end");
-  expect(scrubValue(text, [...secrets])).toBe("k <redacted> end");
+  const after = scrubValue(text, [...secrets]);
+  expect(scrubValue(text, secrets)).toBe(after);
+  expect(after).not.toBe(before);
+  expect(runsShown(after, secrets)).toEqual([]);
 });

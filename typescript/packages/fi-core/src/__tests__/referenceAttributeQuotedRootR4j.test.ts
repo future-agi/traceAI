@@ -89,14 +89,12 @@ describe("an attribute that is one JSON string with overlapping known secrets sp
     expect(scrubValue(input, secrets)).toBe(reference);
     if (!HIDES_MORE.has(label)) expect(scrubAttribute(input, secrets)).toBe(reference);
     else {
-      // scrubAttribute writes these rows differently (it hides the whole leaf, or writes the root without its white space): it shows no
-      // run of a known secret that neither the reference output nor scrubValue's output shows.
+      // scrubAttribute writes these rows differently (it hides the whole leaf, or writes the root without its white space): every run of a
+      // known secret it shows is one the reference output shows, or every one is one scrubValue's output shows (one oracle at a time).
       const attribute = scrubAttribute(input, secrets), value = scrubValue(input, secrets);
       expect(typeof JSON.parse(attribute.trim())).toBe("string");
-      for (const secret of secrets) {
-        const allowed = new Set([...shownRuns(reference, secret), ...shownRuns(value, secret)]);
-        expect(shownRuns(attribute, secret).filter(run => !allowed.has(run))).toEqual([]);
-      }
+      const within = (oracle: string) => secrets.every(secret => { const allowed = new Set(shownRuns(oracle, secret)); return shownRuns(attribute, secret).every(run => allowed.has(run)); });
+      expect(within(reference) || within(value)).toBe(true);
     }
   });
 });

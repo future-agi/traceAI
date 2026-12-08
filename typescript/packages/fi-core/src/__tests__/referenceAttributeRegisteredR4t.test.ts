@@ -212,9 +212,11 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
       try { const node: unknown = JSON.parse(c.input); kind = typeof node; } catch { /* prose */ }
       if (kind === "string" && !isJSONString(attr)) invalid.push(c.id);
       if (wholeValue(value)) continue;
-      const values = plants(c.input), shown = windowsShown(value, values), reference = references.get(c.id);
-      if (reference !== undefined) for (const window of windowsShown(reference, values)) shown.add(window);
-      if ([...windowsShown(attr, values)].some(window => !shown.has(window))) above.push(c.id);
+      // Every window the attribute shows is one scrubValue shows, or (a row the reference was read on) every one is one the reference
+      // output shows: one oracle at a time.
+      const values = plants(c.input), reference = references.get(c.id), attrWindows = [...windowsShown(attr, values)];
+      const within = (oracle: string) => { const allowed = windowsShown(oracle, values); return attrWindows.every(window => allowed.has(window)); };
+      if (!within(value) && !(reference !== undefined && within(reference))) above.push(c.id);
     }
     expect({ above: above.length, invalid: invalid.length, firstAbove: above.slice(0, 5) }).toEqual({ above: 0, invalid: 0, firstAbove: [] });
   }, 300000);
