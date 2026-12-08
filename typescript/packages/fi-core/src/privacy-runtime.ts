@@ -3683,9 +3683,12 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
   // A text read on its own takes the joined edits before its passes and the overlap union after them (overlapUnion); the texts its own
   // passes read inside it (its JSON owners and literals) do not.
   const union = nested || unionReading || typeof value !== "string" ? undefined : overlapUnion(value, secrets, budget, framed, incomplete || incompleteURLs);
+  // A whole JSON document read on its own is parsed by the reference, which reads each of its strings (leaves and keys) as a text of its
+  // own. Decided once, on the text as given, before any edit.
+  const document = !nested && !unionReading && typeof value === "string" && wholeContainer(value);
   if (union) value = union.text;
   const outer = unionReading;
-  unionReading = true;
+  unionReading = outer || !document;
   let out: string;
   try {
     out = typeof value !== "string" || !secretIn(value, secrets) ? embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested)
