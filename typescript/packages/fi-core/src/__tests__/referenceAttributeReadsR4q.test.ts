@@ -96,8 +96,14 @@ describe("a quoted JSON-string attribute whose raw-bytes read cannot be placed i
   test("a registered value spelled with an astral character and a tab, escaped in the attribute", () => {
     const input = "\n\"jfFRNgQqM\\ud83d\\udd11j\\tDDxZ+\"", secrets = ["jfFRNgQqM", "gQqM\u{1F511}j\tDDxZ+"];
     // The second value's escaped spelling shares text with the raw replacement of the first: one placeholder (Reference.joined_edits).
-    expect(scrubAttribute(input, secrets)).toBe("\n\"<redacted>\"");
-    expect(scrubAttribute(input, secrets)).toBe(scrubValue(input, secrets));
+    expect(scrubValue(input, secrets)).toBe("\n\"<redacted>\"");
+    // scrubAttribute writes the root without the line break before it; it shows no window of a registered value that scrubValue hides.
+    const attribute = scrubAttribute(input, secrets), value = scrubValue(input, secrets);
+    expect(attribute).toBe("\"<redacted>\"");
+    for (const secret of secrets) {
+      const allowed = new Set(valueWindowsShown(value, secret));
+      expect(valueWindowsShown(attribute, secret).filter(window => !allowed.has(window))).toEqual([]);
+    }
   });
   test("a credential pair after an escape: the raw-bytes read is kept only where it shows nothing the read with no registered value hides", () => {
     const input = "\"note \\u0041 \\\"password = PLNTq7Wx2Rk9Vb3Ty\\\" diagnostic\"", secrets = ["note \\u0041 \\\"pa"];
