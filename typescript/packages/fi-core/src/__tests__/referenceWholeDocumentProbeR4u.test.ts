@@ -55,7 +55,8 @@ const spaced = "{\"a\": \"PLNTaaaa1111\", \"b\": \"PLNTbbbb2222\"}";
 const spacedValues = ["aaaa1111\", \"b\": \"PL", "1111\", \"b\": \"PLNTbbbb"];
 const changed = "{\"password\": \"x1\", \"a\": \"PLNTaaaa1111\", \"b\": \"PLNTbbbb2222\"}";
 
-// [label, input, registered values, framed, reference output] (path "", depth 0)
+// [label, input, registered values, framed, reference output] (path "", depth 0). The plain-key rows are controls: the registered
+// value is not in them, so they check only that the read keeps the document as the reference does and does not throw.
 const DOCUMENTS: [string, unknown, string[], boolean, unknown][] = [
   ["a compact document, two values across a member boundary (framed)", compact, compactValues, true, "{\"a\":\"PLNT<redacted>2222\"}"],
   ["a compact document, two values across a member boundary (prose)", compact, compactValues, false, "{\"a\":\"PLNT<redacted>2222\"}"],
@@ -70,7 +71,8 @@ const DOCUMENTS: [string, unknown, string[], boolean, unknown][] = [
 const named = "PLNTqzvwxb98765", plain = "loremipsumdolor";
 const one = [named], two = ["PLNTqzvwxb9", "qzvwxb98765"];
 
-// [label, input, registered values, framed, reference output] (path "", depth 0)
+// [label, input, registered values, framed, reference output] (path "", depth 0). The plain-key rows are controls: the registered
+// value is not in them, so they check only that the read keeps the document as the reference does and does not throw.
 const KEYS: [string, unknown, string[], boolean, unknown][] = [
   ["a map key that is the registered value", { [named]: "plain text" }, one, true, { "<redacted>": "plain text" }],
   ["a plain map key of the same length", { [plain]: "plain text" }, one, true, { [plain]: "plain text" }],

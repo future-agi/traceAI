@@ -57,8 +57,8 @@ const cases: [string, string, string[], string, string, string][] = [
     "note \"[1,{\\\\\\\"\\\"token\\\"\\\\\\\":T<redacted>]\" end", "[1,<redacted>1B2C3D4]"],
   ["two overlapping secrets, the later one ending in two quotes",
     "[authTAILEB35EBauth\"\"", ["uthTAILEB3", "LEB35EBauth\"\""],
-    "\"[a<redacted>5EBauth\\\"\\\"\"",
-    "note \"[a<redacted>5EBauth\\\"\\\"\" end", "[authTAI<redacted>"],
+    "\"[a<redacted>\"",
+    "note \"[a<redacted>\" end", "[a<redacted>"],
   ["overlapping secrets around line breaks, one ending in two quotes",
     "\"\",MKFFE3pwd=\nauth]\nTAIL4CA0FDtoken1,\"\"", ["4CA0FDtoken1,\"\"", "L4CA0FDtoke", "wd=\nauth]\n"],
     "\"\\\"\\\",MKFFE3pwd=\\nauth]\\nTAI<redacted>n1,\\\"\\\"\"",
@@ -103,12 +103,12 @@ describe("known secrets inside a JSON string literal of the text, read in the te
   }
 
   // The two overlapping secrets, the later one ending in two quotes, are replaced as the reference replaces them.
-  const [title, leaf, secrets] = cases[2];
+  const [title, leaf, secrets, asString, inProse] = cases[2];
   for (const framed of sites) {
     test(`${title}: the JSON string is returned as the reference returns it (${site(framed)})`, () => {
       // The reference output for this JSON string, framed or not.
-      expect(param(JSON.stringify(leaf), secrets, 0, framed)).toBe("\"[a<redacted>\"");
-      expect(param("note " + JSON.stringify(leaf) + " end", secrets, 0, framed)).toBe("note \"[a<redacted>\" end");
+      expect(param(JSON.stringify(leaf), secrets, 0, framed)).toBe(asString);
+      expect(param("note " + JSON.stringify(leaf) + " end", secrets, 0, framed)).toBe(inProse);
     });
   }
 

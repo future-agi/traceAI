@@ -34,6 +34,8 @@ describe("a name and string value in prose are charged for the raw-bytes read th
       nodes: control.nodes,
       text: 11594,
     });
+    // The marker adds the same charge to the control as it does in the reference (6 more text in both).
+    expect(charged(input).text).toBe(control.text + 6);
   });
 
   test("150 such pairs in prose exhaust the structure budget", () => {

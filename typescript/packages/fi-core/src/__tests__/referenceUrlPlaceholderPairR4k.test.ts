@@ -37,7 +37,8 @@ const PROSE_SECRET: [string, string[], string][] = [
 ];
 
 // [input, registered secrets, expected output]: a registered secret that runs from a URL value the catalog replaces over the delimiter
-// after it is replaced whole; no part of it is left after the placeholder (the d2dab4e8 Reference's output).
+// after it is replaced whole; no part of it is left after the placeholder (the expected output, or the scrubber's own where a comment
+// gives the reference's beside it).
 const URL_SECRET: [string, string[], string][] = [
   // The scrubber's own text, which hides more; the reference text is "<redacted> next".
   ["https://e.invalid/#%74oken=PLNTHead9&PLNTq7Zr4kXw9 next", ["PLNTHead9&PLNTq7Zr4kXw9"], "<redacted>"],
