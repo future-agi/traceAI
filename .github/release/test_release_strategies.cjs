@@ -130,7 +130,7 @@ const scm = {
       assert.equal(versions[SDK], `${major}.${minor}.${patch + 1}`, `${files}: a fix is a patch`);
       for (const [dir, project, tag] of [[SDK, 'FIInstrumentation.csproj', 'nuget-fi-instrumentation-otel'], [HOOK, 'TraceAI.AutoInstrumentation.csproj', 'nuget-TraceAI.AutoInstrumentation']]) {
         assert(contents.get(`${dir}/${project}`).includes(`<Version>${versions[dir]}</Version>`), `${dir}: project version follows the release`);
-        assert(contents.has(`${dir}/CHANGELOG.md`), `${dir}: changelog is written`);
+        assert(!contents.has(`${dir}/CHANGELOG.md`), `${dir}: no changelog is written`);
         assert.equal(config.packages[dir].component, tag);
         assert.equal(new Tag(Ver.parse(versions[dir]), config.packages[dir].component, config['tag-separator'], true).toString(), `${tag}-v${versions[dir]}`);
       }
@@ -140,7 +140,7 @@ const scm = {
       assert.equal(versions.python, `${major}.${minor}.${patch + 1}`);
       assert(contents.get('python/pyproject.toml').includes(`version = "${versions.python}"`));
       assert(contents.get('python/fi_instrumentation/instrumentation/version.py').includes(`__version__ = "${versions.python}"`));
-      assert(contents.has('python/CHANGELOG.md'));
+      assert(!contents.has('python/CHANGELOG.md'), 'python: no changelog is written');
       assert(![...contents.keys()].some(p => p.startsWith('python/frameworks/')), 'no sibling updates, not even unchanged version writes');
     }
     scenarios.push({files, bumped: expected, pullRequests: pulls.length});
