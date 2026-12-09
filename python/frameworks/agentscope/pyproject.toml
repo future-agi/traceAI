@@ -17,7 +17,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "build>=1.2,<2", "hatchling>=1.27,<2", "mypy>=1.15,<2"]
+# The tests run against agentscope 2.0.12 or earlier; the package's own range above is unchanged.
+dev = ["pytest>=8,<9", "build>=1.2,<2", "hatchling>=1.27,<2", "mypy>=1.15,<2", "agentscope>=2.0.10,<2.0.13"]
 
 [project.urls]
 Repository = "https://github.com/future-agi/traceAI"
