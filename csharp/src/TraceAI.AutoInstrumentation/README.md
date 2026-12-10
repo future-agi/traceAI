@@ -155,8 +155,9 @@ the final resource on a detached copy. Any other exporter reads its resource fro
 provider: on the agent's own provider (`Exporter` without `Provider`) that is the final
 resource, swept again before each export against the same secret registry read as that
 export's spans (before the first export, the one swept at agent start). A secret
-registered after start is replaced in it from the next export on; a read outside an
-export, or a copy the exporter keeps, sees the most recent export's resource. The
+registered after start is replaced in it from the next export on. A read from the provider
+outside an export sees the resource of the most recent export. A copy the exporter keeps is
+the resource as it was when the exporter copied it, and is not swept again. The
 resource follows the current secret registry: a secret no longer in it is no longer
 hidden there, as for spans. If the
 secret registry is unavailable, it holds only the service and project identity keys,

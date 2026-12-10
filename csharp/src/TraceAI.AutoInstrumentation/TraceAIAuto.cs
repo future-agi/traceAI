@@ -420,7 +420,8 @@ internal static class InstrumentationSuppression
 /// resource from its ParentProvider: on the agent's own provider that resource is replaced, before each export, by that export's
 /// swept resource (ExportResource(exportBase) against the same registry read as the batch's spans), so a secret registered after
 /// agent start is replaced there from the next export on; before the first export it is the one swept at agent start. A read
-/// outside Export, or a copy the exporter keeps, sees the most recent export's resource. If the registry is unavailable the
+/// from the provider outside Export sees the most recent export's resource; a copy the exporter keeps is the resource as it was
+/// when the exporter copied it and is not swept again. If the registry is unavailable the
 /// replacement is the closed fallback (identity keys only, closed values). Limit: a provider the
 /// agent does not own (a supplied Provider, or one the caller already attached the exporter to) is never changed and an
 /// exporter of unknown type is never copied (its instance state, locks and finalizer stay the caller's), so there such an
