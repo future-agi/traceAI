@@ -181,6 +181,35 @@ public class LateProcessorAndExporterOwnershipTests
         Assert.Same(host,hostExporter.ParentProvider);
         Assert.Equal(raw,host.GetResource().Attributes.Single(pair=>pair.Key=="deployment.note").Value);
     }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsAResourceSweptAgainstTheRegisteredSecrets()
+    {
+        // A registered secret written with one JSON escape ('\/' for '/'). The raw pass matches only the secret's literal text and the
+        // separator sweep reads only escaped '=' and ':', so neither changes this value: only the final emit's escaped-spelling read,
+        // given the registry snapshot, replaces it.
+        const string secret="MAPLE/7316", escaped=@"MAPLE\/7316", value="before "+escaped+" after";
+        TraceAIAuto.RegisterSecret(secret);
+        var probe=new AutoProcessor(new AutoConfig(Options()));
+        var sanitized=probe.SanitizeResource(new Resource([new("project_version_name",value)]));
+        Assert.Equal(value,sanitized.Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        // The final emit without the registry snapshot (ExportResource's EmitResource call without its secrets) leaves it as it is.
+        Assert.Equal(value,ExportSnapshot.EmitResource(sanitized).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+
+        // The agent's own provider: the caller's non-OTLP exporter reads ExportResource's result, swept against the registered secret.
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=value;
+        using(var agent=new Agent(new AutoConfig(options)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(exporter.Seen);
+        Assert.All(exporter.Seen,seen=> {
+            var version=Assert.IsType<string>(seen["project_version_name"]);
+            // Only the escaped spelling is replaced; the text around it stays (not the fail-closed whole-value placeholder).
+            Assert.Equal("before <redacted> after",version);
+            for(int i=0;i+4<=secret.Length;i++) Assert.DoesNotContain(secret.Substring(i,4),version,StringComparison.Ordinal);
+        });
+    }
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task DisabledNativeIntegrationDoesNotDeduplicateEnabledWireCapture(bool deny)
