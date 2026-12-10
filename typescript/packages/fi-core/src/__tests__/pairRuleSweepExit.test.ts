@@ -202,9 +202,14 @@ describe("the sweep's work is linear in its text", () => {
     check(build(k, L), out);
     // Every family reports at least one whole run per region, so the run reads are counted, not only the main loop steps.
     expect(small).toBeGreaterThan(k * L);
-    const [regions] = work(build(4 * k, L));
-    const [runs] = work(build(k, 4 * L));
+    const [regions, regionsOut] = work(build(4 * k, L));
+    check(build(4 * k, L), regionsOut);
+    const [runs, runsOut] = work(build(k, 4 * L));
+    check(build(k, 4 * L), runsOut);
     expect(regions).toBeLessThanOrEqual(4 * small + small / 8);
     expect(runs).toBeLessThanOrEqual(4 * small + small / 8);
+    // Each larger text is swept whole: a sweep that returned early would count about as much as on the small text.
+    expect(regions).toBeGreaterThanOrEqual(2 * small);
+    expect(runs).toBeGreaterThanOrEqual(2 * small);
   });
 });

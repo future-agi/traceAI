@@ -217,8 +217,8 @@ internal sealed class Agent : IDisposable
             if(config.Options.Exporter!=null)
             {
                 // A caller's non-OTLP exporter reads its resource from this, the agent's own provider, not from the export
-                // snapshot: the provider holds the snapshot's final (swept) resource. The snapshot still reads the resource the
-                // provider held before (exportBase), so every export step reads exactly the text it read without this.
+                // snapshot. The export snapshot reads exportBase (the sanitized, unswept resource) and sweeps it once per export;
+                // the provider holds ExportResource(exportBase) for exporters that read their ParentProvider.
                 exportBase=ResourceBuilder.CreateEmpty().AddAttributes(clean.Attributes).Build();
                 clean=privacy.ExportResource(exportBase);
             }
@@ -409,8 +409,9 @@ internal static class InstrumentationSuppression
     }
 }
 
-/// <summary>Explicit exporters remain owned by the caller. exportBase is the resource the agent's own provider held before it took
-/// the export (swept) resource (null on a supplied provider): the export snapshot reads it, so the snapshot is unchanged.
+/// <summary>Explicit exporters remain owned by the caller. exportBase is the sanitized, unswept resource on the agent's own provider
+/// (null on a supplied provider): the export snapshot reads it and sweeps it once per export, while the provider itself holds the
+/// export (swept) resource, ExportResource(exportBase).
 /// An OTLP exporter gets the snapshot's resource on a detached shell. Any other exporter gets the swept spans and reads its
 /// resource from its ParentProvider: on the agent's own provider that is the final export resource as computed at agent start
 /// (a secret registered later is replaced in the snapshot, not there). Limit: a provider the
@@ -726,16 +727,23 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
     {
         string[]? secrets;
         try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
+        return SanitizeResource(resource,secrets);
+    }
+    /// <summary>SanitizeResource against a registry snapshot the caller already read. A null snapshot (the registry read failed) makes
+    /// every redaction throw, so ExportSnapshot.SanitizeResource falls back closed.</summary>
+    internal Resource SanitizeResource(Resource resource,string[]? secrets)
+    {
         return ExportSnapshot.SanitizeResource(resource,
             (key,value)=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):Mask(key,WirePrivacy.Scrub(value,secrets,path:ScrubPath(key)),false),
             text=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets));
     }
-    /// <summary>The resource exactly as PrepareExport emits it for this provider resource: routed, sanitized, then swept.</summary>
+    /// <summary>The resource exactly as PrepareExport emits it for this provider resource: routed, sanitized, then swept, both steps
+    /// against one registry read.</summary>
     internal Resource ExportResource(Resource resource)
     {
         string[]? secrets;
         try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
-        return ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource)),secrets);
+        return ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource),secrets),secrets);
     }
     private static string EventKey(string name,string key) => name switch {
         "gen_ai.user.message" or "gen_ai.system.message" or "gen_ai.tool.message" => "gen_ai.input.messages.0.message.content."+key,

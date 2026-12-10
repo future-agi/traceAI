@@ -279,7 +279,9 @@ class PairRuleSweepExitTest {
         int n = 500;
         long small = work.applyAsLong(n), large = work.applyAsLong(4 * n);
         assertTrue(small > 0, label);
+        assertTrue(small >= n, label + ": " + small + " steps on " + n + " units, below the unit count");
         assertTrue(large <= 5 * small, label + ": " + small + " steps on " + n + " units, " + large + " on " + 4 * n);
+        assertTrue(large >= 2 * small, label + ": " + large + " steps on " + 4 * n + " units does not grow with " + small + " on " + n);
     }
 
     /** Many escaped-separator-like regions, each family aimed at one part of the sweep that must not rescan: values that end at a plain
