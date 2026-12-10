@@ -250,6 +250,24 @@ public class LateProcessorAndExporterOwnershipTests
         }
         finally { InitIsolation.ResetSecrets(); }
     }
+    [Fact]
+    public void AgentStartReadsTheSecretRegistryOnceForTheSanitizedAndTheExportResource()
+    {
+        // A supplied exporter adds the export resource at start; it must reuse the sanitized resource's registry read, so starting
+        // with one makes no more reads on this thread than starting without one.
+        static int ReadsAtStart(BaseExporter<Activity>? exporter)
+        {
+            int before=KnownSecrets.ExportReadsOnThisThread;
+            using(new Agent(new AutoConfig(Options(exporter)))) return KnownSecrets.ExportReadsOnThisThread-before;
+        }
+        try
+        {
+            int without=ReadsAtStart(null), with=ReadsAtStart(new ResourceRecordingExporter());
+            Assert.True(without>=1,"agent start without an exporter made no registry read");
+            Assert.Equal(without,with);
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
     private static readonly string[] IdentityKeys=["service.name","service.namespace","service.version","service.instance.id",
         "project_name","project_type","project_version_name","project_version_id"];
     private static void AssertClosedResource(Dictionary<string,object> seen,params string[] raw)
