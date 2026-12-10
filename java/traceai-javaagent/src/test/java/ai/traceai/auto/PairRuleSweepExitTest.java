@@ -1,6 +1,20 @@
 package ai.traceai.auto;
 
+import com.sun.net.httpserver.HttpServer;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.sdk.resources.Resource;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -9,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * texts are built from a backslash constant and plain text; no escape sequence for u003d is typed anywhere.
  */
 class PairRuleSweepExitTest {
-    static final String BS = "\\", R = "<redacted>", EQ = BS + "u003d";
+    static final String BS = "\\", R = "<redacted>", EQ = BS + "u003d", COLON = BS + "u003a";
 
     static Object export(KnownSecrets registry, String key, Object value, boolean framed) {
         return new WirePrivacy(registry.snapshot(), false).clean(key, value, WirePrivacy.Scope.EMPTY, framed);
@@ -164,5 +178,129 @@ class PairRuleSweepExitTest {
         assertFalse(unswept.contains("quarterly"), unswept);
         assertTrue(unswept.length() <= 1000 && unswept.contains("..." + CapturedValue.CUT), unswept);
         assertFalse(unswept.contains(R), unswept);
+    }
+
+    // ---- the OtlpJsonExporter boundary ----
+
+    /** One finished span with the attribute app.note, under a resource with the attribute deployment.note. */
+    static List<SpanData> noteSpans(String note, String deployment) {
+        var memory = InMemorySpanExporter.create();
+        Resource resource = Resource.create(Attributes.of(AttributeKey.stringKey("deployment.note"), deployment));
+        try (var provider = SdkTracerProvider.builder().setResource(resource).addSpanProcessor(SimpleSpanProcessor.create(memory)).build()) {
+            provider.get("integration").spanBuilder("span").setAttribute("app.note", note).startSpan().end();
+            return memory.getFinishedSpanItems();
+        }
+    }
+
+    /** The body of each export() call, in order, as a loopback collector receives it. */
+    static List<String> exportBodies(List<List<SpanData>> batches) throws Exception {
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        server.start();
+        try {
+            OtlpJsonExporter exporter = new OtlpJsonExporter(AutoConfig.resolve(Map.of("api_key", "agent-api-key", "secret_key", "agent-secret-key",
+                "base_url", "http://127.0.0.1:" + server.getAddress().getPort()), Map.of()), Duration.ofSeconds(5));
+            try { for (List<SpanData> batch : batches) assertTrue(exporter.export(batch).isSuccess(), exporter.lastExport); }
+            finally { exporter.shutdown().join(5, TimeUnit.SECONDS); }
+        } finally { server.stop(0); }
+        assertEquals(batches.size(), bodies.size());
+        return bodies;
+    }
+
+    /** The string attribute values of an OTLP JSON body, by "resource." or "span." and the key. */
+    static Map<String, String> stringValues(String body) {
+        Object parsed = WireCore.parse(body);
+        assertTrue(parsed instanceof Map, body);
+        Map<String, String> found = new LinkedHashMap<>();
+        for (Object item : (List<?>)((Map<?, ?>)parsed).get("resourceSpans")) {
+            Map<?, ?> resourceSpans = (Map<?, ?>)item;
+            collect("resource.", ((Map<?, ?>)resourceSpans.get("resource")).get("attributes"), found);
+            for (Object scopeSpans : (List<?>)resourceSpans.get("scopeSpans"))
+                for (Object span : (List<?>)((Map<?, ?>)scopeSpans).get("spans")) collect("span.", ((Map<?, ?>)span).get("attributes"), found);
+        }
+        return found;
+    }
+
+    static void collect(String prefix, Object attributes, Map<String, String> found) {
+        if (attributes == null) return;
+        for (Object item : (List<?>)attributes) {
+            Map<?, ?> attribute = (Map<?, ?>)item;
+            if (((Map<?, ?>)attribute.get("value")).get("stringValue") instanceof String value) found.put(prefix + attribute.get("key"), value);
+        }
+    }
+
+    /** Through OtlpJsonExporter.export, a span attribute and a resource attribute that hold a credential pair written with an escaped
+     *  '=' and an escaped ':' are posted in the swept form, with no raw value; the same span posts the same body again, and the swept
+     *  values exported again are unchanged. With the pair rule (and so the sweep) off, the raw values are posted. */
+    @Test void theOtlpJsonExporterPostsTheSweptFormOfASpanAndAResourceValue() throws Exception {
+        String note = "log password" + EQ + "SPANTAILV7 then more", deployment = "rotate token" + COLON + "RESOURCETAILV7 then more";
+        String sweptNote = "log password" + EQ + R, sweptDeployment = "rotate token" + COLON + R;
+        List<SpanData> spans = noteSpans(note, deployment);
+        List<String> bodies = exportBodies(List.of(spans, spans));
+        String body = bodies.get(0);
+        for (String raw : List.of("SPANTAILV7", "RESOURCETAILV7")) assertFalse(body.contains(raw), raw + " in " + body);
+        Map<String, String> values = stringValues(body);
+        assertEquals(sweptNote, values.get("span.app.note"), body);
+        assertEquals(sweptDeployment, values.get("resource.deployment.note"), body);
+        assertEquals(body, bodies.get(1));
+
+        Map<String, String> again = stringValues(exportBodies(List.of(noteSpans(sweptNote, sweptDeployment))).get(0));
+        assertEquals(sweptNote, again.get("span.app.note"), String.valueOf(again));
+        assertEquals(sweptDeployment, again.get("resource.deployment.note"), String.valueOf(again));
+
+        CredentialPairs.setEnabledForTests(false);
+        String unswept;
+        try { unswept = exportBodies(List.of(spans)).get(0); }
+        finally { CredentialPairs.setEnabledForTests(true); }
+        assertEquals(note, stringValues(unswept).get("span.app.note"), unswept);
+        assertEquals(deployment, stringValues(unswept).get("resource.deployment.note"), unswept);
+    }
+
+    // ---- the sweep's work is linear ----
+
+    /** The sweep's work count (its test seam), after the result and the number of value reads are checked, so the count is that of a
+     *  sweep that did its work. */
+    static long sweepWork(String text, boolean document, String expected, int reads) {
+        long[] work = {0};
+        int[] calls = {0};
+        assertEquals(expected, CredentialPairs.sweep(text, document, size -> calls[0]++, work));
+        assertEquals(reads, calls[0]);
+        return work[0];
+    }
+
+    /** The count on 4n units is at most 5 times the count on n units: a linear sweep gives about 4, a quadratic one about 16. */
+    static void assertLinear(String label, java.util.function.IntToLongFunction work) {
+        int n = 500;
+        long small = work.applyAsLong(n), large = work.applyAsLong(4 * n);
+        assertTrue(small > 0, label);
+        assertTrue(small >= n, label + ": " + small + " steps on " + n + " units, below the unit count");
+        assertTrue(large <= 5 * small, label + ": " + small + " steps on " + n + " units, " + large + " on " + 4 * n);
+        assertTrue(large >= 2 * small, label + ": " + large + " steps on " + 4 * n + " units does not grow with " + small + " on " + n);
+    }
+
+    /** Many escaped-separator-like regions, each family aimed at one part of the sweep that must not rescan: values that end at a plain
+     *  pair (the marker search finds nothing once), the same with a marker only at the very end (the marker cursor moves forward only),
+     *  every value inside one long JSON string of a document (the close-of-string scan is reused), names that are no credential and
+     *  near-miss backslash runs (nothing is written), and one backslash run that grows with the text (it is passed whole). */
+    @Test void theSweepsWorkGrowsLinearlyWithTheText() {
+        String unit = "token" + EQ + "X, b=1 ", marker = "<omitted: media>";
+        assertLinear("plain text", k -> sweepWork(unit.repeat(k), false, unit.replace("X", R).repeat(k), k));
+        assertLinear("a marker at the end", k -> sweepWork(unit.repeat(k) + marker, false, unit.replace("X", R).repeat(k) + marker, k));
+        assertLinear("one JSON string", k -> {
+            String document = WireCore.dump(Map.of("m", unit.repeat(k)));
+            return sweepWork(document, true, document.replace("X", R), k);
+        });
+        String miss = "color" + EQ + "X, " + BS.repeat(3) + "u003q ";
+        assertLinear("no credential name", k -> sweepWork(miss.repeat(k), false, miss.repeat(k), 0));
+        assertLinear("one backslash run", k -> {
+            String text = "note " + BS.repeat(64 * k) + "u003q tail";
+            return sweepWork(text, false, text, 0);
+        });
     }
 }

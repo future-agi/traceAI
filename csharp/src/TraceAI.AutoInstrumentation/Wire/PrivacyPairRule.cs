@@ -256,10 +256,11 @@ internal static partial class PrivacyCatalog
     /// run and those five characters. Only the sweep reads it (Sweep, run once on each final exported string); SeparatorAt,
     /// LineStartsPair, DashesSeparator, DataUriEnd and ConsumedEnd never do. Unlike ':', an escaped ':' before "//" is a separator
     /// too (it can only over-redact).</summary>
-    private static int EscapedSeparatorWidth(string text,int i)
+    private static int EscapedSeparatorWidth(string text,int i,Action<int>? work=null)
     {
         int j=i;
         while(j<text.Length&&text[j]=='\\') j++;
+        work?.Invoke(j-i);
         if(j>i&&j+5<=text.Length&&text[j]=='u'&&text[j+1]=='0'&&text[j+2]=='0'&&text[j+3]=='3'&&text[j+4] is 'd' or 'D' or 'a' or 'A')
             return j-i+5;
         return 0;
@@ -494,13 +495,15 @@ internal static partial class PrivacyCatalog
     /// text of a value parsed as a JSON object or array: a value then stops at the close of its enclosing JSON string, and a separator
     /// inside an object key is not read (the document stays valid JSON with the same keys). A value never touches an omission marker:
     /// one that starts at a marker writes nothing, and one that runs into a marker stops before it. A value that starts at or runs
-    /// into a placeholder is replaced (the placeholder with it).</summary>
-    internal static string Sweep(string text,bool document=false,Action<int>? window=null)=>text.IndexOf('\\')<0?text:Pairs(text,null,null,true,document,window);
+    /// into a placeholder is replaced (the placeholder with it).
+    /// work, for tests only (null otherwise), is charged with the sweep's reads: one per main-loop step, each backslash run read
+    /// at a step, each new scan for a document string's close, each new search for an omission marker, and each value read.</summary>
+    internal static string Sweep(string text,bool document=false,Action<int>? window=null,Action<int>? work=null)=>text.IndexOf('\\')<0?text:Pairs(text,null,null,true,document,window,work);
     /// <summary>The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too.</summary>
     private const string OmittedMark="<omitted";
     /// <summary>One pass of the pair rule. sweep is false for the base pass (CredentialPairs) and true for the sweep (Sweep);
     /// document is read by the sweep only.</summary>
-    private static string Pairs(string text,IReadOnlyList<Span>? skipSpans,List<(int Start,int End,int Written)>? rewrites,bool sweep,bool document=false,Action<int>? window=null)
+    private static string Pairs(string text,IReadOnlyList<Span>? skipSpans,List<(int Start,int End,int Written)>? rewrites,bool sweep,bool document=false,Action<int>? window=null,Action<int>? work=null)
     {
         int length=text.Length,copied=0,i=0,dashesColon=-1;
         var output=new StringBuilder(); bool wrote=false;
@@ -521,10 +524,12 @@ internal static partial class PrivacyCatalog
                 int k=begin;
                 while(k<length&&text[k]!='"') k+=text[k]=='\\'?2:1;
                 closeFrom=begin; closeAt=Math.Min(k,length); closeKey=false;
+                work?.Invoke(closeAt-begin+1);
                 if(closeAt<length)
                 {
                     int after=closeAt+1;
                     while(after<length&&text[after] is (' ' or '\t' or '\n' or '\r')) after++;
+                    work?.Invoke(after-closeAt);
                     closeKey=after<length&&text[after]==':';
                 }
             }
@@ -538,6 +543,7 @@ internal static partial class PrivacyCatalog
             if(nextMark<begin)
             {
                 int found=text.IndexOf(OmittedMark,begin,StringComparison.Ordinal);
+                work?.Invoke((found<0?length:found)-begin+1);
                 nextMark=found<0?int.MaxValue:found;
             }
             return nextMark==begin?-1:Math.Min(close,nextMark);
@@ -639,10 +645,11 @@ internal static partial class PrivacyCatalog
         while(i<length)
         {
             char c=text[i];
+            work?.Invoke(1);
             int start=-1,stop=-1; string replacement=Redacted; bool userinfo=false;
             // The sweep reads JSON-escaped separators only. A position with none moves on; a backslash run is passed whole,
             // so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
-            int separatorWidth=sweep?EscapedSeparatorWidth(text,i):0;
+            int separatorWidth=sweep?EscapedSeparatorWidth(text,i,work):0;
             if(sweep&&separatorWidth==0)
             {
                 if(c=='\\') while(i<length&&text[i]=='\\') i++;
@@ -730,6 +737,7 @@ internal static partial class PrivacyCatalog
                     while(stop<limit&&text[stop] is not ('\n' or '\r')) stop++;
                 }
                 else stop=ConsumedEnd(text,start,PairValueEnd(text,start,limit),(k,n,f,r)=>DecideBound(k,n,f,r,limit),limit);
+                work?.Invoke(stop-start);
             }
             else if(c=='-'&&(i==0||Space(text[i-1])||EncodedSpaceWidth(text,i,0)!=0)&&FlagDashes(text,i)!=0)
             {

@@ -173,3 +173,43 @@ describe("a JSON document is swept as a document", () => {
     expect(typeof JSON.parse(out)).toBe("string");
   });
 });
+
+// A count of the sweep's own work (emitString's inspect seam: 1 per main loop step, plus the characters its backslash runs, JSON string
+// close scans and marker searches pass), not a timing. Each text is k regions with backslash runs of length L. Four times the regions and
+// four times the run length each grow linear work at most four times, plus an eighth for the regions at the two ends of the text. A run
+// read again from each of its backslashes grows sixteen times with 4L; a scan read again from each pair grows sixteen times with 4k.
+describe("the sweep's work is linear in its text", () => {
+  const work = (text: string): [number, string] => {
+    let count = 0;
+    const out = emitString(text, "value", undefined, [], undefined, characters => { count += characters; });
+    return [count, out];
+  };
+  const families: [string, (k: number, L: number) => string, (text: string, out: string) => void][] = [
+    ["escaped separators with no name before them", (k, L) => ("; " + bs.repeat(L) + "u003d").repeat(k),
+      (text, out) => expect(out).toBe(text)],
+    ["backslash runs that end in no separator", (k, L) => (bs.repeat(L) + "u003x ").repeat(k),
+      (text, out) => expect(out).toBe(text)],
+    ["one pair per JSON string, a marker at the end", (k, L) => JSON.stringify([...Array(k).fill("token" + bs.repeat(L) + "u003dX"), "<omitted"]),
+      (text, out) => { expect(out).not.toBe(text); expect(out).not.toContain("X"); }],
+    ["many pairs in one JSON string, each cut by a marker", (k, L) => JSON.stringify([("token" + bs.repeat(L) + "u003dX<omitted ").repeat(k)]),
+      (text, out) => { expect(out).not.toBe(text); expect(out).not.toContain("X"); }],
+    ["decoded pieces with long backslash runs", (k, L) => ("token=" + R + bs.repeat(L) + '" ').repeat(k),
+      (text, out) => { expect(out).not.toBe(text); expect(out).not.toContain(bs); }],
+  ];
+  test.each(families)("%s", (_label, build, check) => {
+    const k = 64, L = 32;
+    const [small, out] = work(build(k, L));
+    check(build(k, L), out);
+    // Every family reports at least one whole run per region, so the run reads are counted, not only the main loop steps.
+    expect(small).toBeGreaterThan(k * L);
+    const [regions, regionsOut] = work(build(4 * k, L));
+    check(build(4 * k, L), regionsOut);
+    const [runs, runsOut] = work(build(k, 4 * L));
+    check(build(k, 4 * L), runsOut);
+    expect(regions).toBeLessThanOrEqual(4 * small + small / 8);
+    expect(runs).toBeLessThanOrEqual(4 * small + small / 8);
+    // Each larger text is swept whole: a sweep that returned early would count about as much as on the small text.
+    expect(regions).toBeGreaterThanOrEqual(2 * small);
+    expect(runs).toBeGreaterThanOrEqual(2 * small);
+  });
+});

@@ -1109,10 +1109,12 @@ function separatorAt(text: string, k: number): number {
 }
 /** the width of a JSON-escaped '=' or ':' that starts at i, else 0: a run of one or more backslashes (JSON escaping at any
  * depth), then the plain text "u003" and one of d, D, a or A. The width covers the whole run and those 5 characters. Unlike ':', no
- * "//" after it is excluded. Only the escaped sweep (credentialPairs with `escaped`) reads it; separatorAt is unchanged. */
-function escapedSeparatorWidth(text: string, i: number): number {
+ * "//" after it is excluded. Only the escaped sweep (credentialPairs with `escaped`) reads it; separatorAt is unchanged. `inspect`
+ * (tests only) is told how many backslashes the run read passed. */
+function escapedSeparatorWidth(text: string, i: number, inspect?: (characters: number) => void): number {
   let j = i;
   while (j < text.length && text[j] === "\\") j++;
+  inspect?.(j - i);
   if (j === i || !text.startsWith("u003", j)) return 0;
   const last = text[j + 4];
   return last === "d" || last === "D" || last === "a" || last === "A" ? j - i + 5 : 0;
@@ -1121,15 +1123,18 @@ function escapedSeparatorWidth(text: string, i: number): number {
  * then a run of zero or more backslashes and a '"' (the piece's restored close quote). A second walk reads that literal separator and
  * its value runs on past the close quote; the emit sweep (credentialPairs with `pieces`) reads it as a separator of width 1, so the
  * first export already masks to that value end, without decoding again. Each placeholder is read from at most one i, so the
- * backslash runs stay linear in total. The same test as the Go export (decodedPiecePair). */
-function decodedPiecePair(text: string, i: number, masked?: SourceRange): boolean {
+ * backslash runs stay linear in total. The same test as the Go export (decodedPiecePair). `inspect` (tests only) is told how many
+ * backslashes the run read passed. */
+function decodedPiecePair(text: string, i: number, masked?: SourceRange, inspect?: (characters: number) => void): boolean {
   if (text[i] !== "=" && text[i] !== ":") return false;
   let start = i + 1;
   while (start < text.length && start - i - 1 < 8 && text[start] === " ") start++;
   const newMark = masked && masked.start === start && masked.text === undefined;
   if (!newMark && !text.startsWith(replacement, start)) return false;
   let quote = newMark ? masked.end : start + replacement.length;
+  const run = quote;
   while (quote < text.length && text[quote] === "\\") quote++;
+  inspect?.(quote - run);
   return quote < text.length && text[quote] === '"';
 }
 function separatorValueEnd(text: string, k: number, size: number, limit: number): number {
@@ -1385,8 +1390,10 @@ const OMITTED_MARK = "<omitted";
  * branch where quotedEquals holds and the separator branch otherwise, with its width as the separator size, and the sweep's end rule
  * (sweepBound) limits the scan before it starts. `document` is read by the sweep only: the text is the final text of a value parsed as a JSON object or
  * array, so a value stops at the close of its enclosing JSON string and a separator inside an object key is not read. `pieces` is read by
- * the sweep only (never for a map key): a literal separator that decodedPiecePair accepts is read too, as a separator of width 1. */
-function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = [], escaped = false, document = false, window?: (size: number) => void, pieces = false, spelling?: readonly SourceRange[]): string {
+ * the sweep only (never for a map key): a literal separator that decodedPiecePair accepts is read too, as a separator of width 1.
+ * `inspect` (tests only) counts the sweep's own work: 1 per step of the main loop, and the characters its backslash runs, JSON string
+ * close scans and omission marker searches pass. The shared name and value reads are not counted. */
+function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: [number, number][], ownedSpans: readonly Span[] = [], escaped = false, document = false, window?: (size: number) => void, pieces = false, spelling?: readonly SourceRange[], inspect?: (characters: number) => void): string {
   // With spelling edits, collect the sweep's coordinates only. Both reads own the same base.
   let upcoming = 0;
   const length = text.length, out: string[] = [], known = new Map<string, boolean>(), owned = catalogOwned(text, ownedSpans);
@@ -1402,9 +1409,11 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
       let k = begin;
       while (k < length && text[k] !== '"') k += text[k] === "\\" ? 2 : 1;
       closeFrom = begin; closeAt = Math.min(k, length); closeKey = false;
+      inspect?.(closeAt - begin);
       if (closeAt < length) {
         let after = closeAt + 1;
         while (after < length && (text[after] === " " || text[after] === "\t" || text[after] === "\n" || text[after] === "\r")) after++;
+        inspect?.(after - closeAt);
         closeKey = after < length && text[after] === ":";
       }
     }
@@ -1416,6 +1425,7 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
     if (closeKey) return -1;
     if (nextMark < begin) {
       nextMark = text.indexOf(OMITTED_MARK, begin);
+      inspect?.((nextMark < 0 ? length : nextMark) - begin);
       if (nextMark < 0) nextMark = Infinity;
     }
     return nextMark === begin ? -1 : Math.min(close, nextMark);
@@ -1518,14 +1528,15 @@ function credentialPairs(text: string, skipSpans: readonly Span[] = [], edits?: 
   };
   while (i < length) {
     const c = text[i];
+    inspect?.(1);
     // The escaped sweep reads only a JSON-escaped separator, and with `pieces` a decoded piece's literal separator (decodedPiecePair, width
     // 1; the two never start at the same i); any other position is passed over, a backslash run whole (linear). Where one is read, c is a
     // backslash, '=' or ':'. The base JSON ':' branch is off in the sweep, so only the quoted '=' and separator branches below can fire.
     if (spelling) while (upcoming < spelling.length && spelling[upcoming].start <= i) upcoming++;
     const masked = spelling?.[upcoming];
-    const sweep = escaped ? escapedSeparatorWidth(text, i) || (pieces && decodedPiecePair(text, i, masked) ? 1 : 0) : 0;
+    const sweep = escaped ? escapedSeparatorWidth(text, i, inspect) || (pieces && decodedPiecePair(text, i, masked, inspect) ? 1 : 0) : 0;
     if (escaped && !sweep) {
-      if (c === "\\") { while (i < length && text[i] === "\\") i++; } else i++;
+      if (c === "\\") { const run = i; while (i < length && text[i] === "\\") i++; inspect?.(i - run); } else i++;
       continue;
     }
     let start = -1, stop = -1, placeholder = replacement, userinfo = false;
@@ -1727,7 +1738,7 @@ function logicalText(value: string, secrets: readonly string[], budget: PrivacyB
   return replaceEdits(value, jsonDocument(value) ? documentEdits(value, secrets, budget, 0) : escapedEdits(value, secrets, budget));
 }
 type EmitMode = "value" | "attribute" | "key";
-function finalString(text: string, mode: EmitMode, secrets: readonly string[], budget: PrivacyBudget, window?: (size: number) => void): string {
+function finalString(text: string, mode: EmitMode, secrets: readonly string[], budget: PrivacyBudget, window?: (size: number) => void, inspect?: (characters: number) => void): string {
   const pieces = mode !== "key", escapes = text.includes("\\");
   if (!escapes && !(pieces && text.includes(replacement + '"'))) return text;
   const document = pieces && jsonDocument(text, mode === "attribute");
@@ -1739,15 +1750,16 @@ function finalString(text: string, mode: EmitMode, secrets: readonly string[], b
   if (escapes && !container && text.length > budget.text) throw new PrivacyPathBudget();
   if (container && escapes) text = replaceEdits(text, documentEdits(text, secrets, budget, 0, false));
   const spelling = !container && escapes ? escapedEdits(text, secrets, budget) : [];
-  if (!spelling.length) return credentialPairs(text, [], undefined, [], true, document, window, pieces);
+  if (!spelling.length) return credentialPairs(text, [], undefined, [], true, document, window, pieces, undefined, inspect);
   const sweep: [number, number][] = [];
-  credentialPairs(text, [], sweep, [], true, document, window, pieces, spelling);
+  credentialPairs(text, [], sweep, [], true, document, window, pieces, spelling, inspect);
   const clean = replaceEdits(text, mergeSourceEdits(spelling, sweep.map(([start, end]) => ({ start, end }))));
   return document && !jsonDocument(clean, true) ? JSON.stringify(replacement) : clean;
 }
-/** Sweep only the final materialized export. Capture, SDK budgets, and projection all see base text. */
-export function emitString(text: string, mode: EmitMode = "value", window?: (size: number) => void, secrets: readonly string[] = [], budget = newBudget()): string {
-  return pathBudgeted(() => finalString(text, mode, secrets, budget, window));
+/** Sweep only the final materialized export. Capture, SDK budgets, and projection all see base text. `window` and `inspect` are test
+ * seams: the bound of each value read, and the sweep's own work (credentialPairs). */
+export function emitString(text: string, mode: EmitMode = "value", window?: (size: number) => void, secrets: readonly string[] = [], budget = newBudget(), inspect?: (characters: number) => void): string {
+  return pathBudgeted(() => finalString(text, mode, secrets, budget, window, inspect));
 }
 /** Whether a text is one JSON object or array (with `strings`, also one JSON string): the texts the exit sweep reads in document mode. */
 function jsonDocument(value: string, strings = false): boolean {

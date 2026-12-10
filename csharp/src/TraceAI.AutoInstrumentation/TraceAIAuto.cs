@@ -207,13 +207,23 @@ internal sealed class Agent : IDisposable
             config.HasSampleRate?config.SampleRate:null,message=>TraceAIAuto.Warn("sampler",message)))):null;
         var privacy=new AutoProcessor(config,()=>Volatile.Read(ref _disposed)==0,sampler);
         TracerProviderBuilder? builder=null;
+        Resource? exportBase=null;
         if(_ownsProvider)
         {
             // Normal OTel detection preserves arbitrary application resource identity;
             // FI project routing is separate, never an AddService override.
             var resource=privacy.WithRouting(ResourceBuilder.CreateDefault().Build());
+            var clean=privacy.SanitizeResource(resource);
+            if(config.Options.Exporter!=null)
+            {
+                // A caller's non-OTLP exporter reads its resource from this, the agent's own provider, not from the export
+                // snapshot. The export snapshot reads exportBase (the sanitized, unswept resource) and sweeps it once per export;
+                // the provider holds ExportResource(exportBase) for exporters that read their ParentProvider.
+                exportBase=ResourceBuilder.CreateEmpty().AddAttributes(clean.Attributes).Build();
+                clean=privacy.ExportResource(exportBase);
+            }
             builder=Sdk.CreateTracerProviderBuilder()
-                .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes(privacy.SanitizeResource(resource).Attributes))
+                .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes(clean.Attributes))
                 .SetSampler(sampler!).AddSource(TraceAIAuto.Source.Name).AddProcessor(privacy);
             foreach(var integration in Integrations.Where(i=>config.Enabled(i.Name))) foreach(var prefix in integration.Sources) builder.AddSource(integration.Exact?prefix:prefix+"*");
         }
@@ -225,7 +235,7 @@ internal sealed class Agent : IDisposable
             // "Known" here is a Future AGI key value (environment, options, config file) and a secret registered through RegisterSecret: another
             // vendor's credential in the environment, or a value the wire layer observed, must not disable the agent for that vendor's collector.
             FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
-            exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion);
+            exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion,exportBase);
         }
         else if(_ownsProvider) exporter=_otlp=new TrackingOtlpExporter(FiRouteOptions(config),privacy,_completion);
         if(exporter!=null)
@@ -399,8 +409,16 @@ internal static class InstrumentationSuppression
     }
 }
 
-/// <summary>Explicit exporters remain owned by the caller.</summary>
-internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcessor privacy,ExportCompletion completion) : BaseExporter<Activity>
+/// <summary>Explicit exporters remain owned by the caller. exportBase is the sanitized, unswept resource on the agent's own provider
+/// (null on a supplied provider): the export snapshot reads it and sweeps it once per export, while the provider itself holds the
+/// export (swept) resource, ExportResource(exportBase).
+/// An OTLP exporter gets the snapshot's resource on a detached shell. Any other exporter gets the swept spans and reads its
+/// resource from its ParentProvider: on the agent's own provider that is the final export resource as computed at agent start
+/// (a secret registered later is replaced in the snapshot, not there). Limit: a provider the
+/// agent does not own (a supplied Provider, or one the caller already attached the exporter to) is never changed and an
+/// exporter of unknown type is never copied (its instance state, locks and finalizer stay the caller's), so there such an
+/// exporter reads that provider's resource as the caller set it, as it does for any resource it reads from elsewhere.</summary>
+internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcessor privacy,ExportCompletion completion,Resource? exportBase=null) : BaseExporter<Activity>
 {
     private sealed class Association { internal BaseProvider? Provider; }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseExporter<Activity>,Association> Associations=new();
@@ -412,7 +430,7 @@ internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcesso
             using var suppress=SuppressInstrumentationScope.Begin();
             var association=Associations.GetOrCreateValue(inner);
             var resource=inner is OtlpTraceExporter && inner.ParentProvider is {} owner && !ReferenceEquals(owner,association.Provider)?
-                owner.GetResource():ParentProvider?.GetResource()??Resource.Empty;
+                owner.GetResource():exportBase??ParentProvider?.GetResource()??Resource.Empty;
             var snapshot=privacy.PrepareExport(in batch,resource,AttributeProjection.Limit(inner));
             if(snapshot.Spans.Length==0) return ExportResult.Success;
             var safe=new Batch<Activity>(snapshot.Spans,snapshot.Spans.Length);
@@ -709,9 +727,23 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
     {
         string[]? secrets;
         try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
+        return SanitizeResource(resource,secrets);
+    }
+    /// <summary>SanitizeResource against a registry snapshot the caller already read. A null snapshot (the registry read failed) makes
+    /// every redaction throw, so ExportSnapshot.SanitizeResource falls back closed.</summary>
+    internal Resource SanitizeResource(Resource resource,string[]? secrets)
+    {
         return ExportSnapshot.SanitizeResource(resource,
             (key,value)=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):Mask(key,WirePrivacy.Scrub(value,secrets,path:ScrubPath(key)),false),
             text=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets));
+    }
+    /// <summary>The resource exactly as PrepareExport emits it for this provider resource: routed, sanitized, then swept, both steps
+    /// against one registry read.</summary>
+    internal Resource ExportResource(Resource resource)
+    {
+        string[]? secrets;
+        try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
+        return ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource),secrets),secrets);
     }
     private static string EventKey(string name,string key) => name switch {
         "gen_ai.user.message" or "gen_ai.system.message" or "gen_ai.tool.message" => "gen_ai.input.messages.0.message.content."+key,

@@ -303,9 +303,15 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         // The resource has no span: its final emit gets the same snapshot and a
         // budget of its own, sized as SanitizeResource's.
         var cleanResource=SanitizeResource(resource,(key,value)=>safe(key,value,null),redact);
+        return new(spans.ToArray(),EmitResource(cleanResource,secrets));
+    }
+    /// <summary>The final export form of a sanitized resource: each key and value emitted (escaped-spelling read against secrets,
+    /// the registry snapshot, then the escaped-separator sweep) with a budget of its own, sized as SanitizeResource's.</summary>
+    internal static Resource EmitResource(Resource cleanResource,string[]? secrets=null)
+    {
         var resourceBudget=new Budget(characters:4*1024*1024);
         var emitted=WirePrivacy.EmitTags(cleanResource.Attributes.Select(p=>new KeyValuePair<string,object?>(p.Key,p.Value)),secrets,resourceBudget.Charge);
-        return new(spans.ToArray(),new Resource(emitted.Select(p=>new KeyValuePair<string,object>(p.Key,p.Value!))));
+        return new Resource(emitted.Select(p=>new KeyValuePair<string,object>(p.Key,p.Value!)));
     }
     private static object? ClosedValue(object? value)=>value switch {
         null=>null, bool or byte or sbyte or short or ushort or int or uint or long or ulong or decimal=>value,
