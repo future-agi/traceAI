@@ -90,7 +90,7 @@ func TestEmitNestedAttributeCollisions(t *testing.T) {
 		attribute.String(prefix+"two", "second"),
 		attribute.StringSlice("notes", []string{prefix + "one", "keep"}),
 	}
-	got := emitValue(attribute.SliceValue(attribute.MapValue(fields...))).AsSlice()[0].AsMap()
+	got := spanEmitter{}.value(attribute.SliceValue(attribute.MapValue(fields...))).AsSlice()[0].AsMap()
 	if len(got) != 2 {
 		t.Fatalf("got %d fields; want a collision and a string array", len(got))
 	}
@@ -126,7 +126,7 @@ func TestExportStateValidatesBeforeAndAfterEmit(t *testing.T) {
 	if base.TraceState().Get("long") != "" || base.TraceState().Get("grows") != tooLongAfterEmit {
 		t.Fatal("BASE validity must precede the sweep")
 	}
-	if got := emitContext(base).TraceState().String(); got != "last="+prefix+wire.CredentialRedacted+",first=ok" {
+	if got := (spanEmitter{}).context(base).TraceState().String(); got != "last="+prefix+wire.CredentialRedacted+",first=ok" {
 		t.Fatalf("surviving members or their BASE order changed: %q", got)
 	}
 }

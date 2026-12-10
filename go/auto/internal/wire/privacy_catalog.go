@@ -782,9 +782,9 @@ func ImageHint(name, value string) bool {
 func PrivacyValue(value any, path string, siblings map[string]any, secrets []string) any {
 	return privacyWalk(value, path, secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(siblings, "", nil), true)
 }
-func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string) any {
+func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any {
 	budget := newPrivacyBudget()
-	budget.mask = mask
+	budget.mask, budget.registered = mask, registered
 	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
 }
 
@@ -814,9 +814,9 @@ func MediaRiskScope(key string) string { return hintParent(key) }
 // value under a catalog media-capable path is omitted. Truncated strings also
 // omit every 8+ base64 run and data: fragment without reconstructing context;
 // shorter prefixes consistent with catalog magic remain protected too.
-func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk) any {
+func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any {
 	budget := newPrivacyBudget()
-	budget.mask = mask
+	budget.mask, budget.registered = mask, registered
 	budget.degraded = true
 	budget.risk = risk
 	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
@@ -1025,12 +1025,13 @@ func failClosedPartial(s, path string, budget *privacyBudget) string {
 // privacyMapKey is a map key through the export rules of a string value at a
 // framed site that need no context: a whole data URI or magic-byte media value,
 // then the URL catalog and data URIs, known secrets, value shapes and the pair
-// rule.
-func privacyMapKey(name string, secrets []string, budget *privacyBudget) string {
+// rule. A key is charged to the text budget once (charge): the re-dump of a
+// parsed document reads its keys again, without a second charge.
+func privacyMapKey(name string, secrets []string, budget *privacyBudget, charge bool) string {
 	if replacement, ok := mediaString(name, "", mediaHint{}, nil, true); ok {
 		return replacement
 	}
-	return privacyText(name, secrets, true, false, false, budget.mask)
+	return privacyText(name, secrets, true, false, false, budget, charge)
 }
 
 func privacyWalk(value any, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) (result any) {
@@ -1040,10 +1041,12 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 		// placeholder (fail closed).
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if _, ok := recovered.(pathBudgetExceeded); !ok {
+				switch recovered.(type) {
+				case pathBudgetExceeded, spellingBudgetExceeded:
+					result = CredentialRedacted
+				default:
 					panic(recovered)
 				}
-				result = CredentialRedacted
 			}
 		}()
 		hints = indexHints(value, path, hints)
@@ -1068,7 +1071,7 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 			clean := privacyWalk(value, joinPath(path, key), secrets, budget, depth+1, inherited, hints, true)
 			// Keys go through the export text rules. Two keys that are one after
 			// scrubbing keep one key, whose value is the placeholder.
-			name := privacyMapKey(key, secrets, budget)
+			name := privacyMapKey(key, secrets, budget, true)
 			if _, collision := out[name]; collision {
 				clean = CredentialRedacted
 			}
@@ -1140,7 +1143,7 @@ func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, 
 			context, _ := mediaContext(path, inherited, hints)
 			clean := privacyWalk(parsed, path, secrets, budget, depth+1, context, hints, true)
 			if !reflect.DeepEqual(parsed, clean) {
-				x = exportJSON(clean, order, func(key string) string { return privacyMapKey(key, secrets, budget) })
+				x = exportJSON(clean, order, func(key string) string { return privacyMapKey(key, secrets, budget, false) })
 			}
 			// Each leaf string went through the pair rule on its own; the
 			// re-dumped JSON is not read by it again.
@@ -1152,7 +1155,7 @@ func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, 
 	// The shared text rule reads the text as it is; JSON string tokens of
 	// unparseable (for example cut) JSON are then decoded and walked on their
 	// own, which catches escaped URLs and media the text rule cannot read.
-	text := privacyText(x, secrets, framed, false, budget.cutText, budget.mask)
+	text := privacyText(x, secrets, framed, false, budget.cutText, budget, true)
 	text = partialPrivacy(text, secrets, budget, depth+1)
 	if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
 		text = failClosedPartial(text, path, budget)

@@ -189,16 +189,17 @@ func TestPairRuleValueShapesUnicodeWordBoundary(t *testing.T) {
 	runPairRuleCases(t, cases)
 }
 
-// Known secrets are replaced one at a time, longest first, before value shapes and the pair rule; two overlapping secrets are
-// never merged into one span.
-func TestPairRuleOverlappingKnownSecretsOneAtATime(t *testing.T) {
+// Known secrets are replaced longest first, before value shapes and the pair rule; once the pair rule has run, each run of
+// overlapping registered-secret occurrences is ONE placeholder, so no character of an overlapping secret is left. A run that a
+// pair rule replacement holds whole stays inside that replacement.
+func TestPairRuleOverlappingKnownSecretsOneRun(t *testing.T) {
 	overlapping := []string{"SECRETAAAABBBB", "AAAABBBBCCCC"}
 	var cases []pairRuleCase
 	for _, framed := range []bool{true, false} {
 		cases = append(cases,
-			pairRuleCase{name: "prose before a pair", value: `"note SECRETAAAABBBBCCCC password=TAILV"`, expected: `"note <redacted>CCCC password=<redacted>"`, framed: framed, secrets: overlapping},
-			pairRuleCase{name: "after a credential name", value: `"token SECRETAAAABBBBCCCC tail"`, expected: `"token <redacted>CCCC tail"`, framed: framed, secrets: overlapping},
-			pairRuleCase{name: "whole URL", value: `"https://h.invalid/x?a=SECRETAAAABBBBCCCC&token=TAILV"`, expected: `"https://h.invalid/x?a=<redacted>CCCC&token=<redacted>"`, framed: framed, secrets: overlapping},
+			pairRuleCase{name: "prose before a pair", value: `"note SECRETAAAABBBBCCCC password=TAILV"`, expected: `"note <redacted> password=<redacted>"`, framed: framed, secrets: overlapping},
+			pairRuleCase{name: "after a credential name", value: `"token SECRETAAAABBBBCCCC tail"`, expected: `"token <redacted> tail"`, framed: framed, secrets: overlapping},
+			pairRuleCase{name: "whole URL", value: `"https://h.invalid/x?a=SECRETAAAABBBBCCCC&token=TAILV"`, expected: `"https://h.invalid/x?a=<redacted>&token=<redacted>"`, framed: framed, secrets: overlapping},
 			pairRuleCase{name: "credential pair value", value: `"api_key=AAAABBBBCCCCSECRET more"`, expected: `"api_key=<redacted>"`, framed: framed, secrets: []string{"AAAABBBBCCCC", "BBBBCCCCSECRET"}},
 		)
 	}

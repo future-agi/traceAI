@@ -97,7 +97,7 @@ final class CredentialPairs {
     }
     private static boolean encodedNbsp(String text, int k) { return k >= 0 && k + 6 <= text.length() && text.regionMatches(true, k, "%C2%A0", 0, 6); }
     private static boolean jsonSpaceEscape(char c) { return c == 't' || c == 'n' || c == 'r' || c == 'f' || c == 'b'; }
-    private static int hex4(String text, int k) {
+    static int hex4(String text, int k) {
         if (k + 4 > text.length()) return -1;
         int value = 0;
         for (int j = k; j < k + 4; j++) {
@@ -470,6 +470,14 @@ final class CredentialPairs {
      */
     static String redactCredentialPairs(String text, int[] starts, int[] ends) { return new Pass(text, starts, ends, false, false).run(); }
 
+    /** The base pass, as {@link #redactCredentialPairs(String, int[], int[])} (starts and ends may be null); with {@code record}, each
+     *  write is also listed there by position in {@code text}, in order (an empty value writes at one position). */
+    static String redactCredentialPairs(String text, int[] starts, int[] ends, java.util.List<EscapedSpellings.Edit> record) {
+        Pass pass = new Pass(text, starts, ends, false, false);
+        pass.record = record;
+        return pass.run();
+    }
+
     /**
      * hide the value of a credential pair written with a JSON-escaped '=' or ':' ({@link #escapedSeparatorWidth}). It runs once
      * on each final exported string, after every other step, so every step before it reads exactly the text it reads without it, and it
@@ -492,6 +500,14 @@ final class CredentialPairs {
         return pass.run();
     }
 
+    /** Collect the same writes without rendering: the escaped-spelling pass reads the unchanged base. */
+    static void sweepEdits(String text, EscapedSpellings.Edits edits) {
+        if (!enabled) return;
+        Pass pass = new Pass(text, null, null, true, false);
+        pass.edits = edits;
+        pass.run();
+    }
+
     /** The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too. */
     private static final String OMITTED_MARK = "<omitted";
 
@@ -509,6 +525,9 @@ final class CredentialPairs {
         /** Forward-only marker cursor. Keep it past EOF after the first unsuccessful search. */
         int nextMark = -1;
         java.util.function.IntConsumer window;
+        EscapedSpellings.Edits edits;
+        /** The writes of a rendered pass, listed by position for the overlap union; null when not asked for. */
+        java.util.List<EscapedSpellings.Edit> record;
         /** the sweep's work count (see {@link CredentialPairs#sweep(String, boolean, java.util.function.IntConsumer, long[])}); null
          *  except in tests. */
         long[] work;
@@ -860,8 +879,12 @@ final class CredentialPairs {
                     if (spanEnd >= 0 && !(userinfo && stop > spanEnd)) { i = Math.max(spanEnd, i + 1); continue; }
                 }
                 if (start >= copied && stop >= start) {
-                    if (out == null) out = new StringBuilder(length);
-                    out.append(text, copied, start).append(replacement);
+                    if (edits != null) edits.add(start, stop, replacement);
+                    else {
+                        if (record != null) record.add(new EscapedSpellings.Edit(start, stop, replacement));
+                        if (out == null) out = new StringBuilder(length);
+                        out.append(text, copied, start).append(replacement);
+                    }
                     copied = stop;
                     i = Math.max(stop, i + 1);
                     continue;

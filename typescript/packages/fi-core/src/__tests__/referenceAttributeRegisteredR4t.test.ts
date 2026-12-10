@@ -4,7 +4,8 @@ import { scrubAttribute, scrubValue } from "../privacy-runtime";
 // A quoted JSON-string attribute (a JSON text that is one string) with SEVERAL registered values, each taking part of the neighbourhood
 // of a value shape, a credential pair's name or value, or an escape: scrubAttribute hides every planted character that both References
 // hide, and every one that scrubValue hides on the same text with the same registered values where scrubValue does not hide the whole
-// string; its output is still one JSON string. A registered value only adds redaction: the raw bytes read in the References' order (the
+// string (or, on a row the reference was read on, shows no window beyond what the reference output shows);
+// its output is still one JSON string. A registered value only adds redaction: the raw bytes read in the References' order (the
 // URL catalog, then the registered values, then the value shapes and the pair rule) is joined by position with the read of the string.
 
 /** What an output shows: the output, the string it encodes where it is one JSON string, and the output with its escapes read; each split
@@ -199,9 +200,11 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
     expect(aboveValue(row.input, row.registered)).toEqual([]);
     expect(isJSONString(scrubAttribute(row.input, row.registered))).toBe(true);
   });
-  test("the generated family: no window above scrubValue where scrubValue does not hide the whole string; JSON kept; no throw", () => {
+  test("the generated family: no window beyond scrubValue's output, or (a row the reference was read on) beyond the reference output, where scrubValue does not hide the whole string; JSON kept; no throw", () => {
     const cases = familyR4t();
     expect(cases.length).toBe(23040);
+    // The rows the reference was read on (FAMILY_REFERENCE): their windows may fit within the reference output instead of scrubValue's.
+    const references = new Map(FAMILY_REFERENCE.map(row => [row.id, row.reference]));
     const above: number[] = [], invalid: number[] = [];
     for (const c of cases) {
       const attr = scrubAttribute(c.input, c.registered), value = scrubValue(c.input, c.registered);
@@ -209,10 +212,38 @@ describe("scrubAttribute: a quoted root with several overlapping registered valu
       try { const node: unknown = JSON.parse(c.input); kind = typeof node; } catch { /* prose */ }
       if (kind === "string" && !isJSONString(attr)) invalid.push(c.id);
       if (wholeValue(value)) continue;
-      const values = plants(c.input), shown = windowsShown(value, values);
-      if ([...windowsShown(attr, values)].some(window => !shown.has(window))) above.push(c.id);
+      // Every window the attribute shows is one scrubValue shows, or (a row the reference was read on) every one is one the reference
+      // output shows: one oracle at a time.
+      const values = plants(c.input), reference = references.get(c.id), attrWindows = [...windowsShown(attr, values)];
+      const within = (oracle: string) => { const allowed = windowsShown(oracle, values); return attrWindows.every(window => allowed.has(window)); };
+      if (!within(value) && !(reference !== undefined && within(reference))) above.push(c.id);
     }
     expect({ above: above.length, invalid: invalid.length, firstAbove: above.slice(0, 5) }).toEqual({ above: 0, invalid: 0, firstAbove: [] });
+  }, 300000);
+});
+
+/** Family rows with the reference output for each (Reference.scrub with the row's registered values, framed and unframed alike), and
+ * the row's text and registered values as the reference read them. */
+const FAMILY_REFERENCE: { id: number; input: string; registered: string[]; reference: string }[] = [
+  {"id": 14488, "input": "\"n \u2003--secret PLNTL8L3fmqucexf\\\\ ghp_PLNTEqjen9TLWPAh4yxQ5faB3qetzGy5p7yX\u2003 + ; AKIAPLNTGVS4VYFE4ST5 ordinary update remains\u2003\"", "registered": ["p7yX\u2003 + ; AKIAP", "\\ ghp_PLNT", "n \u2003--secre"], "reference": "\"<redacted>t PLNTL8L3fmqucexf<redacted>Eqjen9TLWPAh4yxQ5faB3qetzGy5<redacted>LNTGVS4VYFE4ST5 ordinary update remains\u2003\""},
+  {"id": 14496, "input": "\"\\u006e \\u2003--secret PLNTgnc9WbGWyjj7\\\\ ghp_PLNT4bMjPSFe8aqp5Mex9UQPLgKwFHNmVAMR\\u2003 + ; AKIAPLNTNBCB3MDV4PMS ordinary update remains\\u2003\"", "registered": ["VAMR\u2003 + ; AKIAP", "\\ ghp_PLNT", "n \u2003--secre"], "reference": "\"<redacted>t <redacted> + ; <redacted> ordinary update remains\\u2003\""},
+  {"id": 14504, "input": "\r\n\"n \u2003--secret PLNTYaaiG2WvDDcL\\\\ ghp_PLNTCKA5L2itGkNyAeYuYZhSmQciiMrpLSU4\u2003 + ; AKIAPLNTCSX86M5TZGUJ ordinary update remains\u2003\"  \t\r\n", "registered": ["LSU4\u2003 + ; AKIAP", "\\ ghp_PLNT", "n \u2003--secre"], "reference": "\r\n\"<redacted>t PLNTYaaiG2WvDDcL<redacted>CKA5L2itGkNyAeYuYZhSmQciiMrp<redacted>LNTCSX86M5TZGUJ ordinary update remains\u2003\"  \t\r\n"},
+];
+
+let family: ReturnType<typeof familyR4t> | undefined;
+const familyRows = () => (family ??= familyR4t());
+
+describe("scrubAttribute and scrubValue on family rows: no planted window beyond the reference output", () => {
+  test.each(FAMILY_REFERENCE)("family row $id", expected => {
+    const row = familyRows().find(c => c.id === expected.id);
+    expect(row).toBeDefined();
+    if (!row) return;
+    expect(row.input).toBe(expected.input);
+    expect(row.registered).toEqual(expected.registered);
+    const values = [...plants(row.input), ...row.registered], allowed = windowsShown(expected.reference, values);
+    for (const output of [scrubAttribute(row.input, row.registered), scrubValue(row.input, row.registered)]) {
+      expect([...windowsShown(output, values)].filter(window => !allowed.has(window)).sort()).toEqual([]);
+    }
   }, 300000);
 });
 

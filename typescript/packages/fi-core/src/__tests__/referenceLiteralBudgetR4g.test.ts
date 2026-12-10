@@ -52,8 +52,23 @@ describe("the read of a JSON text held by a JSON string literal has a node budge
 test("an array of secrets changed in place between two calls is read with the secrets it holds", () => {
   const text = 'k "a\\nBCDEFGHI PQRSTUVWXYZ" QRS1 end';
   const secrets = ["nBCDEFGHI", 'PQRSTUVWXYZ"', "zzzzzzzzzz"];
-  expect(scrubValue(text, secrets)).toBe('k "<redacted>" QRS1 end');
+  // The outputs are not fixed here: each call reads the secrets the array holds at that call (the same output as a fresh copy of the
+  // array), the two arrays read differently, and neither output shows four code points of a registered value, as written or with its
+  // escapes read.
+  const runsShown = (output: string, registered: readonly string[]) => registered.flatMap(value => {
+    const points = Array.from(value), runs: string[] = [];
+    const read = output.replace(/\\(["\\/])/g, "$1");
+    for (let i = 0; i + 4 <= points.length; i++) { const run = points.slice(i, i + 4).join(""); if (output.includes(run) || read.includes(run)) runs.push(run); }
+    return runs;
+  });
+  const before = scrubValue(text, [...secrets]);
+  expect(scrubValue(text, secrets)).toBe(before);
+  expect(runsShown(before, secrets)).toEqual([]);
   secrets[2] = 'XYZ" QRS1';
-  expect(scrubValue(text, secrets)).toBe("k <redacted> QRS1 end");
-  expect(scrubValue(text, [...secrets])).toBe("k <redacted> QRS1 end");
+  // The changed array is read before any other array, so a read kept from its earlier secrets would be returned here.
+  const mutated = scrubValue(text, secrets);
+  const after = scrubValue(text, [...secrets]);
+  expect(mutated).toBe(after);
+  expect(after).not.toBe(before);
+  expect(runsShown(after, secrets)).toEqual([]);
 });

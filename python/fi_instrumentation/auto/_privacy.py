@@ -22,7 +22,10 @@ link attributes, resource and instrumentation scope attributes, and tracestate e
 - Credential-shaped values and known secrets (the Future AGI keys and the values of
   credential-named environment variables, registered when the agent starts) become ``<redacted>``
   wherever they appear. A bracketed redaction marker (``[REDACTED]``, ``Bearer [REDACTED]``, ...) is
-  never a known secret.
+  never a known secret. Exact secrets, URL userinfo and sensitive query values also match through
+  one layer of JSON string escapes. The final export replaces their source spans without rewriting
+  the spelling of surrounding text. Each run of overlapping known-secret occurrences (raw, or an
+  escaped spelling that a raw one overlaps) becomes one ``<redacted>``.
 
 The application's own processors and exporters never see this copy. Work is bounded by the
 catalog's depth, node and text limits, and by a limit on the path of a value (its attribute key and
@@ -41,12 +44,14 @@ that cannot be checked at all keeps only its identity and timing.
 import base64
 import binascii
 import bisect
+import heapq
 import json
 import logging
 import os
 import re
 import threading
 import unicodedata
+from array import array
 from collections import OrderedDict
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
@@ -85,7 +90,8 @@ _UNCHECKED = "traceai span"
 _BASE64 = re.compile(r"[A-Za-z0-9+/=_\-\r\n]+\Z")
 # Consumes the whole token even without a comma, so a failed data: prefix is never rescanned.
 _DATA = re.compile(r'''(?<![A-Za-z0-9+.\-_:])data:[^\s"'<>\\]*(?:[\r\n]+[A-Za-z0-9+/_=\-]+)*''', re.I)
-_OMISSION = re.compile(r"<omitted: (?:[0-9]+ base64 chars|media|data URI)>\Z")
+_OMISSION = re.compile(r"<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
+_STABLE_MARKER = re.compile(rf"<redacted>|{_OMISSION.pattern}")
 # One URI token, including stable replacement markers. A relative reference starts at a text
 # boundary; apostrophes are legal URI characters.
 _URL = re.compile(
@@ -779,8 +785,18 @@ def _json_value_end(text, start, list_header=False, quote='"', limit=None):
 
 
 
-class _PathBudget(_Budget):
+class _EmitBudget(_Budget):
+    """Exhaustion that masks the enclosing exported value, not just one member."""
+
+
+class _PathBudget(_EmitBudget):
     """A name of more than limits.max_depth components: the whole exported value becomes the placeholder (fail closed)."""
+
+
+class _TextBudget(_PathBudget):
+    """A read of the walk's text step (the joined edits, the overlap union) exhausts the text budget (limits.max_text_chars) it is
+    charged to, or the overlap union cannot carry a run through a step: the whole exported value becomes the placeholder (fail
+    closed), as for the name path budget."""
 
 
 class _Span(tuple):
@@ -868,6 +884,248 @@ def _replace_runs(value, runs, spans, replacement=_REDACTED):
     moved.extend(_Span(span[0] + shift, span[1] + shift, getattr(span, "omission", False)) for span in spans[k:])
     out.append(value[copied:])
     return "".join(out), moved
+
+
+def _unicode_unit(text, i):
+    digits = text[i + 2:i + 6]
+    if text.startswith("\\u", i) and len(digits) == 4 and all(c in _HEX_DIGITS for c in digits):
+        return int(digits, 16)
+    return None
+
+
+def _json_escape(text, i):
+    """One scalar and the next source position. None marks an invalid escape, including a complete lone surrogate."""
+    short = json.decoder.BACKSLASH.get(text[i + 1:i + 2])
+    if short is not None:
+        return short, i + 2
+    unit = _unicode_unit(text, i)
+    if unit is None:
+        return None, i + 1
+    if 0xD800 <= unit <= 0xDBFF:
+        low = _unicode_unit(text, i + 6)
+        if low is not None and 0xDC00 <= low <= 0xDFFF:
+            return chr(0x10000 + ((unit - 0xD800) << 10) + low - 0xDC00), i + 12
+    return (None if 0xD800 <= unit <= 0xDFFF else chr(unit)), i + 6
+
+
+def _spelling_view(text):
+    """Offsets include the end sentinel: view[i:j] owns exactly text[offset[i]:offset[j]]."""
+    chars, offsets, blocked = [], array('I', [0]), bytearray()
+    i = 0
+    while i < len(text):
+        c = text[i]
+        marker = _STABLE_MARKER.match(text, i) if c == '<' else None
+        if marker is not None:
+            c, end = None, marker.end()
+        elif c == '\\':
+            c, end = _json_escape(text, i)
+        else:
+            end = i + 1
+        if c is None:
+            chars.append(text[i:end])
+            offsets.extend(range(i + 1, end + 1))
+            blocked.extend(b'\1' * (end - i))
+        else:
+            chars.append(c)
+            offsets.append(end)
+            blocked.append(0)
+        i = end
+    return ''.join(chars), offsets, blocked
+
+
+def _secret_matches(text, secret, start, end, overlapping=False):
+    step = 1 if overlapping else len(secret)
+    found = text.find(secret, start, end)
+    while found >= 0:
+        yield found
+        found = text.find(secret, found + step, end)
+
+
+def _spelling_secret_edits(view, offsets, blocked, secrets, replacement):
+    if not secrets:
+        return
+    # Keep only the longest match at each start, not a list to sort per occurrence.
+    reach = None
+    for region in re.finditer(b'\x00+', blocked):
+        for secret in secrets:
+            for start in _secret_matches(view, secret, *region.span(), overlapping=True):
+                if reach is None:
+                    reach = array('I', [0]) * len(view)
+                reach[start] = max(reach[start], start + len(secret))
+    if reach is not None:
+        for start, end in enumerate(reach):
+            if end:
+                yield offsets[start], offsets[end], replacement
+
+
+def _merged_edits(*streams):
+    """A fixed number of start-ordered streams. Overlaps own their union; adjacent edits stay separate."""
+    pending = None
+    for start, end, replacement in heapq.merge(*streams):
+        if pending is not None:
+            first, last, previous = pending
+            if start < last:
+                pending = first, max(last, end), previous if previous == replacement else _REDACTED
+                continue
+            yield pending
+        pending = start, end, replacement
+    if pending is not None:
+        yield pending
+
+
+def _project_markers(view, offsets, edits):
+    """Recognition-only projection: a new marker owns its whole source edit. Never unescape the projection."""
+    chars, projected, markers = [], array('I', [0]), []
+    copied = k = 0
+    for start, end, replacement in edits:
+        while offsets[k] < start:
+            k += 1
+        if offsets[k] != start:
+            raise _EmitBudget('cannot project a partial escape')
+        chars.append(view[copied:k])
+        projected.extend(offsets[copied + 1:k + 1])
+        while offsets[k] < end:
+            k += 1
+        if offsets[k] != end:
+            raise _EmitBudget('cannot project a partial escape')
+        first = len(projected) - 1
+        chars.append(replacement)
+        projected.extend([start] * (len(replacement) - 1))
+        projected.append(end)
+        markers.append((first, len(projected) - 1))
+        copied = k
+    chars.append(view[copied:])
+    projected.extend(offsets[copied + 1:])
+    return ''.join(chars), projected, markers
+
+
+def _apply_edits(text, edits):
+    parts, copied = [], 0
+    for start, end, replacement in edits:
+        parts.extend((text[copied:start], replacement))
+        copied = end
+    if not parts:
+        return text
+    parts.append(text[copied:])
+    return ''.join(parts)
+
+
+def _raw_secret_runs(text, secrets, placeholder):
+    """The runs (start, end) of text that the raw known-secret pass of _Catalog.text replaces, by position: secrets longest first
+    (then by text), each found left to right without overlap in every stretch of text that holds no placeholder and no run an
+    earlier secret took. Replacing these runs with the placeholder gives that pass's result on the same text."""
+    taken, found = [], text.find(placeholder)
+    while found >= 0:
+        taken.append((found, found + len(placeholder)))
+        found = text.find(placeholder, found + len(placeholder))
+    runs = []
+    for secret in sorted({s for s in secrets if len(s) >= SECRET_MIN_LENGTH and s != placeholder}, key=lambda s: (-len(s), s)):
+        if secret not in text:
+            continue
+        free, position = [], 0
+        for start, end in sorted(taken + runs):
+            if start > position:
+                free.append((position, start))
+            position = max(position, end)
+        free.append((position, len(text)))
+        for first, last in free:
+            for at in _secret_matches(text, secret, first, last):
+                runs.append((at, at + len(secret)))
+    return sorted(runs)
+
+
+def _escaped_secret_runs(view, offsets, blocked, secrets):
+    """The source runs (start, end) of the escaped spellings of the known secrets in a spelling view (_spelling_view of a text):
+    every secret found at every position of the view, a match that holds a boundary dropped, and only a match whose source holds at
+    least one escape kept (its source is longer than the match). Overlapping matches coalesce into one run; touching runs stay
+    apart."""
+    reach = None
+    for secret in secrets:
+        for found in _secret_matches(view, secret, 0, len(view), overlapping=True):
+            end = found + len(secret)
+            if offsets[end] - offsets[found] > end - found and not any(blocked[found:end]):
+                if reach is None:
+                    reach = [0] * len(view)
+                reach[found] = max(reach[found], end)
+    if reach is None:
+        return []
+    runs, covered_start, covered_end = [], -1, -1
+    for k, end in enumerate(reach):
+        if end <= k:
+            continue
+        if k < covered_end:
+            covered_end = max(covered_end, end)
+            continue
+        if covered_end > covered_start:
+            runs.append((offsets[covered_start], offsets[covered_end]))
+        covered_start, covered_end = k, end
+    if covered_end > covered_start:
+        runs.append((offsets[covered_start], offsets[covered_end]))
+    return runs
+
+
+def _secret_occurrences(text, secrets, placeholder, view=None):
+    """Every occurrence of the known secrets (secrets: already filtered, eight characters or more, not the placeholder) in text,
+    grouped into maximal runs of overlapping occurrences: sorted lists [start, end, raw, count]. Runs that only touch stay apart.
+
+    - Raw occurrences: each secret found at every position (overlapping and self-overlapping matches included); one that holds a
+      character of a placeholder already in text (found left to right, without overlap, as _raw_secret_runs finds them) is not kept.
+    - Escaped occurrences, with view (_spelling_view of text): each secret found at every position of the view, a match that holds
+      a boundary dropped, and only a match whose source holds at least one escape kept (any other match is a raw occurrence
+      already); its source interval is the occurrence.
+    raw is true for a run that holds at least one raw occurrence; count is the number of occurrences in the run."""
+    held, found = [], text.find(placeholder)
+    while found >= 0:
+        held.append(found)
+        found = text.find(placeholder, found + len(placeholder))
+    spans = []
+    for secret in secrets:
+        for found in _secret_matches(text, secret, 0, len(text), overlapping=True):
+            end = found + len(secret)
+            # The first placeholder that ends after found; the occurrence is kept when it starts at or after end.
+            k = bisect.bisect_left(held, found - len(placeholder) + 1)
+            if k == len(held) or held[k] >= end:
+                spans.append((found, end, True))
+    if view is not None:
+        chars, offsets, blocked = view
+        for secret in secrets:
+            for found in _secret_matches(chars, secret, 0, len(chars), overlapping=True):
+                end = found + len(secret)
+                if offsets[end] - offsets[found] > end - found and not any(blocked[found:end]):
+                    spans.append((offsets[found], offsets[end], False))
+    runs = []
+    for start, end, raw in sorted(spans):
+        if runs and start < runs[-1][1]:
+            run = runs[-1]
+            run[1], run[2], run[3] = max(run[1], end), run[2] or raw, run[3] + 1
+        else:
+            runs.append([start, end, raw, 1])
+    return runs
+
+
+def _map_spans(spans, edits):
+    """The image of each span (start, end) of a text (non-empty) in the text the sorted, disjoint edits (start, end, replacement)
+    write from it: (start', end'), the smallest span of the written text that holds every character the span's characters became.
+
+    A span end inside an edit's source moves to that edit's written start (a start) or written end (an end): the replacement is
+    then inside the image. Every other position moves by the length change of the edits before it. An edit that writes at a
+    position without reading (start == end, as the pair rule writes an empty value) is inside an image only when the span holds the
+    characters on both sides of that position. Each image is read with two binary searches over the edits."""
+    if not edits:
+        return list(spans)
+    starts, shifts = [edit[0] for edit in edits], [0]
+    for start, end, replacement in edits:
+        shifts.append(shifts[-1] + len(replacement) - (end - start))
+
+    def image(position, is_end):
+        character = position - 1 if is_end else position
+        k = bisect.bisect_right(starts, character) - 1
+        if k >= 0 and character < edits[k][1]:
+            start, _, replacement = edits[k]
+            return start + shifts[k] + (len(replacement) if is_end else 0)
+        return character + shifts[k + 1] + (1 if is_end else 0)
+
+    return [(image(start, False), image(end, True)) for start, end in spans]
 
 
 def _past_path_limits(path: str) -> bool:
@@ -1260,11 +1518,14 @@ class _Catalog:
         candidate = base + question + "&".join(pairs) + hashmark + fragment
         return candidate != value and _URL.fullmatch(candidate) is not None
 
-    def text(self, value: str, secrets: Tuple[str, ...], framed: bool = False, structured: bool = False) -> str:
-        """URLs and data URIs in text, then known secrets (longest first), then credential shapes, then the pair rule.
+    def text(self, value: str, secrets: Tuple[str, ...], framed: bool = False, structured: bool = False,
+             budget: Optional[List[int]] = None) -> str:
+        """URLs and data URIs in text, then known secrets (longest first), then credential shapes, then the pair rule, then the
+        overlap union (close_overlaps).
 
         ``structured`` marks the re-dumped JSON of a structured string: each of its leaf strings went through the pair
-        rule on its own, so the rule does not read it again.
+        rule on its own, so the rule does not read it again. ``budget`` is the walk's budget: the joined-edit and overlap-union
+        reads are charged to its text budget, and exhaustion makes the whole exported value the placeholder.
         """
         def token(original: str, group: str, start: int) -> str:
             if group == "data":
@@ -1275,32 +1536,254 @@ class _Catalog:
                 original, closing_quote = original[:-1], "'"
             return self.url_value(original) + closing_quote
 
+        # The tokens the catalog rewrites, recorded for the overlap union only: (start, original, group, written).
+        written: List[Tuple[int, str, str, str]] = []
+
+        def recorded(original: str, group: str, start: int) -> str:
+            replacement = token(original, group, start)
+            if replacement != original:
+                written.append((start, original, group, replacement))
+            return replacement
+
+        redacted = self.redacted
+        # The overlap union (close_overlaps) reads the text as this call receives it. Each step below records its edits on the
+        # text it reads, only when that text holds a run of occurrences to close; no step reads anything else for it.
+        source: str = value
+        steps: List[Any] = []
+        # The pair rule's writes, recorded when there is a run to close.
+        edits: List[Tuple[int, int, str]] = []
         if not (framed and self.is_url_value(value)):
-            value = _substitute(_TEXT, value, token)
+            joined: Any = []
+            view: Any = None
+            if not structured:
+                # An escaped spelling of a known secret that a raw replacement overlaps is replaced whole, together with that
+                # replacement, before the raw steps run (joined_edits). Every other text reaches the raw steps unchanged.
+                joined, view = self.joined_edits(value, secrets, budget)
+                value = _apply_edits(value, joined)
+            runs = self.overlap_runs(source, secrets, budget, escaped=not structured, view=view)
+            if runs:
+                steps.append((source, joined, (), value))
+            before = value
+            value = _substitute(_TEXT, value, recorded if runs else token)
+            if runs:
+                steps.append((before,) + self.catalog_edits(before, written) + (value,))
+            before = value
             for secret in secrets:
                 if secret in value:
-                    value = self.redacted.join(part.replace(secret, self.redacted) for part in value.split(self.redacted))
+                    value = redacted.join(part.replace(secret, redacted) for part in value.split(redacted))
+            if runs:
+                steps.append((before, [(start, end, redacted) for start, end in _raw_secret_runs(before, secrets, redacted)],
+                              (), value))
             for shape, replacement in self.shapes:
+                before = value
                 value = shape.sub(replacement, value)
-            return value if structured else self.credential_pairs(value)
+                if runs:
+                    steps.append((before, [tuple(span) + (replacement,) for span in _shape_spans(shape, before)], (), value))
+            if structured:
+                return self.close_overlaps(value, runs, steps)
+            if not runs:
+                return self.credential_pairs(value)
+            # credential_pairs(value), with its writes recorded.
+            before = value
+            self._pairs(value, (), False, edits=edits)
+            value = _apply_edits(value, edits)
+            steps.append((before, edits, (), value))
+            return self.close_overlaps(value, runs, steps)
         # A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets
         # and value shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the
         # URL text, skipping only the spans still recorded. The skip never looks at placeholder text.
+        runs = self.overlap_runs(source, secrets, budget, escaped=False)
         value, spans = self.framed_url(value)
+        if runs:
+            catalog = [] if value == source else [(0, source, "url", value)]
+            steps.append((source,) + self.catalog_edits(source, catalog) + (value,))
         for secret in secrets:
             if secret not in value:
                 continue
-            runs, offset = [], 0
-            for part in value.split(self.redacted):
-                found = part.find(secret)
-                while found >= 0:
-                    runs.append((offset + found, offset + found + len(secret)))
-                    found = part.find(secret, found + len(secret))
-                offset += len(part) + len(self.redacted)
-            value, spans = _replace_runs(value, runs, spans, self.redacted)
+            found_runs, offset = [], 0
+            for part in value.split(redacted):
+                found_runs.extend((offset + found, offset + found + len(secret))
+                                  for found in _secret_matches(part, secret, 0, len(part)))
+                offset += len(part) + len(redacted)
+            before = value
+            value, spans = _replace_runs(value, found_runs, spans, redacted)
+            if runs:
+                steps.append((before, [(start, end, redacted) for start, end in found_runs], (), value))
         for shape, _ in self.shapes:
-            value, spans = _replace_runs(value, _shape_spans(shape, value), spans, self.redacted)
-        return self.credential_pairs(value, spans)
+            shape_runs = _shape_spans(shape, value)
+            before = value
+            value, spans = _replace_runs(value, shape_runs, spans, redacted)
+            if runs:
+                steps.append((before, [(start, end, redacted) for start, end in shape_runs], (), value))
+        if not runs:
+            return self.credential_pairs(value, spans)
+        # credential_pairs(value, spans), with its writes recorded.
+        before = value
+        self._pairs(value, spans, False, edits=edits)
+        value = _apply_edits(value, edits)
+        steps.append((before, edits, (), value))
+        return self.close_overlaps(value, runs, steps)
+
+    def overlap_runs(self, text, secrets, budget=None, escaped=True, view=None):
+        """The runs of overlapping known-secret occurrences in text (as text() receives it) that the overlap union closes: the runs
+        of _secret_occurrences that hold at least one raw occurrence. A run of escaped occurrences alone is left to export_text.
+        escaped (a text that is neither a whole URL value nor a JSON document, which joined_edits reads) adds the escaped
+        occurrences when the text holds a backslash, read on the spelling view joined_edits built for this same text (view), or on
+        one built here when none is given.
+
+        A text with no known secret of eight characters or more is not read. Otherwise the occurrence read is charged to the text
+        budget (len(text)) exactly when one of these runs holds two or more occurrences, once per text; exhaustion raises
+        _TextBudget, and the whole exported value becomes the placeholder."""
+        redacted = self.redacted
+        filtered = sorted({s for s in secrets if len(s) >= SECRET_MIN_LENGTH and s != redacted})
+        if not filtered:
+            return []
+        if escaped and "\\" in text:
+            view = view if view is not None else _spelling_view(text)
+        else:
+            view = None
+        runs = [run for run in _secret_occurrences(text, filtered, redacted, view) if run[2]]
+        if budget is not None and any(run[3] >= 2 for run in runs):
+            self.charge_text(budget, len(text), "overlapping secrets")
+        return runs
+
+    @staticmethod
+    def charge_text(budget, length, what):
+        """Charge a read of the walk's text step to the text budget; exhaustion makes the whole exported value the placeholder."""
+        budget[1] -= length
+        if budget[1] < 0:
+            raise _TextBudget("privacy text budget (" + what + ")")
+
+    def catalog_edits(self, text, written):
+        """The URL and data URI catalog's rewrites of text (_substitute over _TEXT, or framed_url over a whole URL value) as edits on
+        text: (edits, opaque). written holds each rewritten token (start, original, group, replacement), in order.
+
+        A token's edits are exact when they are known by position:
+        - a URL token whose userinfo and sensitive query value edits (url_edits, an enclosing closing single quote handled as in
+          text()) write exactly the catalog's replacement: those edits;
+        - a token the catalog replaced whole with the placeholder or an omission marker: one edit over the token.
+        Any other rewrite (a URL path or fragment pair, a data URI inside a query value, anything else whose positions are not
+        recorded) is one edit over the whole token, listed in opaque too. The token is the smallest unit located in the output for
+        such a rewrite: a URL token as _TEXT frames it (an enclosing closing single quote stays outside it, as in text()), or the
+        whole value for a whole URL value. The overlap union writes a run that meets it as one placeholder over the whole token."""
+        edits, opaque = [], []
+        for start, original, group, replacement in written:
+            # text() keeps an enclosing closing single quote after the URL it rewrites; the quote is no part of the token's edit.
+            closing = "'" if group == "url" and start and text[start - 1] == "'" and original.endswith("'") else ""
+            end = start + len(original) - len(closing)
+            replacement = replacement[:len(replacement) - len(closing)]
+            if group == "url":
+                core = original[:len(original) - len(closing)]
+                fine = list(_merged_edits(sorted(edit for edit in self.url_edits(core) if edit[0] < edit[1])))
+                if _apply_edits(core, fine) == replacement:
+                    edits.extend((start + first, start + last, piece) for first, last, piece in fine)
+                    continue
+            edits.append((start, end, replacement))
+            if not _STABLE_MARKER.fullmatch(replacement):
+                opaque.append((start, end))
+        return edits, opaque
+
+    def close_overlaps(self, value, runs, steps):
+        """The overlap union, after every step of text(): each run of overlapping known-secret occurrences (overlap_runs, on the
+        text text() received) becomes ONE placeholder in the result, and nothing outside the runs changes but the tokens the
+        fail-closed rule below replaces whole.
+
+        steps holds each step's edits on the text it read, in order: (before, edits, opaque, after), with
+        _apply_edits(before, edits) == after (checked; a step that does not satisfy it fails closed: _TextBudget, and the whole
+        exported value becomes the placeholder). Each run is carried through every step by position (_map_spans), so its image in
+        value holds exactly what its characters became. A run is written as one placeholder over its image unless at some step one
+        edit's source holds the whole run (the run is then inside that edit's placeholder, omission marker or quoted placeholder,
+        and nothing of it is left).
+
+        Fail closed: a run whose span meets an opaque catalog edit (catalog_edits: a token whose rewrite is not known by position)
+        is not kept at that step, even when that edit's source holds the whole run. _map_spans moves a span end inside an edit to
+        the edit's written start or end, so the run's image then holds the whole written token (the URL token, or the whole URL
+        value), and the token becomes one placeholder together with the rest of the run.
+        Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
+        if not runs:
+            return value
+        redacted = self.redacted
+        spans = [(start, end) for start, end, _, _ in runs]
+        keep = [False] * len(spans)
+        for before, edits, opaque, after in steps:
+            if _apply_edits(before, edits) != after:
+                raise _TextBudget("overlap union: a step's edits do not write its result")
+            starts = [edit[0] for edit in edits]
+            for i, (start, end) in enumerate(spans):
+                if any(first < end and start < last for first, last in opaque):
+                    # The image widens to the whole written token below; the token is replaced whole.
+                    continue
+                k = bisect.bisect_right(starts, start) - 1
+                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                    keep[i] = True
+            spans = _map_spans(spans, edits)
+        writes: List[List[int]] = []
+        for (start, end), kept in zip(spans, keep):
+            if kept or start >= end:
+                continue
+            if writes and start < writes[-1][1]:
+                writes[-1][1] = max(writes[-1][1], end)
+            else:
+                writes.append([start, end])
+        return _apply_edits(value, [(start, end, redacted) for start, end in writes if value[start:end] != redacted])
+
+    def joined_edits(self, text, secrets, budget=None):
+        """The joined edits of a text before its raw steps (text(), a text that is not a whole URL value and not a JSON document), as
+        sorted, disjoint source edits (start, end, placeholder), and the spelling view read for them (None when the text is not
+        read), which overlap_runs reads again. An escaped spelling of a known secret that a raw replacement overlaps is replaced
+        whole, together with that replacement, as ONE placeholder.
+
+        All three sets are read on this same text:
+        - escaped runs: the view matches of the escaped-spelling read (the same decoder, boundaries and secret filter) whose source
+          holds at least one escape, overlapping ones coalesced (_escaped_secret_runs);
+        - raw secret runs: the runs the raw secret pass replaces (_raw_secret_runs);
+        - URL credential edits: the URL catalog's userinfo and sensitive query value edits (url_edits) of each URL token of the
+          text that an escaped run overlaps, a token's enclosing single quotes and omission markers handled as in spelling_edits.
+        They are merged by position (overlapping edits become one over their union; touching edits stay apart). Each merged edit
+        that holds an escaped run and a raw secret run or URL credential edit is returned; nothing else is, so an escaped run that
+        no raw replacement overlaps is left to export_text.
+
+        A text with no backslash, or with no known secret of eight characters or more, is not read. Otherwise the read is charged
+        to the text budget (len(text)) before the view is built; exhaustion raises _TextBudget, and the whole exported value
+        becomes the placeholder."""
+        redacted = self.redacted
+        filtered = [secret for secret in secrets if len(secret) >= SECRET_MIN_LENGTH and secret != redacted]
+        if "\\" not in text or not filtered:
+            return [], None
+        if budget is not None:
+            self.charge_text(budget, len(text), "escaped spellings")
+        view = _spelling_view(text)
+        escaped = _escaped_secret_runs(view[0], view[1], view[2], filtered)
+        if not escaped:
+            return [], view
+        raw = _raw_secret_runs(text, filtered, redacted)
+        omissions = [match.start() for match in _OMISSION.finditer(text)]
+        for start, end, group in _scan_text(_TEXT, text):
+            if group != "url" or not any(first < end and start < last for first, last in escaped):
+                continue
+            # Enclosing single quotes in prose stay outside the token, as in text().
+            if start and text[start - 1] == "'" and text[end - 1] == "'":
+                end -= 1
+            for first, last, _ in self.url_edits(text[start:end]):
+                if first >= last:
+                    continue
+                source_start, source_end = start + first, start + last
+                for marker in omissions:
+                    if source_start <= marker < source_end:
+                        source_end = marker
+                        break
+                if source_end > source_start:
+                    raw.append((source_start, source_end))
+        # Each merged group: [start, end, holds an escaped run, holds a raw replacement].
+        merged: List[List[Any]] = []
+        items = [(first, last, True) for first, last in escaped] + [(first, last, False) for first, last in raw]
+        for first, last, is_escaped in sorted(items):
+            if merged and first < merged[-1][1]:
+                held = merged[-1]
+                held[1], held[2], held[3] = max(held[1], last), held[2] or is_escaped, held[3] or not is_escaped
+            else:
+                merged.append([first, last, is_escaped, not is_escaped])
+        return [(first, last, redacted) for first, last, has_escaped, has_raw in merged if has_escaped and has_raw], view
 
     def quoted_media(self, text: str) -> str:
         """Media in JSON-like text that does not parse, found in one pass over its quoted strings.
@@ -1558,7 +2041,7 @@ class _Catalog:
         placeholder with it)."""
         return self._pairs(text, (), True, document)
 
-    def _pairs(self, text, skip, escaped, document=False):
+    def _pairs(self, text, skip, escaped, document=False, edits=None):
         """One pass of the pair rule. escaped is false for the base pass (credential_pairs). escaped is true for the sweep:
         every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is a credential
         or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D. The sweep's end rule
@@ -1959,8 +2442,10 @@ class _Catalog:
                     i = max(span_end, i + 1)
                     continue
             if start >= copied and stop >= start:
-                out.append(text[copied:start])
-                out.append(replacement)
+                if edits is None:
+                    out.extend((text[copied:start], replacement))
+                else:
+                    edits.append((start, stop, replacement))
                 copied = stop
                 i = max(stop, i + 1)
                 continue
@@ -1981,10 +2466,10 @@ class _Catalog:
             return True
         return any(self.query_name(unquote_plus(text[q + 1:end])) for q in marks)
 
-    def question_name(self, raw_name):
+    def question_name(self, raw_name, name=None):
         """Whether a raw query name, or the part of it after any '?' (a pair after a second '?'), is a credential name. The whole name
         is read whole; a part after a '?' is read as after_question reads it."""
-        if self.query_name(unquote_plus(raw_name)):
+        if self.query_name(unquote_plus(raw_name) if name is None else name):
             return True
         marks, at = [], raw_name.find("?")
         while at >= 0 and len(marks) <= _QUESTION_CAP:
@@ -2090,6 +2575,29 @@ class _Catalog:
             k = j
         return end
 
+    def query_values(self, raw_query, escaped=False):
+        """Query pieces and the catalog edit within each raw value. Percent-decoding is for decisions, not offsets."""
+        parsed = []
+        for pair in raw_query.split("&"):
+            raw_name, equals, raw_value = pair.partition("=")
+            name = unquote_plus(raw_name)
+            if escaped:
+                self.path_budget(name)  # even a name with no '='
+            parsed.append((raw_name, equals, raw_value, name, unquote_plus(raw_value)))
+        hints = self.index_hints((name, decoded) for _, equals, _, name, decoded in parsed if equals)
+        for raw_name, equals, raw_value, name, decoded in parsed:
+            cut, replacement = 0, None
+            if equals and (raw_value or not escaped):
+                if self.question_name(raw_name, name) or _past_path_limits(name):
+                    replacement = self.redacted
+                else:
+                    replacement = self.media_string(decoded, name, hints=hints)
+                    if replacement is None:
+                        cut = self.second_question_cut(raw_value)
+                        if cut >= 0:
+                            replacement = self.redacted
+            yield raw_name + equals, raw_value, decoded, cut, replacement
+
     def framed_url(self, original):
         """Scrub one already-framed URL. Returns the text and the spans (start, end) the catalog itself replaced in it, by position."""
         out = _Rewrite(self)
@@ -2103,33 +2611,13 @@ class _Catalog:
             base = base[info[1] + 1:]
         self.path_pairs(base, out)
         out.keep(question)
-        parsed = []
-        for pair in raw_query.split("&"):
-            raw_name, equals, raw_value = pair.partition("=")
-            parsed.append((raw_name, equals, raw_value, unquote_plus(raw_name), unquote_plus(raw_value)))
-        # Queries are flat objects, not unrelated scalars. Index every hint
-        # before scrubbing any value, retaining duplicates and original bytes.
-        hints = self.index_hints((name, decoded) for _, equals, _, name, decoded in parsed if equals)
-        for index, (raw_name, equals, raw_value, name, decoded) in enumerate(parsed):
+        for index, (prefix, raw_value, decoded, cut, replacement) in enumerate(self.query_values(raw_query)):
             if index:
                 out.keep("&")
-            out.keep(raw_name + equals)
-            if not equals:
-                continue
-            # The checks of a value read its name as a path; past the path limits it is not read, so the value is not sent.
-            if self.query_name(name) or self.question_name(raw_name) or _past_path_limits(name):
-                out.put(self.redacted)
-                continue
-            replacement = self.media_string(decoded, name, hints=hints)
+            out.keep(prefix)
             if replacement is not None:
-                # The whole value is media: its omission covers a pair after a second '?' in it too.
-                out.put(replacement, omission=True)
-                continue
-            cut = self.second_question_cut(raw_value)
-            if cut >= 0:
-                # A credential-named pair after a second '?' goes to the value's end.
                 out.keep(raw_value[:cut])
-                out.put(self.redacted)
+                out.put(replacement, omission=replacement != self.redacted)
             elif self.data_text(decoded, framed=True) != decoded:
                 # Do not recurse through text()/URL decoding: a query
                 # adds one serialization layer, not an unbounded scan
@@ -2144,11 +2632,12 @@ class _Catalog:
             self.tail_pairs(fragment, out)
         return out.result()
 
-    def map_key(self, name, secrets):
+    def map_key(self, name, secrets, budget=None):
         """A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or
-        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule."""
+        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes, the pair rule and the overlap
+        union (joined edits first), charged to the walk's budget."""
         replacement = self.media_string(name, "", framed=True)
-        return replacement if replacement is not None else self.text(name, secrets, framed=True)
+        return replacement if replacement is not None else self.text(name, secrets, framed=True, budget=budget)
 
     # The export emit --------------------------------------------------------------------
 
@@ -2164,40 +2653,179 @@ class _Catalog:
             return False
         return type(parsed) is dict or type(parsed) is list
 
-    def emit(self, value):
-        """The export emit: the sweep over a value the walk (scrub) has finished, and over nothing else. It runs once, after
-        every decision of the export pass, on the exact value that is exported: each string is swept (as a document when it is one),
-        each map key at any depth is swept as prose and a key that two keys become after it takes the placeholder as its value (the
-        first one keeps its place), and lists and tuples are mapped item by item. The sweep only replaces spans of its input with the
-        placeholder, so the result never hides less than the walk's. A name of more than max_depth components that the sweep reads
-        makes the whole value the placeholder, as in the walk."""
+    def spelling_url_edits(self, view, offsets, markers=None):
+        marker = 0
+        for start, end, group in _scan_text(_TEXT, view):
+            if group != 'url':
+                continue
+            if markers is None:
+                if offsets[end] - offsets[start] == end - start:
+                    continue  # identical spelling: already read by the URL catalog
+            else:
+                while marker < len(markers) and markers[marker][1] <= start:
+                    marker += 1
+                if marker == len(markers) or markers[marker][0] >= end:
+                    continue  # only tokens that a new marker could have reframed
+            if start and view[start - 1] == "'" and view[end - 1] == "'":
+                end -= 1
+            for first, last, replacement in self.url_edits(view[start:end], escaped=True):
+                yield start + first, start + last, replacement
+
+    def url_edits(self, token, escaped=False):
+        """The URL catalog's userinfo and sensitive query value edits on one URL token, as (start, end, replacement) positions in
+        the token, not its rendered URL: the userinfo edit owns user:password only (not the scheme or '@'); a sensitive query value
+        edit owns the value only (not its name, '=', the next pair or the fragment), from a second '?' pair's value to the value's
+        end for a credential pair after a second '?'. An empty value is no edit. Path pairs, fragment pairs and data URIs inside a
+        value are not part of this read. escaped is true for a token read on a spelling view (query_values(escaped=True)); false
+        reads the query as framed_url reads it, so the edits on a raw token are framed_url's userinfo and query value edits."""
+        base, question, query = token.partition('#')[0].partition('?')
+        info = self.userinfo_span(base)
+        if info is not None:
+            yield info[0], info[1], self.redacted
+        if question:
+            pos = len(base) + 1
+            for prefix, value, _, cut, replacement in self.query_values(query, escaped=escaped):
+                pos += len(prefix)
+                if replacement is not None and cut < len(value):
+                    yield pos + cut, pos + len(value), replacement
+                pos += len(value) + 1
+
+    def spelling_edits(self, text, secrets, budget, sweep=()):
+        if '\\' not in text:
+            return sweep
+        self.charge_spelling(budget, len(text))
+        view, offsets, blocked = _spelling_view(text)
+
+        def urls(decoded, source, markers=None):
+            for start, end, replacement in self.spelling_url_edits(decoded, source, markers):
+                first, last = source[start], source[end]
+                marker = _OMISSION.search(text, first, last)
+                if marker:
+                    last = marker.start()
+                if last > first:
+                    yield first, last, replacement
+
+        hits = list(_merged_edits(_spelling_secret_edits(view, offsets, blocked, secrets, self.redacted)))
+        edits = _merged_edits(hits, urls(view, offsets), sweep)
+        if not hits or ('@' not in view and '?' not in view):
+            return edits
+        # A secret may own a quote or space *inside* userinfo/a query. Writing its marker can join two URL
+        # fragments. Read those newly framed tokens before export, with the marker mapped to its source
+        # owner. URL edits only mask interiors of those tokens; they cannot join two more tokens.
+        edits = list(edits)
+        self.charge_spelling(budget, len(view) + sum(len(r) for _, _, r in edits))
+        projection, source, markers = _project_markers(view, offsets, edits)
+        return _merged_edits(edits, urls(projection, source, markers))
+
+    @staticmethod
+    def charge_spelling(budget, length):
+        budget[1] -= length
+        if budget[1] < 0:
+            raise _EmitBudget("privacy text budget (escaped spellings)")
+
+    def export_text(self, text, secrets, budget, document=False):
+        if '\\' not in text:
+            return text  # neither additional reader can write
+        if document:
+            # The base (including raw cross-member matches) is complete. Edit logical owners,
+            # not the container's escape layer; the existing sweep still sees a valid document.
+            text = _apply_edits(text, self.document_spelling_edits(text, secrets, budget))
+            return self.sweep(text, True)
+        sweep = []
+        self._pairs(text, (), True, edits=sweep)
+        return _apply_edits(text, self.spelling_edits(text, secrets, budget, sweep))
+
+    def document_spelling_edits(self, text, secrets, budget, depth=0):
+        """Plan edits to the quoted owners of an already validated document. Keep all other lexemes, including whitespace.
+
+        Reserve a slot at each member's value: if a later key collides, the first value is masked and the later member removed.
+        Both decisions precede rendering; duplicate keys are never written into a serialized document.
+        """
+        self.charge_spelling(budget, len(text))
+        if depth > self.max_depth:
+            raise _EmitBudget('privacy document depth')
+        edits, decoder = [], json.JSONDecoder()
+
+        def string(pos, level, key=False):
+            logical, end = json.decoder.scanstring(text, pos + 1)
+            if not key and '\\' in logical and self.document(logical):
+                changes = self.document_spelling_edits(logical, secrets, budget, level + 1)
+            else:
+                changes = list(self.spelling_edits(logical, secrets, budget))
+            if changes:
+                # Compose offsets through this JSON token's actual spelling, never through a re-dump.
+                at = pos + 1
+                offsets = array('I', [at])
+                while at < end - 1:
+                    at = _json_escape(text, at)[1] if text[at] == '\\' else at + 1
+                    offsets.append(at)
+                edits.extend((offsets[a], offsets[b], json.dumps(r, ensure_ascii=False)[1:-1]) for a, b, r in changes)
+            return end, _apply_edits(logical, changes) if key else None
+
+        def visit(pos, level):
+            if level > self.max_depth:
+                raise _EmitBudget('privacy document depth')
+            if text[pos] == '"':
+                return string(pos, level)[0]
+            if text[pos] not in '[{':
+                return decoder.raw_decode(text, pos)[1]  # scalar only; never parse a suffix per opening delimiter
+            obj = text[pos] == '{'
+            members = {}
+            comma = pos
+            pos = _SPACE.match(text, pos + 1).end()
+            while text[pos] not in ']}':
+                if obj:
+                    before = len(edits)
+                    colon, name = string(pos, level, key=True)
+                    value = _SPACE.match(text, _SPACE.match(text, colon).end() + 1).end()
+                    slot = len(edits)
+                    edits.append(None)
+                    end = visit(value, level + 1)
+                    if name in members:
+                        first_slot, first, stop = members[name]
+                        edits[first_slot] = first, stop, json.dumps(self.redacted)
+                        edits[before:] = [(comma, end, '')]
+                    else:
+                        members[name] = slot, value, end
+                else:
+                    end = visit(pos, level + 1)
+                comma = _SPACE.match(text, end).end()
+                if text[comma] != ',':
+                    return comma + 1
+                pos = _SPACE.match(text, comma + 1).end()
+            return pos + 1
+
+        visit(_SPACE.match(text).end(), depth)
+        # A collision may have replaced a whole first value after its children were planned.
+        result, copied = [], 0
+        for edit in edits:
+            if edit is not None and edit[0] >= copied:
+                result.append(edit)
+                copied = edit[1]
+        return result
+
+    def emit(self, value, secrets=(), budget=None):
+        """Final exported value, with one snapshot and the walk's remaining budget shared by all descendants."""
         try:
-            return self._emit(value)
-        except _PathBudget:
+            return self._emit(value, secrets, budget if budget is not None else [self.max_nodes, self.max_text])
+        except _EmitBudget:
             return self.redacted
 
-    def emit_key(self, name):
-        """An emitted map or attribute key: swept as prose (emit), the placeholder when the sweep reads a name past max_depth."""
-        try:
-            return self.sweep(name)
-        except _PathBudget:
-            return self.redacted
-
-    def _emit(self, value):
+    def _emit(self, value, secrets, budget):
         kind = type(value)
         if kind is str:
-            return self.sweep(value, self.document(value))
+            return self.export_text(value, secrets, budget, '\\' in value and self.document(value))
         if kind is dict:
             out: Dict[Any, Any] = {}
             for name, item in value.items():
-                key = self.sweep(name) if type(name) is str else name
-                clean = self._emit(item)
+                key = self.export_text(name, secrets, budget) if type(name) is str else name
+                clean = self._emit(item, secrets, budget)
                 out[key] = self.redacted if key in out else clean
             return out
         if kind is list:
-            return [self._emit(item) for item in value]
+            return [self._emit(item, secrets, budget) for item in value]
         if kind is tuple:
-            return tuple(self._emit(item) for item in value)
+            return tuple(self._emit(item, secrets, budget) for item in value)
         return value
 
     # The walk ----------------------------------------------------------------------------------
@@ -2251,7 +2879,7 @@ class _Catalog:
             for name, item in value.items():
                 clean = self.scrub(item, path + "." + name if path else name, None, secrets, _media, _audio,
                                    _depth + 1, budget, hints, _cut=_cut, _root=False)
-                key = self.map_key(name, secrets)
+                key = self.map_key(name, secrets, budget)
                 # Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value
                 # is the placeholder.
                 out[key] = self.redacted if key in out else clean
@@ -2299,7 +2927,7 @@ class _Catalog:
                 # A duplicate member's discarded value was never checked: render the checked copy.
                 if duplicated or clean != parsed:
                     value = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-        value = self.text(value, secrets, framed=framed, structured=structured)
+        value = self.text(value, secrets, framed=framed, structured=structured, budget=budget)
         # A cut value is checked as complete text first, then lexically, as the whole text it is now.
         return self.cut_text(value) if cut else value
 
@@ -2523,7 +3151,10 @@ def scrub(value: Any, path: str = "", siblings: Optional[Mapping[str, Any]] = No
     walk, then the export emit.
     """
     catalog = _catalog()
-    return catalog.emit(catalog.scrub(value, path, siblings, _ordered(secrets), framed=framed, _cut=cut))
+    snapshot = _ordered(secrets)
+    budget = [catalog.max_nodes, catalog.max_text]
+    clean = catalog.scrub(value, path, siblings, snapshot, framed=framed, _cut=cut, _budget=budget)
+    return catalog.emit(clean, snapshot, budget)
 
 
 class CutKeys(NamedTuple):
@@ -2641,16 +3272,17 @@ class _Walker:
             return float.__float__(value)
         return _DROP
 
-    def _walk_text(self, value: Any) -> str:
+    def _walk_text(self, value: Any, budget: List[int]) -> str:
         """A text through the walk alone (no export emit): what a decision of the export pass reads."""
-        clean = self.catalog.scrub(_plain_text(value), "", None, self.secrets, _budget=self.budget())
+        clean = self.catalog.scrub(_plain_text(value), "", None, self.secrets, _budget=budget)
         if type(clean) is not str:
             raise TypeError("privacy: text became structure")
         return clean
 
     def text(self, value: Any) -> str:
         """An exported text: the walk, then the export emit."""
-        return self.catalog.emit(self._walk_text(value))
+        budget = self.budget()
+        return self.catalog.emit(self._walk_text(value, budget), self.secrets, budget)
 
     def attributes(self, attributes: Optional[Mapping[str, Any]], session_id: Optional[str] = None,
                    cut: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
@@ -2659,13 +3291,18 @@ class _Walker:
         first one's place, and its value is the placeholder, as for the walk's own collisions."""
         catalog = self.catalog
         out: Dict[str, Any] = {}
-        for name, clean in self._walk_attributes(attributes, session_id, cut).items():
-            key = catalog.emit_key(name)
-            out[key] = catalog.redacted if key in out else catalog.emit(clean)
+        budgets: Dict[str, List[int]] = {}
+        for name, clean in self._walk_attributes(attributes, session_id, cut, budgets).items():
+            budget = budgets[name]
+            try:
+                key = catalog.export_text(name, self.secrets, budget)
+            except _EmitBudget:
+                key = clean = catalog.redacted
+            out[key] = catalog.redacted if key in out else catalog.emit(clean, self.secrets, budget)
         return out
 
     def _walk_attributes(self, attributes: Optional[Mapping[str, Any]], session_id: Optional[str] = None,
-                         cut: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
+                         cut: FrozenSet[str] = frozenset(), budgets: Optional[Dict[str, List[int]]] = None) -> Dict[str, Any]:
         """One attribute object: every value checked with its key as path and the others as siblings.
 
         An attribute that cannot be checked is dropped alone. ``session_id`` is the session.id value
@@ -2711,6 +3348,8 @@ class _Walker:
             if clean is not _DROP and type(name) is str:
                 # Two keys that are one after scrubbing: one key is kept, in the first one's place, and its
                 # value is the placeholder.
+                if budgets is not None and name not in out:
+                    budgets[name] = budget
                 out[name] = catalog.redacted if name in out else clean
         return out
 
@@ -2725,8 +3364,9 @@ class _Walker:
         catalog = self.catalog
         for key, value in context.trace_state.items():
             # Every decision reads the walk's output, as without the export emit.
-            clean_key = self._walk_text(key)
-            clean = catalog.scrub(_plain_text(value), key, None, self.secrets, _budget=self.budget())
+            key_budget, value_budget = self.budget(), self.budget()
+            clean_key = self._walk_text(key, key_budget)
+            clean = catalog.scrub(_plain_text(value), key, None, self.secrets, _budget=value_budget)
             if clean_key != key or clean != value:
                 changed = True
             if (type(clean) is not str or clean_key in seen or not _TRACESTATE_KEY.fullmatch(clean_key)
@@ -2736,7 +3376,8 @@ class _Walker:
             seen.add(clean_key)
             # Then the export emit over the member that is kept, and the same checks again on the emitted member: one that fails
             # them (or repeats an emitted key) is left out.
-            out_key, out_value = catalog.emit(clean_key), catalog.emit(clean)
+            out_key = catalog.emit(clean_key, self.secrets, key_budget)
+            out_value = catalog.emit(clean, self.secrets, value_budget)
             if out_key != clean_key or out_value != clean:
                 changed = True
             if (type(out_value) is not str or out_key in emitted or not _TRACESTATE_KEY.fullmatch(out_key)
@@ -2751,9 +3392,7 @@ class _Walker:
                                      trace_api.TraceState(entries))
 
     def resource(self, resource: Optional[Resource]) -> Optional[Resource]:
-        """The resource checked once per resource object; an unchanged one is passed on as it is. The cached result is the exported
-        one (the walk, then the export emit, the escaped-separator sweep): the emit is a function of the walk's output alone, so it is the same each
-        time; nothing after it reads the resource but the exporter."""
+        """Cache the exported resource per object and secret snapshot. An unchanged one is passed on as it is."""
         if resource is None:
             return None
         cached = _resources.get(id(resource))

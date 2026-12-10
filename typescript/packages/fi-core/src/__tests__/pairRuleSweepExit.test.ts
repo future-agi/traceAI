@@ -181,7 +181,7 @@ describe("a JSON document is swept as a document", () => {
 describe("the sweep's work is linear in its text", () => {
   const work = (text: string): [number, string] => {
     let count = 0;
-    const out = emitString(text, "value", undefined, characters => { count += characters; });
+    const out = emitString(text, "value", undefined, [], undefined, characters => { count += characters; });
     return [count, out];
   };
   const families: [string, (k: number, L: number) => string, (text: string, out: string) => void][] = [

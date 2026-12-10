@@ -97,7 +97,9 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 				attrs = append(attrs, attribute.KeyValue{Key: attribute.Key(name), Value: s6Attribute(value)})
 			}
 			before := fmt.Sprint(attrs)
-			clean := emitAttrs(s.attrs(attrs, false, 0, 0))
+			walked := s.attrs(attrs, false, 0, 0)
+			// The production emitter: the fixture's snapshot and the span budget.
+			clean := s.emitter().attrs(walked)
 			if fmt.Sprint(attrs) != before {
 				t.Fatal("mutated host-owned attributes")
 			}

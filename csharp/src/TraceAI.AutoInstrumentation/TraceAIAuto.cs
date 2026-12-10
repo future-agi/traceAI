@@ -708,8 +708,9 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
         try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
         object? Safe(string key,object value,string? operation) => secrets==null?throw new InvalidDataException("Credential privacy unavailable"):Mask(key,WirePrivacy.Scrub(value,secrets,path:ScrubPath(key)),false,operation);
         string Redact(string text) => secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets);
+        // The final emit reads escaped spellings against this same snapshot: one registry read per batch.
         return ExportSnapshot.Create(activities,WithRouting(resource),Safe,Redact,EventKey,attributeLimit,HideErrorDetails,
-            sampled:_sampler==null?null:_sampler.Export,samplingMetadata:_sampler==null?null:_sampler.ApplyMetadata);
+            sampled:_sampler==null?null:_sampler.Export,samplingMetadata:_sampler==null?null:_sampler.ApplyMetadata,secrets:secrets);
     }
     internal Resource WithRouting(Resource resource)=>ResourceBuilder.CreateEmpty()
         .AddAttributes(new Dictionary<string,object> {
@@ -730,7 +731,12 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
             text=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets));
     }
     /// <summary>The resource exactly as PrepareExport emits it for this provider resource: routed, sanitized, then swept.</summary>
-    internal Resource ExportResource(Resource resource)=>ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource)));
+    internal Resource ExportResource(Resource resource)
+    {
+        string[]? secrets;
+        try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
+        return ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource)),secrets);
+    }
     private static string EventKey(string name,string key) => name switch {
         "gen_ai.user.message" or "gen_ai.system.message" or "gen_ai.tool.message" => "gen_ai.input.messages.0.message.content."+key,
         "gen_ai.assistant.message" or "gen_ai.choice" => "gen_ai.output.messages.0.message.content."+key,

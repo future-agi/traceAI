@@ -1,7 +1,7 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
+import { emitString, indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
 
 // Run every shared case, preferring only the bundle's TypeScript expectation when present.
 // Both the exact first export and the stability of the actual result are checked.
@@ -203,6 +203,233 @@ describe("escaped JSON separators at export", () => {
     expect(JSON.stringify(prose(input))).not.toContain("TAILSECRET");
     expect(JSON.stringify(json(input))).not.toContain("TAILSECRET");
     expect(scrubText(input)).not.toContain("TAILSECRET");
+  });
+});
+
+describe("escaped spellings at export", () => {
+  const raw = String.raw, bs = "\\", R = "<redacted>", fable = "FABLE/123";
+  const url = raw`go https:\/\/h.invalid\/p?`, component = raw`0\u002e`;
+  // Literal runtime inputs independent of the generated bundle. An absent expected string means unchanged.
+  const rows: [string, string, string?, string?][] = [
+    ["mixed-escape", raw`pre "F\u0041BLE\/123" post`, `pre "${R}" post`, fable],
+    ["backslash-quoted", raw`pre \"FABLE\/123\" post`, raw`pre \"${R}\" post`, fable],
+    ["unicode-escape", raw`xF\u0041BLE/123y`, `x${R}y`, fable],
+    ["surrogate-pair", raw`xFABLE\uD83D\uDE80123y`, `x${R}y`, "FABLE\u{1f680}123"],
+    ["quote-backslash", raw`xFABLE\"\\123y`, `x${R}y`, 'FABLE"' + bs + "123"],
+    ["public-escape-beside-hit", raw`"a\/b" F\u0041BLE\/123`, raw`"a\/b" ${R}`, fable],
+    ["unpaired-high-surrogate", raw`x\uD83D\u0046ABLE\/123y`, raw`x\uD83D${R}y`, fable],
+    ["unpaired-low-surrogate", raw`x\uDE80F\u0041BLE\/123y`, raw`x\uDE80${R}y`, fable],
+    ["invalid-escape", raw`x\qF\u0041BLE\/123y`, raw`x\q${R}y`, fable],
+    ["truncated-escape", raw`x${bs}u12F\u0041BLE\/123y`, raw`x${bs}u12${R}y`, fable],
+    ["userinfo", raw`go https:\/\/user:pass@host/ now`, raw`go https:\/\/${R}@host/ now`],
+    ["userinfo-escaped-colon-at", raw`go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now`, raw`go HTTPS:\/\/${R}\u0040h.invalid\/p now`],
+    ["query-value", url + raw`s\u0076=demo&model=ok#f`, url + raw`s\u0076=${R}&model=ok#f`],
+    ["control-double-escaped", raw`a FABLE\\/123 b F\\u0041BLE/123 c`, undefined, fable],
+    ["control-case", raw`fABLE\/123 and F\u0061BLE\/123`, undefined, fable],
+    ["control-double-escaped-url", raw`go https:\\/\\/user:pass@host/ now`],
+    ["control-userinfo-name-only", raw`go https:\/\/name@h.invalid\/p now`],
+    ["control-plain-backslashes", raw`C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2`, undefined, fable],
+    ["control-budget-at-max", url + component.repeat(31) + "field=demo now"],
+    ["budget-over-max", url + component.repeat(32) + "field=demo now", R],
+  ];
+  for (const [label, text, clean = text, secret] of rows) {
+    const secrets = secret ? [secret] : [];
+    test(`escaped-spelling-${label}-prose`, () => {
+      const first = scrubText(text, secrets);
+      expect(first).toBe(clean);
+      expect(scrubText(first, secrets)).toBe(first);
+    });
+    test(`escaped-spelling-${label}-json`, () => {
+      const first = scrubValue({ message: text }, secrets);
+      expect(first).toEqual(label === "budget-over-max" ? R : { message: clean });
+      expect(JSON.stringify(scrubValue(first, secrets))).toBe(JSON.stringify(first));
+    });
+  }
+  const key = raw`F\u0041BLE\/123 note`;
+  test("escaped-spelling-map-key", () => {
+    const first = scrubValue({ [key]: "keep", model: "keep" }, [fable]);
+    expect(first).toEqual({ [R + " note"]: "keep", model: "keep" });
+    expect(JSON.stringify(scrubValue(first, [fable]))).toBe(JSON.stringify(first));
+  });
+  test("a renamed key collides before its value can survive", () => {
+    const first = scrubValue({ [key]: 1, [R + " note"]: 2 }, [fable]);
+    expect(first).toEqual({ [R + " note"]: R });
+    expect(scrubValue(first, [fable])).toEqual(first);
+  });
+  test("logical document edits preserve a sibling's escapes, numeric lexeme and whitespace", () => {
+    const doc = raw`{ "n": 1.20e3, "msg": "F\\u0041BLE\\/123", "s":"a\/b" }`;
+    const first = scrubValue(doc, [fable]);
+    expect(first).toBe(doc.replace(raw`F\\u0041BLE\\/123`, R));
+    expect(scrubValue(first, [fable])).toBe(first);
+  });
+  test("an escaped userinfo and a secret own their union; the next URL is independent", () => {
+    const start = raw`https:\/\/`, input = start + raw`user:p\u0061ss@host/path ` + start + "u:p@next";
+    const first = scrubText(input, ["pass@host"]);
+    expect(first).toBe(start + R + "/path " + start + R + "@next");
+    expect(scrubText(first, ["pass@host"])).toBe(first);
+  });
+  test("decoded URL edits keep percent spellings, MIME hints, second-question prefixes and empty values", () => {
+    const query = url + raw`s%76=demo&mime_type=audio%2Fpcm&content=AQIDBA%3D%3D&q=page${bs}u003fsv=x&sv=#keep`;
+    const want = url + raw`s%76=${R}&mime_type=audio%2Fpcm&content=<omitted: 8 base64 chars>&q=page${bs}u003fsv=${R}&sv=#keep`;
+    expect(emitString(query)).toBe(want);
+    expect(emitString(want)).toBe(want);
+  });
+  test("omission markers bound URL edits and secret coverage", () => {
+    const marker = "<omitted: media>", input = url + raw`s\u0076=${bs}u0078${marker}&page=2`;
+    const first = scrubText(input, ["x<omitted: medi"]);
+    expect(first).toBe(url + raw`s\u0076=${R}${marker}&page=2`);
+    expect(scrubText(first, ["x<omitted: medi"])).toBe(first);
+  });
+  test("every short control escape can be part of one exact secret", () => {
+    const first = scrubText(raw`before ABC\b\f\n\r\tXYZ after`, ["ABC\b\f\n\r\tXYZ"]);
+    expect(first).toBe(`before ${R} after`);
+  });
+  test("overlapping secrets form one run and a touching occurrence stays distinct", () => {
+    const input = raw`ab${bs}u0063defghijab${bs}u0063defgh`, secrets = ["abcdefgh", "cdefghij"];
+    const first = scrubText(input, secrets);
+    expect(first).toBe(R + R);
+    expect(scrubText(first, secrets)).toBe(first);
+  });
+  // The raw replacement of BLE/1234 overlaps the escaped spelling of FABLE/123: the joined edits replace both as one placeholder.
+  test("a raw mask over an escaped spelling is joined with it, as in the shared reference", () => {
+    const input = raw`pre F${bs}u0041BLE/1234 post`, secrets = [fable, "BLE/1234"], want = `pre ${R} post`;
+    expect(scrubText(input, secrets)).toBe(want);
+    expect(scrubValue({ [input]: input }, secrets)).toEqual({ [want]: want });
+    expect(scrubValue({ [want]: want }, secrets)).toEqual({ [want]: want });
+  });
+  test("public decoded prose is not passed to the credential pair or shape rules", () => {
+    const input = raw`log pa${bs}u0073sword=public and ${bs}u0073k-` + "a".repeat(24);
+    expect(emitString(input)).toBe(input);
+  });
+  test("the recognition pass spends the enclosing value's remaining text budget", () => {
+    const text = raw`FABLE\/123`, budget = { nodes: 100, text: text.length + "message".length, seen: new WeakSet<object>() };
+    expect(scrubValue({ message: text }, [fable], "", 0, false, budget)).toBe(R);
+  });
+  test("a new placeholder beside a piece close hides the tail on the first emit", () => {
+    const first = emitString(raw`log \"token=F\u0041BLE\/123" tail, model=ok`, "value", undefined, [fable]);
+    expect(first).toBe(raw`log \"token=${R}, model=ok`);
+    expect(emitString(first, "value", undefined, [fable])).toBe(first);
+  });
+  test("escapes are read at bounded forward positions in 10,000 malformed regions", () => {
+    const region = raw`https:\q F${bs}u12 z `, text = region.repeat(10_000);
+    const exec = RegExp.prototype.exec;
+    let last = -1, probes = 0, backward = false;
+    const spy = jest.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, input: string) {
+      if (input === text && this.sticky && input[this.lastIndex] === "\\") {
+        probes++; backward ||= this.lastIndex <= last; last = this.lastIndex;
+      }
+      return exec.call(this, input);
+    });
+    let clean: string;
+    try { clean = emitString(text, "value", undefined, [fable]); } finally { spy.mockRestore(); }
+    expect(clean).toBe(text);
+    expect(probes).toBe(20_000);
+    expect(backward).toBe(false);
+  });
+});
+
+// The reference's joined edits and overlap union (generate_privacy_fixtures.py: Reference.joined_edits and close_overlaps), pinned
+// directly with the reference goldens' inputs and expected exports until the bundle is regenerated: each row at the free-text entry, at
+// the prose site and at a JSON site, a second export byte-identical, and a second export that hides at least what the first hid.
+describe("joined edits and the overlap union at export", () => {
+  const bs = "\\", R = "<redacted>", long = "ABCDEFGHIJ", short = "J0123456";
+  const prose = (value: unknown, secrets: string[]) => scrubValue(value, secrets, "", 0, false, undefined, indexPrivacyHints([]), false);
+  const MARKERS = /<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>/g;
+  // The reference's monotonic second export: `twice` split at its markers gives pieces found in `once` in order, each on characters
+  // outside `once`'s markers, the first at the start and the last at the end.
+  const monotonic = (once: string, twice: string): boolean => {
+    const hidden = new Uint8Array(once.length);
+    for (const marker of once.matchAll(MARKERS)) hidden.fill(1, marker.index!, marker.index! + marker[0].length);
+    const pieces = twice.split(new RegExp(MARKERS.source));
+    if (pieces.length === 1) return twice === once;
+    const shown = (at: number, piece: string) => once.startsWith(piece, at) && !hidden.subarray(at, at + piece.length).some(Boolean);
+    if (!shown(0, pieces[0])) return false;
+    let position = pieces[0].length;
+    for (const piece of pieces.slice(1, -1)) {
+      let at = once.indexOf(piece, position);
+      while (at >= 0 && hidden.subarray(at, at + piece.length).some(Boolean)) at = once.indexOf(piece, at + 1);
+      if (at < 0) return false;
+      position = at + piece.length;
+    }
+    const last = once.length - pieces[pieces.length - 1].length;
+    return last >= position && shown(last, pieces[pieces.length - 1]);
+  };
+  test("the monotonic check rejects a second export that shows a hidden value again or adds text", () => {
+    expect(monotonic(R + "key=val", R + "key=" + R)).toBe(true);
+    expect(monotonic(R + "key=" + R, R + "key=val")).toBe(false);
+    expect(monotonic("x " + R + " y", "x " + R + " y z")).toBe(false);
+    expect(monotonic("x " + R + " y", "x y")).toBe(false);
+  });
+  // [case id suffix, input, expected export, registered secrets]
+  const rows: [string, string, string, string[]][] = [
+    // Joined edits: an escaped spelling that a raw replacement overlaps is replaced whole with it.
+    ["end", bs + "u0041BCDEFGHIJ0123456 x", R + " x", [long, short]],
+    ["start", "56789ABCDEFGH" + bs + "u0049J x", R + " x", [long, "56789ABC"]],
+    ["inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + R + " y", ["ABCDEFGHIJKL", "CDEFGHIJ"]],
+    ["two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", R + " z", ["ABCDEFGH", "EFGHIJKL", "IJKLMNOP"]],
+    ["control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", R + R + " z", ["ABCDEFGH", "IJKLMNOP"]],
+    ["control-no-backslash", long + " then " + short + " x", R + " then " + R + " x", [long, short]],
+    // The overlap union: each run of overlapping occurrences is one placeholder; runs that only touch stay apart.
+    ["raw-overlap", "ABCDEFGHIJ0123456 x", R + " x", [long, short]],
+    ["raw-three", "ABCDEFGHIJKLMNOPQRST z", R + " z", ["ABCDEFGH", "FGHIJKLMNO", "MNOPQRST"]],
+    ["raw-self", "ABABABABAB q", R + " q", ["ABABABAB"]],
+    ["pair-protect-1", "D1XDZ11Bauth=TAILV6", R + "th=" + R, ["XDZ11Bau", "D1XDZ11B"]],
+    ["pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, ["api_key:", "YXXBDC1ap"]],
+    ["raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", ["ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST"]],
+    ["control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", [long, "K0123456"]],
+    // Fail closed: the run meets a URL token whose path pair rewrite has no position record, so the whole token is one placeholder.
+    ["url-path-run", "see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next", "see " + R, [long, short]],
+  ];
+  test.each(rows)("escaped-spelling-joined-%s-prose", (_, text, clean, secrets) => {
+    const first = scrubText(text, secrets), again = scrubText(first, secrets);
+    expect(first).toBe(clean);
+    expect(again).toBe(first);
+    expect(monotonic(first, again)).toBe(true);
+    const site = prose(text, secrets);
+    expect(site).toBe(clean);
+    expect(prose(site, secrets)).toBe(site);
+  });
+  test.each(rows)("escaped-spelling-joined-%s-json", (_, text, clean, secrets) => {
+    const first = scrubValue({ message: text }, secrets), again = scrubValue(first, secrets);
+    expect(first).toEqual({ message: clean });
+    expect(JSON.stringify(again)).toBe(JSON.stringify(first));
+    expect(monotonic((first as { message: string }).message, (again as { message: string }).message)).toBe(true);
+  });
+  const pathUrl = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
+  test("escaped-spelling-joined-url-whole-value-run-prose", () => {
+    const first = scrubText(pathUrl, [long, short]);
+    expect(first).toBe(R);
+    expect(scrubText(first, [long, short])).toBe(first);
+    expect(prose(pathUrl, [long, short])).toBe(R);
+  });
+  test("escaped-spelling-joined-url-whole-value-run-json", () => {
+    const first = scrubValue({ url: pathUrl }, [long, short]);
+    expect(first).toEqual({ url: R });
+    expect(JSON.stringify(scrubValue(first, [long, short]))).toBe(JSON.stringify(first));
+  });
+  test("escaped-spelling-joined-map-key", () => {
+    const first = scrubValue({ [bs + "u0041BCDEFGHIJ0123456 x"]: "keep", model: "keep" }, [long, short]);
+    expect(first).toEqual({ [R + " x"]: "keep", model: "keep" });
+    expect(JSON.stringify(scrubValue(first, [long, short]))).toBe(JSON.stringify(first));
+  });
+  test("escaped-spelling-joined-raw-overlap-map-key", () => {
+    const first = scrubValue({ "ABCDEFGHIJ0123456 x": "keep", model: "keep" }, [long, short]);
+    expect(first).toEqual({ [R + " x"]: "keep", model: "keep" });
+    expect(JSON.stringify(scrubValue(first, [long, short]))).toBe(JSON.stringify(first));
+  });
+  // I2: secrets that overlap neither each other nor a credential name leave the pair rule's output as it was.
+  test("secrets beside a credential pair leave the pair rule's output unchanged", () => {
+    const first = scrubText("log ABCDEFGH 01234567 password=TAILV77 then ABCDEFGH", ["ABCDEFGH", "01234567"]);
+    expect(first.startsWith(`log ${R} ${R} password=${R}`)).toBe(true);
+    for (const part of ["TAILV77", "ABCDEFGH", "01234567"]) expect(first).not.toContain(part);
+    expect(scrubText(first, ["ABCDEFGH", "01234567"])).toBe(first);
+  });
+  // The union leaves a shorter name before the '=': a second export can hide more, never less.
+  test("a second export after the union hides at least what the first hid", () => {
+    const secrets = ["ABCDEFGH", "DEFGHmon"], once = scrubText("ABCDEFGHmonkey=val", secrets), twice = scrubText(once, secrets);
+    expect(once.startsWith(R + "key=")).toBe(true);
+    expect(once).not.toContain("mon");
+    expect(monotonic(once, twice)).toBe(true);
   });
 });
 
