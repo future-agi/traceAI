@@ -427,10 +427,12 @@ public class PairRuleSharedSpecTests : InitIsolation
         Assert.Equal(20000,reads);
     }
 
-    // The sweep's work, counted through its work seam (main-loop steps, backslash runs read, new scans for a document string's
-    // close, new searches for an omission marker, value reads), grows linearly: on n and 4n escaped-separator regions the count at
-    // 4n is at most four times the count at n plus a small constant. Each shape leans on one memo or skip: the long key on the
-    // reused close scan, the distant and absent markers on the forward marker search, the backslash run on the whole-run skip.
+    // The sweep's work as its work seam counts it (main-loop steps, backslash runs read, new scans for a document string's close,
+    // new searches for an omission marker, and the length of each value read) grows linearly: on n and 4n escaped-separator regions
+    // the count at 4n is at most four times the count at n plus a small constant. Each shape leans on one memo or skip: the long key
+    // on the reused close scan, the distant and absent markers on the forward marker search, the backslash run on the whole-run skip.
+    // The seam does not count the helpers' reads (the name read before a separator, and the scans inside a value read such as
+    // PairValueEnd, NextPair and ConsumedEnd), so this test does not show that those stay linear.
     [Fact]
     public void PairRuleEscapedSep_SweepWorkGrowsLinearly()
     {

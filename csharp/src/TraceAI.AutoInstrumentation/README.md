@@ -153,8 +153,14 @@ and never shuts down the host provider.
 A supplied exporter always receives the final (swept) spans. An OTLP exporter also receives
 the final resource on a detached copy. Any other exporter reads its resource from its
 provider: on the agent's own provider (`Exporter` without `Provider`) that is the final
-resource as computed at agent start (a secret registered later is not replaced in it).
-The agent never changes a provider it does not own and never copies an exporter of
+resource, swept again before each export against the same secret registry read as that
+export's spans (before the first export, the one swept at agent start). A secret
+registered after start is replaced in it from the next export on; a read outside an
+export, or a copy the exporter keeps, sees the most recent export's resource. The
+resource follows the current secret registry: a secret no longer in it is no longer
+hidden there, as for spans. If the
+secret registry is unavailable, it holds only the service and project identity keys,
+with their text values redacted. The agent never changes a provider it does not own and never copies an exporter of
 unknown type, so an exporter on a supplied provider, or one the application already
 attached to its own provider, reads that provider's resource as the application set
 it, as it does for any resource it reads from elsewhere.

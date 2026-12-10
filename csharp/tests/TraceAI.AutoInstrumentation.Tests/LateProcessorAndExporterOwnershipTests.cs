@@ -214,6 +214,94 @@ public class LateProcessorAndExporterOwnershipTests
         }
         finally { InitIsolation.ResetSecrets(); }
     }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsAResourceSweptAgainstASecretRegisteredAfterStart()
+    {
+        // Registered only after the agent has started. One attribute carries it JSON-escaped ('\/' for '/'), which only the final
+        // emit's escaped-spelling read replaces; the other carries it as written, which the sanitize step's raw pass replaces.
+        const string secret="CEDAR/5148", escaped=@"CEDAR\/5148", name="before "+escaped+" after", id="id "+secret+" end";
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=name; options.ProjectVersionId=id;
+        try
+        {
+            int earlier;
+            using(var agent=new Agent(new AutoConfig(options)))
+            {
+                // Control: before registration the value is not a known secret, so the exporter reads both spellings as written.
+                using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+                earlier=exporter.Seen.Count;
+                Assert.True(earlier>0);
+                Assert.All(exporter.Seen,seen=> { Assert.Equal(name,seen["project_version_name"]); Assert.Equal(id,seen["project_version_id"]); });
+
+                TraceAIAuto.RegisterSecret(secret);
+                using(var activity=TraceAIAuto.Source.StartActivity("after")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+            }
+            var later=exporter.Seen.Skip(earlier).ToArray();
+            Assert.NotEmpty(later);
+            Assert.All(later,seen=> {
+                // Only the escaped spelling is replaced; the text around it stays (not the fail-closed whole-value placeholder).
+                Assert.Equal("before <redacted> after",seen["project_version_name"]);
+                var plain=Assert.IsType<string>(seen["project_version_id"]);
+                for(int i=0;i+4<=secret.Length;i++) Assert.DoesNotContain(secret.Substring(i,4),plain,StringComparison.Ordinal);
+                var all=string.Join(" ",seen.Values);
+                Assert.DoesNotContain(secret,all,StringComparison.Ordinal); Assert.DoesNotContain(escaped,all,StringComparison.Ordinal);
+            });
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
+    private static readonly string[] IdentityKeys=["service.name","service.namespace","service.version","service.instance.id",
+        "project_name","project_type","project_version_name","project_version_id"];
+    private static void AssertClosedResource(Dictionary<string,object> seen,params string[] raw)
+    {
+        Assert.NotEmpty(seen);
+        Assert.All(seen,pair=> {
+            Assert.Contains(pair.Key,IdentityKeys);
+            if(pair.Value is string text) Assert.Equal(WirePrivacy.Redacted,text);
+        });
+        Assert.Equal(WirePrivacy.Redacted,seen["project_name"]);
+        foreach(var key in new[] { "eval_tags","metadata","semantic_convention" }) Assert.False(seen.ContainsKey(key),key);
+        var all=string.Join(" ",seen.Values);
+        foreach(var value in raw) Assert.DoesNotContain(value,all,StringComparison.Ordinal);
+    }
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public void BorrowedNonOtlpExporterReadsTheClosedResourceWhenTheRegistryIsUnavailable(bool afterStart)
+    {
+        // The registry fails before the agent starts (the start resource falls back closed), or after a first good export (the
+        // next export's resource falls back closed). Either way the exporter reads identity keys only, with closed values.
+        const string project="PRIVATE_PROJECT_5148", version="PRIVATE_VERSION_5148";
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectName=project; options.ProjectVersionName=version;
+        try
+        {
+            if(!afterStart) KnownSecrets.FailClosed();
+            int earlier=0;
+            using(var agent=new Agent(new AutoConfig(options)))
+            {
+                if(afterStart)
+                {
+                    using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
+                    Assert.True(agent.Flush(3000));
+                    earlier=exporter.Seen.Count;
+                    // Control: with the registry available the resource keeps its routing keys (not the closed fallback).
+                    Assert.True(earlier>0);
+                    Assert.All(exporter.Seen,seen=>Assert.Equal("fi",seen["semantic_convention"]));
+                    KnownSecrets.FailClosed();
+                }
+                using(var activity=TraceAIAuto.Source.StartActivity("closed")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+            }
+            var later=exporter.Seen.Skip(earlier).ToArray();
+            Assert.NotEmpty(later);
+            Assert.All(later,seen=>AssertClosedResource(seen,project,version));
+
+            // The export resource itself, read against an unavailable registry (a null snapshot), is the same closed fallback.
+            var probe=new AutoProcessor(new AutoConfig(Options()));
+            var direct=probe.ExportResource(new Resource([new("project_name",project),new("project_version_name",version),new("deployment.note",version)]),null);
+            AssertClosedResource(direct.Attributes.ToDictionary(pair=>pair.Key,pair=>pair.Value),project,version);
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task DisabledNativeIntegrationDoesNotDeduplicateEnabledWireCapture(bool deny)
