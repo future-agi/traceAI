@@ -189,6 +189,8 @@ public class LateProcessorAndExporterOwnershipTests
         // given the registry snapshot, replaces it.
         const string secret="MAPLE/7316", escaped=@"MAPLE\/7316", value="before "+escaped+" after";
         TraceAIAuto.RegisterSecret(secret);
+        try
+        {
         var probe=new AutoProcessor(new AutoConfig(Options()));
         var sanitized=probe.SanitizeResource(new Resource([new("project_version_name",value)]));
         Assert.Equal(value,sanitized.Attributes.Single(pair=>pair.Key=="project_version_name").Value);
@@ -209,6 +211,8 @@ public class LateProcessorAndExporterOwnershipTests
             Assert.Equal("before <redacted> after",version);
             for(int i=0;i+4<=secret.Length;i++) Assert.DoesNotContain(secret.Substring(i,4),version,StringComparison.Ordinal);
         });
+        }
+        finally { InitIsolation.ResetSecrets(); }
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]
