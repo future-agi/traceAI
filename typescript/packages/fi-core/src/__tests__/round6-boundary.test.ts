@@ -4,6 +4,8 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { FITracer } from "../trace/trace-config/FITracer";
 import { privacyFilter } from "../export-privacy";
 import { registerSecret } from "../secrets";
+import { rememberProviderResponse } from "../privacy-runtime";
+import { REDACTED_VALUE } from "../trace/trace-config/constants";
 import { DROPPED_CONTENT_COUNT, projectAttributes, PROJECTION_METADATA } from "../attribute-projection";
 
 const saved = { ...process.env };
@@ -46,6 +48,31 @@ test("B2 SDK value truncation cannot export a prefix of a registered library cre
   expect(exporter.getFinishedSpans()[1].attributes.initial).toBe("<redacted>");
   await provider.shutdown();
 });
+test("escaped pairs are emitted from the detached span, not from SDK capture", async () => {
+  const eq = "\\" + "u003d", value = "log password" + eq + "TAILV";
+  const exporter = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  try {
+    const tracer = new FITracer({ tracer: provider.getTracer("library") });
+    const span = tracer.startSpan("example", { attributes: { note: value } });
+    span.end();
+    await provider.forceFlush();
+    const native = exporter.getFinishedSpans()[0];
+    expect(native.attributes.note).toBe(value);
+    expect(privacyFilter().span(native).attributes.note).toBe("log password" + eq + "<redacted>");
+    expect(native.attributes.note).toBe(value);
+  } finally { await provider.shutdown(); }
+});
+
+test("provider vector hiding decides on the unswept response", () => {
+  const eq = "\\" + "u003d", raw = fixture();
+  raw.droppedAttributesCount = 0;
+  const content = 'cfg token' + eq + ' "embedding": 1';
+  raw.attributes["output.value"] = JSON.stringify({ choices: [{ message: { content } }] });
+  rememberProviderResponse(raw._spanContext, raw.attributes, "openai.chat");
+  expect(privacyFilter({ hideEmbeddingVectors: true }).span(raw).attributes["output.value"]).toBe(REDACTED_VALUE);
+});
+
 test("S5 captured JSON is harvested before pre-admission scrubbing removes its credential fields", async () => {
   const secret = "captured-json-body-SYNTHETIC_PRIVATE";
   const exporter = new InMemorySpanExporter(), provider = new BasicTracerProvider({ spanLimits: { attributeValueLengthLimit: 12 }, spanProcessors: [new SimpleSpanProcessor(exporter)] });

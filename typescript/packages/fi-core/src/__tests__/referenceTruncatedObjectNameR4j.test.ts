@@ -46,9 +46,11 @@ function shownRuns(out: unknown, secret: string): string[] {
 
 const A = "LQ64F0FD13";
 const B = "F0FD13é pxx";
-// The six characters é sit in the name; the longer secret holds the character they stand for.
+// The six characters é sit in the name; the longer secret holds the character they stand for. Its escaped spelling shares text
+// with the raw replacement of the shorter secret, so the joined edits replace both as one placeholder before the passes run
+// (Reference.joined_edits): the escape is no longer kept.
 const NAME = '{"LQ64F0FD13\\u00e9 pxx":';
-const HIDDEN = '{"<redacted>\\u00e9 pxx":';
+const HIDDEN = '{"<redacted>":';
 
 describe("a truncated JSON object whose only member name holds an escape and two overlapping known secrets", () => {
   // [input, secrets, depth, path, the reference's export]
@@ -62,19 +64,19 @@ describe("a truncated JSON object whose only member name holds an escape and two
     ["note " + NAME, [A, B], 0, "", "note " + HIDDEN],
     ["note " + NAME, [A, B], 31, "", "note " + HIDDEN],
     ["x: " + NAME, [A, B], 0, "", "x: " + HIDDEN],
-    ['{ "LQ64F0FD13\\u00e9 pxx" : ', [A, B], 0, "", '{ "<redacted>\\u00e9 pxx" : '],
+    ['{ "LQ64F0FD13\\u00e9 pxx" : ', [A, B], 0, "", '{ "<redacted>" : '],
     // A name that holds two backslashes, an escaped quote, a line break, an escaped slash or an escaped ASCII letter.
-    ['{"LQ64F0FD13\\\\ pxx":', [A, "F0FD13\\ pxx"], 0, "", '{"<redacted>\\\\ pxx":'],
-    ['{"LQ64F0FD13\\" pxx":', [A, 'F0FD13" pxx'], 0, "", '{"<redacted>\\" pxx":'],
-    ['{"LQ64F0FD13\\n pxx":', [A, "F0FD13\n pxx"], 0, "", '{"<redacted>\\n pxx":'],
-    ['{"LQ64F0FD13\\/ pxx":', [A, "F0FD13/ pxx"], 0, "", '{"<redacted>\\/ pxx":'],
-    ['{"LQ64F0FD13\\u0041 pxx":', [A, "F0FD13A pxx"], 0, "", '{"<redacted>\\u0041 pxx":'],
+    ['{"LQ64F0FD13\\\\ pxx":', [A, "F0FD13\\ pxx"], 0, "", '{"<redacted>":'],
+    ['{"LQ64F0FD13\\" pxx":', [A, 'F0FD13" pxx'], 0, "", '{"<redacted>":'],
+    ['{"LQ64F0FD13\\n pxx":', [A, "F0FD13\n pxx"], 0, "", '{"<redacted>":'],
+    ['{"LQ64F0FD13\\/ pxx":', [A, "F0FD13/ pxx"], 0, "", '{"<redacted>":'],
+    ['{"LQ64F0FD13\\u0041 pxx":', [A, "F0FD13A pxx"], 0, "", '{"<redacted>":'],
     // A character outside the Basic Multilingual Plane, spelled as a surrogate pair of escapes.
-    ['{"LQ64F0FD13\\ud83d\\ude00 pxx":', [A, "F0FD13\u{1F600} pxx"], 0, "", '{"<redacted>\\ud83d\\ude00 pxx":'],
-    ['{"LQ64F0FD13\\ud83d\\ude00 pxx":', [A, "F0FD13\u{1F600} pxx"], 5, "", '{"<redacted>\\ud83d\\ude00 pxx":'],
+    ['{"LQ64F0FD13\\ud83d\\ude00 pxx":', [A, "F0FD13\u{1F600} pxx"], 0, "", '{"<redacted>":'],
+    ['{"LQ64F0FD13\\ud83d\\ude00 pxx":', [A, "F0FD13\u{1F600} pxx"], 5, "", '{"<redacted>":'],
     // The longer secret takes the head of the shorter one.
-    ['{"pxx \\u00e9LQ64F0FD13":', [A, "pxx éLQ64F0"], 0, "", '{"pxx \\u00e9<redacted>":'],
-    ['note {"pxx \\u00e9LQ64F0FD13":', [A, "pxx éLQ64F0"], 0, "", 'note {"pxx \\u00e9<redacted>":'],
+    ['{"pxx \\u00e9LQ64F0FD13":', [A, "pxx éLQ64F0"], 0, "", '{"<redacted>":'],
+    ['note {"pxx \\u00e9LQ64F0FD13":', [A, "pxx éLQ64F0"], 0, "", 'note {"<redacted>":'],
   ];
   test.each(cases)("%j with %j at depth %i, path %j, is exported as the reference exports it", (input, secrets, depth, path, expected) => {
     const out = scrubValue(input, secrets, path, depth);

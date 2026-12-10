@@ -83,6 +83,8 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         {
             Node(); ChargeText(value.Length); return redact(value);
         }
+        /// <summary>Text the final emit reads again (escaped spellings), charged like any other text of the span.</summary>
+        internal void Charge(int count)=>ChargeText(count);
         internal void Value(object? value,int depth=0)
         {
             Node(); if(depth>64) throw new InvalidDataException("Export value depth");
@@ -108,9 +110,11 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         foreach(var pair in AttributeProjection.Order(materialized))
         {
             var key=redact(pair.Key);
-            var value=pair.Value==null?null:safe(pair.Key,WirePrivacy.Scrub(pair.Value,path:AutoProcessor.ScrubPath(pair.Key),hints:hints,shapes:false),operation);
+            var walked=pair.Value==null?null:WirePrivacy.Scrub(pair.Value,path:AutoProcessor.ScrubPath(pair.Key),hints:hints,shapes:false);
+            var value=walked==null?null:safe(pair.Key,walked,operation);
             budget.Value(value);
             if(value is string text) value=redact(text);
+            WirePrivacy.CarryNativeShape(walked,value);
             result[key]=value;
         }
         return result;
@@ -143,9 +147,54 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         // Never dispose this shell: it does not own the source's listener registrations.
         return scope;
     }
+    private static void SetLinks(Activity copy,IEnumerable<ActivityLink> links)
+    {
+        // AddLink is absent on DS8. Populate its stable BCL list directly.
+        var field=RuntimeLayout.Field(typeof(Activity),"_links")??throw new MissingFieldException(nameof(Activity),"_links");
+        var list=Activator.CreateInstance(field.FieldType,nonPublic:true)!;
+        var add=field.FieldType.GetMethod("Add",Fields|BindingFlags.Public)!;
+        foreach(var link in links) add.Invoke(list,new object[] { link });
+        field.SetValue(copy,list);
+    }
+
+    // The input and every surface reachable here were detached by Create. In
+    // particular Map, sampling metadata and Project have seen only BASE text.
+    // secrets is the batch's registry snapshot (the array PrepareExport read once);
+    // charge is the span's budget. Each value that runs either out is withheld alone.
+    private static void Emit(Activity copy,string[]? secrets,Action<int> charge)
+    {
+        copy.DisplayName=WirePrivacy.EmitString(copy.DisplayName,secrets,charge);
+        Set(copy,"<OperationName>k__BackingField",WirePrivacy.EmitString(copy.OperationName,secrets,charge));
+        if(copy.StatusDescription is {} description) copy.SetStatus(copy.Status,WirePrivacy.EmitString(description,secrets,charge));
+        if(copy.TraceStateString is {} state) Set(copy,"_traceState",WirePrivacy.EmitKey(state,secrets,charge));
+
+        var scope=copy.Source;
+        Set(scope,"<Name>k__BackingField",WirePrivacy.EmitString(scope.Name,secrets,charge));
+        if(scope.Version is {} version) Set(scope,"<Version>k__BackingField",WirePrivacy.EmitString(version,secrets,charge));
+        if(typeof(ActivitySource).GetProperty("TelemetrySchemaUrl")?.GetValue(scope) is string url)
+            Set(scope,"<TelemetrySchemaUrl>k__BackingField",WirePrivacy.EmitString(url,secrets,charge));
+        if(typeof(ActivitySource).GetProperty("Tags")?.GetValue(scope) is KeyValuePair<string,object?>[] scopeTags)
+            Set(scope,"<Tags>k__BackingField",WirePrivacy.EmitTags(scopeTags,secrets,charge).ToArray());
+
+        var tags=WirePrivacy.EmitTags(copy.TagObjects,secrets,charge);
+        Set(copy,"_tags",null);
+        foreach(var tag in tags) copy.AddTag(tag.Key,tag.Value);
+        var events=copy.Events.ToArray();
+        Set(copy,"_events",null);
+        foreach(var item in events) copy.AddEvent(new ActivityEvent(WirePrivacy.EmitString(item.Name,secrets,charge),item.Timestamp,
+            new ActivityTagsCollection(WirePrivacy.EmitTags(item.Tags,secrets,charge))));
+        var links=copy.Links.ToArray();
+        if(links.Length>0) SetLinks(copy,links.Select(link=> {
+            var c=link.Context;
+            var context=new ActivityContext(c.TraceId,c.SpanId,c.TraceFlags,c.TraceState==null?null:WirePrivacy.EmitKey(c.TraceState,secrets,charge),c.IsRemote);
+            return new ActivityLink(context,new ActivityTagsCollection(WirePrivacy.EmitTags(link.Tags??[],secrets,charge)));
+        }));
+    }
+
     internal static ExportSnapshot Create(IEnumerable<Activity> batch,Resource resource,
         Func<string,object,string?,object?> safe,Func<string,string> redact,Func<string,string,string>? eventKey=null,int? attributeLimit=null,
-        bool hideErrorDetails=false,Func<Activity,bool>? sampled=null,Func<Activity,Activity,bool>? samplingMetadata=null)
+        bool hideErrorDetails=false,Func<Activity,bool>? sampled=null,Func<Activity,Activity,bool>? samplingMetadata=null,
+        string[]? secrets=null)
     {
         void Project(Activity original,Activity copy)
         {
@@ -174,9 +223,10 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
             Activity copy;
             try { copy=Shell(original); }
             catch { TraceAIAuto.Warn("snapshot","Unsupported DiagnosticSource layout; telemetry omitted."); continue; }
+            // The span's budget: the final emit below charges it too, on both the normal and the fallback path.
+            var budget=new Budget(shared:shared);
             try
             {
-                var budget=new Budget(shared:shared);
                 var unreplaced=WireRecord.For(original);
                 var operation=original.GetTagItem("gen_ai.operation.name") as string;
                 Set(copy,"<Source>k__BackingField",Scope(original.Source,budget,safe,redact));
@@ -202,16 +252,7 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
                     var context=new ActivityContext(c.TraceId,c.SpanId,c.TraceFlags,c.TraceState==null?null:budget.Text(c.TraceState,redact),c.IsRemote);
                     links.Add(new ActivityLink(context,Tags(item.Tags??[],budget,safe,redact,operation)));
                 }
-                if(links.Count>0)
-                {
-                    // AddLink is absent on DS8. Populate its stable BCL list
-                    // directly instead; no application listener or iterator runs.
-                    var field=RuntimeLayout.Field(typeof(Activity),"_links")??throw new MissingFieldException(nameof(Activity),"_links");
-                    var list=Activator.CreateInstance(field.FieldType,nonPublic:true)!;
-                    var add=field.FieldType.GetMethod("Add",Fields|BindingFlags.Public)!;
-                    foreach(var link in links) add.Invoke(list,new object[] { link });
-                    field.SetValue(copy,list);
-                }
+                if(links.Count>0) SetLinks(copy,links);
                 AutoProcessor.Map(copy);
                 // Mapping appends derived identity/usage. Sanitize before selecting
                 // atomic groups so dropping MIME hints cannot expose their payload.
@@ -239,21 +280,32 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
                     string key;
                     try { key=redact(tag.Key); }
                     catch { if(!FixedSemanticKey(tag.Key)) continue; key=tag.Key; }
-                    object? value=tag.Value==null?null:hints==null?WirePrivacy.Redacted:WirePrivacy.Scrub(tag.Value,path:tag.Key,hints:hints,shapes:false);
+                    var walked=tag.Value==null?null:hints==null?WirePrivacy.Redacted:WirePrivacy.Scrub(tag.Value,path:tag.Key,hints:hints,shapes:false);
+                    object? value=walked;
                     try
                     {
                         value=value==null?null:safe(tag.Key,value,operation);
                         if(value is string text) value=redact(text);
                     }
                     catch { value=ClosedValue(value); }
+                    WirePrivacy.CarryNativeShape(walked,value);
                     retained[key]=value;
                 }
                 foreach(var tag in retained) copy.SetTag(tag.Key,tag.Value);
                 Project(original,copy);
             }
-            spans.Add(copy);
+            // A failure emitting the selected result must not retry on host content.
+            try { Emit(copy,secrets,budget.Charge); spans.Add(copy); }
+            catch { TraceAIAuto.Warn("snapshot","Could not emit detached span; telemetry omitted."); }
         }
-        return new(spans.ToArray(),SanitizeResource(resource,(key,value)=>safe(key,value,null),redact));
+        // SanitizeResource also serves provider construction. Emit only its final
+        // export result, including when it retained just the fixed routing fields.
+        // The resource has no span: its final emit gets the same snapshot and a
+        // budget of its own, sized as SanitizeResource's.
+        var cleanResource=SanitizeResource(resource,(key,value)=>safe(key,value,null),redact);
+        var resourceBudget=new Budget(characters:4*1024*1024);
+        var emitted=WirePrivacy.EmitTags(cleanResource.Attributes.Select(p=>new KeyValuePair<string,object?>(p.Key,p.Value)),secrets,resourceBudget.Charge);
+        return new(spans.ToArray(),new Resource(emitted.Select(p=>new KeyValuePair<string,object>(p.Key,p.Value!))));
     }
     private static object? ClosedValue(object? value)=>value switch {
         null=>null, bool or byte or sbyte or short or ushort or int or uint or long or ulong or decimal=>value,

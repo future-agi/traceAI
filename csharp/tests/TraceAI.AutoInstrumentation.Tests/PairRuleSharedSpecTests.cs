@@ -17,20 +17,20 @@ public class PairRuleSharedSpecTests : InitIsolation
     private const string Framed = "whole_url_site";
     private const string JsonPrefix = "@json:";
 
-    // Same evaluation as PrivacyCatalogTests.Actual: objects and arrays through WirePrivacy.Scrub then JSON-parse, strings through ScrubString.
+    // Same evaluation as PrivacyCatalogTests.Actual: objects and arrays through WirePrivacy.ExportScrub then JSON-parse, strings through ScrubString.
     private static void Check(string site, string path, string input, string expected)
     {
         bool framed = site != Free;
         if (input.StartsWith(JsonPrefix, StringComparison.Ordinal))
         {
             var node = JsonNode.Parse(input.Substring(JsonPrefix.Length))!;
-            string clean = (string)WirePrivacy.Scrub(node, [], path, null, framed);
+            string clean = (string)WirePrivacy.ExportScrub(node, [], path, null, framed);
             JsonNode? actual = clean.StartsWith('<') ? JsonValue.Create(clean) : JsonNode.Parse(clean);
             JsonNode? want = expected.StartsWith(JsonPrefix, StringComparison.Ordinal) ? JsonNode.Parse(expected.Substring(JsonPrefix.Length)) : JsonValue.Create(expected);
             Assert.True(JsonNode.DeepEquals(want, actual), "expected " + want?.ToJsonString() + " actual " + actual?.ToJsonString());
             return;
         }
-        Assert.Equal(expected, WirePrivacy.ScrubString(input, [], path, null, framed));
+        Assert.Equal(expected, WirePrivacy.ExportScrubString(input, [], path, null, framed));
     }
 
 
@@ -156,7 +156,7 @@ public class PairRuleSharedSpecTests : InitIsolation
         string input = Adversarial(kind);
         Assert.Equal(1_600_000, input.Length);
         var watch = Stopwatch.StartNew();
-        string actual = WirePrivacy.ScrubString(input, [], "out.text", null, site != Free);
+        string actual = WirePrivacy.ExportScrubString(input, [], "out.text", null, site != Free);
         watch.Stop();
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{kind} took {watch.Elapsed.TotalSeconds:F1}s");
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(actual))).ToLowerInvariant().Substring(0, 16);
@@ -186,10 +186,10 @@ public class PairRuleSharedSpecTests : InitIsolation
     {
         string colons = "http://" + new string(':', 400_000);
         var watch = Stopwatch.StartNew();
-        Assert.Equal(colons, WirePrivacy.ScrubString(colons, [], "x", null, true));
-        Assert.Equal("see " + colons, WirePrivacy.ScrubString("see " + colons, [], "x", null, false));
+        Assert.Equal(colons, WirePrivacy.ExportScrubString(colons, [], "x", null, true));
+        Assert.Equal("see " + colons, WirePrivacy.ExportScrubString("see " + colons, [], "x", null, false));
         string chain = Repeat("http://a/?x=", "????????a=", 1_600_012);
-        string actual = WirePrivacy.ScrubString(chain, [], "x", null, true);
+        string actual = WirePrivacy.ExportScrubString(chain, [], "x", null, true);
         watch.Stop();
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed.TotalSeconds:F1}s");
         Assert.Equal("c2eb75fbbf9d5277", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(actual))).ToLowerInvariant().Substring(0, 16));
@@ -242,4 +242,208 @@ public class PairRuleSharedSpecTests : InitIsolation
     [InlineData(Free, "out.text", "x data:text/plain;base64,QUJD\nsecret = TAILV end", "x <omitted: 4 base64 chars>\nsecret = <redacted>")]
     [InlineData(Framed, "out.text", "x data:text/plain;base64,QUJD\n--password TAILV end", "x <omitted: 4 base64 chars>\n--password <redacted> end")]
     public void PairRuleGroup15_DataUriContinuationLines(string site, string path, string input, string expected) => Check(site, path, input, expected);
+
+    // a JSON-escaped '=' or ':' in prose (a backslash run, at any depth, then u003d, u003D, u003a or u003A) is a pair
+    // separator, so ONE export pass hides the value. These are the shared rows pair-rule-escaped-sep-* of the reference
+    // (generate_privacy_fixtures.py, prose_pair: a -prose row at free_text_urls and a -json row {"message": ...} at response_body,
+    // path ""). The texts are built from a backslash constant and plain text; no escape sequence for u003d is typed anywhere.
+    private const string Bs = "\\";
+    private const string EscQ = Bs + "\"";
+    private const string Eq = Bs + "u003d";
+    private const string EqUpper = Bs + "u003D";
+    private const string Co = Bs + "u003a";
+    private const string CoUpper = Bs + "u003A";
+    private const string R = "<redacted>";
+
+    public static IEnumerable<object[]> EscapedSepRows() => new[]
+    {
+        new object[] { "quoted-equals", "cfg " + EscQ + "password" + Eq + "\" TAILV", "cfg " + EscQ + "password" + Eq + R },
+        new object[] { "quoted-equals-upper", "cfg " + EscQ + "password" + EqUpper + "\" TAILV", "cfg " + EscQ + "password" + EqUpper + R },
+        new object[] { "quoted-colon", "log " + EscQ + "note token" + Co + "\" TAILV", "log " + EscQ + "note token" + Co + R },
+        new object[] { "quoted-colon-upper", "log " + EscQ + "note token" + CoUpper + "\" TAILV", "log " + EscQ + "note token" + CoUpper + R },
+        new object[] { "bare-equals", "log password" + Eq + "TAILV then more", "log password" + Eq + R },
+        new object[] { "bare-colon", "log api_key" + Co + " TAILV then more", "log api_key" + Co + " " + R },
+        new object[] { "double-backslash", "log password" + Bs + Eq + "TAILV then more", "log password" + Bs + Eq + R },
+        new object[] { "value-end", "log token" + Eq + "TAILV, model=keep", "log token" + Eq + R + ", model=keep" },
+        new object[] { "list-header", "log cookie" + Co + " a=1; b=TAILX\nthen more", "log cookie" + Co + " " + R + "\nthen more" },
+        new object[] { "quoted-name", "log " + EscQ + "password" + EscQ + Eq + "TAILV then more", "log " + EscQ + "password" + EscQ + Eq + R },
+        new object[] { "json-in-json", "{\"m\":\"cfg " + Bs + Bs + Bs + "\"password" + Bs + Bs + "u003d" + Bs + "\" TAILV\"}",
+            "{\"m\":\"cfg " + Bs + Bs + Bs + "\"password" + Bs + Bs + "u003d" + R + "\"}" },
+        new object[] { "fragment", "x " + EscQ + "pre " + EscQ + " token" + Bs + Eq + EscQ + "TAILV end", "x " + EscQ + "pre " + EscQ + " token" + Bs + Eq + R },
+        new object[] { "control-name", "log model" + Eq + "keep then more", "log model" + Eq + "keep then more" },
+        new object[] { "control-other-escape", "log password" + Bs + "u003bTAILV then more", "log password" + Bs + "u003bTAILV then more" },
+        new object[] { "control-quoted-model", "cfg " + EscQ + "model" + Eq + "\" keep", "cfg " + EscQ + "model" + Eq + "\" keep" },
+    };
+
+    private static JsonNode? ScrubMessage(string text)
+    {
+        string clean = (string)WirePrivacy.ExportScrub(new JsonObject { ["message"] = text }, [], "", null, true);
+        return clean.StartsWith('<') ? JsonValue.Create(clean) : JsonNode.Parse(clean);
+    }
+
+    // The -prose row (free_text_urls: unframed) and the -json row (response_body: framed): one pass gives the reference's text, a
+    // second pass changes nothing, and no TAIL marker of a credential row is left.
+    [Theory]
+    [MemberData(nameof(EscapedSepRows))]
+    public void PairRuleEscapedSep_EscapedJsonSeparatorHidesTheValueInOnePass(string label, string text, string clean)
+    {
+        string prose = WirePrivacy.ExportScrubString(text, [], "", null, false);
+        Assert.Equal(clean, prose);
+        Assert.Equal(prose, WirePrivacy.ExportScrubString(prose, [], "", null, false));
+
+        JsonNode? json = ScrubMessage(text);
+        JsonNode want = new JsonObject { ["message"] = clean };
+        Assert.True(JsonNode.DeepEquals(want, json), label + ": expected " + want.ToJsonString() + " actual " + json?.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(json, ScrubMessage(clean)), label + ": non-idempotent " + json?.ToJsonString());
+
+        if (label.StartsWith("control-", StringComparison.Ordinal)) Assert.Equal(text, clean);
+        else
+        {
+            Assert.DoesNotContain("TAIL", prose, StringComparison.Ordinal);
+            Assert.DoesNotContain("TAIL", json!.ToJsonString(), StringComparison.Ordinal);
+        }
+    }
+
+    // the escaped-separator sweep with overlapping known secrets: an earlier secret leaves part of a later one visible to the raw pass,
+    // and the overlap union then writes the run of both occurrences as one placeholder (PrivacyCatalog.Text). The sweep runs once on
+    // the final string, after the union.
+    // Row 1: the run "AAAABBBBCCCCSECRET" is apart from the pair (reference: R + " log password" + Eq + R): the value is hidden in one
+    // pass, and a second pass changes nothing.
+    [Fact]
+    public void PairRuleEscapedSep_OverlappingSecretsApartFromThePairStillRunTheSweep()
+    {
+        string text = "AAAABBBBCCCCSECRET log password" + Eq + "TAILV then more";
+        string[] secrets = ["BBBBCCCCSECRET", "AAAABBBBCCCC"];
+        foreach (var (path, framed) in new[] { ("", false), ("input.value", true) })
+        {
+            string actual = WirePrivacy.ExportScrubString(text, secrets, path, null, framed);
+            Assert.Equal(R + " log password" + Eq + R, actual);
+            Assert.DoesNotContain("TAIL", actual, StringComparison.Ordinal);
+            Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, secrets, path, null, framed));
+        }
+    }
+
+    // Row 2: the run "D1XDZ11Bau" holds the start of the name "auth". The overlap union writes it as one placeholder before the
+    // sweep reads the final string, so the sweep reads the name "th" (no credential name) and the export equals the export without
+    // the sweep (BASE: R + "th" + Eq + "TAILV6", which is also the reference's export: its union runs in text(), before the sweep
+    // in export_text). The export hides at least what BASE hides (BASE's text, or that text with the value after the separator
+    // hidden), never shows a character of either secret, and a second pass changes nothing.
+    [Fact]
+    public void PairRuleEscapedSep_OverlappingSecretsInTheNameHideAtLeastTheBase()
+    {
+        string text = "D1XDZ11Bauth" + Eq + "TAILV6";
+        string[] secrets = ["XDZ11Bau", "D1XDZ11B"];
+        string baseText = R + "th" + Eq + "TAILV6";
+        foreach (var (path, framed) in new[] { ("", false), ("input.value", true) })
+        {
+            string actual = WirePrivacy.ExportScrubString(text, secrets, path, null, framed);
+            Assert.Contains(actual, new[] { baseText, R + "th" + Eq + R });
+            Assert.DoesNotContain("D1X", actual, StringComparison.Ordinal);
+            Assert.DoesNotContain("au", actual, StringComparison.Ordinal);
+            Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, secrets, path, null, framed));
+        }
+    }
+
+    // The escaped-separator sweep runs once on each final exported string, after every other step (PrivacyCatalog.Sweep).
+
+    // The sweep changes only leaf b, and that change must not make the value shapes read a re-dumped text. The
+    // AKIA shape matches on the raw text, where the backslash after EXAMPLE gives the word boundary; the sweep then hides b's value.
+    [Fact]
+    public void PairRuleEscapedSep_AnAwsKeyNextToABackslashInAJsonStringStaysHidden()
+    {
+        string value = "{\"a\": \"AKIAIOSFODNN7EXAMPLE" + Bs + "u00e9\", \"b\": \"log password" + Bs + Eq + "TAILV\"}";
+        string actual = WirePrivacy.ExportScrubString(value, [], "note", null, true);
+        Assert.DoesNotContain("AKIAIOSFODNN7EXAMPLE", actual, StringComparison.Ordinal);
+        Assert.DoesNotContain("TAILV", actual, StringComparison.Ordinal);
+        Assert.Equal("{\"a\": \"" + R + Bs + "u00e9\", \"b\": \"log password" + Bs + Eq + R + "\"}", actual);
+        var parsed = Assert.IsType<JsonObject>(JsonNode.Parse(actual));
+        Assert.Equal(new[] { "a", "b" }, parsed.Select(p => p.Key).ToArray());
+        Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, [], "note", null, true));
+    }
+
+    // A registered secret that runs across two members is matched on the raw text; the sweep then writes in b only.
+    [Fact]
+    public void PairRuleEscapedSep_ARegisteredSecretAcrossMembersStaysHidden()
+    {
+        string[] secrets = ["SEC12345\", \"y\": \"RET67890"];
+        string value = "{\"b\": \"log password" + Bs + Eq + "X\", \"x\": \"SEC12345\", \"y\": \"RET67890\"}";
+        string actual = WirePrivacy.ExportScrubString(value, secrets, "note", null, true);
+        Assert.DoesNotContain("SEC12345", actual, StringComparison.Ordinal);
+        Assert.DoesNotContain("RET67890", actual, StringComparison.Ordinal);
+        Assert.Equal("{\"b\": \"log password" + Bs + Eq + R + "\", \"x\": \"" + R + "\"}", actual);
+        Assert.IsType<JsonObject>(JsonNode.Parse(actual));
+        Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, secrets, "note", null, true));
+    }
+
+    // a value that starts with or runs into a placeholder is replaced, the placeholder with it; a value never
+    // touches an omission marker (one at the value start writes nothing; one after it ends the value).
+    [Fact]
+    public void PairRuleEscapedSep_APlaceholderInTheValueIsNoStopAndAMarkerIsNeverWritten()
+    {
+        Assert.Equal("log password" + Eq + R, PrivacyCatalog.Sweep("log password" + Eq + R + " tail"));
+        Assert.Equal("password" + Eq + " " + R + "<omitted: 12 base64 chars> tail",
+            PrivacyCatalog.Sweep("password" + Eq + " abc <omitted: 12 base64 chars> tail"));
+        string marker = "password" + Eq + "<omitted: media> tail";
+        Assert.Equal(marker, PrivacyCatalog.Sweep(marker));
+        // Reached through an export: the sk- value shape writes the placeholder first, and the tail after it is still hidden.
+        string actual = WirePrivacy.ExportScrubString("log password" + Eq + " sk-" + new string('a', 24) + " SECRETTAIL more", [], "", null, false);
+        Assert.DoesNotContain("SECRETTAIL", actual, StringComparison.Ordinal);
+        Assert.Equal("log password" + Eq + " " + R, actual);
+        Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, [], "", null, false));
+    }
+
+    // Document mode: a value stops at the close of its JSON string, a separator in an object key writes nothing, and the result is
+    // still valid JSON with the same keys.
+    [Fact]
+    public void PairRuleEscapedSep_ADocumentKeepsItsKeysAndStaysValidJson()
+    {
+        string document = "{\"m\":\"password" + Bs + Eq + "K\",\"password" + Bs + Eq + "Z\":1}";
+        string swept = PrivacyCatalog.Sweep(document, true);
+        Assert.Equal("{\"m\":\"password" + Bs + Eq + R + "\",\"password" + Bs + Eq + "Z\":1}", swept);
+        Assert.True(Assert.IsType<JsonObject>(JsonNode.Parse(swept)).ContainsKey("password" + Eq + "Z"));
+        Assert.Equal(swept, PrivacyCatalog.Sweep(swept, true));
+
+        string actual = WirePrivacy.ExportScrubString("{\"a\":\"x\",\"password" + Bs + Eq + "K\":1}", [], "", null, true);
+        Assert.True(Assert.IsType<JsonObject>(JsonNode.Parse(actual)).ContainsKey("password" + Eq + "K"), actual);
+        Assert.Equal(actual, WirePrivacy.ExportScrubString(actual, [], "", null, true));
+    }
+
+    [Fact]
+    public void EscapedValueReaderHonorsItsLimitAndSkipsMarkerStarts()
+    {
+        string unit="token"+Eq+"<omitted ";
+        string text=string.Concat(Enumerable.Repeat(unit,10000));
+        Assert.Equal(1,PrivacyCatalog.PairValueEnd(text,0,1));
+        void NoRead(int _) => throw new InvalidOperationException("marker-start read");
+        Assert.Equal(text,PrivacyCatalog.Sweep(text,false,NoRead));
+        string markerDoc=WireCore.J(new[] { text });
+        Assert.Equal(markerDoc,PrivacyCatalog.Sweep(markerDoc,true,NoRead));
+        int reads=0;
+        void One(int size) { Assert.Equal(1,size); reads++; }
+        string cut=text.Replace("<omitted","X<omitted");
+        Assert.Equal(text.Replace("<omitted",R+"<omitted"),PrivacyCatalog.Sweep(cut,false,One));
+        string doc=WireCore.J(Enumerable.Repeat("token"+Eq+"X",10000).ToArray());
+        Assert.Equal(doc.Replace("X",R),PrivacyCatalog.Sweep(doc,true,One));
+        Assert.Equal(20000,reads);
+    }
+
+    [Fact]
+    public void FinalTagKeyCollisionWithholdsBothValues()
+    {
+        string prefix=new string('z',140)+Eq;
+        var tags=new Dictionary<string,object?> { [prefix+"first"]=1L,[prefix+"second"]=2L };
+        var pair=Assert.Single(WirePrivacy.EmitTags(tags));
+        Assert.Equal(prefix+R,pair.Key);
+        Assert.Equal(R,pair.Value);
+    }
+
+    // Full scrubs and shapes:false pre-passes both leave the SDK its original length; only export sweeps.
+    [Fact]
+    public void PairRuleEscapedSep_OnlyTheFullPassSweeps()
+    {
+        string text = "log password" + Eq + "TAILV then more";
+        Assert.Equal(text, WirePrivacy.ScrubString(text, [], "", null, false, shapes: false));
+        Assert.Equal(text, WirePrivacy.ScrubString(text, [], "", null, false));
+        Assert.Equal("log password" + Eq + R, WirePrivacy.ExportScrubString(text, [], "", null, false));
+    }
 }

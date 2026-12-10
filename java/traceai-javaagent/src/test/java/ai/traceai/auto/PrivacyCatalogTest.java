@@ -9,10 +9,227 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrivacyCatalogTest {
+    private static final String R = "<redacted>";
+    private record Spelling(String label, String secret, String input, String expected) {}
+
+    private static void checkExports(String secret, Object input, Object expected, boolean framed) {
+        var registry = new KnownSecrets();
+        registry.register(secret);
+        var privacy = new WirePrivacy(registry.snapshot(), false);
+        Object first = privacy.clean("", input, WirePrivacy.Scope.EMPTY, framed);
+        assertEquals(expected, first);
+        assertEquals(WireCore.dump(first), WireCore.dump(privacy.clean("", first, WirePrivacy.Scope.EMPTY, framed)));
+    }
+
+    @TestFactory Collection<DynamicTest> escapedSpellings() {
+        String s = "FABLE/123", slash = "\\/", eq = "\\u0041", hit = "F" + eq + "BLE" + slash + "123";
+        String url = "go https:" + slash + slash, query = url + "h.invalid" + slash + "p?";
+        String dots = "0\\u002e";
+        var tests = new ArrayList<DynamicTest>();
+        for (Spelling row : List.of(
+            new Spelling("mixed-escape", s, "pre \"" + hit + "\" post", "pre \"" + R + "\" post"),
+            new Spelling("backslash-quoted", s, "pre \\\"FABLE\\/123\\\" post", "pre \\\"" + R + "\\\" post"),
+            new Spelling("unicode-escape", s, "xF" + eq + "BLE/123y", "x" + R + "y"),
+            new Spelling("surrogate-pair", "FABLE\ud83d\ude80123", "xFABLE\\uD83D\\uDE80123y", "x" + R + "y"),
+            new Spelling("quote-backslash", "FABLE\"\\123", "xFABLE\\\"\\\\123y", "x" + R + "y"),
+            new Spelling("public-escape-beside-hit", s, "\"a\\/b\" " + hit, "\"a\\/b\" " + R),
+            new Spelling("unpaired-high-surrogate", s, "x\\uD83D\\u0046ABLE\\/123y", "x\\uD83D" + R + "y"),
+            new Spelling("unpaired-low-surrogate", s, "x\\uDE80" + hit + "y", "x\\uDE80" + R + "y"),
+            new Spelling("invalid-escape", s, "x\\q" + hit + "y", "x\\q" + R + "y"),
+            new Spelling("truncated-escape", s, "x\\u12" + hit + "y", "x\\u12" + R + "y"),
+            new Spelling("userinfo", null, url + "user:pass@host/ now", url + R + "@host/ now"),
+            new Spelling("userinfo-escaped-colon-at", null, "go HTTPS:\\/\\/al\\u003Apw\\u0040h.invalid\\/p now",
+                "go HTTPS:\\/\\/" + R + "\\u0040h.invalid\\/p now"),
+            new Spelling("query-value", null, query + "s\\u0076=demo&model=ok#f", query + "s\\u0076=" + R + "&model=ok#f"),
+            new Spelling("control-double-escaped", s, "a FABLE\\\\/123 b F\\\\u0041BLE/123 c", null),
+            new Spelling("control-case", s, "fABLE\\/123 and F\\u0061BLE\\/123", null),
+            new Spelling("control-double-escaped-url", null, "go https:\\\\/\\\\/user:pass@host/ now", null),
+            new Spelling("control-userinfo-name-only", null, url + "name@h.invalid\\/p now", null),
+            new Spelling("control-plain-backslashes", s, "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2", null),
+            new Spelling("control-budget-at-max", null, query + dots.repeat(31) + "field=demo now", null),
+            new Spelling("budget-over-max", null, query + dots.repeat(32) + "field=demo now", R))) {
+            String name = "escaped-spelling-" + row.label, expected = row.expected == null ? row.input : row.expected;
+            tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkExports(row.secret, row.input, expected, false)));
+            tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkExports(row.secret, Map.of("message", row.input),
+                row.label.equals("budget-over-max") ? R : Map.of("message", expected), true)));
+        }
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-map-key", () -> checkExports(s,
+            Map.of(hit + " note", "keep", "model", "keep"), Map.of(R + " note", "keep", "model", "keep"), true)));
+        return tests;
+    }
+
+    @Test void escapedEditsCoalesceWithoutCrossingMarkersOrConsumingTheNextUrl() {
+        String prefix = "https:\\/\\/", omitted = "<omitted: media>";
+        checkExports("pass@host", prefix + "user:p\\u0061ss@host/ then " + prefix + "h/?s\\u0076=x" + omitted,
+            prefix + R + "/ then " + prefix + "h/?s\\u0076=" + R + omitted, false);
+        checkExports("FOO/FOO/", "FOO\\/FOO\\/FOO\\/", R, false);
+        checkExports("PUBLIC/<redacted>tail", "PUBLIC\\/" + R + "tail", "PUBLIC\\/" + R + "tail", false);
+        checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d" + R, false);
+    }
+
+    @Test void aRawMatchCannotStrandTheEndOfAnEscapedOwner() {
+        var registry = new KnownSecrets();
+        registry.register("ABCDEFGH"); registry.register("BCDEFGHI");
+        var privacy = new WirePrivacy(registry.snapshot(), false);
+        String text = "before ABCDEFGH\\u0049 after";
+        String expected = "before " + R + " after";
+        assertEquals(expected, privacy.text(text));
+        assertEquals(expected, privacy.text(expected));
+        assertEquals(Map.of("m", expected), privacy.clean(Map.of("m", text)));
+        // The leaf of the JSON document gets its joined edits on its own, before the document is serialized again.
+        assertEquals(WireCore.dump(Map.of("m", expected)), privacy.text(WireCore.dump(Map.of("m", text))));
+        assertFalse(privacy.failed);
+    }
+
+    private static Object export(List<String> secrets, Object input, boolean framed) {
+        var registry = new KnownSecrets();
+        for (String secret : secrets) registry.register(secret);
+        return new WirePrivacy(registry.snapshot(), false).clean("", input, WirePrivacy.Scope.EMPTY, framed);
+    }
+    /** The export of input with the registered secrets, then a second export of that export with the same snapshot: byte-identical. */
+    private static void checkJoined(List<String> secrets, Object input, Object expected, boolean framed) {
+        Object first = export(secrets, input, framed);
+        assertEquals(expected, first);
+        assertEquals(WireCore.dump(first), WireCore.dump(export(secrets, first, framed)));
+    }
+    private record Joined(String label, String input, String expected, List<String> secrets) {}
+
+    /** The shared reference's escaped-spelling-joined goldens (generate_privacy_fixtures.py), each in prose and as {"message": ...} at
+     *  a JSON site, with a second export that is byte-identical. */
+    @TestFactory Collection<DynamicTest> joinedEditsAndOverlapUnion() {
+        String bs = "\\", longSecret = "ABCDEFGHIJ", shortSecret = "J0123456";
+        String pathUrl = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
+        var tests = new ArrayList<DynamicTest>();
+        for (Joined row : List.of(
+            // Joined edits: an escaped spelling that a raw replacement overlaps is one placeholder with it.
+            new Joined("end", bs + "u0041BCDEFGHIJ0123456 x", R + " x", List.of(longSecret, shortSecret)),
+            new Joined("start", "56789ABCDEFGH" + bs + "u0049J x", R + " x", List.of(longSecret, "56789ABC")),
+            new Joined("inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + R + " y", List.of("ABCDEFGHIJKL", "CDEFGHIJ")),
+            new Joined("two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", R + " z", List.of("ABCDEFGH", "EFGHIJKL", "IJKLMNOP")),
+            new Joined("control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", R + R + " z", List.of("ABCDEFGH", "IJKLMNOP")),
+            new Joined("control-no-backslash", longSecret + " then " + shortSecret + " x", R + " then " + R + " x", List.of(longSecret, shortSecret)),
+            // The overlap union: each run of overlapping occurrences is one placeholder; runs that only touch stay apart.
+            new Joined("raw-overlap", "ABCDEFGHIJ0123456 x", R + " x", List.of(longSecret, shortSecret)),
+            new Joined("raw-three", "ABCDEFGHIJKLMNOPQRST z", R + " z", List.of("ABCDEFGH", "FGHIJKLMNO", "MNOPQRST")),
+            new Joined("raw-self", "ABABABABAB q", R + " q", List.of("ABABABAB")),
+            new Joined("pair-protect-1", "D1XDZ11Bauth=TAILV6", R + "th=" + R, List.of("XDZ11Bau", "D1XDZ11B")),
+            new Joined("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, List.of("api_key:", "YXXBDC1ap")),
+            new Joined("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", List.of("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
+            new Joined("control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", List.of(longSecret, "K0123456")),
+            // Fail closed: a run that meets a URL token whose rewrite is not recorded by position (a path pair) takes the whole token.
+            new Joined("url-path-run", "see " + pathUrl + " next", "see " + R, List.of(longSecret, shortSecret)))) {
+            String name = "escaped-spelling-joined-" + row.label;
+            tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkJoined(row.secrets, row.input, row.expected, false)));
+            tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkJoined(row.secrets, Map.of("message", row.input),
+                Map.of("message", row.expected), true)));
+        }
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-map-key", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of(bs + "u0041BCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-raw-overlap-map-key", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of("ABCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
+        // The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site.
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-prose", () -> checkJoined(List.of(longSecret, shortSecret),
+            pathUrl, R, false)));
+        tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-json", () -> checkJoined(List.of(longSecret, shortSecret),
+            Map.of("url", pathUrl), Map.of("url", R), true)));
+        return tests;
+    }
+
+    /** I3: a self-overlapping secret found at 0 and at 2 is ONE placeholder, and no character of either occurrence survives. */
+    @Test void aSelfOverlappingSecretIsOnePlaceholder() {
+        Object out = export(List.of("ABABABAB"), "ABABABABAB q", false);
+        assertEquals(R + " q", out);
+        assertEquals(1, ((String)out).split(R, -1).length - 1);
+    }
+
+    /** I2: secrets that overlap neither each other nor a credential name export as without the union; where overlapping secrets run
+     *  into a credential name, only the run before the separator changes and the pair rule's value is what it was. */
+    @Test void thePairRuleOutputIsUnchangedWhereNoSecretOverlapsAName() {
+        var registry = new KnownSecrets();
+        registry.register("ABCDEFGH"); registry.register("01234567");
+        // No URL and no backslash: the export without the union is the raw pass, the value shapes and the pair rule alone.
+        for (String text : List.of("log ABCDEFGH 01234567 api_key=TAILV67", "log ABCDEFGH01234567 api_key=TAILV67",
+                "log ABCDEFGH01234567 token=TAILV89 then ABCDEFGH", "log ABCDEFGH password=TAILV6789")) {
+            String without = CredentialPairs.scrub(registry.snapshot(), text);
+            assertEquals(without, export(List.of("ABCDEFGH", "01234567"), text, false), text);
+            assertFalse(without.contains("TAILV"), without);
+        }
+        assertEquals(R + "th=" + R, export(List.of("XDZ11Bau", "D1XDZ11B"), "D1XDZ11Bauth=TAILV6", false));
+    }
+
+    /** Monotonic second export: the union can leave a shorter name before the '=' that a second export reads as a credential name.
+     *  The second export hides more, never less, and shows nothing the first export hid. */
+    @Test void aSecondExportHidesMoreNeverLess() {
+        List<String> secrets = List.of("ABCDEFGH", "DEFGHmon");
+        Object once = export(secrets, "ABCDEFGHmonkey=val", false);
+        assertEquals(R + "key=val", once);
+        Object twice = export(secrets, once, false);
+        assertEquals(R + "key=" + R, twice);
+        assertEquals(twice, export(secrets, twice, false));
+    }
+
+    @Test void shortEscapesAreExactAndMalformedEscapesAreNotSecretCharacters() {
+        checkExports("FABLE\b\f\n\r\t123", "xFABLE\\b\\f\\n\\r\\t123y", "x" + R + "y", false);
+        String broken = "FABLE\\/12\\qtail";
+        checkExports("FABLE/12\\qtail", broken, broken, false);
+        String prose = "log passw\\u006frd=public and B\\u0065arer not-a-real-shape";
+        checkExports(null, prose, prose, false);
+    }
+
+    @Test void escapedRelativeQueryKeepsTheCatalogsPercentReadMediaAndSecondQuestionCut() {
+        String query = "go ?%7\\u0033v=abc&model=ok "; // one JSON read and one percent read give 'sv'
+        String clean = query.replace("=abc", "=" + R);
+        String media = "?p\\u0075blic=";
+        checkExports(null, query + media + MagicMediaApp.MEDIA, clean + media + "<omitted: 44 base64 chars>", false);
+        String second = "go /p?public=keep?s\\u0076=";
+        checkExports(null, second + "demo&x=1", second + R + "&x=1", false);
+    }
+
+    @Test void escapedEditsPreserveJsonSourceAndResolveKeyCollisions() {
+        String s = "FABLE/123", key = "FABLE\\/123";
+        checkExports(s, Map.of(key, 1, R, 2), Map.of(R, R), true);
+        checkExports(s, WireCore.dump(Map.of(key, 1, R, 2)), WireCore.dump(Map.of(R, R)), true);
+        String document = "{ \"a\" : 1.00, \"b\": \"public\\/path FABLE\\\\/123\" }";
+        String clean = document.replace("FABLE\\\\/123", R);
+        checkExports(s, document, clean, true);
+        checkExports(s, "before " + document + " after", "before " + clean + " after", false);
+    }
+
+    @Test void malformedRegionsNeverHandTheUrlParserASuffix() {
+        String token = "https://h/p?x=1", region = "\\q \\\" https:\\/\\/h/p?x=1\\uD800 ";
+        String source = region.repeat(10_000);
+        var edits = new EscapedSpellings.Edits(source);
+        var view = new EscapedSpellings(source, edits, List.of());
+        int[] work = {0};
+        PrivacyCatalog.INSTANCE.escapedUrls(view, size -> { assertEquals(token.length(), size); work[0] += size; });
+        assertEquals(10_000 * token.length(), work[0]);
+        assertSame(source, edits.apply());
+    }
+
+    @Test void escapedReadsUseTheEnclosingValueBudget() {
+        String large = "\\/".repeat(PrivacyCatalog.INSTANCE.maxText / 4 + 1);
+        checkExports(null, Map.of("m", large), R, true);
+    }
+
+    @Test void exporterUsesTheObservedSecretSnapshotForEscapedText() {
+        String secret = "CATALOG-SAMPLE/493", spelling = secret.replace("/", "\\/");
+        KnownSecrets.observe(Map.of("Authorization", secret), null);
+        var config = AutoConfig.resolve(Map.of("config_file", "target/no-privacy-config"), Map.of());
+        var attrs = Attributes.builder().put("note", "pre \\\"" + spelling + "\\\" post")
+            .put(spelling, 1L).put(R, false).build();
+        var expected = Attributes.builder().put("note", "pre \\\"" + R + "\\\" post").put(R, R).build();
+        var first = ExportPrivacy.attributes(attrs, ExportPrivacy.privacy(config), config, false, "");
+        assertEquals(expected, first);
+        assertEquals(first, ExportPrivacy.attributes(first, ExportPrivacy.privacy(config), config, false, ""));
+        assertTrue(attrs.get(AttributeKey.stringKey("note")).contains(spelling));
+    }
+
     @Test void magicMediaHandlesEveryCatalogSignatureAroundDecodePrefixBoundary() throws Exception {
         Map<String, Object> media;
         try (var in = PrivacyCatalog.class.getResourceAsStream("privacy.json")) {

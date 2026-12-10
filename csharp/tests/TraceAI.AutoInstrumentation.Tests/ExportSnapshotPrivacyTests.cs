@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using FIInstrumentation;
 using FIInstrumentation.Context;
 using OpenTelemetry;
@@ -16,6 +18,82 @@ public class ExportSnapshotPrivacyTests : InitIsolation
     private static AutoOptions Options(BaseExporter<Activity>? exporter=null,TraceConfig? mask=null)=>new() {
         ApiKey="explicit-api-key",SecretKey="explicit-secret-key",Exporter=exporter,TraceConfig=mask,
         ConfigFile=Path.Combine(WireFixtureTests.Repo,"csharp","absent.toml") };
+    [Fact]
+    public void EscapedPairsAreSweptOnTheDetachedSnapshotOnly()
+    {
+        string prefix="log password"+"\\"+"u003d",value=prefix+"TAILV";
+        using var original=new Activity("example").Start();
+        original.SetTag("note",value);
+        original.SetStatus(ActivityStatusCode.Error,value);
+        original.AddEvent(new ActivityEvent(value,tags:new ActivityTagsCollection { ["notes"]=new[] { value } }));
+        object? beforeProjection=null;
+        var snapshot=ExportSnapshot.Create([original],Resource.Empty,
+            (key,item,_)=>WirePrivacy.Scrub(item,path:key),text=>WirePrivacy.ScrubString(text),sampled:_=>true,
+            samplingMetadata:(_,candidate)=> { beforeProjection=candidate.GetTagItem("note"); return false; });
+        var copy=Assert.Single(snapshot.Spans);
+        string clean=prefix+WirePrivacy.Redacted;
+        Assert.Equal(value,beforeProjection);
+        Assert.Equal(clean,copy.GetTagItem("note"));
+        Assert.Equal(clean,copy.StatusDescription);
+        var ev=Assert.Single(copy.Events);
+        Assert.Equal(clean,ev.Name);
+        Assert.Equal(new[] { clean },Assert.IsType<string[]>(Assert.Single(ev.Tags).Value));
+        Assert.Equal(value,original.GetTagItem("note"));
+    }
+
+    [Fact]
+    public void EmitUsesOnlyTheProjectedFallbackAndTheFinalResource()
+    {
+        string prefix="cfg token"+"\\"+"u003d",raw=prefix+"TAILV",clean=prefix+WirePrivacy.Redacted;
+        using var original=new Activity(raw).Start();
+        original.SetTag("gen_ai.request.model",raw);
+        original.SetTag("force.failure","unprotected");
+        var resource=new Resource(new Dictionary<string,object> { ["note"]=raw });
+        var provider=ExportSnapshot.SanitizeResource(resource,(_,item)=>item,text=>text);
+        Assert.Equal(raw,Assert.Single(provider.Attributes).Value);
+        var result=ExportSnapshot.Create([original],provider,
+            (key,item,_)=>key=="force.failure"?throw new InvalidDataException():item,text=>text);
+        var copy=Assert.Single(result.Spans);
+        Assert.Equal(clean,copy.DisplayName);
+        Assert.Equal(clean,copy.OperationName);
+        Assert.Equal(clean,copy.GetTagItem("gen_ai.request.model"));
+        Assert.Null(copy.GetTagItem("force.failure"));
+        Assert.Equal(clean,Assert.Single(result.Resource.Attributes).Value);
+        Assert.Equal(raw,original.DisplayName);
+    }
+
+    public static IEnumerable<object[]> StructuredRows()=>PairRuleSharedSpecTests.EscapedSepRows()
+        .Where(row=>(string)row[0] is "list-header" or "json-in-json");
+
+    [Theory]
+    [MemberData(nameof(StructuredRows))]
+    public void PrepareExportSweepsNativeJsonLeavesAndKeys(string label,string input,string expected)
+    {
+        var privacy=new AutoProcessor(new AutoConfig(Options()));
+        using var original=new Activity(label).Start();
+        string key=new string('z',140)+"\\"+"u003d";
+        var body=new JsonObject { ["messages"]=new JsonArray(input),[key+"first"]=1,[key+"second"]=2 };
+        using var doc=JsonDocument.Parse(WireCore.J(body));
+        original.SetTag("body",body); original.SetTag("elements",new object[] {doc.RootElement});
+        var batch=new Batch<Activity>([original],1);
+        Activity copy=Assert.Single(privacy.PrepareExport(in batch,Resource.Empty).Spans);
+        void Check(Activity span)
+        {
+            foreach(var text in new[] { span.GetTagItem("body"),Assert.Single(Assert.IsAssignableFrom<object[]>(span.GetTagItem("elements"))) })
+            {
+                var result=Assert.IsType<JsonObject>(JsonNode.Parse(Assert.IsType<string>(text)));
+                Assert.Equal(expected,result["messages"]![0]!.GetValue<string>());
+                Assert.Equal(WirePrivacy.Redacted,result[key+WirePrivacy.Redacted]!.GetValue<string>());
+                Assert.Equal(2,result.Count);
+            }
+        }
+        Check(copy);
+        var second=new Batch<Activity>([copy],1);
+        Check(Assert.Single(privacy.PrepareExport(in second,Resource.Empty).Spans));
+        Assert.Equal(input,body["messages"]![0]!.GetValue<string>());
+        Assert.Equal(3,body.Count);
+    }
+
     private sealed class SecondaryContext() : System.Runtime.Loader.AssemblyLoadContext(isCollectible:true)
     {
         protected override System.Reflection.Assembly? Load(System.Reflection.AssemblyName name)=>
