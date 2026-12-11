@@ -1931,7 +1931,7 @@ def test_a_credential_shaped_value_in_a_prompt_is_redacted_only_for_future_agi(f
     # The application's own exporter gets the span as the code recorded it.
     assert app_exporter.get_finished_spans()[0].attributes["input.value"] == prompt
     (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["input.value"] == "use <redacted> for the call"
+    assert span.attributes["input.value"] == "use <API_KEY> for the call"
 
 
 def test_an_application_attribute_named_like_a_credential_is_redacted_for_future_agi(fresh_state):
@@ -2018,7 +2018,7 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
     with using_session(_PROVIDER_KEY):
         fakeailib.complete("ping")
     (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["session.id"] == "<redacted>"
+    assert span.attributes["session.id"] == "<API_KEY>"
 
 
 def test_a_registered_future_agi_provider_gets_the_privacy_catalog_too(fresh_state):
