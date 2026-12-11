@@ -617,10 +617,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const budget = spanBudget ?? { remaining: 8 * 1024 * 1024, nodes: 20000 };
     const scanBudget = spanScanBudget ?? inspectionBudget();
     const vectorPolicy = (clean: string): string => tc.hideEmbeddingVectors ? redactEmbeddingValues(clean) : clean;
-    const string = (value: string, key?: string): string => {
+    const string = (value: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
-      // Names are unkeyed; scalar attribute values carry their original key.
-      const redacted = redactValue(tc, value, key) as string;
+      // Names and non-structural scalar surfaces enter the same value policy.
+      const redacted = redactValue(tc, value) as string;
       return vectorPolicy(redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy));
     };
     if (!admission && withholdContent) {
@@ -631,7 +631,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (!nonContent(key, item)) withheld[name] = withheldMarker(key);
         else {
           // Typed enums/counters are not an exact-secret exemption.
-          const raw = String(item), clean = string(raw, key);
+          const raw = String(item), clean = string(raw);
           withheld[name] = clean === raw ? item : clean;
         }
       }
@@ -687,13 +687,13 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const skillByteCount = runtimeMatch && key === "fi.skill.bytes";
         const media = mediaReplacement(item, key, hints, true, false, false, lostContext && !skillByteCount, ambiguousBase64);
         if (media !== undefined) return media;
-        const raw = String(item), clean = string(raw, key);
+        const raw = String(item), clean = string(raw);
         if (clean !== raw) return clean;
         return typeof item === "number" && !Number.isFinite(item) ? raw : item;
       }
       if (typeof item === "string") {
         if ((budget.remaining -= item.length) < 0) throw new Error("Privacy text budget");
-        const redactedItem = redactValue(tc, item, key) as string;
+        const redactedItem = redactValue(tc, item) as string;
         if (secrets.includes(redactedItem)) return "<redacted>";
         // Scrub the complete value once, with its original sibling/loss context.
         // Running scrubAttribute over the result used to repeat every JSON, URL,

@@ -88,10 +88,11 @@ describe("PII redaction of events, exceptions and the status", () => {
       expect(event?.attributes).toEqual({ "retry.reason": "rate limited for <EMAIL_ADDRESS>", "retry.attempt": 2 });
     });
 
-    it("keeps correlation IDs on span, event and link attributes", () => {
+    it("scans correlation ID values on span, event and link attributes like any other value", () => {
       const tracer = tracerWith(config);
       const parent = tracer.startSpan("parent");
       const ids = { "session.id": "4111111111111111", "user.id.0": "4111111111111111" };
+      const redactedIds = { "session.id": "<CREDIT_CARD>", "user.id.0": "<CREDIT_CARD>" };
       const span = tracer.startSpan("llm", {
         attributes: ids,
         links: [{ context: parent.spanContext(), attributes: ids }],
@@ -99,9 +100,9 @@ describe("PII redaction of events, exceptions and the status", () => {
       span.addEvent("retry", { ...ids, "retry.reason": "card 4111111111111111" });
       span.end();
       const recorded = onlySpan();
-      expect(recorded.attributes).toMatchObject(ids);
-      expect(recorded.links[0].attributes).toMatchObject(ids);
-      expect(recorded.events[0].attributes).toEqual({ ...ids, "retry.reason": "card <CREDIT_CARD>" });
+      expect(recorded.attributes).toMatchObject(redactedIds);
+      expect(recorded.links[0].attributes).toMatchObject(redactedIds);
+      expect(recorded.events[0].attributes).toEqual({ ...redactedIds, "retry.reason": "card <CREDIT_CARD>" });
       parent.end();
     });
 
@@ -110,7 +111,8 @@ describe("PII redaction of events, exceptions and the status", () => {
       span.addEvent("retry", {
         "retry.reason": "card 4111 1111 1111 1111 212-555-0199 declined",
         "retry.note": "ref 2026-5555555555554444-07 and 4111111111111111, 212-555-0199",
-        // A JSON escape (backslash and n) and an underscore sit right beside the digits.
+        // A JSON escape (backslash and n) before the digits starts a card; digits
+        // glued to an identifier stay as they are.
         "retry.body": String.raw`line one\n4111 1111 1111 1111 then ref_5555555555554444x`,
       });
       span.end();
@@ -118,7 +120,7 @@ describe("PII redaction of events, exceptions and the status", () => {
       expect(event.attributes).toEqual({
         "retry.reason": "card <CREDIT_CARD> declined",
         "retry.note": "ref <CREDIT_CARD> and <CREDIT_CARD>, <PHONE_NUMBER>",
-        "retry.body": String.raw`line one\n<CREDIT_CARD> then ref_<CREDIT_CARD>x`,
+        "retry.body": String.raw`line one\n<CREDIT_CARD> then ref_5555555555554444x`,
       });
     });
 

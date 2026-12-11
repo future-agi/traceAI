@@ -124,6 +124,11 @@ const RESOURCE_SHAPES: Array<[string, (n: number) => [string, string]]> = [
   ["unbounded valid local part", (n) => ["a.".repeat(n) + "z@example.test", EMAIL]],
   ["late valid domain suffix", (n) => ["a@" + "b.".repeat(n) + "test", EMAIL]],
   ["many accepted addresses", (n) => ["a@b.co!".repeat(n), "<EMAIL_ADDRESS>!".repeat(n)]],
+  // The card token is local-part text: only the last at-sign has a domain.
+  ["card tokens before at-signs", (n) => {
+    const prefix = "<CREDIT_CARD>@".repeat(n - 1);
+    return [prefix + "<CREDIT_CARD>@b.co", prefix + EMAIL];
+  }],
   ["failed prefix, real PII and retained suffix", (n) => {
     const prefix = "a.".repeat(n) + "@ | ";
     const suffix = " | ordinary " + "z.".repeat(n) + "@";

@@ -32,6 +32,7 @@ RESOURCE_KINDS = (
     "positive-after-failures",
     "retained-prefix",
     "many-positives",
+    "card-tokens-before-at-signs",
 )
 EMAIL_CASES = (
     ("plain", "alice@example.com", "<EMAIL_ADDRESS>"),
@@ -155,6 +156,10 @@ def _resource_case(kind, n):
         return prefix + "alice@example.com", prefix + TOKEN
     elif kind == "many-positives":
         return "a@b.co;" * n, (TOKEN + ";") * n
+    elif kind == "card-tokens-before-at-signs":
+        # The card token is local-part text: only the last at-sign has a domain.
+        prefix = "<CREDIT_CARD>@" * (n - 1)
+        return prefix + "<CREDIT_CARD>@b.co", prefix + TOKEN
     else:
         raise AssertionError(f"unknown resource kind: {kind}")
     return text, text

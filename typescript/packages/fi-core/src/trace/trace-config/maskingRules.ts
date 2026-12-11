@@ -114,27 +114,8 @@ const MIXED_CONTENT_PREFIXES: readonly string[] = [
   "gen_ai.computer_use.current_url",
 ];
 
-// The one list of correlation identifier keys exempt from the PII pass, by key
-// name, exactly or at a dot boundary: the same list as Python's
-// `_PII_STRUCTURED_PREFIXES` (python/fi_instrumentation/instrumentation/pii_redaction.py).
-// Keys are exempt; the matchers are not weakened. The free-form `metadata`
-// value, its other fields and arbitrary attributes still carry free text and are scanned.
-const PII_EXEMPT_PREFIXES: readonly string[] = [
-  "session.id",
-  "user.id",
-  "gen_ai.conversation.id",
-  "conversation.id",
-  "metadata.session_id",
-  "metadata.user_id",
-];
-
 function hasContentPrefix(key: string, prefixes: readonly string[]): boolean {
   return prefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}.`));
-}
-
-/** Whether values under `key` skip the PII pass (correlation identifier keys only). */
-export function isPiiExemptKey(key: string): boolean {
-  return hasContentPrefix(key, PII_EXEMPT_PREFIXES);
 }
 
 function anyHideSettingOn(config: TraceConfig): boolean {
@@ -267,18 +248,19 @@ export function mask({
     return value;
   }
   // Applied to retained text even when a content rule matched
-  return redactValue(config, value, key);
+  return redactValue(config, value);
 }
 
 /**
- * Apply the base64 image cap first, then optional PII redaction. Only correlation
- * attribute values skip the PII pass; the cap and explicit hide rules still apply.
- * Unkeyed exception and status text remains in scope.
+ * The value-level redaction every exported value gets, whatever its key: the base64 image cap
+ * (`base64ImageMaxLength`, see {@link capBase64Images}), then PII redaction when `piiRedaction`
+ * is on. The cap runs first so PII redaction never rewrites part of an oversized image. {@link mask}
+ * applies it to span and link attributes; `FISpan` applies it to event attributes, the
+ * recorded exception and the ERROR status description.
  */
-export function redactValue(config: TraceConfig, value: AttributeValue, key?: string): AttributeValue {
+export function redactValue(config: TraceConfig, value: AttributeValue): AttributeValue {
   const capped = capBase64Images(value, config.base64ImageMaxLength);
-  return config.piiRedaction && (key === undefined || !isPiiExemptKey(key))
-    ? redactPiiInValue(capped) : capped;
+  return config.piiRedaction ? redactPiiInValue(capped) : capped;
 }
 
 /**

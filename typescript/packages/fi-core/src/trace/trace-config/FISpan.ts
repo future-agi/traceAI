@@ -206,7 +206,7 @@ import {
       let changed = false;
       const redacted: Attributes = {};
       for (const [key, value] of Object.entries(attributes)) {
-        const result = value == null ? value : redactValue(this.config, value, key);
+        const result = value == null ? value : redactValue(this.config, value);
         if (result !== value) changed = true;
         redacted[key] = result;
       }

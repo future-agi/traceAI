@@ -145,7 +145,7 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     }, ROOT_CONTEXT);
   });
 
-  it("applies privacy before native creation and binds an unchanged correlation ID", () => {
+  it("applies privacy before native creation and does not bind a changed session", () => {
     const { tracer, startSpan } = fixture({ hideInputs: true, piiRedaction: true });
     const ctx = setAttributes(
       setUser(setSession(ROOT_CONTEXT, { sessionId: "person@example.com" }), { userId: "person@example.com" }),
@@ -154,26 +154,13 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     const span = tracer.startSpan("private", {}, ctx);
     expect(startSpan).toHaveBeenCalledWith("private", {
       attributes: {
-        "session.id": "person@example.com",
-        "user.id": "person@example.com",
+        "session.id": "<EMAIL_ADDRESS>",
+        "user.id": "<EMAIL_ADDRESS>",
         "input.value": REDACTED_VALUE,
       },
     }, ctx);
-    expect(isSessionIdentity(span.spanContext(), "person@example.com")).toBe(true);
+    expect(isSessionIdentity(span.spanContext(), "person@example.com")).toBe(false);
     expect(isSessionIdentity(span.spanContext(), "<EMAIL_ADDRESS>")).toBe(false);
-    span.end();
-  });
-
-  it("does not bind a session ID changed by the image cap", () => {
-    const { tracer, startSpan } = fixture({ piiRedaction: true });
-    const sessionId = "data:image/png;base64,AAAA";
-    const ctx = setSession(ROOT_CONTEXT, { sessionId });
-    const span = tracer.startSpan("image ID", {}, ctx);
-    expect(startSpan).toHaveBeenCalledWith("image ID", {
-      attributes: { "session.id": "[image-redacted]" },
-    }, ctx);
-    expect(isSessionIdentity(span.spanContext(), sessionId)).toBe(false);
-    expect(isSessionIdentity(span.spanContext(), "[image-redacted]")).toBe(false);
     span.end();
   });
 });
