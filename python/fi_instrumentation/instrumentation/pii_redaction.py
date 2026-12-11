@@ -394,9 +394,18 @@ def _card_length(candidate: str) -> int:
     """
     if _is_card_like(candidate):
         return len(candidate)
+    # Walk the whole-group prefixes from longest to shortest, counting their
+    # digits as they shrink. Only a prefix with 13-19 digits can be a card, so
+    # longer ones are skipped and the walk stops at the first shorter one.
+    digits = sum(1 for char in candidate if char.isdecimal())
+    end = len(candidate)
     for separator in reversed(list(_CARD_GROUP_SEPARATOR_RE.finditer(candidate))):
-        if _is_card_like(candidate[:separator.start()]):
-            return separator.start()
+        digits -= sum(1 for char in candidate[separator.start():end] if char.isdecimal())
+        end = separator.start()
+        if digits < 13:
+            break
+        if digits <= 19 and _is_card_like(candidate[:end]):
+            return end
     return 0
 
 
