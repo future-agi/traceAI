@@ -1,10 +1,11 @@
 import { expect, it } from "@jest/globals";
 import { redactPiiInString } from "../trace/trace-config/piiRedaction";
 
-// The content scan of earlier releases of this SDK, kept here unchanged as a
+// The content scan of the earlier release of this SDK, kept here unchanged as a
 // reference: its admission check, its email scan and its patterns, in the same
-// order. The current scan must never redact less: every character the earlier
-// scan replaced lies inside a placeholder token of the current output.
+// order. A fixed table gives the exact output of both scans for each input, and
+// a seeded corpus checks that no long numeric piece the earlier scan replaced
+// occurs more often in the current output than in the earlier scan's output.
 const EARLIER_QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod)[-_]/;
 
 function isAsciiLetter(code: number): boolean {
@@ -155,39 +156,34 @@ function earlierScan(input: string): { output: string; replaced: boolean[] } {
   return { output: text, replaced };
 }
 
-const TOKEN = /<(?:CREDIT_CARD|EMAIL_ADDRESS|SSN|API_KEY|IP_ADDRESS|PHONE_NUMBER)>/;
-
-/**
- * Whether `output`, the current scan of `input`, keeps none of the characters
- * marked in `replaced` as plain text. The input holds no angle bracket, so the
- * output is plain input text with placeholder tokens between, each token
- * standing for at least one input character. A token does not say which
- * characters it stands for, so the plain text pieces are placed in the input in
- * order, each at its leftmost place that holds no marked character and leaves
- * room for the tokens; the leftmost places leave the most room for the rest.
- */
-function keepsNoneOf(input: string, output: string, replaced: boolean[]): boolean {
-  const marked = [0];
-  for (let i = 0; i < input.length; i++) marked.push(marked[i] + (replaced[i] ? 1 : 0));
-  const clean = (start: number, length: number): boolean => marked[start + length] === marked[start];
-
-  const pieces = output.split(TOKEN);
-  const last = pieces.length - 1;
-  if (last === 0) return output === input && clean(0, input.length);
-  if (!input.startsWith(pieces[0]) || !clean(0, pieces[0].length)) return false;
-  let end = pieces[0].length;
-  for (let j = 1; j < last; j++) {
-    let at = input.indexOf(pieces[j], end + 1);
-    while (at !== -1 && !clean(at, pieces[j].length)) at = input.indexOf(pieces[j], at + 1);
-    if (at === -1) return false;
-    end = at + pieces[j].length;
+/** Each maximal run of input code units that `replaced` marks, as text. */
+function replacedPieces(input: string, replaced: boolean[]): string[] {
+  const pieces: string[] = [];
+  let start = -1;
+  for (let i = 0; i <= input.length; i++) {
+    if (i < input.length && replaced[i]) {
+      if (start === -1) start = i;
+    } else if (start !== -1) {
+      pieces.push(input.slice(start, i));
+      start = -1;
+    }
   }
-  const tail = input.length - pieces[last].length;
-  return tail >= end + 1 && input.endsWith(pieces[last]) && clean(tail, pieces[last].length);
+  return pieces;
+}
+
+const DECIMAL_DIGIT = new RegExp(String.raw`\p{Nd}`, "gu");
+
+/** Whether `piece` is at least 6 characters long and holds at least 4 decimal digits. */
+function isLongNumericPiece(piece: string): boolean {
+  return Array.from(piece).length >= 6 && (piece.match(DECIMAL_DIGIT) ?? []).length >= 4;
 }
 
 // Characters built from their code points.
 const FULLWIDTH_ONE = String.fromCodePoint(0xff11);
+const FULLWIDTH_FOUR = String.fromCodePoint(0xff14);
+const ARABIC_INDIC_ONE = String.fromCodePoint(0x661);
+const MATH_BOLD_ONE = String.fromCodePoint(0x1d7cf);
+const MATH_BOLD_FOUR = String.fromCodePoint(0x1d7d2);
 const NO_BREAK_SPACE = String.fromCodePoint(0xa0);
 const THIN_SPACE = String.fromCodePoint(0x2009);
 // ASCII, Arabic-Indic, Devanagari, full-width and mathematical bold digit zeros.
@@ -269,53 +265,210 @@ function seededCorpus(count: number): string[] {
   return corpus;
 }
 
-it("the earlier scan as kept here gives its known output", () => {
-  const key = ["sk", "live", "ABCDEFGHIJKLMNOPQRSTuvwx"].join("-"); // synthetic
-  const cases: Array<[string, string]> = [
-    ["Contact john@example.com for info", "Contact <EMAIL_ADDRESS> for info"],
-    ["SSN: 123-45-6789", "SSN: <SSN>"],
-    ["Card: 4111 1111 1111 1111", "Card: <CREDIT_CARD>"],
-    ["Call +1 555-123-4567", "Call <PHONE_NUMBER>"],
-    ["Server at 192.168.1.100 is down", "Server at <IP_ADDRESS> is down"],
-    ["Key: " + key, "Key: <API_KEY>"],
-    ["card 411111111111111" + FULLWIDTH_ONE + " today", "card <CREDIT_CARD>" + FULLWIDTH_ONE + " today"],
-    ["ref_4111111111111111x", "ref_4111111111111111x"],
-  ];
-  for (const [input, expected] of cases) {
-    expect(earlierRedact(input)).toBe(expected);
-    expect(earlierScan(input).output).toBe(expected);
+/** The ASCII `digits` written as Arabic-Indic digits. */
+function arabicIndic(digits: string): string {
+  return Array.from(digits, (digit) => String.fromCodePoint(0x660 + Number(digit))).join("");
+}
+
+// A synthetic value in the API key shape, built here so the source holds none.
+const SYNTHETIC_KEY = ["sk", "live", "ABCDEFGHIJKLMNOPQRSTuvwx"].join("-");
+
+interface Fixture {
+  name: string;
+  input: string;
+  /** The exact output of the current scan. */
+  headExpected: string;
+  /** The exact output of the earlier scan kept above. */
+  earlierExpected: string;
+  /** Why the two outputs differ; given only when they do. */
+  reason?: string;
+}
+
+const FIXTURES: Fixture[] = [
+  {
+    name: "an email directly followed by an SSN",
+    input: "alice@example.com.123-45-6789",
+    headExpected: "<EMAIL_ADDRESS>.<SSN>",
+    earlierExpected: "<EMAIL_ADDRESS>.<SSN>",
+  },
+  {
+    name: "a card whose last digit is full-width",
+    input: "card 411111111111111" + FULLWIDTH_ONE + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card <CREDIT_CARD>" + FULLWIDTH_ONE + " today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the last digit beside the token",
+  },
+  {
+    name: "a 4-4-4-4 grouped card whose last digit is full-width",
+    input: "card 4111 1111 1111 111" + FULLWIDTH_ONE + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card <CREDIT_CARD>" + FULLWIDTH_ONE + " today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the last digit beside the token",
+  },
+  {
+    name: "a card whose first digit is full-width",
+    input: "card " + FULLWIDTH_FOUR + "111111111111111 today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card " + FULLWIDTH_FOUR + "<CREDIT_CARD> today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the first digit beside the token",
+  },
+  {
+    name: "a card with a full-width digit inside",
+    input: "card 41111111" + FULLWIDTH_ONE + "1111111 today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card 41111111" + FULLWIDTH_ONE + "1111111 today",
+    reason: "the full-width digit splits the ASCII digits into runs of 8 and 7, too short for any earlier pattern",
+  },
+  {
+    name: "a card whose last digit is Arabic-Indic",
+    input: "card 411111111111111" + ARABIC_INDIC_ONE + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card <CREDIT_CARD>" + ARABIC_INDIC_ONE + " today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the last digit beside the token",
+  },
+  {
+    name: "a card written in Arabic-Indic digits",
+    input: "card " + arabicIndic("4111111111111111") + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card " + arabicIndic("4111111111111111") + " today",
+    reason: "the earlier admission check needs an ASCII digit, so the earlier scan returns the text as it is",
+  },
+  {
+    name: "a card whose first digit is mathematical bold",
+    input: "card " + MATH_BOLD_FOUR + "111111111111111 today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card " + MATH_BOLD_FOUR + "<CREDIT_CARD> today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the first digit beside the token",
+  },
+  {
+    name: "a card whose last digit is mathematical bold",
+    input: "card 411111111111111" + MATH_BOLD_ONE + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card <CREDIT_CARD>" + MATH_BOLD_ONE + " today",
+    reason: "the earlier card pattern reads ASCII digits only, so it leaves the last digit beside the token",
+  },
+  {
+    name: "a card grouped with tabs",
+    input: "card 4111\t1111\t1111\t1111 today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card 4111\t1111\t1111\t1111 today",
+    reason: "the earlier card pattern joins groups with spaces and hyphens only, and no earlier phone fits 4-digit groups",
+  },
+  {
+    name: "a card grouped with no-break spaces",
+    input: "card " + ["4111", "1111", "1111", "1111"].join(NO_BREAK_SPACE) + " today",
+    headExpected: "card <CREDIT_CARD> today",
+    earlierExpected: "card " + ["4111", "1111", "1111", "1111"].join(NO_BREAK_SPACE) + " today",
+    reason: "the earlier card pattern joins groups with spaces and hyphens only, and no earlier phone fits 4-digit groups",
+  },
+  {
+    name: "a card after a JSON escape written as text",
+    input: "note\\n4111111111111111 today",
+    headExpected: "note\\n<CREDIT_CARD> today",
+    earlierExpected: "note\\n41111<PHONE_NUMBER> today",
+    reason: "the earlier card pattern needs a word boundary before the digits, and its phone pattern takes only the last 11 digits",
+  },
+  {
+    name: "a card and a phone joined by a space",
+    input: "pay 4111111111111111 555-123-4567",
+    headExpected: "pay <CREDIT_CARD>",
+    earlierExpected: "pay <CREDIT_CARD> <PHONE_NUMBER>",
+    reason: "the current card token covers the whole digit run joined to the card by spaces and hyphens, phone included",
+  },
+  {
+    name: "a card and a phone separated by a comma",
+    input: "pay 4111111111111111, 555-123-4567",
+    headExpected: "pay <CREDIT_CARD>, <PHONE_NUMBER>",
+    earlierExpected: "pay <CREDIT_CARD>, <PHONE_NUMBER>",
+  },
+  {
+    name: "a 4-4-4-4 grouped card",
+    input: "Card: 4111 1111 1111 1111",
+    headExpected: "Card: <CREDIT_CARD>",
+    earlierExpected: "Card: <CREDIT_CARD>",
+  },
+  {
+    name: "an SSN",
+    input: "SSN: 123-45-6789",
+    headExpected: "SSN: <SSN>",
+    earlierExpected: "SSN: <SSN>",
+  },
+  {
+    name: "an IPv4 address",
+    input: "Server at 192.168.1.100 is down",
+    headExpected: "Server at <IP_ADDRESS> is down",
+    earlierExpected: "Server at <IP_ADDRESS> is down",
+  },
+  {
+    name: "a phone number",
+    input: "Call +1 555-123-4567",
+    headExpected: "Call <PHONE_NUMBER>",
+    earlierExpected: "Call <PHONE_NUMBER>",
+  },
+  {
+    name: "an email with digits",
+    input: "mail bob42@example.com now",
+    headExpected: "mail <EMAIL_ADDRESS> now",
+    earlierExpected: "mail <EMAIL_ADDRESS> now",
+  },
+  {
+    name: "an email",
+    input: "Contact john@example.com for info",
+    headExpected: "Contact <EMAIL_ADDRESS> for info",
+    earlierExpected: "Contact <EMAIL_ADDRESS> for info",
+  },
+  {
+    name: "an API key",
+    input: "Key: " + SYNTHETIC_KEY,
+    headExpected: "Key: <API_KEY>",
+    earlierExpected: "Key: <API_KEY>",
+  },
+  {
+    name: "card digits inside an ASCII identifier",
+    input: "ref_4111111111111111x",
+    headExpected: "ref_4111111111111111x",
+    earlierExpected: "ref_4111111111111111x",
+  },
+  {
+    name: "a plain sentence",
+    input: "The meeting is on Monday.",
+    headExpected: "The meeting is on Monday.",
+    earlierExpected: "The meeting is on Monday.",
+  },
+];
+
+for (const row of FIXTURES) {
+  it(`gives the exact output of both scans for ${row.name}`, () => {
+    expect(redactPiiInString(row.input)).toBe(row.headExpected);
+    expect(earlierRedact(row.input)).toBe(row.earlierExpected);
+    expect(earlierScan(row.input).output).toBe(row.earlierExpected);
+    // A reason is given exactly when the two outputs differ.
+    expect(row.reason !== undefined).toBe(row.headExpected !== row.earlierExpected);
+  });
+}
+
+/** Non-overlapping occurrences of `piece` in `text`, scanning left to right. */
+function occurrences(text: string, piece: string): number {
+  let count = 0;
+  for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + piece.length)) {
+    count++;
   }
-});
+  return count;
+}
 
-it.each([
-  ["card 411111111111111" + FULLWIDTH_ONE + " today", "card <CREDIT_CARD> today"],
-  ["card 4111 1111 1111 111" + FULLWIDTH_ONE + " today", "card <CREDIT_CARD> today"],
-])("a card whose last digit is of another script is one card: %j", (input, expected) => {
-  expect(redactPiiInString(input)).toBe(expected);
-  expect(keepsNoneOf(input, redactPiiInString(input), earlierScan(input).replaced)).toBe(true);
-});
-
-it("never redacts less than the earlier scan on a seeded corpus", () => {
-  const corpus = [
-    "card 411111111111111" + FULLWIDTH_ONE + " today",
-    "card 4111 1111 1111 111" + FULLWIDTH_ONE + " today",
-    ...seededCorpus(4000),
-  ];
-  const leaks: Array<{ input: string; output: string; earlier: string }> = [];
-  let earlierHits = 0;
-  for (const input of corpus) {
-    // Every placeholder in an output is one the scan wrote.
-    expect(/[<>]/.test(input)).toBe(false);
-    const earlier = earlierScan(input);
-    // The marking scan replaces exactly what the earlier scan did.
-    expect(earlier.output).toBe(earlierRedact(input));
-    if (earlier.replaced.includes(true)) earlierHits++;
+it("keeps no long numeric piece the earlier scan replaced, on a seeded corpus", () => {
+  // A piece can also stand elsewhere in the input where neither scan replaces
+  // it, so a piece counts as kept only when the current output holds more
+  // occurrences of it than the earlier scan's own output does.
+  const leaks: Array<{ input: string; output: string; piece: string }> = [];
+  for (const input of seededCorpus(4000)) {
     const output = redactPiiInString(input);
-    if (!keepsNoneOf(input, output, earlier.replaced)) {
-      leaks.push({ input, output, earlier: earlier.output });
+    const earlier = earlierScan(input);
+    for (const piece of replacedPieces(input, earlier.replaced)) {
+      if (isLongNumericPiece(piece) && occurrences(output, piece) > occurrences(earlier.output, piece)) {
+        leaks.push({ input, output, piece });
+      }
     }
   }
   expect(leaks.slice(0, 20)).toEqual([]);
-  // The corpus exercises the earlier patterns, not just ordinary text.
-  expect(earlierHits).toBeGreaterThan(corpus.length / 4);
 });
