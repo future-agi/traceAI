@@ -53,6 +53,9 @@ class _SyntheticOpenAILike(BaseLLM):
     async def astream_complete(self, prompt: str, formatted: bool = False, **kwargs: Any):
         raise NotImplementedError
 
+    def _as_query_component(self, **kwargs: Any):
+        raise NotImplementedError
+
 
 def test_nested_duplicate_llm_complete_span_is_deduplicated():
     exporter = InMemorySpanExporter()
