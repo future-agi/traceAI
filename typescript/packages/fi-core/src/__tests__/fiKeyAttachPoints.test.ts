@@ -68,6 +68,8 @@ describe("the functions that mention the key names are exactly the pinned ones",
       "fi-core/fi-send-guard.ts::keyValues", // reads the FI key values only to refuse them under another header name; sends nothing
       "fi-core/privacy-runtime.ts::<top level>", // the "provider-api-key" value shape id: a pattern that finds sk- tokens in exported text to replace them; reads no key, sends nothing
       "fi-core/trace/trace-config/piiRedaction.ts::<top level>",
+      "fi-core/trace/trace-config/piiRedaction.ts::apiKeyEndsAt", // checks whether an API-key-shaped token in the text being redacted ends at a given index (API_KEY_PREFIX / API_KEY_MIN_BODY of the redaction rules); reads no key value, sends nothing
+      "fi-core/trace/trace-config/piiRedaction.ts::cardTokenStart", // calls apiKeyEndsAt so a card token never starts inside an API-key-shaped token in the text being redacted; reads no key value, sends nothing
       // traceai_auto: credential sources and the route-factory call; the decision itself is made in fi-core
       "traceai_auto/config.ts::<top level>",
       "traceai_auto/config.ts::credentialPair",
