@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { AddressInfo } from "node:net";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { guardOtlpHttpExporter } from "../fi-send-guard";
 import { BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { FITracer } from "../trace/trace-config/FITracer";
 import { traceConfigMetadata } from "../trace/trace-config/constants";
@@ -61,9 +62,11 @@ describe("error privacy across the entire OTLP export", () => {
 
   beforeAll(async () => {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(new OTLPTraceExporter({
+    const exporter = new OTLPTraceExporter({
       url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`,
-    }))] });
+    });
+    guardOtlpHttpExporter(exporter, { keys: new Map(), values: [] });
+    provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
   });
   beforeEach(() => {
     requests.length = 0;

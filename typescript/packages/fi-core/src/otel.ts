@@ -492,7 +492,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     super({ url, headers });
     if (fiBound) isolateHttpExporterHeaders(this, { url, headers }, headers);
     // Every send is judged on its final url and headers, after every merge the exporter performs.
-    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy);
+    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);
     privacyDestinations.add(this);
   }
