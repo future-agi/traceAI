@@ -25,12 +25,21 @@ def section(text: str, version: str) -> str | None:
 
 MAX_COMMITS = 50
 
+# An @handle in a commit subject; not one inside an email address or code span.
+MENTION = re.compile(r"(?<![\w`])@([A-Za-z0-9][\w-]*)")
+
+
+def quiet_mentions(subject: str) -> str:
+    """``subject`` with each @handle shown as inline code, so the published
+    release notes do not notify that account."""
+    return MENTION.sub(r"`@\1`", subject)
+
 
 def commit_list(commits: list[str], since: str) -> str:
     """The commit subjects of a release as a Markdown list, newest first."""
     if not commits:
         return f"_No commits to this package since `{since}`._"
-    shown = [f"- {subject}" for subject in commits[:MAX_COMMITS]]
+    shown = [f"- {quiet_mentions(subject)}" for subject in commits[:MAX_COMMITS]]
     if len(commits) > MAX_COMMITS:
         shown.append(f"- … and {len(commits) - MAX_COMMITS} more")
     return f"Changes since `{since}`:\n\n" + "\n".join(shown)

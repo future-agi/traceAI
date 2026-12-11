@@ -56,6 +56,18 @@ class NotesTests(unittest.TestCase):
         body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i')
         self.assertIn('see the commits since the previous tag', body)
 
+    def test_handles_in_subjects_do_not_notify(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i', since='a-v1.1.0', commits=[
+            'fix: thanks @some-user for the report',
+            'docs: write to team@example.com',
+            'chore: keep `@pinned` as written',
+        ])
+        self.assertIn('- fix: thanks `@some-user` for the report', body)
+        self.assertNotIn(' @some-user', body)
+        self.assertIn('- docs: write to team@example.com', body)
+        self.assertIn('- chore: keep `@pinned` as written', body)
+        self.assertNotIn('``@pinned``', body)
+
 
 class ReleaseCommitsTests(unittest.TestCase):
     def _gh(self, pages):
