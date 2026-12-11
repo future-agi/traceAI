@@ -496,8 +496,11 @@ internal static partial class PrivacyCatalog
     /// inside an object key is not read (the document stays valid JSON with the same keys). A value never touches an omission marker:
     /// one that starts at a marker writes nothing, and one that runs into a marker stops before it. A value that starts at or runs
     /// into a placeholder is replaced (the placeholder with it).
-    /// work, for tests only (null otherwise), is charged with the sweep's reads: one per main-loop step, each backslash run read
-    /// at a step, each new scan for a document string's close, each new search for an omission marker, and each value read.</summary>
+    /// work, for tests only (null otherwise), is charged with some of the sweep's reads: one per main-loop step, each backslash run
+    /// read at a step, each new scan for a document string's close, each new search for an omission marker, and, for each value
+    /// read, the length of the value it yields. It is not charged with the reads of the helpers: the name read before a separator
+    /// (SeparatorPair, JsonName, QuotedPair) and the scans inside a value read (PairValueEnd, NextPair, ConsumedEnd and the
+    /// decisions they make), so it does not measure their cost.</summary>
     internal static string Sweep(string text,bool document=false,Action<int>? window=null,Action<int>? work=null)=>text.IndexOf('\\')<0?text:Pairs(text,null,null,true,document,window,work);
     /// <summary>The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too.</summary>
     private const string OmittedMark="<omitted";

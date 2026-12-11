@@ -213,14 +213,19 @@ internal sealed class Agent : IDisposable
             // Normal OTel detection preserves arbitrary application resource identity;
             // FI project routing is separate, never an AddService override.
             var resource=privacy.WithRouting(ResourceBuilder.CreateDefault().Build());
-            var clean=privacy.SanitizeResource(resource);
+            // One registry read serves the sanitized resource and, with a supplied exporter, its export resource: both
+            // fall back closed together, or neither does.
+            string[]? secrets;
+            try { secrets=KnownSecrets.ForExport(config); } catch { secrets=null; }
+            var clean=privacy.SanitizeResource(resource,secrets);
             if(config.Options.Exporter!=null)
             {
                 // A caller's non-OTLP exporter reads its resource from this, the agent's own provider, not from the export
-                // snapshot. The export snapshot reads exportBase (the sanitized, unswept resource) and sweeps it once per export;
-                // the provider holds ExportResource(exportBase) for exporters that read their ParentProvider.
+                // snapshot. The export snapshot reads exportBase (the sanitized, unswept resource) and sweeps it once per export.
+                // Until the first export the provider holds ExportResource(exportBase); BorrowedExporter then replaces it with
+                // each export's swept resource before the exporter runs.
                 exportBase=ResourceBuilder.CreateEmpty().AddAttributes(clean.Attributes).Build();
-                clean=privacy.ExportResource(exportBase);
+                clean=privacy.ExportResource(exportBase,secrets);
             }
             builder=Sdk.CreateTracerProviderBuilder()
                 .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes(clean.Attributes))
@@ -410,11 +415,14 @@ internal static class InstrumentationSuppression
 }
 
 /// <summary>Explicit exporters remain owned by the caller. exportBase is the sanitized, unswept resource on the agent's own provider
-/// (null on a supplied provider): the export snapshot reads it and sweeps it once per export, while the provider itself holds the
-/// export (swept) resource, ExportResource(exportBase).
+/// (null on a supplied provider): the export snapshot reads it and sweeps it once per export.
 /// An OTLP exporter gets the snapshot's resource on a detached shell. Any other exporter gets the swept spans and reads its
-/// resource from its ParentProvider: on the agent's own provider that is the final export resource as computed at agent start
-/// (a secret registered later is replaced in the snapshot, not there). Limit: a provider the
+/// resource from its ParentProvider: on the agent's own provider that resource is replaced, before each export, by that export's
+/// swept resource (ExportResource(exportBase) against the same registry read as the batch's spans), so a secret registered after
+/// agent start is replaced there from the next export on; before the first export it is the one swept at agent start. A read
+/// from the provider outside Export sees the most recent export's resource; a copy the exporter keeps is the resource as it was
+/// when the exporter copied it and is not swept again. If the registry is unavailable the
+/// replacement is the closed fallback (identity keys only, closed values). Limit: a provider the
 /// agent does not own (a supplied Provider, or one the caller already attached the exporter to) is never changed and an
 /// exporter of unknown type is never copied (its instance state, locks and finalizer stay the caller's), so there such an
 /// exporter reads that provider's resource as the caller set it, as it does for any resource it reads from elsewhere.</summary>
@@ -450,6 +458,14 @@ internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcesso
                     var shell=(BaseExporter<Activity>)ExportSnapshot.Clone(inner);
                     (RuntimeLayout.OtlpResource??throw new MissingMemberException(nameof(OtlpTraceExporter),"Resource")).SetValue(shell,snapshot.Resource);
                     return shell.Export(in safe);
+                }
+                // The exporter reads the agent's own provider resource: replace it with this export's swept resource first. The
+                // provider is the agent's, so no caller's resource changes. A layout without the member omits this export.
+                if(exportBase!=null && ParentProvider is {} own && ReferenceEquals(inner.ParentProvider,own))
+                {
+                    if(RuntimeLayout.ProviderResource is not { DeclaringType: {} sdk } field || !sdk.IsInstanceOfType(own))
+                        throw new MissingMemberException("TracerProviderSdk","Resource");
+                    field.SetValue(own,snapshot.Resource);
                 }
                 return inner.Export(in safe);
             }
@@ -738,11 +754,10 @@ internal sealed class AutoProcessor : BaseProcessor<Activity>
             text=>secrets==null?throw new InvalidDataException("Credential privacy unavailable"):WirePrivacy.ScrubString(text,secrets));
     }
     /// <summary>The resource exactly as PrepareExport emits it for this provider resource: routed, sanitized, then swept, both steps
-    /// against one registry read.</summary>
-    internal Resource ExportResource(Resource resource)
+    /// against the registry snapshot the caller already read. A null snapshot (the registry read failed) gives the closed fallback:
+    /// identity keys only, with closed values.</summary>
+    internal Resource ExportResource(Resource resource,string[]? secrets)
     {
-        string[]? secrets;
-        try { secrets=KnownSecrets.ForExport(_config); } catch { secrets=null; }
         return ExportSnapshot.EmitResource(SanitizeResource(WithRouting(resource),secrets),secrets);
     }
     private static string EventKey(string name,string key) => name switch {
