@@ -9,6 +9,9 @@ import pytest
 
 # Reuse the protected helper's cited call contract without modifying its file.
 from test_sdk_cap_pii_class_fix import sdk as sdk, surfaces
+# The earlier release's redaction, kept unchanged as an oracle independent of the
+# module under test.
+from test_pii_redaction_covers_earlier import earlier_redact_pii_in_string
 
 
 TOKEN = "<EMAIL_ADDRESS>"
@@ -271,8 +274,8 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
     from fi_instrumentation.instrumentation.config import TraceConfig
 
     # Record complete pre-redaction strings, including dynamically formatted
-    # tracebacks. The old expression is used only on these bounded export cases;
-    # no large malformed resource case is ever passed to this regex oracle.
+    # tracebacks. The oracle is the earlier release's redaction, never the module under
+    # test; every value of these bounded export cases redacts the same in both.
     expected_complete_values = set()
     original_redact_value = TraceConfig.redact_value
 
@@ -281,10 +284,7 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
         if isinstance(value, str) and text in value:
             oracle = value
             if enabled:
-                oracle = pii_module._redact_credit_cards(oracle)
-                oracle = LEGACY_EMAIL.sub(TOKEN, oracle)
-                for pattern, replacement in pii_module._PII_PATTERNS:
-                    oracle = pattern.sub(replacement, oracle)
+                oracle = earlier_redact_pii_in_string(oracle)
             assert result == oracle, "complete pre-redaction value changed unexpectedly"
             expected_complete_values.add(oracle)
         return result

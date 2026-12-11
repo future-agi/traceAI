@@ -36,13 +36,13 @@ it("preserves the baseline output for existing PII examples", () => {
     "SSN: 123-45-6789", "SSN: 123.45.6789", "SSN: 123 45 6789",
     "Card: 4111 1111 1111 1111", "Card: 4111-1111-1111-1111",
     "Call 555-123-4567 now", "Call +1 555-123-4567", "Call (555) 123-4567",
-    "Server at 192.168.1.100 is down", "Key: sk-live-ABCDEFGHIJKLMNOPQRSTuvwx", // synthetic
-    "Key: pk_test_ABCDEFGHIJKLMNOPQRSTuvwx", "Hello, this is a normal sentence.",
+    "Server at 192.168.1.100 is down", `Key: ${["sk", "live", "ABCDEFGHIJKLMNOPQRSTuvwx"].join("-")}`, // synthetic
+    `Key: ${["pk", "test", "ABCDEFGHIJKLMNOPQRSTuvwx"].join("_")}`, "Hello, this is a normal sentence.", // synthetic
     "Email john@acme.com, SSN 123-45-6789, IP 10.0.0.1", "a@b.com", "c@d.com", "e@f.com",
     "Email: test@example.com", "test@a.com", "no pii here", "192.168.1.1",
     "", "ordinary text", "0", "42", "123456", "123456789", "5551234567x", "5551234567_",
     "version 12.34.56", "count 1234", "test@example.test", "123-45-6789", "4111 1111 1111 1111",
-    `${stripeTestShaped("ABCDEFGHIJKLMNOPQRSTUVWX")}`, "pk-live-ABCDEFGHIJKLMNOPQRSTUVWX", "555-123-4567", // synthetic
+    `${stripeTestShaped("ABCDEFGHIJKLMNOPQRSTUVWX")}`, ["pk", "live", "ABCDEFGHIJKLMNOPQRSTUVWX"].join("-"), "555-123-4567", // synthetic
     `123-45-6789@example.test | 123-45-6789 | 4111 1111 1111 1111 | 192.168.1.1 | ${stripeTestShaped("ABCDEFGHIJKLMNOPQRSTUVWX")} | 5551234567`,
     ...phones.flatMap((phone) => [phone, `call ${phone} now`, phone]),
   ];

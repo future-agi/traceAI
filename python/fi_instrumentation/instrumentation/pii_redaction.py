@@ -158,12 +158,14 @@ _SSN_RE = re.compile(
 
 # A card number starts and ends at the edge of a digit group that is not part
 # of a longer ASCII identifier: never right after or right before an ASCII
-# letter, digit or underscore, and a group that does not start with an ASCII
-# digit never right after another decimal digit (the end mirrors this). A JSON
-# escape (a backslash and n, t or r in serialized text) before the digits also
-# starts a card. TypeScript keeps the same boundaries in piiRedaction.ts.
-_CARD_START = r"(?:(?<![A-Za-z0-9_])(?:(?=[0-9])|(?<!\d))|(?<=\\[ntr]))"
-_CARD_END = r"(?![A-Za-z0-9_])(?:(?<=[0-9])|(?!\d))"
+# letter or underscore, and never right after or right before another decimal
+# digit, ASCII or not. A run of decimal digits is therefore never split between
+# an ASCII and a non-ASCII digit: the card check always reads the whole run. A
+# JSON escape (a backslash and n, t or r in serialized text) before the digits
+# also starts a card. TypeScript keeps the letter, underscore and escape edges
+# in piiRedaction.ts; its card check takes any 13 to 19 digits.
+_CARD_START = r"(?:(?<![A-Za-z0-9_])(?<!\d)|(?<=\\[ntr]))"
+_CARD_END = r"(?![A-Za-z0-9_])(?!\d)"
 
 # This regex identifies candidates, not confirmed cards. Card validation runs
 # in its own pass, before every other pass (see redact_pii_in_string).
@@ -449,6 +451,63 @@ def _redact_credit_cards(text: str) -> str:
     return "".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# The baseline card rule: a candidate expression and card check kept exactly
+# as they are, run over the text the card pass leaves. Every candidate it
+# confirms is replaced with the card token too, so the card pass above never
+# leaves a card this rule would replace. Its candidates hold only decimal
+# digits, spaces and hyphens, so none reaches into a card token.
+# ---------------------------------------------------------------------------
+_BASELINE_CARD_RE = re.compile(
+    # Prefer a complete 17-19 digit card over its first four groups. The
+    # generic candidate otherwise stops at the word boundary after digit 16.
+    r"\b\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b"
+    r"|\b(?:\d[ \-]*?){13,19}\b"
+)
+
+
+def _baseline_is_card_like(candidate: str) -> bool:
+    """Require 13-19 digits, plausible grouping and a valid Luhn checksum.
+
+    Contiguous numbers, groups of 4-6 digits (Amex 4-6-5, Diners 4-6-4),
+    and four-digit groups with a short final group are supported. UUID
+    components and incidental numeric runs are not cards solely by length.
+    """
+    digits = "".join(char for char in candidate if char.isdecimal())
+    if not 13 <= len(digits) <= 19:
+        return False
+    if " " in candidate or "-" in candidate:
+        groups = candidate.strip().replace("-", " ").split()
+        if not all(group.isdecimal() for group in groups):
+            return False
+        full_groups = all(4 <= len(group) <= 6 for group in groups)
+        short_final_group = (
+            all(len(group) == 4 for group in groups[:-1])
+            and 1 <= len(groups[-1]) <= 4
+        )
+        if not (full_groups or short_final_group):
+            return False
+    return _luhn_ok(digits)
+
+
+def _redact_baseline_card_candidates(text: str) -> str:
+    """Replace card-shaped, Luhn-valid candidates, leaving other numbers intact."""
+    def replace(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        if _baseline_is_card_like(candidate):
+            return _CARD_TOKEN
+        # A valid 16-digit card may be followed by a separate short number
+        # (or the area code of a phone). Trying the longer candidate must not
+        # remove the existing protection for that complete 16-digit card.
+        if re.fullmatch(r"\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}", candidate):
+            prefix = candidate[:19]
+            if _baseline_is_card_like(prefix):
+                return _CARD_TOKEN + candidate[19:]
+        return candidate
+
+    return _BASELINE_CARD_RE.sub(replace, text)
+
+
 # Exempt the correlation identifier fields from issue #195, not an allowlist
 # of content fields. Dev also protects arbitrary event/link/sampler attributes,
 # raw payloads, error text, prompt variables and newer semantic conventions.
@@ -484,6 +543,8 @@ def redact_pii_in_string(text: str) -> str:
     # before any email, phone, SSN or IP pass can take part of that run. The
     # email pass reads that token as the text it replaced.
     text = _redact_credit_cards(text)
+    # Then every card the baseline card rule confirms in the text left over.
+    text = _redact_baseline_card_candidates(text)
     if "@" in text:
         text = _redact_email_addresses(text)
     for pattern, replacement in _PII_PATTERNS:

@@ -138,7 +138,10 @@ const CARD_GROUP_SEPARATOR = new RegExp(`${CARD_SEPARATOR}+(?=${DECIMAL})`, "gu"
 // letter, digit or underscore, and a group that does not start with an ASCII
 // digit never right after another decimal digit (the end mirrors this). A JSON
 // escape (a backslash and n, t or r in serialized text) before the digits also
-// starts a card. Python keeps the same boundaries in pii_redaction.py.
+// starts a card. Python never starts or ends a card next to any decimal digit,
+// ASCII or not, because its card check reads Unicode digits and its word
+// boundary is Unicode; here the edge between an ASCII digit and a non-ASCII
+// digit can start or end a card, as JavaScript's \b does.
 const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?:(?=[0-9])|(?<!\p{Nd}))|(?<=\\[ntr]))`;
 const CARD_END = String.raw`(?![A-Za-z0-9_])(?:(?<=[0-9])|(?!\p{Nd}))`;
 
@@ -363,11 +366,13 @@ function cardLength(candidate: string): number {
 /**
  * Replace the whole joined digit run around each card number, as Python's
  * `_redact_credit_cards` does. A card is a run of whole digit groups that passes
- * `isCardLike`. A rejected candidate is followed by its shorter whole-group
- * prefixes, then by the candidate at its next group start rather than after the
- * entire match: an earlier short number must not hide a later card. An unbroken
- * group is checked whole: digits glued to a card with no separator make one
- * longer number, and digits glued to an ASCII identifier are not a card. The
+ * `isCardLike`. Every candidate here holds 13 to 19 decimal digits, so it always
+ * passes: the shorter whole-group prefixes in `cardLength` and the move to the
+ * next group start below are never needed in this SDK. They keep the scan in the
+ * same shape as Python's, where a candidate can fail its checks and an earlier
+ * short number must not hide a later card. An unbroken group is checked whole:
+ * digits glued to a card with no separator make one longer number, and digits
+ * glued to an ASCII identifier are not a card. The
  * maximal run of digits joined by spaces, tabs or hyphens (CARD_SEPARATOR) that
  * holds the card is replaced by one token, so no digit of the card and no
  * neighbouring group of its run stays readable. When another number touches
@@ -387,10 +392,11 @@ function redactCreditCards(text: string): string {
   let runEnd = 0;
   for (let match = CARD_CANDIDATE.exec(text); match; match = CARD_CANDIDATE.exec(text)) {
     const candidate = match[0];
-    // The candidate, then its shorter whole-group prefixes.
+    // The whole candidate here (see isCardLike); Python's twin can reject one.
     const length = cardLength(candidate);
     if (length === 0) {
-      // Move to the next group start, not past the whole candidate.
+      // Not taken in this SDK. In Python's twin: move to the next group start,
+      // not past the whole candidate.
       const separators = Array.from(candidate.matchAll(CARD_GROUP_SEPARATOR));
       if (separators.length) {
         CARD_CANDIDATE.lastIndex = match.index + separators[0].index! + separators[0][0].length;
@@ -419,6 +425,19 @@ function redactCreditCards(text: string): string {
   if (parts.length === 0) return text;
   parts.push(text.slice(copiedUntil));
   return parts.join("");
+}
+
+// The card pattern of earlier releases of this SDK, unchanged: 13 to 19 ASCII
+// digits joined by spaces or hyphens, between ASCII word boundaries, each match
+// a card. It runs over the text the card pass leaves, so every number that
+// pattern takes is a card here too, whatever the card pass decides. It reads
+// only digits, spaces and hyphens, none of which is in a placeholder token, so
+// it never reaches into a token the card pass wrote.
+const EARLIER_CARD = /\b(?:\d[ \-]*?){13,19}\b/g;
+
+function redactEarlierCards(text: string): string {
+  EARLIER_CARD.lastIndex = 0;
+  return text.replace(EARLIER_CARD, CREDIT_CARD);
 }
 
 // ---------------------------------------------------------------------------
@@ -454,8 +473,9 @@ export function redactPiiInString(text: string): string {
   }
   // Cards first: the whole joined digit run around a card becomes one token
   // before any email, phone, SSN or IP pass can take part of that run. The
-  // email pass reads that token as the text it replaced.
-  let result = redactEmailAddresses(redactCreditCards(text));
+  // earlier card pattern then runs over what is left. The email pass reads a
+  // card token as the text it replaced.
+  let result = redactEmailAddresses(redactEarlierCards(redactCreditCards(text)));
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
     result = result.replace(regex, replacement);
