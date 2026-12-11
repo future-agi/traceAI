@@ -8,11 +8,13 @@ import logging
 import sys
 from typing import Any, Collection, Optional
 
+from fi_instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
 from ._attributes import ClaudeAgentAttributes, ClaudeAgentSpanKind
 from ._client_wrapper import wrap_claude_sdk_client
+from ._privacy import _ClaudeAgentTraceConfig, shared_tracer
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -68,6 +70,7 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         """Initialize the instrumentor."""
         super().__init__()
         self._tracer: Optional[trace_api.Tracer] = None
+        self._config: TraceConfig | None = None
         self._original_client_class = None
 
     def instrumentation_dependencies(self) -> Collection[str]:
@@ -80,6 +83,8 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         Args:
             **kwargs: Configuration options
                 - tracer_provider: OpenTelemetry tracer provider
+                - config: TraceConfig; when omitted, settings are read from
+                  the environment
         """
         if self._is_instrumented:
             logger.warning("Claude Agent SDK is already instrumented")
@@ -90,11 +95,22 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         if not tracer_provider:
             tracer_provider = trace_api.get_tracer_provider()
 
+        # Read environment-backed settings when instrumentation starts
+        config = kwargs.get("config")
+        if config is None:
+            config = TraceConfig()
+        if not isinstance(config, TraceConfig):
+            raise TypeError("config must be a TraceConfig")
+        self._config = _ClaudeAgentTraceConfig(config)
+
         # Create tracer
-        self._tracer = trace_api.get_tracer(
-            __name__,
-            "0.1.0",
-            tracer_provider,
+        self._tracer = shared_tracer(
+            trace_api.get_tracer(
+                __name__,
+                "0.1.0",
+                tracer_provider,
+            ),
+            config,
         )
 
         # Try to import and patch Claude Agent SDK
@@ -129,6 +145,7 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         wrapped_class = wrap_claude_sdk_client(
             self._original_client_class,
             self._tracer,
+            config=self._config,
         )
 
         # Replace in module
@@ -171,6 +188,7 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
 
         self._is_instrumented = False
         self._tracer = None
+        self._config = None
 
         logger.info("Claude Agent SDK instrumentation disabled")
 
@@ -181,11 +199,16 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
 
 
 # Convenience function for simple initialization
-def instrument_claude_agent_sdk(tracer_provider: Optional[Any] = None) -> ClaudeAgentInstrumentor:
+def instrument_claude_agent_sdk(
+    tracer_provider: Optional[Any] = None,
+    config: TraceConfig | None = None,
+) -> ClaudeAgentInstrumentor:
     """Convenience function to instrument Claude Agent SDK.
 
     Args:
         tracer_provider: Optional OpenTelemetry tracer provider
+        config: Optional TraceConfig; when omitted, settings are read from
+            the environment
 
     Returns:
         The instrumentor instance
@@ -203,5 +226,5 @@ def instrument_claude_agent_sdk(tracer_provider: Optional[Any] = None) -> Claude
     if tracer_provider:
         kwargs["tracer_provider"] = tracer_provider
 
-    instrumentor.instrument(**kwargs)
+    instrumentor.instrument(config=config, **kwargs)
     return instrumentor

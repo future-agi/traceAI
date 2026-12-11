@@ -568,6 +568,8 @@ func Build(m *Match, req Request, resp Response) (result *Result) {
 		}
 	}
 	result = &Result{name, a, ok, desc}
+	// Capture is not an export: preserve the structural walk's keys and
+	// lengths for SDK admission and the export-time truncation check.
 	scrubResult(result, req)
 	return result
 }

@@ -104,6 +104,12 @@ class Sink:
             threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
 
     @staticmethod
+    def _http_request_started(buf):
+        """True once ``buf`` starts like an HTTP/1 request line (a method token and a space), which is not the HTTP/2 preface."""
+        method, sep, _ = buf.partition(b" ")
+        return bool(sep) and method.isalpha() and method.isupper() and method != b"PRI"
+
+    @staticmethod
     def _complete(buf):
         head, sep, rest = buf.partition(b"\r\n\r\n")
         if not sep or not head.split(b" ", 1)[0].isalpha() or head.startswith(b"PRI "):
@@ -131,7 +137,14 @@ class Sink:
                     # An HTTP/2 client sends its request headers after the server's SETTINGS frame.
                     h2 = True
                     conn.sendall(b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-                conn.settimeout(0.06 if h2 else 0.03)
+                # A started HTTP/1 request is read to the end: a client writes the head and the body separately, and
+                # under load the body can follow by more than a few milliseconds. Closing with it unread resets the
+                # connection. Only bytes that are not an HTTP/1 request (a TLS hello, an HTTP/2 preface) are cut
+                # short once the client goes quiet.
+                if self._http_request_started(buf):
+                    conn.settimeout(1.0)
+                else:
+                    conn.settimeout(0.06 if h2 else 0.03)
         except (OSError, ValueError):
             pass
         try:

@@ -16,17 +16,18 @@ import (
 // jsonOrder is the member order of a parsed JSON value: an object's keys as written (each once, at its first place) and the
 // order of each member's and item's own value.
 type jsonOrder struct {
-	keys     []string
-	members  map[string]*jsonOrder
-	items    []*jsonOrder
-	isObject bool
+	keys       []string
+	members    map[string]*jsonOrder
+	items      []*jsonOrder
+	isObject   bool
+	duplicates bool // also covers duplicates in a since-discarded subtree
 }
 
 // parseStructured parses a structured string (JSON text) with its numbers as written and its member order, or reports false. It
 // accepts what the shared reference's json.loads accepts: besides standard JSON, the bare literals NaN, Infinity and -Infinity,
 // and numbers outside the float64 range. The whole text has to be one value, with only whitespace after it.
 func parseStructured(text string) (any, *jsonOrder, bool) {
-	text, literals := substituteNonFinite(text)
+	text, literals := substituteNonFinite(text, true)
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var parsed any
@@ -48,15 +49,87 @@ func parseStructured(text string) (any, *jsonOrder, bool) {
 	return parsed, order, true
 }
 
+// spellingDocument inspects remaining literal escapes in logical strings, not
+// the quotes/backslashes that encode those strings. Keep the original document
+// unless a leaf or key changes. In particular, never patch a serialized key:
+// resolve collisions in its object before asking the ordered writer to emit it.
+func (b *privacyBudget) spellingDocument(s string, secrets []string, depth int) string {
+	// These are the only JSON spellings that can put a backslash in a leaf.
+	if !strings.Contains(s, `\\`) && !strings.Contains(s, `\`+"u005c") && !strings.Contains(s, `\`+"u005C") {
+		return s
+	}
+	b.chargeSpellings(len(s))
+	parsed, order, ok := parseStructured(s)
+	if !ok {
+		panic(spellingBudgetExceeded{}) // already established as a document
+	}
+	names := make(map[string]string)
+	clean, changed := b.emitTree(parsed, secrets, depth, names)
+	if !changed && (!order.duplicates || !b.discardedSpelling(s, secrets, depth)) {
+		return s
+	}
+	return exportJSON(clean, order, func(k string) string { return names[k] })
+}
+
+// A parsed map cannot vouch for a duplicate member that it discarded. Before
+// reusing such a document verbatim, inspect the original logical strings too.
+// A hit only requests an ordered re-dump; never patch the duplicate in place.
+func (b *privacyBudget) discardedSpelling(s string, secrets []string, depth int) bool {
+	b.chargeSpellings(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '"' {
+			i++
+			continue
+		}
+		end := stringEnd(s, i)
+		raw := s[i:end]
+		i = end
+		if !strings.Contains(raw, `\`) {
+			continue
+		}
+		var logical string
+		if json.Unmarshal([]byte(raw), &logical) != nil {
+			panic(spellingBudgetExceeded{})
+		}
+		if !strings.Contains(logical, `\`) {
+			continue
+		}
+		for i < len(s) && jsonSpace(s[i]) {
+			i++
+		}
+		if (i == len(s) || s[i] != ':') && pairDocument(logical) {
+			if b.spellingDocument(logical, secrets, depth+1) != logical {
+				return true
+			}
+		} else if applySourceEdits(logical, b.spellingEdits(logical, secrets)) != logical {
+			return true
+		}
+	}
+	return false
+}
+
 // nonFiniteLiterals maps the stand-in number written for each bare NaN, Infinity and -Infinity literal back to its spelling.
 type nonFiniteLiterals map[string]string
 
-// substituteNonFinite replaces each bare NaN, Infinity and -Infinity outside a string with a number literal that does not occur in
-// the text, which the standard decoder accepts. It returns the text unchanged, and no literals, when there is none.
-func substituteNonFinite(text string) (string, nonFiniteLiterals) {
+// pairDocument checks the same syntax as parseStructured without decoding a tree.
+// Emit needs no restoration map: fixed-size stand-ins keep validation linear even
+// when a document contains many non-finite literals and colliding number spellings.
+func pairDocument(s string) bool {
+	trim := strings.TrimSpace(s)
+	if !strings.HasPrefix(trim, "{") && !strings.HasPrefix(trim, "[") {
+		return false
+	}
+	text, _ := substituteNonFinite(s, false)
+	return json.Valid([]byte(text))
+}
+
+// Replace bare non-finite literals with JSON numbers. The walk restores the original
+// spellings, so its stand-ins must not occur in the text. A syntax check only needs
+// the same numeric grammar (including the decimal point and exponent).
+func substituteNonFinite(text string, restore bool) (string, nonFiniteLiterals) {
 	var out strings.Builder
 	var literals nonFiniteLiterals
-	stand := ""
+	stand := "0.0"
 	last := 0
 	for i := 0; i < len(text); i++ {
 		switch c := text[i]; {
@@ -76,29 +149,57 @@ func substituteNonFinite(text string) (string, nonFiniteLiterals) {
 			if spelling == "" {
 				continue
 			}
-			if literals == nil {
+			if restore && literals == nil {
 				literals = nonFiniteLiterals{}
-				stand = "0.123456789012345678901234567890"
-				for strings.Contains(text, stand) {
-					stand += "7"
-				}
+				stand = unusedNumberStand(text)
 			}
 			literal := stand + map[string]string{"NaN": "e1", "Infinity": "e2", "-Infinity": "e3"}[spelling]
 			if spelling == "-Infinity" {
 				literal = "-" + literal
 			}
-			literals[literal] = spelling
+			if restore {
+				literals[literal] = spelling
+			}
 			out.WriteString(text[last:i])
 			out.WriteString(literal)
 			i += len(spelling) - 1
 			last = i + 1
 		}
 	}
-	if literals == nil {
+	if last == 0 {
 		return text, nil
 	}
 	out.WriteString(text[last:])
 	return out.String(), literals
+}
+
+// Pick a bounded-width stand-in even if the document deliberately contains
+// lookalikes. Extending a prefix one digit at a time would both rescan the
+// document and multiply that prefix's length by the number of literals.
+func unusedNumberStand(text string) string {
+	const prefix = "0.123456789012345678901234567890"
+	const width = 20 // enough decimal digits for any byte offset in a Go string
+	if !strings.Contains(text, prefix) {
+		return prefix
+	}
+	used := map[string]bool{}
+	for {
+		at := strings.Index(text, prefix)
+		if at < 0 {
+			break
+		}
+		after := at + len(prefix)
+		if len(text)-after >= width {
+			used[text[after:after+width]] = true
+		}
+		text = text[after-1:] // a second prefix can start at the trailing zero
+	}
+	for n := 0; ; n++ {
+		suffix := fmt.Sprintf("%020d", n)
+		if !used[suffix] {
+			return prefix + suffix
+		}
+	}
 }
 
 func restoreNonFinite(value any, literals nonFiniteLiterals) any {
@@ -139,11 +240,14 @@ func readOrder(d *json.Decoder, order *jsonOrder) error {
 			name, _ := key.(string)
 			if _, seen := order.members[name]; !seen {
 				order.keys = append(order.keys, name)
+			} else {
+				order.duplicates = true
 			}
 			child := &jsonOrder{}
 			if err := readOrder(d, child); err != nil {
 				return err
 			}
+			order.duplicates = order.duplicates || child.duplicates
 			order.members[name] = child
 		}
 	case '[':
@@ -152,6 +256,7 @@ func readOrder(d *json.Decoder, order *jsonOrder) error {
 			if err := readOrder(d, child); err != nil {
 				return err
 			}
+			order.duplicates = order.duplicates || child.duplicates
 			order.items = append(order.items, child)
 		}
 	}

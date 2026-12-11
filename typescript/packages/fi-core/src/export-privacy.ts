@@ -14,8 +14,8 @@ import { admittedRuntime, validRuntimeValue } from "./runtime-metadata";
 import { AGENT_NAME, AGENT_ID } from "./trace/trace-config/agentIdentity";
 import { getRegisteredSecrets, registerSecret } from "./secrets";
 import { types } from "node:util";
-import type { PrivacyHints } from "./privacy-runtime";
-import { longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
+import type { PrivacyBudget, PrivacyHints } from "./privacy-runtime";
+import { emitBudget, emitString, emitValue, longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
 
 // Compatibility name for integration tests/packages migrating this round; the agent never reads or propagates it.
 export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credentials");
@@ -509,13 +509,72 @@ export function exportedAgentIdentity(span: object, privacy: Pick<ReturnType<typ
   const raw = data(span, "attributes");
   const hasName = typeof data(raw, AGENT_NAME) === "string", hasId = typeof data(raw, AGENT_ID) === "string";
   if (!hasName && !hasId) return {};
-  const clean = privacy.span(span as ReadableSpan).attributes;
-  // A provider can export with stricter PII settings than this wrapper; the
-  // read-back never returns more than the strictest exporter would emit.
-  const strict = (value: unknown) => typeof value === "string" ? redactPiiInString(value) : value;
-  const name = strict(clean[AGENT_NAME]), id = strict(clean[AGENT_ID]);
+  // Tighten identity PII on the detached BASE values, before the final sweep.
+  const clean = privacy.span(span as ReadableSpan, [], {}, true).attributes;
+  const name = clean[AGENT_NAME], id = clean[AGENT_ID];
   return { name: hasName && typeof name === "string" ? name : undefined,
     id: hasId && typeof id === "string" ? id : undefined };
+}
+
+/** The span's remaining text and node allowance: what projection left, spent on by final emit too. */
+type SpanAllowance = { remaining: number; nodes: number };
+/** One final emit call reads on a view of the span allowance (emitBudget), and what it read is then
+ * debited from the allowance, clamped at zero. A spent view replaces only the value it was reading. */
+function charged<T>(allowance: SpanAllowance, emit: (budget: PrivacyBudget) => T): T {
+  const budget = emitBudget(allowance.remaining, allowance.nodes), text = budget.text, nodes = budget.nodes;
+  try { return emit(budget); } finally {
+    allowance.remaining = Math.max(0, allowance.remaining - (text - budget.text));
+    allowance.nodes = Math.max(0, allowance.nodes - (nodes - budget.nodes));
+  }
+}
+
+// Only called on maps built by the boundary. A renamed or colliding slot must
+// not inherit another slot's runtime, MIME or truncation evidence.
+function emitAttributes(attrs: Attributes, secrets: readonly string[], allowance: SpanAllowance): Attributes {
+  const unchanged = new Set<string>();
+  const result: Attributes = charged(allowance, budget => emitValue(attrs, unchanged, secrets, budget));
+  function carry<T>(evidence: WeakMap<object, Map<string, T>>): void {
+    const prior = evidence.get(attrs);
+    if (prior) evidence.set(result, new Map([...prior].filter(([key]) => unchanged.has(key))));
+  }
+  carry(admittedText); carry(admittedRuntime); carry(exportedMarkers);
+  return result;
+}
+
+function emitContext(ctx: SpanContext, secrets: readonly string[], allowance: SpanAllowance): SpanContext {
+  // Serialize only the SDK state created by spanContext(), never host state.
+  // Invalid BASE members are already gone. Re-parse the emitted members so
+  // growth past a W3C length limit cannot manufacture a valid member.
+  const before = ctx.traceState?.serialize();
+  if (before?.includes("\\")) {
+    const members = new Map<string, string>();
+    for (const member of before.split(",")) {
+      const at = member.indexOf("=");
+      if (at < 1) continue;
+      const key = charged(allowance, budget => emitString(member.slice(0, at), "key", undefined, secrets, budget));
+      members.set(key, members.has(key) ? "<redacted>" : charged(allowance, budget => emitString(member.slice(at + 1), "key", undefined, secrets, budget)));
+    }
+    // Keep the detached context's identity (provider/session evidence is weakly keyed on it).
+    Object.assign(ctx, { traceState: createTraceState([...members].map(([k, v]) => `${k}=${v}`).join(",")) });
+  }
+  return ctx;
+}
+
+/** Final emit reads the projected span with the secret snapshot projection used (the same array) and
+ * spends the span's remaining allowance. Text with no backslash takes the path it took before. */
+function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: SpanAllowance): ReadableSpan {
+  const ctx = emitContext(base.spanContext(), secrets, allowance);
+  const scope = base.instrumentationScope as ReadableSpan["instrumentationScope"] & { attributes: Attributes };
+  const text = (s: string | undefined) => charged(allowance, budget => typeof s === "string" ? emitString(s, "attribute", undefined, secrets, budget) : emitValue(s, undefined, secrets, budget));
+  const attributes = (attrs: Attributes) => emitAttributes(attrs, secrets, allowance);
+  const instrumentationScope = { ...scope, name: text(scope.name), version: text(scope.version), schemaUrl: text(scope.schemaUrl), attributes: attributes(scope.attributes) };
+  return { ...base, spanContext: () => ctx, ...(base.parentSpanContext ? { parentSpanContext: emitContext(base.parentSpanContext, secrets, allowance) } : {}),
+    name: text(base.name), attributes: attributes(base.attributes), resource: resourceFromAttributes(attributes(base.resource.attributes)),
+    instrumentationScope,
+    status: base.status.message === undefined ? base.status : { ...base.status, message: text(base.status.message) },
+    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: attributes(event.attributes!) })),
+    links: base.links.map(link => ({ ...link, context: emitContext(link.context, secrets, allowance), attributes: attributes(link.attributes!) })),
+  } as ReadableSpan;
 }
 
 /** The sole FI export boundary. No original span, resource or context is reachable from its snapshot. */
@@ -980,7 +1039,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       discoverAttributes(attrs, responseContext, true);
       return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
     },
-    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}): ReadableSpan {
+    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
@@ -1131,8 +1190,14 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           else delete result.attributes[DROPPED_CONTENT_COUNT];
         }
         if (unknownCopy) result.attributes[HOST_DATA_UNKNOWN] = true;
-        rememberProjectedAttributeDrops(result, projectedAttributeDrops(span));
-        bindLineage(cell, result); return result;
+        if (strictIdentity) for (const key of [AGENT_NAME, AGENT_ID]) {
+          const value = result.attributes[key];
+          if (typeof value === "string") result.attributes[key] = redactPiiInString(value);
+        }
+        // The same secrets array as projection (no second registry read) and the span's remaining allowance.
+        const emitted = emitSpan(result, secrets, spanBudget);
+        rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
+        bindLineage(cell, emitted); return emitted;
       } catch {
         root(cell).uncertain = true;
         // FI refusal is not host loss. Preserve validated structural fields and

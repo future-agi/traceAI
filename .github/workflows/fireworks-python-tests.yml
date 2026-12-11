@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   core-floor:
     name: Fireworks (published core floor)
@@ -54,7 +58,7 @@ jobs:
         run: |
           sudo unshare --net -- bash -e -c '
             ip link set lo up
-            "$1" -I -m pytest "$2/python/frameworks/fireworks/tests" --import-mode=importlib -q -o addopts=""
+            "$1" -I -m pytest -o faulthandler_timeout=240 "$2/python/frameworks/fireworks/tests" --import-mode=importlib -q -o addopts=""
           ' _ "$PWD/.venv/bin/python" "$PWD"
 
   contract:
@@ -93,10 +97,10 @@ jobs:
         run: |
           sudo unshare --net -- bash -e -c '
             ip link set lo up
-            "$1" -I -m pytest "$2/python/frameworks/fireworks/tests" -q -o addopts=""
+            "$1" -I -m pytest -o faulthandler_timeout=240 "$2/python/frameworks/fireworks/tests" -q -o addopts=""
             if [ "$3" = "1.0.0" ]; then
-              "$1" -I -m pytest "$2/python/frameworks/openai/tests/test_fireworks_route.py" -q -o addopts=""
+              "$1" -I -m pytest -o faulthandler_timeout=240 "$2/python/frameworks/openai/tests/test_fireworks_route.py" -q -o addopts=""
             else
-              "$1" -I -m pytest "$2/python/frameworks/openai/tests" -q -o addopts=""
+              "$1" -I -m pytest -o faulthandler_timeout=240 "$2/python/frameworks/openai/tests" -q -o addopts=""
             fi
           ' _ "$PWD/.venv/bin/python" "$PWD" "$SDK"

@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   ROOT_CONTEXT,
+  SpanKind,
+  type Attributes,
   SpanStatusCode,
   trace,
   type Span,
@@ -26,6 +28,7 @@ import {
 import { normalizeUsage, type Counters, type UsagePlan } from "./usage.js";
 import { redact } from "./privacy.js";
 import { contentHash } from "./files.js";
+import { admitRecord, skillHost, skillLoadMode, slug, type SkillLoadRecord } from "./skill-contract.js";
 import { VERSION } from "./version.js";
 import type { DeliveryResult } from "./validation.js";
 
@@ -102,13 +105,22 @@ export interface TurnEventInput {
   input?: string;
   time?: TimeInput;
 }
+export interface SkillLoadInput {
+  id: string;
+  parent: ChildHandle;
+  atMs: number;
+  record: SkillLoadRecord;
+}
 export interface TurnHandle extends ChildHandle {
+  /** Optional on third-party handles, always present on createTurnTracer(). */
+  emitSkillLoad?(value: SkillLoadInput): void;
   event(value: TurnEventInput): void;
   gap(reason: string): void;
   child(value: ChildInput): ChildHandle;
 }
-export interface TurnTracer {
-  startTurn(value: TurnInput): TurnHandle;
+type HostTurn = TurnHandle & { emitSkillLoad(value: SkillLoadInput): void };
+export interface TurnTracer<T extends TurnHandle = TurnHandle> {
+  startTurn(value: TurnInput): T;
   flush(): Promise<void>;
   shutdown(): Promise<void>;
   /** Discard a stale/privacy-revoked route without finalizing or exporting its active content. */
@@ -116,7 +128,8 @@ export interface TurnTracer {
   readonly state: BoundedSpanProcessor["state"];
 }
 const noopChild: ChildHandle = { end() {} };
-const noopTurn: TurnHandle = {
+const noopTurn: HostTurn = {
+  emitSkillLoad() {},
   end() {},
   event() {},
   gap() {},
@@ -149,7 +162,7 @@ export function createTurnTracer(options: {
   /** Revalidate a durable snapshot's privacy/routing policy immediately before each HTTP batch. */
   beforeExport?: () => Promise<boolean>;
   protocol?: "http/json" | "http/protobuf";
-}): TurnTracer {
+}): TurnTracer<HostTurn> {
   const config: ResolvedConfig = {
     ...options.config,
     revalidate: options.config.revalidate,
@@ -205,7 +218,9 @@ export function createTurnTracer(options: {
       hideErrorDetails: config.hideErrorDetails,
     },
   });
-  const active = new Map<string, TurnHandle>();
+  const host = skillHost(config.agent);
+  const skillTracer = provider.getTracer("futureagi.skills");
+  const active = new Map<string, HostTurn>();
   const completed = new Set<string>();
   let closed = false;
   const canCollect = (): boolean => !closed && collectionEnabled(config);
@@ -329,7 +344,7 @@ export function createTurnTracer(options: {
     });
     span.end(value.endTime);
   }
-  function startTurn(value: TurnInput): TurnHandle {
+  function startTurn(value: TurnInput): HostTurn {
     if (!canCollect() || active.size >= 128) return noopTurn;
     try {
       value = {
@@ -410,7 +425,59 @@ export function createTurnTracer(options: {
       >();
       let ended = false,
         eventCount = 0;
-      const turn: TurnHandle = {
+      const mode = host ? skillLoadMode() : "off";
+      const tools = mode !== "off" ? new WeakMap<ChildHandle, Span>() : undefined;
+      const seenLoads = new Set<string>(), loadIds = new Set<string>();
+      const versionIds: string[] = [], ids: string[] = [], refs: string[] = [];
+      let scope: Attributes | undefined;
+      const turn: HostTurn = {
+        emitSkillLoad({ id, parent, atMs, record }): void {
+          const tool = tools?.get(parent);
+          if (!host || !tool || ended || !canCollect() || !Number.isFinite(atMs) || loadIds.has(id)) return;
+          try {
+            const load = admitRecord(record, host);
+            if (!load) return;
+            const keyForLoad = load.ok ? load.attrs["fi.skill.version_id"] : JSON.stringify([load.name, load.requested, "local_modification"]);
+            if (seenLoads.has(keyForLoad)) return;
+            if (seenLoads.size === 32) {
+              if (mode === "on") {
+                scope = { ...scope, "fi.skills.truncated": true };
+                root.setAttribute("fi.skills.truncated", true);
+              }
+              return;
+            }
+            const attrs: Attributes = { ...load.attrs, "gen_ai.agent.name": slug(config.agentName) ? config.agentName : host };
+            const credentials = config.credentials ? [config.credentials.apiKey, config.credentials.secretKey] : [];
+            if (Object.values(attrs).some(v => credentials.some(k => k && String(v).includes(k)))) return;
+            const work = workId(key, namespace, "activity", value.sessionId, value.turnId, id);
+            seenLoads.add(keyForLoad); loadIds.add(id);
+            if (load.ok && mode === "on") {
+              versionIds.push(load.attrs["fi.skill.version_id"]); ids.push(load.attrs["fi.skill.id"]);
+              refs.push(`${load.attrs["fi.skill.name"]}@v${load.attrs["fi.skill.version"]}`);
+              scope = { "fi.skills.version_ids": [...versionIds], "fi.skills.ids": [...ids], "fi.skills.refs": [...refs],
+                "fi.skills.count": ids.length, "fi.skills.truncated": scope?.["fi.skills.truncated"] === true };
+              root.setAttributes(scope);
+            }
+            // Replay rebuilds scope for newly observed children, even if the load was already sent.
+            if (checkpoint.has(contentHash(id))) return;
+            nextSpan = spanId(work);
+            // V3 (export admission, SKILL-LOAD-EMITTER §3.2.6). The load span is written on
+            // a plain SDK tracer of this private provider, not through FITracer/FISpan, and is
+            // ended here, so no other code can write to it. Its values come only from
+            // admitRecord's typed projection: every value already has the shape fi-core's
+            // validRuntimeValue accepts (lowercase UUID, slug, label, safe int >= 1, 71-char
+            // digest, enum, bool), never a path or content. agent-core's exporter
+            // (BoundedSpanProcessor in delivery.ts) serializes the ReadableSpan as-is with no
+            // fi-core export-privacy pass, so there is no base64/media heuristic that could
+            // replace a value and no runtime admission evidence is needed. FISpan's rule that
+            // ordinary writes clear admission is untouched: nothing here records evidence.
+            const span = skillTracer.startSpan("skill.load", { kind: SpanKind.INTERNAL, startTime: new Date(atMs), attributes: attrs },
+              trace.setSpan(ROOT_CONTEXT, tool));
+            // Success leaves status unset; never OK. A failure is ERROR with error.type only.
+            if (!load.ok) span.setStatus({ code: SpanStatusCode.ERROR });
+            span.end(new Date(atMs));
+          } catch { /* Invalid or unreadable state is not a load. */ }
+        },
         context: root.spanContext(),
         gap(reason): void {
           if (!ended && canCollect() && /^[A-Z_]{1,80}$/.test(reason))
@@ -522,6 +589,7 @@ export function createTurnTracer(options: {
               { attributes: attrs, startTime: child.startTime },
               trace.setSpan(ROOT_CONTEXT, parent),
             );
+            if (scope) span.setAttributes(scope);
             if (isModel)
               span.setAttribute(
                 SC.FI_USAGE_SCOPE,
@@ -549,7 +617,7 @@ export function createTurnTracer(options: {
                 !child.sourceTiming,
             };
             children.set(child.id, state);
-            return {
+            const handle: ChildHandle = {
               context: span.spanContext(),
               end(end = {}) {
                 if (state.done) return;
@@ -593,6 +661,8 @@ export function createTurnTracer(options: {
                 }
               },
             };
+            if (child.kind === "tool") tools?.set(handle, span);
+            return handle;
           } catch {
             return noopChild;
           }

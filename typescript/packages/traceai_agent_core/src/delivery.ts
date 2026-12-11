@@ -64,6 +64,8 @@ async function within<T>(
     if (abort) signal?.removeEventListener("abort", abort);
   }
 }
+// A policy check that did not settle before its deadline or abort, as opposed to one that denied.
+const UNSETTLED = Symbol("unsettled");
 /** Finalized standard OTLP, memory-only queue. No retry after ambiguity/partial success; no exactly-once claim. */
 export class BoundedSpanProcessor implements SpanProcessor {
   readonly state: DeliveryState = { pending: 0, exported: 0, dropped: 0 };
@@ -222,19 +224,30 @@ export class BoundedSpanProcessor implements SpanProcessor {
     // including 413 splits. A hung or unreadable policy can never bypass the budget.
     for (const check of [this.beforeExport, this.config.revalidate]) {
       if (!check) continue;
-      let allowed = false;
+      let allowed: boolean | typeof UNSETTLED = false;
       try {
-        allowed = await within(
+        allowed = await within<boolean | typeof UNSETTLED>(
           Promise.resolve().then(check),
           deadline,
-          false,
+          UNSETTLED,
           controller.signal,
         );
       } catch {
         /* fail closed */
       }
-      if (!allowed) {
+      if (allowed === UNSETTLED || !allowed) {
         if (controller.signal.aborted) {
+          this.loss(spans.length, "SHUTDOWN_BUDGET");
+          return;
+        }
+        // The check's own timer can fire just before the drain's abort timer. When the
+        // shared shutdown deadline is the one that cut the check off, that is a budget
+        // loss, not a revocation: drop the batch without disabling the processor.
+        if (
+          allowed === UNSETTLED &&
+          this.shutdownDeadline !== undefined &&
+          deadline >= this.shutdownDeadline
+        ) {
           this.loss(spans.length, "SHUTDOWN_BUDGET");
           return;
         }

@@ -165,14 +165,16 @@ def _record(span: Any, config: TraceConfig, method: str, result: Any) -> None:
         span.set_attribute("marqo.failed_count", failed)
         return
     hits = _hits(method, result)
+    # The count is recorded under every setting. Returned ids and scores describe the
+    # result, so they follow the same output settings as the retrieved documents.
     span.set_attribute("db.vector.results.count", len(hits))
-    ids = [str(h["_id"]) for h in hits if h.get("_id") is not None][:_MAX_IDS]
-    if ids:
-        span.set_attribute("db.vector.results.ids", ids)
-    scores = [h["_score"] for h in hits if _is_number(h.get("_score"))][:_MAX_IDS]
-    if scores:
-        span.set_attribute("db.vector.results.scores", [float(s) for s in scores])
     if _capture_output(config):
+        ids = [str(h["_id"]) for h in hits if h.get("_id") is not None][:_MAX_IDS]
+        if ids:
+            span.set_attribute("db.vector.results.ids", ids)
+        scores = [h["_score"] for h in hits if _is_number(h.get("_score"))][:_MAX_IDS]
+        if scores:
+            span.set_attribute("db.vector.results.scores", [float(s) for s in scores])
         for position, hit in enumerate(hits[:_MAX_DOCUMENTS]):
             prefix = f"{A.RETRIEVAL_DOCUMENTS}.{position}.document"
             if hit.get("_id") is not None:
