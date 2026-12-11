@@ -103,9 +103,26 @@ def test_nested_duplicate_llm_complete_span_is_deduplicated():
     assert "Hello there!" in str(spans[0].attributes.get("output.value", ""))
 
 
-def test_import_without_optional_protect_emits_no_warning(caplog):
-    with caplog.at_level(logging.WARNING):
-        import traceai_llamaindex
-        importlib.reload(traceai_llamaindex)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert not any("to trace protect" in msg for msg in warnings)
+def test_import_without_optional_protect_emits_no_warning():
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "import logging, sys\n"
+        "records = []\n"
+        "class H(logging.Handler):\n"
+        "    def emit(self, r): records.append((r.levelno, r.getMessage()))\n"
+        "logging.getLogger('traceai_llamaindex').addHandler(H())\n"
+        "sys.modules['fi.evals'] = None\n"
+        "import traceai_llamaindex\n"
+        "bad = [m for lvl, m in records if lvl >= logging.WARNING and 'to trace protect' in m]\n"
+        "assert not bad, f'unexpected warnings: {bad}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

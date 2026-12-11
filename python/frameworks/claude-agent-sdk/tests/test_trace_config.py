@@ -155,6 +155,7 @@ _CLASSES = {
         "claude_agent.hook.type", "claude_agent.hook.matcher", "claude_agent.hook.blocked",
         "claude_agent.hook.modified",
         "tool_name", "tool_use_id", "duration_ms", "is_error",
+        "gen_ai.span.kind",
     }),
 }
 _CLASSIFIED = frozenset().union(*_CLASSES.values())

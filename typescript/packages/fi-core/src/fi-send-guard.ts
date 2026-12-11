@@ -316,10 +316,11 @@ export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, all
   if (!transport || typeof transport.send !== "function" || !parameters || typeof parameters.headers !== "function" || typeof parameters.url !== "string") return unguardable(intended);
   transport.send = async (data: Uint8Array, timeoutMillis: number) => {
     try {
-      const outcome = guardSend({ transport: "http", target: parameters.url, entries: headerEntries(parameters.headers()), intended, allowInsecureHttp });
+      const resolvedHeaders = await parameters.headers();
+      const outcome = guardSend({ transport: "http", target: parameters.url, entries: headerEntries(resolvedHeaders), intended, allowInsecureHttp });
       const dispatcher = dispatcherFor(parameters.url, outcome.tls, httpsProxy, outcome.keys);
       const url = new URL(parameters.url); url.search = ""; url.hash = ""; url.username = ""; url.password = ""; // the exporter never sent userinfo, and fetch refuses a URL that has it
-      const headers: Record<string, string> = { ...parameters.headers() };
+      const headers: Record<string, string> = { ...resolvedHeaders };
       const body = parameters.compression === "gzip" ? gzipSync(data) : data;
       if (parameters.compression === "gzip") headers["Content-Encoding"] = "gzip";
       const response = await ownFetch(url.href, { method: "POST", headers, body, dispatcher, redirect: "manual", signal: AbortSignal.timeout(timeoutMillis) });

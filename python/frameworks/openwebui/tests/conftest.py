@@ -181,7 +181,9 @@ def host(setup_pipe, monkeypatch):
             )
             if node is None:
                 if (filename, name) in required_fns:
-                    raise LookupError(f"Missing required host function {name} in {filename}")
+                    raise LookupError(
+                        f"Missing required host function {name} in {filename}"
+                    )
                 continue
             # Compile the entire unchanged function, never rewritten hook snippets.
             exec(  # noqa: S102 - execute released host contract only in isolated tests

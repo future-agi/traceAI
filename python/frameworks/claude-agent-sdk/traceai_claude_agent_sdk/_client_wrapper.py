@@ -586,7 +586,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
 
                 if collected_messages:
                     conversation_span.set_attribute(
-                        "output",
+                        ClaudeAgentAttributes.OUTPUT,
                         safe_json_serialize(collected_messages[-1]),
                     )
 
