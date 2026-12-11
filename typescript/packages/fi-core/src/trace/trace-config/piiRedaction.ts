@@ -229,7 +229,8 @@ function codePointStartBefore(text: string, index: number): number {
  * on, with only number joiners between. The run's own groups never qualify, so
  * such a digit is outside the run: it sits across a dot, bracket or line break,
  * or it is in a group the run's edge rule left out (one glued to an ASCII letter
- * or underscore).
+ * or underscore). A number with three or more joiner characters between it and
+ * the run, for example across " - ", is not joined and stays outside the token.
  */
 function joinedBefore(text: string, floor: number, index: number): boolean {
   for (let width = 0; width < 2; width++) {
@@ -370,9 +371,12 @@ function cardLength(candidate: string): number {
  * passes: the shorter whole-group prefixes in `cardLength` and the move to the
  * next group start below are never needed in this SDK. They keep the scan in the
  * same shape as Python's, where a candidate can fail its checks and an earlier
- * short number must not hide a later card. An unbroken group is checked whole:
- * digits glued to a card with no separator make one longer number, and digits
- * glued to an ASCII identifier are not a card. The
+ * short number must not hide a later card. An unbroken group of ASCII digits is
+ * checked whole: ASCII digits glued to a card with no separator make one longer
+ * number, and digits glued to an ASCII identifier are not a card. Where ASCII and
+ * other decimal digits meet inside one group, a card can start or end at that
+ * edge, as JavaScript's word boundary allows, and the digits of the other script
+ * beyond it are not part of the token. The
  * maximal run of digits joined by spaces, tabs or hyphens (CARD_SEPARATOR) that
  * holds the card is replaced by one token, so no digit of the card and no
  * neighbouring group of its run stays readable. When another number touches
