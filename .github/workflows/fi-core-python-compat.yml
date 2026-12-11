@@ -7,7 +7,6 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
-      - 'spec/pii-redaction/**'
       - '.github/workflows/fi-core-python-compat.yml'
   push:
     branches: [dev]
@@ -15,7 +14,6 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
-      - 'spec/pii-redaction/**'
       - '.github/workflows/fi-core-python-compat.yml'
 
 permissions:
