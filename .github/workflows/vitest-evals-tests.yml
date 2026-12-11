@@ -42,3 +42,29 @@ jobs:
           sudo env PATH="$PATH" TEST_FLOOR_CONSUMER="$RUNNER_TEMP/floor-consumer" unshare --net -- bash -eu -c 'ip link set lo up; user="$1"; shift; exec runuser -u "$user" -- "$@"' bash "$(id -un)" "$(command -v node)" --test typescript/packages/traceai_vitest_evals/test/reporter.test.cjs typescript/packages/traceai_vitest_evals/test/integration.test.cjs
       - name: Release coverage
         run: python3 .github/release/release_plan.py --check
+
+  vitest-5-evals:
+    name: Vitest 5.1.2 + vitest-evals 0.19.0 compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - name: Frozen install and build
+        working-directory: typescript
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts --filter '@traceai/vitest-evals...'
+          pnpm --filter '@traceai/vitest-evals' run build
+      - name: Isolated Vitest 5.1.2 + vitest-evals 0.19.0 consumer
+        run: |
+          mkdir -p "$RUNNER_TEMP/vitest5-consumer"
+          printf '{"name":"vitest5-evals-consumer","private":true}\n' > "$RUNNER_TEMP/vitest5-consumer/package.json"
+          pnpm --dir "$RUNNER_TEMP/vitest5-consumer" add --ignore-scripts vitest@5.1.2 vitest-evals@0.19.0
+      - name: Loopback OTLP contract on Vitest 5.1.2 + vitest-evals 0.19.0
+        run: |
+          sudo env PATH="$PATH" TEST_VITEST5_CONSUMER="$RUNNER_TEMP/vitest5-consumer" unshare --net -- bash -eu -c 'ip link set lo up; user="$1"; shift; exec runuser -u "$user" -- "$@"' bash "$(id -un)" "$(command -v node)" --test --test-name-pattern="vitest-5" typescript/packages/traceai_vitest_evals/test/integration.test.cjs

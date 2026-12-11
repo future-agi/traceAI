@@ -20,14 +20,14 @@ from starlette.responses import Response, StreamingResponse
 from ._provider import Providers
 from ._response import Observation, is_chat_completion
 
-__version__ = "0.1.0"  # x-release-please-version
+__version__ = "0.2.0"  # x-release-please-version
 log = logging.getLogger(__name__)
 
 
 def _check_host() -> None:
     installed = Version(version("open-webui"))
-    if not Version("0.11.4") <= installed < Version("0.13"):
-        raise RuntimeError("traceAI-openwebui requires Open WebUI >=0.11.4,<0.13")
+    if not Version("0.11.4") <= installed < Version("0.15"):
+        raise RuntimeError("traceAI-openwebui requires Open WebUI >=0.11.4,<0.15")
 
 
 def _secret() -> Any:
@@ -101,12 +101,12 @@ class Pipe:
         if (
             not target
             or target.get("pipe")
-            or target.get("owned_by") == "arena"
+            or target.get("owned_by") in ("arena", "router")
             or target.get("info", {}).get("base_model_id")
             or valves.target_model == body.get("model")
         ):
             raise ValueError(
-                "Choose a native provider model as target_model, not a workspace preset, Pipe or Arena"
+                "Choose a native provider model as target_model, not a workspace preset, Pipe, Router or Arena"
             )
         # The native Ollama dispatcher discards in-band errors, invents [DONE]
         # at EOF and (on the floor host) invents missing usage as zero. Reject it

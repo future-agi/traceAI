@@ -197,6 +197,10 @@ def create_pre_tool_use_hook(tracer: trace_api.Tracer) -> Callable:
 
             # Set span attributes
             span.set_attribute(ClaudeAgentAttributes.SPAN_KIND, span_kind_attr.value)
+            span.set_attribute(
+                ClaudeAgentAttributes.GEN_AI_SPAN_KIND,
+                "AGENT" if span_kind_attr == ClaudeAgentSpanKind.SUBAGENT else "TOOL",
+            )
             span.set_attribute(ClaudeAgentAttributes.GEN_AI_TOOL_NAME, tool_name)
             span.set_attribute(ClaudeAgentAttributes.TOOL_USE_ID, tool_use_id)
             span.set_attribute(

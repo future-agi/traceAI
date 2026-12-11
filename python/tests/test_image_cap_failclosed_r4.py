@@ -180,7 +180,8 @@ def test_r4_json_escaped_header_does_not_inflate_measure():
 
 def test_r4_d4_boundary_is_explicit():
     assert cap("z" * 1_048_576) == "z" * 1_048_576
-    assert cap("z" * 1_048_577) == "[image-redacted]"
+    assert cap("z" * 1_048_577) == "z" * 65_536 + "... [truncated, 1048577 bytes]"
+    assert cap("data:image/png;base64," + "A" * 1_048_577) == "[image-redacted]"
 
 
 def test_r4_transported_document_children_inherit_budget():

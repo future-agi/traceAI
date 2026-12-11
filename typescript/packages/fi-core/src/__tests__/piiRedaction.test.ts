@@ -96,6 +96,34 @@ describe("redactPiiInString", () => {
     expect(redactPiiInString("c@d.com")).toBe("<EMAIL_ADDRESS>");
     expect(redactPiiInString("e@f.com")).toBe("<EMAIL_ADDRESS>");
   });
+
+  it("OME-1704: redacts OpenRouter, opaque Bearer, GitHub, Slack, and Google tokens", () => {
+    const openrouter = "sk-or-v1-" + "a1b2c3d4".repeat(6);
+    const bearer = "Bearer " + "opaqueTokenValue0123456789abcdefghijklmnop";
+    const ghClassic = "ghp_" + "a1B2c3D4e5".repeat(4);
+    const ghPat = "github_pat_" + "AbCdEf0123456789_".repeat(2);
+    const slackBot = "xoxb-" + "1234567890" + "-" + "abcdefghijklmno";
+    const slackUser = "xoxp-" + "9876543210" + "-" + "pqrstuvwxyz1234";
+    const google = "AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q";
+
+    const input = `or=${openrouter} auth=${bearer} gh=${ghClassic} pat=${ghPat} sb=${slackBot} su=${slackUser} g=${google}`;
+    const out = redactPiiInString(input);
+
+    for (const secret of [
+      openrouter,
+      "opaqueTokenValue0123456789abcdefghijklmnop",
+      ghClassic,
+      ghPat,
+      slackBot,
+      slackUser,
+      google,
+    ]) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toBe(
+      "or=<API_KEY> auth=Bearer <API_KEY> gh=<API_KEY> pat=<API_KEY> sb=<API_KEY> su=<API_KEY> g=<API_KEY>",
+    );
+  });
 });
 
 describe("redactPiiInValue", () => {

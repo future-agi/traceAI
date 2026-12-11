@@ -4,7 +4,7 @@ Trace each model call made through an Open WebUI Pipe Function in Future AGI, wi
 
 ## Install
 
-Use Python 3.11 or 3.12 and Open WebUI 0.11.4–0.12.x. Configure an OpenAI-compatible **Chat Completions** connection model in Open WebUI first.
+Use Python 3.11–3.14 (Open WebUI 0.11.4–0.14.x; Open WebUI itself currently requires Python 3.11–3.12). Configure an OpenAI-compatible **Chat Completions** connection model in Open WebUI first.
 
 Native Ollama and **Responses API** connections are not supported. Open WebUI's conversions can hide failures or incomplete responses, so the Pipe rejects these connections before making a model request or recording a span. Responses API connections are rejected even with streaming enabled: a provider can return a non-streaming response to a streaming request. Choose a connection configured for Chat Completions instead.
 

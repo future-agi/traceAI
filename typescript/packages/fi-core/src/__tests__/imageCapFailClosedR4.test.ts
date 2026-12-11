@@ -216,15 +216,16 @@ describe("r4 benign controls and structural JSON recursion", () => {
     ]) expect(cap(value)).toBe(value);
   });
 
-  it("D4 rejects over-cap ordinary escaped text before scanning", () => {
+  it("D4 truncates over-cap ordinary text with byte count while failing closed on over-cap images", () => {
     const unit = BS + "t" + BS + "u0078" + BS + "/";
     const value = "ordinary " + unit.repeat(Math.ceil(1_048_576 / unit.length)) + " end";
     expect(value.length).toBe(1_048_593);
-    expect(cap(value, 1000)).toBe("[image-redacted]");
+    expect(cap(value, 1000)).toBe(`${value.slice(0, 65_536)}... [truncated, 1048593 bytes]`);
+    expect(cap("data:image/png;base64," + "A".repeat(1_048_577), 1000)).toBe("[image-redacted]");
   });
 
-  it("D4 cap plus one is whole B even with an unbounded caller threshold", () => {
-    expect(cap("x".repeat(1_048_577), Number.MAX_SAFE_INTEGER)).toBe("[image-redacted]");
+  it("D4 cap plus one truncates plain text with byte count even with an unbounded caller threshold", () => {
+    expect(cap("x".repeat(1_048_577), Number.MAX_SAFE_INTEGER)).toBe(`${"x".repeat(65_536)}... [truncated, 1048577 bytes]`);
     expect(cap("x".repeat(1_048_576), Number.MAX_SAFE_INTEGER)).toBe("x".repeat(1_048_576));
   });
 
@@ -286,7 +287,7 @@ describe("r4c3 dense decoding and no-change path boundaries", () => {
   it("D4 ordinary boundary pair also holds with a finite caller cap", () => {
     const ordinary = "x".repeat(1_048_576);
     expect(cap(ordinary, 1000)).toBe(ordinary);
-    expect(cap(ordinary + "x", 1000)).toBe("[image-redacted]");
+    expect(cap(ordinary + "x", 1000)).toBe(`${"x".repeat(65_536)}... [truncated, 1048577 bytes]`);
   });
 });
 

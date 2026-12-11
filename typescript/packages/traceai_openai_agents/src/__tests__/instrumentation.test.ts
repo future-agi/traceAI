@@ -380,12 +380,46 @@ describe("FITracingProcessor", () => {
       expect(spans[0].status.code).toBe(2); // SpanStatusCode.ERROR
       // The description is the error message only; `data` goes to the exception event
       expect(spans[0].status.message).toBe("Tool failed");
+      expect(spans[1].status.code).toBe(2); // Root span also reflects unrecovered failure
+      expect(spans[1].status.message).toBe("Tool failed");
       expect(spans[0].attributes["error.type"]).toBe("AgentSpanError");
       const exception = spans[0].events.find((e) => e.name === "exception");
       expect(exception?.attributes?.["exception.type"]).toBe("AgentSpanError");
       expect(exception?.attributes?.["exception.message"]).toBe(
         "Tool failed: Connection timeout",
       );
+    });
+
+    it("should propagate generation/agent child errors to root Agent workflow span", () => {
+      const trace = { traceId: "test-trace-root-err", name: "Agent workflow" };
+      processor.onTraceStart(trace);
+
+      const agentSpan = {
+        spanId: "span-agent-err",
+        traceId: "test-trace-root-err",
+        startedAt: new Date().toISOString(),
+        spanData: { type: "agent", name: "qa-agent" },
+        error: { message: "Agent failed" },
+      };
+      const genSpan = {
+        spanId: "span-gen-err",
+        traceId: "test-trace-root-err",
+        parentId: "span-agent-err",
+        startedAt: new Date().toISOString(),
+        spanData: { type: "generation", model: "nonexistent-model" },
+        error: { message: "Model not found" },
+      };
+
+      processor.onSpanStart(agentSpan);
+      processor.onSpanStart(genSpan);
+      processor.onSpanEnd(genSpan);
+      processor.onSpanEnd(agentSpan);
+      processor.onTraceEnd(trace);
+
+      const spans = memoryExporter.getFinishedSpans();
+      const root = spans.find((s) => s.name === "Agent workflow")!;
+      expect(root.status.code).toBe(2);
+      expect(root.status.message).toBe("Model not found");
     });
 
     it("should hide error details when inputs are hidden", () => {

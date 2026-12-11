@@ -129,10 +129,14 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             if getattr(span, "_record_exception", True):
                 self.record_exception(exc_val, escaped=True)
             if getattr(span, "_set_status_on_exception", True):
+                try:
+                    exc_text = str(exc_val)
+                except Exception:
+                    exc_text = f"<unprintable {type(exc_val).__name__}>"
                 self.set_status(
                     Status(
                         status_code=StatusCode.ERROR,
-                        description=f"{type(exc_val).__name__}: {exc_val}",
+                        description=f"{type(exc_val).__name__}: {exc_text}",
                     )
                 )
         self.end()
@@ -162,10 +166,16 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             # Materialize and redact the exact strings that will be exported.
             # Even unchanged text cannot safely delegate to record_exception:
             # another formatting pass can produce new, uninspected content.
-            message = str(exception)
-            stacktrace = "".join(
-                traceback.format_exception(type(exception), exception, exception.__traceback__)
-            )
+            try:
+                message = str(exception)
+            except Exception:
+                message = f"<unprintable {type(exception).__name__}>"
+            try:
+                stacktrace = "".join(
+                    traceback.format_exception(type(exception), exception, exception.__traceback__)
+                )
+            except Exception:
+                stacktrace = f"{type(exception).__name__}: {message}"
             redacted_message = self._self_config.redact_value(message)
             redacted_stacktrace = _with_redacted_messages(
                 self._self_config.redact_value(stacktrace), exception, self._self_config

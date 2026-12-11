@@ -6,7 +6,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const packageRoot = path.join(__dirname, '..');
 
-for (const vitest of ['vitest', 'vitest-floor']) test(`real ${vitest} eval metadata exports via OTLP/HTTP`, async () => {
+const consumers = ['vitest', 'vitest-floor'];
+if (process.env.TEST_VITEST5_CONSUMER) consumers.push('vitest-5');
+
+for (const vitest of consumers) test(`real ${vitest} eval metadata exports via OTLP/HTTP`, async () => {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -17,14 +20,15 @@ for (const vitest of ['vitest', 'vitest-floor']) test(`real ${vitest} eval metad
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const floor = process.env.TEST_FLOOR_CONSUMER || path.resolve(packageRoot, '../../../../floor-consumer');
-    const consumer = vitest === 'vitest-floor' ? floor : packageRoot;
-    if (vitest === 'vitest-floor') {
-      fs.mkdirSync(path.join(floor, 'test'), { recursive: true });
-      fs.copyFileSync(path.join(__dirname, 'eval.fixture.test.mjs'), path.join(floor, 'test/eval.fixture.test.mjs'));
-      fs.writeFileSync(path.join(floor, 'vitest.config.mjs'), `import { createRequire } from 'node:module';\nconst require=createRequire(import.meta.url);\nconst { VitestEvalsReporter }=require(process.env.TEST_REPORTER_ENTRY);\nexport default { test: { include: ['test/eval.fixture.test.mjs'], reporters: ['default', new VitestEvalsReporter({ endpoint: process.env.TEST_OTLP_ENDPOINT, apiKey: 'synthetic-key', secretKey: 'synthetic-secret' })] } };\n`);
+    const v5 = process.env.TEST_VITEST5_CONSUMER;
+    const consumer = vitest === 'vitest-floor' ? floor : vitest === 'vitest-5' ? v5 : packageRoot;
+    if (vitest === 'vitest-floor' || vitest === 'vitest-5') {
+      fs.mkdirSync(path.join(consumer, 'test'), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, 'eval.fixture.test.mjs'), path.join(consumer, 'test/eval.fixture.test.mjs'));
+      fs.writeFileSync(path.join(consumer, 'vitest.config.mjs'), `import { createRequire } from 'node:module';\nconst require=createRequire(import.meta.url);\nconst { VitestEvalsReporter }=require(process.env.TEST_REPORTER_ENTRY);\nexport default { test: { include: ['test/eval.fixture.test.mjs'], reporters: ['default', new VitestEvalsReporter({ endpoint: process.env.TEST_OTLP_ENDPOINT, apiKey: 'synthetic-key', secretKey: 'synthetic-secret' })] } };\n`);
     }
     const cli = path.join(consumer, 'node_modules/vitest/vitest.mjs');
-    const child = spawn(process.execPath, [cli, 'run', '--config', vitest === 'vitest-floor' ? 'vitest.config.mjs' : 'test/vitest.config.mjs'], {
+    const child = spawn(process.execPath, [cli, 'run', '--config', vitest === 'vitest' ? 'test/vitest.config.mjs' : 'vitest.config.mjs'], {
       cwd: consumer,
       env: { ...process.env, TEST_REPORTER_ENTRY: path.join(packageRoot, 'dist/index.js'), TEST_OTLP_ENDPOINT: `http://127.0.0.1:${server.address().port}/v1/traces` },
       stdio: ['ignore', 'pipe', 'pipe'],

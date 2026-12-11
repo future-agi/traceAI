@@ -163,9 +163,13 @@ describe("error privacy across the entire OTLP export", () => {
     });
   });
 
-  it.each(["default", "explicit false"])("leaves details intact with PII disabled via %s", async source => {
+  it.each(["default", "explicit false"])("leaves non-secret details intact with PII disabled via %s and secretRedaction disabled", async source => {
     if (source === "explicit false") process.env.FI_PII_REDACTION = "true";
-    const span = tracer(source === "explicit false" ? { piiRedaction: false } : undefined).startSpan("unmasked");
+    const span = tracer(
+      source === "explicit false"
+        ? { piiRedaction: false, secretRedaction: false }
+        : { secretRedaction: false },
+    ).startSpan("unmasked");
     span.addEvent("exception", { "exception.type": TYPE, "exception.message": MESSAGE });
     span.setStatus({ code: SpanStatusCode.ERROR, message: MESSAGE });
     span.end();
@@ -173,5 +177,18 @@ describe("error privacy across the entire OTLP export", () => {
     expect(wire.status.message).toBe(MESSAGE);
     expect(attribute(wire.attributes, "error.type")).toBe(TYPE);
     expect(attribute(wire.events[0].attributes, "exception.message")).toBe(MESSAGE);
+  });
+
+  it("redacts API keys by default even when PII redaction is off, while keeping emails intact", async () => {
+    const span = tracer().startSpan("default-secrets");
+    span.addEvent("exception", { "exception.type": TYPE, "exception.message": MESSAGE });
+    span.setStatus({ code: SpanStatusCode.ERROR, message: MESSAGE });
+    span.end();
+    const wire = await exported(false);
+    const expectedMsg = `Failure for ${EMAIL} using <API_KEY>`;
+    const expectedType = `Error for ${EMAIL} using <API_KEY>`;
+    expect(wire.status.message).toBe(expectedMsg);
+    expect(attribute(wire.attributes, "error.type")).toBe(expectedType);
+    expect(attribute(wire.events[0].attributes, "exception.message")).toBe(expectedMsg);
   });
 });

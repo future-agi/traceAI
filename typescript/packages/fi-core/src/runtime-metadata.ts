@@ -54,3 +54,10 @@ export function startingStandalone<T>(start: () => T): T {
   try { return start(); } finally { standaloneStarts--; }
 }
 export const inStandaloneStart = () => standaloneStarts > 0;
+
+let fiTracerStarts = 0;
+export function startingFITracer<T>(start: () => T): T {
+  fiTracerStarts++;
+  try { return start(); } finally { fiTracerStarts--; }
+}
+export const inFITracerStart = () => fiTracerStarts > 0;

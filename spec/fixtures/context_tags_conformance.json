@@ -1,0 +1,22 @@
+{
+  "description": "Cross-SDK (Python vs TypeScript, OpenAI and Anthropic) canonical context & tag attribute conformance contract.",
+  "input": {
+    "session_id": "sess-conformance-001",
+    "user_id": "user-conformance-001",
+    "tags": ["prod", "billing", "tier-1"],
+    "metadata": {
+      "env": "staging",
+      "tenant": "acme"
+    }
+  },
+  "expected_attributes": {
+    "session.id": "sess-conformance-001",
+    "gen_ai.conversation.id": "sess-conformance-001",
+    "user.id": "user-conformance-001",
+    "tag.tags_parsed": ["prod", "billing", "tier-1"],
+    "metadata_parsed": {
+      "env": "staging",
+      "tenant": "acme"
+    }
+  }
+}
