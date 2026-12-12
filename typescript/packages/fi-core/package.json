@@ -33,7 +33,9 @@
   "files": [
     "dist",
     "README.md",
-    "src"
+    "src",
+    "!src/**/__tests__/**",
+    "!src/**/*.test.*"
   ],
   "repository": {
     "type": "git",
