@@ -1,5 +1,10 @@
 
 
+## [Unreleased]
+
+### Changed
+- When the Agents SDK records an error on a top-level span of a trace, for example `Error in agent run` or `Max turns exceeded` on the agent span of a failed run, the trace's root span has status ERROR, with the error message as its description. The error data is not copied to the root span. A failed nested span, such as a tool call or a model request, leaves the root span OK.
+
 ## [0.1.8] - 2026-11-12
 
 ### Changed
