@@ -206,12 +206,13 @@ describe("email matching has bounded candidate work", () => {
     );
   });
 
-  it("preserves shallow array and non-string value behavior without mutation", () => {
+  it("redacts nested plain objects and arrays recursively without mutating inputs", () => {
     const object = { email: "a@b.co" };
     const values = Object.freeze(["a.@", "a@b.co", "ordinary", 42, true, object]);
-    expect(redactPiiInValue(values)).toEqual(["a.@", EMAIL, "ordinary", 42, true, object]);
+    expect(redactPiiInValue(values)).toEqual(["a.@", EMAIL, "ordinary", 42, true, { email: EMAIL }]);
     expect(values).toEqual(["a.@", "a@b.co", "ordinary", 42, true, object]);
-    expect(redactPiiInValue(object)).toBe(object);
+    expect(object).toEqual({ email: "a@b.co" });
+    expect(redactPiiInValue(object)).toEqual({ email: EMAIL });
     expect(redactPiiInValue(42)).toBe(42);
     expect(redactPiiInValue(null)).toBeNull();
     expect(redactPiiInValue(undefined)).toBeUndefined();

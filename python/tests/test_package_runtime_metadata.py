@@ -25,7 +25,7 @@ def test_evaluation_dependencies_are_opt_in_not_silently_omitted_on_315():
             Requirement, metadata("fi-instrumentation-otel").get_all("Requires-Dist", [])
         )
     }
-    for name in ("futureagi", "ai-evaluation"):
+    for name in ("futureagi",):
         requirement = requirements[name]
         assert requirement.marker is not None
         for minor in range(10, 16):

@@ -1,4 +1,4 @@
-/** Vitest 4 reporter for normalized vitest-evals harness traces. */
+/** Vitest 4/5 reporter for normalized vitest-evals harness traces. */
 import { randomBytes } from 'node:crypto';
 import { SpanKind, SpanStatusCode, type Attributes, type HrTime, type SpanContext } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
@@ -19,7 +19,7 @@ function projectResource(projectName?: string) {
   const name = projectName || process.env.FI_PROJECT_NAME || DEFAULT_PROJECT;
   return resourceFromAttributes({ 'service.name': 'vitest-evals', project_name: name, project_type: 'observe' });
 }
-const SCOPE = { name: '@traceai/vitest-evals', version: '0.1.1' };
+const SCOPE = { name: '@traceai/vitest-evals', version: '0.2.0' };
 const SAFE_KEYS = new Set([
   'gen_ai.system', 'gen_ai.operation.name', 'gen_ai.request.model', 'gen_ai.response.model',
   'gen_ai.usage.input_tokens', 'gen_ai.usage.output_tokens', 'gen_ai.usage.total_tokens',
@@ -38,7 +38,15 @@ type EvalMeta = { scores?: Score[]; avgScore?: number | null; thresholdFailed?: 
 type Run = { traces?: SourceTrace[]; usage?: { provider?: string; model?: string; inputTokens?: number; outputTokens?: number; totalTokens?: number } };
 type TestLike = { name: string; fullName?: string; meta(): { eval?: EvalMeta; harness?: { run?: Run } }; result(): { state: string } };
 type ModuleLike = { children: { allTests(): Iterable<TestLike> } };
-export type ReporterOptions = { exporter?: SpanExporter; endpoint?: string; apiKey?: string; secretKey?: string; projectName?: string };
+export type ReporterOptions = {
+  exporter?: SpanExporter;
+  endpoint?: string;
+  apiKey?: string;
+  secretKey?: string;
+  projectName?: string;
+  /** When true, reject onTestRunEnd if trace export fails. Default false (warn only so CI test runs do not fail on collector errors). */
+  failOnExportError?: boolean;
+};
 
 const hexId = (value: string | undefined, length: number): value is string =>
   typeof value === 'string' && new RegExp(`^[a-fA-F0-9]{${length}}$`).test(value) && !/^0+$/.test(value);
@@ -128,8 +136,11 @@ function mappedTrace(trace: SourceTrace, resource: ReadableSpan['resource'], roo
 export class VitestEvalsReporter {
   private readonly exporter: SpanExporter;
   private readonly resource: ReadableSpan['resource'];
+  private readonly failOnExportError: boolean;
+  private exportFailureWarned = false;
   constructor(options: ReporterOptions = {}) {
     this.resource = projectResource(options.projectName);
+    this.failOnExportError = options.failOnExportError === true;
     this.exporter = options.exporter ?? new OTLPTraceExporter({
       url: collectorUrl(options.endpoint),
       headers: {
@@ -157,11 +168,48 @@ export class VitestEvalsReporter {
       }
     }
     if (!spans.length) return;
-    await new Promise<void>((resolve, reject) => this.exporter.export(spans, result => {
-      if (result.code === ExportResultCode.SUCCESS) resolve();
-      else reject(result.error ?? new Error('OTLP trace export failed'));
-    }));
+    await new Promise<void>((resolve, reject) => {
+      try {
+        this.exporter.export(spans, result => {
+          if (result.code === ExportResultCode.SUCCESS) {
+            this.exportFailureWarned = false;
+            resolve();
+            return;
+          }
+          const err = result.error ?? new Error('OTLP trace export failed');
+          if (this.failOnExportError) {
+            reject(err);
+            return;
+          }
+          if (!this.exportFailureWarned) {
+            this.exportFailureWarned = true;
+            console.warn(`[@traceai/vitest-evals] Trace export failed (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
+          }
+          resolve();
+        });
+      } catch (err) {
+        if (this.failOnExportError) {
+          reject(err);
+          return;
+        }
+        if (!this.exportFailureWarned) {
+          this.exportFailureWarned = true;
+          console.warn(`[@traceai/vitest-evals] Trace export threw (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
+        }
+        resolve();
+      }
+    });
   }
-  async onClose(): Promise<void> { await this.exporter.shutdown(); }
+  async onClose(): Promise<void> {
+    try {
+      await this.exporter.shutdown();
+    } catch (err) {
+      if (this.failOnExportError) throw err;
+      if (!this.exportFailureWarned) {
+        this.exportFailureWarned = true;
+        console.warn(`[@traceai/vitest-evals] Trace exporter shutdown failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
 }
 export default VitestEvalsReporter;

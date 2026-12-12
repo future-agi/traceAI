@@ -1,4 +1,5 @@
 import {
+    GEN_AI_CONVERSATION_ID,
     METADATA,
     PROMPT_TEMPLATE_TEMPLATE,
     PROMPT_TEMPLATE_VARIABLES,
@@ -31,6 +32,9 @@ import {
       `FI SDK Context Key ${PROMPT_TEMPLATE_VERSION}`,
     ),
     [SESSION_ID]: createContextKey(`FI SDK Context Key ${SESSION_ID}`),
+    [GEN_AI_CONVERSATION_ID]: createContextKey(
+      `FI SDK Context Key ${GEN_AI_CONVERSATION_ID}`,
+    ),
     [METADATA]: createContextKey(`FI SDK Context Key ${METADATA}`),
     [USER_ID]: createContextKey(`FI SDK Context Key ${USER_ID}`),
     [TAG_TAGS]: createContextKey(`FI SDK Context Key ${TAG_TAGS}`),
@@ -44,6 +48,7 @@ import {
     [PROMPT_TEMPLATE_VARIABLES]: PROMPT_TEMPLATE_VARIABLES_KEY,
     [PROMPT_TEMPLATE_VERSION]: PROMPT_TEMPLATE_VERSION_KEY,
     [SESSION_ID]: SESSION_ID_KEY,
+    [GEN_AI_CONVERSATION_ID]: GEN_AI_CONVERSATION_ID_KEY,
     [METADATA]: METADATA_KEY,
     [USER_ID]: USER_ID_KEY,
     [TAG_TAGS]: TAG_TAGS_KEY,
@@ -105,11 +110,15 @@ import {
   
   export function setSession(context: Context, attributes: Session): Context {
     const { sessionId } = attributes;
-    return context.setValue(SESSION_ID_KEY, sessionId);
+    return context
+      .setValue(SESSION_ID_KEY, sessionId)
+      .setValue(GEN_AI_CONVERSATION_ID_KEY, sessionId);
   }
   
   export function clearSession(context: Context): Context {
-    return context.deleteValue(SESSION_ID_KEY);
+    return context
+      .deleteValue(SESSION_ID_KEY)
+      .deleteValue(GEN_AI_CONVERSATION_ID_KEY);
   }
   
   /**

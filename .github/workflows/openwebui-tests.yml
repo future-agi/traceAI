@@ -29,8 +29,15 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.11', '3.12']
-        openwebui: ['0.11.4', '0.12.5']
+        openwebui: ['0.11.4', '0.12.5', '0.13.5', '0.14.0']
         otel: ['1.27.0', '1.45.2']
+        include:
+          - python: '3.13'
+            openwebui: '0.14.0'
+            otel: '1.45.2'
+          - python: '3.14'
+            openwebui: '0.14.0'
+            otel: '1.45.2'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,7 +51,7 @@ jobs:
           OTEL_VERSION: ${{ matrix.otel }}
         run: |
           pip install -e 'python/frameworks/openwebui[dev]' "opentelemetry-sdk==$OTEL_VERSION" "opentelemetry-exporter-otlp-proto-http==$OTEL_VERSION"
-          pip download --no-deps --dest "$RUNNER_TEMP/openwebui" "open-webui==$HOST_VERSION"
+          pip download --no-deps --python-version 3.12 --only-binary=:all: --dest "$RUNNER_TEMP/openwebui" "open-webui==$HOST_VERSION"
           echo "OPENWEBUI_WHEEL=$(find "$RUNNER_TEMP/openwebui" -name '*.whl' -print -quit)" >> "$GITHUB_ENV"
       - name: Build and install the distribution
         run: |

@@ -55,6 +55,27 @@ jobs:
           pnpm --filter @traceai/fi-core run build
           pnpm --dir packages/fi-semantic-conventions pack --pack-destination "$RUNNER_TEMP/tarballs"
           pnpm --dir packages/fi-core pack --pack-destination "$RUNNER_TEMP/tarballs"
+      - name: Verify packed @traceai/fi-core tarball contents and production dependency audit
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = path.join(process.env.RUNNER_TEMP, "tarballs");
+            const tgz = fs.readdirSync(dir).find(f => /^traceai-fi-core-.*\.tgz$/.test(f));
+            if (!tgz) { console.error("Missing fi-core tarball"); process.exit(1); }
+            const files = execFileSync("tar", ["-tzf", path.join(dir, tgz)], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+            if (!files.length) { console.error("Empty tarball file list"); process.exit(1); }
+            const bad = files.filter(p => /(?:^|\/)(?:__tests__|__mocks__|vectors)(?:\/|$)|\.test\.[^/]+$/i.test(p));
+            if (bad.length) { console.error("Forbidden files in tarball:", bad); process.exit(1); }
+            console.log("Packed fi-core tarball clean:", files.length, "files");
+          '
+          mkdir -p "$RUNNER_TEMP/fi-core-audit"
+          printf '{"name":"fi-core-audit","private":true}\n' > "$RUNNER_TEMP/fi-core-audit/package.json"
+          npm --prefix "$RUNNER_TEMP/fi-core-audit" install --ignore-scripts --no-fund --no-audit \
+            "$RUNNER_TEMP"/tarballs/traceai-fi-semantic-conventions-*.tgz \
+            "$RUNNER_TEMP"/tarballs/traceai-fi-core-*.tgz
+          npm --prefix "$RUNNER_TEMP/fi-core-audit" audit --omit=dev --audit-level=moderate
       - name: Install the packed packages with the selected SDK
         env:
           OTEL_TEST_VERSION: ${{ matrix.otel }}

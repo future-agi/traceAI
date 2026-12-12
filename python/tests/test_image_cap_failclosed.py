@@ -260,8 +260,13 @@ def test_three_pass_limit_and_oversize():
     assert _image_cap._SCAN_CAP == 1048576
     assert _image_cap._WORK_FACTOR == 32
     assert cap("x" * 1048576, 1049000) == "x" * 1048576
-    assert cap("x" * 1048577, 1049000) == "[image-redacted]"
-    assert cap('{"x":"' + "x" * 1048576 + '"}', 1049000) == "[image-redacted]"
+    # OME-1706: >1 MiB plain text truncates gracefully with byte count instead of '[image-redacted]'.
+    assert cap("x" * 1048577, 1049000) == "x" * 65536 + "... [truncated, 1048577 bytes]"
+    big_json = '{"x":"' + "x" * 1048576 + '"}'
+    assert cap(big_json, 1049000) == big_json[:65536] + f"... [truncated, {len(big_json)} bytes]"
+    # >1 MiB image payloads still fail closed to '[image-redacted]'.
+    assert cap("data:image/png;base64," + "A" * 1048577, 1049000) == "[image-redacted]"
+    assert cap("x" * 1048577, 1049000, image_key=True) == "[image-redacted]"
 
 
 def test_private_physical_count_and_sequence_semantics():

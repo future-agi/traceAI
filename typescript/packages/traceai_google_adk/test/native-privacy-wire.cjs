@@ -90,7 +90,7 @@ async function main() {
       assert(attrs(llms.at(-1))['input.value'].includes('api_token'), 'Exercise subsequent model history');
     }
     if (mode === 'numeric-pii') {
-      for (const pii of ['1730572800000', '4111111111111111', 'synthetic.person@example.com']) assert(!json.includes(pii));
+      for (const pii of ['4111111111111111', 'synthetic.person@example.com']) assert(!json.includes(pii));
       const hasScanner = typeof pkgRequire('@traceai/fi-core').redactPiiInString === 'function';
       for (const span of [...tools, ...llms]) {
         for (const side of ['input', 'output']) {
@@ -99,7 +99,7 @@ async function main() {
             assert.equal(a[`${side}.mime_type`], 'application/json');
             const payload = JSON.parse(a[`${side}.value`]);
             if (tools.includes(span)) {
-              assert.equal(payload.timestamp, '<CREDIT_CARD>');
+              assert.equal(payload.timestamp, numericPii.timestamp);
               assert.equal(payload.accountNumber, '<CREDIT_CARD>');
               assert.equal(payload.count, 42);
               assert.equal(payload.ordinary, numericPii.ordinary);

@@ -1,0 +1,224 @@
+import type { TraceConfig } from "../trace/trace-config/types";
+import { redactValue } from "../trace/trace-config/maskingRules";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { FITracer } from "../trace/trace-config/FITracer";
+import {
+  __resetOversizedWarningsForTest,
+  capBase64Images,
+  OVERSIZED_REDACTED_MARKER,
+} from "../trace/trace-config/imageCap";
+import { mask } from "../trace/trace-config/maskingRules";
+import {
+  keyCarriesFreeText,
+  redactPiiInString,
+  redactSecretsInString,
+  redactSecretsInValue,
+} from "../trace/trace-config/piiRedaction";
+import { generateTraceConfig } from "../trace/trace-config/traceConfig";
+
+const SHARED_VECTORS_PATH = path.resolve(
+  __dirname,
+  "../../../../../spec/fixtures/secret_redaction_vectors.json",
+);
+
+function sampleSecrets() {
+  return {
+    openrouter: "sk-or-v1-" + "a1b2c3d4".repeat(6),
+    bearer: "Bearer " + "opaqueTokenValue0123456789abcdefghijklmnop",
+    githubClassic: "ghp_" + "a1B2c3D4e5".repeat(4),
+    githubPat: "github_pat_" + "AbCdEf0123456789_".repeat(2),
+    slack: "xoxb-" + "1234567890" + "-" + "abcdefghijklmno",
+    google: "AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q",
+  };
+}
+
+describe("default-on secret redaction and oversized plain-text truncation", () => {
+  const prevPii = process.env.FI_PII_REDACTION;
+  const prevSecret = process.env.FI_SECRET_REDACTION;
+
+  afterEach(() => {
+    if (prevPii === undefined) delete process.env.FI_PII_REDACTION;
+    else process.env.FI_PII_REDACTION = prevPii;
+    if (prevSecret === undefined) delete process.env.FI_SECRET_REDACTION;
+    else process.env.FI_SECRET_REDACTION = prevSecret;
+  });
+
+  it("redacts credentials by default even when FI_PII_REDACTION is unset", () => {
+    delete process.env.FI_PII_REDACTION;
+    delete process.env.FI_SECRET_REDACTION;
+
+    const secrets = sampleSecrets();
+    const payload = `email bob@example.com or=${secrets.openrouter} auth=${secrets.bearer} gh=${secrets.githubClassic} pat=${secrets.githubPat} slack=${secrets.slack} g=${secrets.google}`;
+
+    const exporter = new InMemorySpanExporter();
+    const provider = new NodeTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    const tracer = new FITracer({
+      tracer: provider.getTracer("default-secret-redaction"),
+    });
+
+    const span = tracer.startSpan("prompt");
+    span.setAttribute("input.value", payload);
+    span.end();
+
+    const recorded = String(exporter.getFinishedSpans()[0].attributes["input.value"]);
+    expect(recorded).toContain("bob@example.com");
+    expect(recorded).not.toContain(secrets.openrouter);
+    expect(recorded).not.toContain("opaqueTokenValue0123456789abcdefghijklmnop");
+    expect(recorded).not.toContain(secrets.githubClassic);
+    expect(recorded).not.toContain(secrets.githubPat);
+    expect(recorded).not.toContain(secrets.slack);
+    expect(recorded).not.toContain(secrets.google);
+  });
+
+  it("allows opting out of secret redaction via FI_SECRET_REDACTION=false", () => {
+    delete process.env.FI_PII_REDACTION;
+    process.env.FI_SECRET_REDACTION = "false";
+    const cfg = generateTraceConfig();
+    expect(cfg.secretRedaction).toBe(false);
+    expect(cfg.piiRedaction).toBe(false);
+  });
+
+  it("redactSecretsInString/Value masks credentials without altering non-secret PII", () => {
+    const secrets = sampleSecrets();
+    const text = `alice@example.com 123-45-6789 ${secrets.openrouter} ${secrets.bearer}`;
+    const out = redactSecretsInString(text);
+    expect(out).toContain("alice@example.com");
+    expect(out).toContain("123-45-6789");
+    expect(out).not.toContain(secrets.openrouter);
+    expect(out).not.toContain("opaqueTokenValue0123456789abcdefghijklmnop");
+
+    const nested = redactSecretsInValue({ items: [text] });
+    expect(nested.items[0]).not.toContain(secrets.openrouter);
+  });
+
+  it("truncates >1 MiB plain text with byte count and redacts prefix secrets/PII", () => {
+    delete process.env.FI_PII_REDACTION;
+    delete process.env.FI_SECRET_REDACTION;
+
+    const secrets = sampleSecrets();
+    const header = `Intro email bob@example.com key ${secrets.openrouter} ${secrets.bearer}\n`;
+    const plain2mb =
+      header + "Plain document paragraph line for long context testing.\n".repeat(40000);
+    expect(plain2mb.length).toBeGreaterThan(2_000_000);
+
+    const exporter = new InMemorySpanExporter();
+    const provider = new NodeTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    const tracer = new FITracer({
+      tracer: provider.getTracer("oversized-text"),
+      traceConfig: { piiRedaction: true },
+    });
+
+    const span = tracer.startSpan("huge-text");
+    span.setAttribute("input.value", plain2mb);
+    span.end();
+
+    const recorded = String(exporter.getFinishedSpans()[0].attributes["input.value"]);
+    expect(recorded).not.toBe("[image-redacted]");
+    expect(recorded).toContain(`[truncated, ${Buffer.byteLength(plain2mb, "utf8")} bytes]`);
+    expect(recorded).not.toContain("bob@example.com");
+    expect(recorded).toContain("<EMAIL_ADDRESS>");
+    expect(recorded).not.toContain(secrets.openrouter);
+  });
+
+  it("matches shared cross-SDK secret redaction vectors and key exemptions", () => {
+    const fixture = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
+      vectors: Array<{ name: string; parts: string[]; expected_redacted: string }>;
+      exempt_correlation_keys: string[];
+      non_exempt_keys: string[];
+    };
+
+    for (const vec of fixture.vectors) {
+      const token = vec.parts.join("");
+      expect(redactSecretsInString(`tok=${token}`)).toBe(`tok=${vec.expected_redacted}`);
+      expect(redactPiiInString(`tok=${token}`)).toBe(`tok=${vec.expected_redacted}`);
+    }
+
+    const cfgPii = generateTraceConfig({ piiRedaction: true, secretRedaction: true });
+    const openrouter = fixture.vectors[0].parts.join("");
+    for (const key of fixture.exempt_correlation_keys) {
+      expect(keyCarriesFreeText(key)).toBe(false);
+      expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
+        "alice@example.com",
+      );
+      expect(String(mask({ config: cfgPii, key, value: `sess-${openrouter}` }))).not.toContain(
+        openrouter,
+      );
+    }
+    for (const key of fixture.non_exempt_keys) {
+      expect(keyCarriesFreeText(key)).toBe(true);
+      expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
+        "<EMAIL_ADDRESS>",
+      );
+    }
+  });
+
+  it("emits default-visible console.warn on oversized image, unscannable, and text paths", () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      __resetOversizedWarningsForTest();
+      // 1) Image starting past the 1,024-char header window is caught and emits console.warn.
+      const lateImage =
+        "plain intro text ".repeat(200) +
+        "data:image/png;base64," +
+        "A".repeat(1_100_000);
+      expect(lateImage.indexOf("data:image/")).toBeGreaterThan(1024);
+      expect(capBase64Images(lateImage, 64)).toBe("[image-redacted]");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("image payload"));
+
+      // 2) Unscannable oversized binary/control payload uses distinct '[oversized-value-redacted]' marker + console.warn.
+      warnSpy.mockClear();
+      __resetOversizedWarningsForTest();
+      const unscannable = "\x00\x01\x02binary-blob" + "B".repeat(1_100_000);
+      expect(capBase64Images(unscannable, 64)).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(OVERSIZED_REDACTED_MARKER).toBe("[oversized-value-redacted]");
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("[oversized-value-redacted]"),
+      );
+
+      // 3) Plain oversized text emits console.warn by default even without an OTel diag logger.
+      warnSpy.mockClear();
+      __resetOversizedWarningsForTest();
+      const plain = "Readable plain text line.\n".repeat(50_000);
+      const truncated = String(capBase64Images(plain, 64));
+      expect(truncated).toContain(`[truncated, ${Buffer.byteLength(plain, "utf8")} bytes]`);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("truncating plain text"));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
+
+
+describe("TraceConfig backwards compatibility (optional secretRedaction)", () => {
+  it("accepts a TraceConfig literal omitting secretRedaction and still defaults secret redaction on", () => {
+    const legacyConfig: TraceConfig = {
+      hideInputs: false,
+      hideOutputs: false,
+      hideInputMessages: false,
+      hideOutputMessages: false,
+      hideInputImages: false,
+      hideInputText: false,
+      hideOutputText: false,
+      hideEmbeddingVectors: false,
+      base64ImageMaxLength: 32000,
+      piiRedaction: false,
+      hideErrorDetails: false,
+    };
+    const out = redactValue(
+      legacyConfig,
+      "Bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+      "custom.note",
+    );
+    expect(String(out)).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
+  });
+});

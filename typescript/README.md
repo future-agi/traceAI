@@ -9,7 +9,7 @@ OpenTelemetry instrumentation for Node.js AI applications. The core is `@traceai
 The OpenAI instrumentor supports OpenAI SDK 4 and 5. This example installs SDK 5 and runs TypeScript with `tsx`.
 
 ```bash
-npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation openai@5
+npm install @traceai/fi-core @traceai/openai "@opentelemetry/instrumentation@^0.223.2" openai@5
 npm install --save-dev tsx typescript @types/node
 ```
 

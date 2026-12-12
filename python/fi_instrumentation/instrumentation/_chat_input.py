@@ -10,7 +10,7 @@ import json
 import math
 from typing import TYPE_CHECKING, Any, Optional
 
-from .pii_redaction import redact_pii_in_string
+from .pii_redaction import redact_pii_in_string, redact_secrets_in_string
 
 if TYPE_CHECKING:
     from .config import TraceConfig
@@ -142,15 +142,16 @@ def _parameters(payload: dict, config: "TraceConfig", budget: list) -> dict:
     return result
 
 
-def _redact_validated_leaves(value: Any) -> Any:
+def _redact_validated_leaves(value: Any, *, secrets_only: bool = False) -> Any:
     """Scan only the validated, detached built-ins, before JSON/str escaping."""
+    fn = redact_secrets_in_string if secrets_only else redact_pii_in_string
     if type(value) is str:
-        return redact_pii_in_string(value)
+        return fn(value)
     if type(value) is list:
-        return [_redact_validated_leaves(item) for item in value]
+        return [_redact_validated_leaves(item, secrets_only=secrets_only) for item in value]
     if type(value) is dict:
         # Keys (e.g. JSON-schema property names) are escaped by json.dumps too.
-        return {redact_pii_in_string(key): _redact_validated_leaves(item) for key, item in value.items()}
+        return {fn(key): _redact_validated_leaves(item, secrets_only=secrets_only) for key, item in value.items()}
     return value
 
 
@@ -206,7 +207,11 @@ class ChatInput:
                                          else _passive(message[key], budget))
                     result["messages"].append(copy)
             result.update(_parameters(payload, config, budget))
-            return _redact_validated_leaves(result) if config.pii_redaction else result
+            if config.pii_redaction:
+                return _redact_validated_leaves(result)
+            if config.secret_redaction:
+                return _redact_validated_leaves(result, secrets_only=True)
+            return result
         except (AttributeError, ValueError, RecursionError):
             return None
 
@@ -224,7 +229,11 @@ class ChatInput:
             if not _object(payload):
                 return None
             result = _parameters(payload, config, [10000])
-            return _redact_validated_leaves(result) if config.pii_redaction else result
+            if config.pii_redaction:
+                return _redact_validated_leaves(result)
+            if config.secret_redaction:
+                return _redact_validated_leaves(result, secrets_only=True)
+            return result
         except (AttributeError, ValueError, RecursionError):
             return None
 

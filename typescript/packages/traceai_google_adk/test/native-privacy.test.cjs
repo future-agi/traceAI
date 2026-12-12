@@ -113,7 +113,7 @@ test('PII redaction preserves JSON structure for numeric values and encoded payl
     for (const side of ['input', 'output']) {
       assert.equal(a[`${side}.mime_type`], 'application/json');
       const safe = JSON.parse(a[`${side}.value`]);
-      assert.equal(safe.timestamp, '<CREDIT_CARD>');
+      assert.equal(safe.timestamp, data.timestamp);
       assert.equal(safe.accountNumber, '<CREDIT_CARD>');
       assert.equal(safe.ordinary, data.ordinary);
       assert.equal(safe.count, 42);
@@ -123,7 +123,7 @@ test('PII redaction preserves JSON structure for numeric values and encoded payl
       assert.deepEqual(safe.array, ['<CREDIT_CARD>', 42, true, null]);
       assert.equal(JSON.parse(safe.encoded).accountNumber, '<CREDIT_CARD>');
       assert.equal(safe['<EMAIL_ADDRESS>'], 'email key');
-      for (const pii of ['1730572800000', '4111111111111111', 'synthetic.person@example.com']) {
+      for (const pii of ['4111111111111111', 'synthetic.person@example.com']) {
         assert(!a[`${side}.value`].includes(pii));
       }
     }

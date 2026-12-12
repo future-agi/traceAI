@@ -39,7 +39,7 @@ test("B2 SDK value truncation cannot export a prefix of a registered library cre
   const exporter = new InMemorySpanExporter(), provider = new BasicTracerProvider({ spanLimits: { attributeValueLengthLimit: 12 }, spanProcessors: [new SimpleSpanProcessor(exporter)] });
   const tracer = new FITracer({ tracer: provider.getTracer("library") });
   const span = tracer.startSpan("credential", { attributes: { initial: secret, "session.id": "app-session" } }); span.setAttribute("later", secret); span.setAttributes({ many: [secret] }); span.end();
-  const result = exporter.getFinishedSpans()[0]; expect(result.attributes).toEqual({ initial: "<redacted>", later: "<redacted>", many: ["<redacted>"], "session.id": "app-session" });
+  const result = exporter.getFinishedSpans()[0]; expect(result.attributes).toEqual({ initial: "<redacted>", later: "<redacted>", many: ["<redacted>"], "session.id": "app-session", "gen_ai.conversation.id": "app-session" });
   expect(privacyFilter().span(result).attributes["session.id"]).toBe("<redacted>");
   expect(JSON.stringify(result.attributes)).not.toContain(secret.slice(0, 12));
   const late = "late-transport-credential-SYNTHETIC_PRIVATE";

@@ -171,3 +171,61 @@ test('an endpoint option takes precedence over FI_BASE_URL', async () => {
   const requests = await withCollector(origin => exportWithBaseUrl({ endpoint: `${origin}/custom/v1/traces` }, `${origin}/from-env`));
   assert.deepEqual(requests.map(request => request.path), ['/custom/v1/traces']);
 });
+
+test('failed trace export logs a single warning instead of failing the test run by default', async () => {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const reporter = new VitestEvalsReporter({
+      exporter: {
+        export(_spans, cb) { cb({ code: 1, error: new Error('collector unreachable') }); },
+        shutdown: async () => { throw new Error('shutdown refused'); },
+      },
+    });
+    const module = { children: { *allTests() { yield { name: 'case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
+    await reporter.onTestRunEnd([module]);
+    await reporter.onClose();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Trace export failed/);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('unreachable loopback collector warns once and does not reject onTestRunEnd or onClose', async () => {
+  const probe = http.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const deadPort = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const reporter = new VitestEvalsReporter({
+      endpoint: `http://127.0.0.1:${deadPort}/tracer/v1/traces`,
+      apiKey: 'synthetic-key',
+      secretKey: 'synthetic-secret',
+    });
+    const module = { children: { *allTests() { yield { name: 'unreachable-case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
+    await reporter.onTestRunEnd([module]);
+    await reporter.onClose();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Trace export/);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('failOnExportError: true still rejects when explicitly requested', async () => {
+  const reporter = new VitestEvalsReporter({
+    failOnExportError: true,
+    exporter: {
+      export(_spans, cb) { cb({ code: 1, error: new Error('strict failure') }); },
+      shutdown: async () => {},
+    },
+  });
+  const module = { children: { *allTests() { yield { name: 'case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
+  await assert.rejects(() => reporter.onTestRunEnd([module]), /strict failure/);
+});

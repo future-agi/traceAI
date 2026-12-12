@@ -187,6 +187,7 @@ class MCPTracker:
 
         # Set MCP-specific attributes
         span.set_attribute(ClaudeAgentAttributes.SPAN_KIND, ClaudeAgentSpanKind.MCP_TOOL.value)
+        span.set_attribute(ClaudeAgentAttributes.GEN_AI_SPAN_KIND, "TOOL")
         span.set_attribute(ClaudeAgentAttributes.MCP_SERVER_NAME, server_name)
 
         if server_info:

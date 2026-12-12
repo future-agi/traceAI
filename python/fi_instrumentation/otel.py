@@ -4,6 +4,8 @@ import contextlib
 import inspect
 import json
 import logging
+import math
+import numbers
 import os
 import re
 import socket
@@ -227,13 +229,17 @@ def register(
 
         Exporter tuning (used only when `span_exporter` is not provided):
         span_exporter (SpanExporter): Pre-built exporter; bypasses the default one
-            (and `timeout` and `max_request_bytes` below). A caller-supplied exporter is
-            used as given, with no wrapper added. One that is itself an `HTTPSpanExporter`, or
-            wraps one (e.g. `StrandsSpanExporter(HTTPSpanExporter())`), splits batches with its
-            own limit and may drop oversize spans; only exporters that are not
-            `HTTPSpanExporter` (gRPC or other classes) are unchanged.
+            (and `timeout` and `max_request_bytes` below; `timeout` is still checked).
+            A caller-supplied exporter is used as given, with no wrapper added. One that
+            is itself an `HTTPSpanExporter`, or wraps one (e.g.
+            `StrandsSpanExporter(HTTPSpanExporter())`), splits batches with its own limit
+            and may drop oversize spans; only exporters that are not `HTTPSpanExporter`
+            (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
-            milliseconds for the batch params above).
+            milliseconds for the batch params above). Any real number other than bool
+            is read as an int or float. A value other than None that is not a finite
+            real number raises `ValueError` (code `invalid_timeout`) before
+            register() makes any request or builds any object.
         max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
             the default HTTP exporter sends. A larger batch is split at span boundaries.
             Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC.
@@ -248,6 +254,9 @@ def register(
     The returned provider is discoverable through get_registered_tracer_providers()
     even when it is not global. That registry does not keep providers alive.
     """
+
+    # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
+    _check_export_timeout(timeout)
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
@@ -615,9 +624,11 @@ class SimpleSpanProcessor(_SimpleSpanProcessor):
     def on_start(self, span: Any, parent_context: Optional[Any] = None) -> None:
         """Track span when it starts"""
         if hasattr(span, "context") and hasattr(span.context, "span_id"):
-            max_active_spans_tracked = int(
-                os.getenv(FI_MAX_ACTIVE_SPANS_TRACKED, DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
-            )
+            raw_limit = os.getenv(FI_MAX_ACTIVE_SPANS_TRACKED, DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
+            try:
+                max_active_spans_tracked = max(0, int(raw_limit))
+            except (ValueError, TypeError):
+                max_active_spans_tracked = int(DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
             if len(self._active_spans) >= max_active_spans_tracked:
                 return
             self._active_spans[span.context.span_id] = span
@@ -854,12 +865,34 @@ class UnsupportedFutureAGIEndpointError(ValueError):
 
     ``code`` names the reason: ``disputed_authority``, ``empty_authority``, ``insecure_futureagi_http``,
     ``insecure_futureagi_grpc``, ``insecure_self_hosted_target``, ``proxied``, ``unverified_endpoint`` or
-    ``key_header_in_environment``. The message names no value.
+    ``key_header_in_environment``. The message names no value and ends with its code, as ``(code <code>)``.
     """
 
     def __init__(self, message: str, code: str | None = None):
+        if code and f"(code {code})" not in message:
+            message = f"{message} (code {code})"
         super().__init__(message)
         self.code = code
+
+
+def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
+    """Return an exporter timeout as a builtin int or float; raise ValueError when it is not a finite number.
+
+    Any ``numbers.Real`` other than bool is a number here (int, float, ``fractions.Fraction``, numpy
+    integer and floating types); ``decimal.Decimal`` and strings are not. The value is returned as an int
+    (for a ``numbers.Integral``) or a float, the types a socket timeout takes. None and 0 pass: OpenTelemetry
+    then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
+    """
+    if timeout is None:
+        return None
+    if isinstance(timeout, numbers.Real) and not isinstance(timeout, bool):
+        try:
+            seconds = float(timeout)
+        except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
+            seconds = math.nan
+        if math.isfinite(seconds):
+            return int(timeout) if isinstance(timeout, numbers.Integral) else seconds
+    raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
@@ -1178,7 +1211,12 @@ _SUPPORTED_OTLP_EXPORTERS = "1.29.0 to 1.45.x"
 
 
 class UnsupportedOTLPExporterError(RuntimeError):
-    """An exporter bound for Future AGI whose headers this release cannot set."""
+    """An exporter bound for Future AGI whose headers this release cannot set.
+
+    The message ends with its code, ``(code unsupported_otlp_exporter)``.
+    """
+
+    code = "unsupported_otlp_exporter"
 
 
 def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporterError:
@@ -1197,7 +1235,7 @@ def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporte
         f"Cannot send traces to Future AGI with {type(exporter).__name__} from {package} {installed}: "
         "its header handling is not one this release can set, so headers from "
         "OTEL_EXPORTER_OTLP_HEADERS cannot be kept out of its requests. "
-        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}."
+        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}. (code {UnsupportedOTLPExporterError.code})"
     )
 
 
@@ -1817,6 +1855,7 @@ def _secure_http_transport(exporter: Any, plain: bool, caller_session: Any) -> N
 def _post_with_keys(url: str, send_keys: bool, **kwargs: Any) -> Any:
     """``requests.post`` for a request of this package. One that carries Future AGI keys follows no redirect (a redirect
     raises ``_RedirectRefused``) and, on a plain channel, reads no proxy from the environment."""
+    kwargs.setdefault("timeout", (3, 10))
     if not send_keys:
         return requests.post(url, **kwargs)
     if urlsplit(url).scheme.lower() == "http":
@@ -1898,6 +1937,9 @@ class GRPCSpanExporter(_GRPCSpanExporter):
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         # Read once; gRPC metadata names are lower case.
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"), lower=True)
         if "headers" in bound_args.arguments:
@@ -2091,7 +2133,10 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         self._fi_drops_unreported = 0
         self._fi_shut_down = False
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
-        self._fi_timeout = bound_args.arguments.get("timeout")
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        self._fi_timeout = timeout
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"))
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers

@@ -215,7 +215,7 @@ def test_other_pii_patterns_keep_order_and_complete_output(pii_module):
     assert pii_module.redact_pii_in_string(MIXED_INPUT) == MIXED_EXPECTED
     assert pii_module.redact_pii_in_string(MIXED_INPUT.split(" | ", 1)[1]) == MIXED_EXPECTED.split(" | ", 1)[1]
     assert [token for _, token in pii_module._PII_PATTERNS] == [
-        "<SSN>", "<CREDIT_CARD>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
+        "<API_KEY>", "<SSN>", "<CREDIT_CARD>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
     ]
 
 
@@ -233,8 +233,10 @@ def test_value_container_preservation(pii_module, container):
 
 
 def test_non_string_values_stay_identical(pii_module):
-    mapping = {"email": "alice@example.com"}
-    assert pii_module.redact_pii_in_value(mapping) is mapping
+    clean_mapping = {"note": "ordinary"}
+    assert pii_module.redact_pii_in_value(clean_mapping) is clean_mapping
+    pii_mapping = {"email": "alice@example.com"}
+    assert pii_module.redact_pii_in_value(pii_mapping) == {"email": TOKEN}
     assert pii_module.redact_pii_in_value(None) is None
     assert pii_module.redact_pii_in_value(7) == 7
 
@@ -292,7 +294,7 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
 
     monkeypatch.setattr(InMemorySpanExporter, "export", capture_export)
     expected = on_expected if enabled else text
-    surfaces(sdk, text, expected, pii_redaction=enabled)
+    surfaces(sdk, text, expected, pii_redaction=enabled, secret_redaction=enabled)
     assert captured, "full-path helper must actually export spans"
 
     def strings(values):

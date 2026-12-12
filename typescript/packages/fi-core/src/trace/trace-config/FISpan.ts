@@ -13,7 +13,7 @@ import {
   import { AGENT_ID, AGENT_NAME, AGENT_VIEW, FILL_IDENTITY, SET_CONTEXT_NAME, identitySlots, observedWriter, writer } from "./agentIdentity";
   import { TraceConfig } from "./types";
   import { mask, maskAttributes, redactValue } from "./maskingRules";
-  import { redactPiiInString } from "./piiRedaction";
+  import { redactPiiInString, redactSecretsInString } from "./piiRedaction";
   import { runtimeSpans } from "../../runtime-metadata";
   import { exportedAgentIdentity, privacyFilter, rememberAuthoredRedactions, rememberMediaAdmission, rememberProjectedAttributeDrops, rememberSpanPrivacyFailure } from "../../export-privacy";
   import { type PrivacyHints, providerResponseBinding } from "../../privacy-runtime";
@@ -383,7 +383,14 @@ import {
         let message: string | undefined;
         try {
           const capped = redactValue(this.config, sanitized.message);
-          const redacted = this.config.piiRedaction && typeof capped === "string" ? redactPiiInString(capped) : capped;
+          const redacted =
+            typeof capped === "string"
+              ? this.config.piiRedaction
+                ? redactPiiInString(capped)
+                : (this.config.secretRedaction ?? true)
+                  ? redactSecretsInString(capped)
+                  : capped
+              : capped;
           // Already-known secrets must be masked before any native exporter
           // sees this FI-authored write. Late registration still only rechecks
           // the detached auto view; end() does not replay this status.

@@ -15,6 +15,8 @@ export type TraceConfigOptions = {
   hideEmbeddingVectors?: boolean;
   base64ImageMaxLength?: number;
   piiRedaction?: boolean;
+  /** Enables default-on redaction of API keys, tokens, private keys, and Bearer credentials */
+  secretRedaction?: boolean;
   /**
    * Hides error details on spans: the ERROR status keeps no description, and
    * `exception.message`, `exception.stacktrace`, `error.message` and keys ending in
@@ -33,7 +35,10 @@ export type TraceConfigOptions = {
 /**
  * A full tracing configuration object that includes all possible options with their final values
  */
-export type TraceConfig = Readonly<Required<TraceConfigOptions>>;
+export type TraceConfig = Readonly<
+  Required<Omit<TraceConfigOptions, "secretRedaction">> &
+    Pick<TraceConfigOptions, "secretRedaction">
+>;
 
 export type TraceConfigKey = keyof TraceConfig;
 

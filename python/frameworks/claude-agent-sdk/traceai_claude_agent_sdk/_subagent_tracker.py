@@ -107,6 +107,7 @@ class SubagentTracker:
         # Build span attributes
         attributes = {
             ClaudeAgentAttributes.SPAN_KIND: ClaudeAgentSpanKind.SUBAGENT.value,
+            ClaudeAgentAttributes.GEN_AI_SPAN_KIND: "AGENT",
             ClaudeAgentAttributes.TOOL_USE_ID: tool_use_id,
             ClaudeAgentAttributes.SUBAGENT_TYPE: subagent_type,
         }

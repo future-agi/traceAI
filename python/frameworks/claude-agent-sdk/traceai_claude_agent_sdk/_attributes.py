@@ -17,6 +17,15 @@ class ClaudeAgentSpanKind(str, Enum):
     MCP_TOOL = "mcp_tool"  # MCP server tool
 
 
+CLAUDE_TO_GEN_AI_SPAN_KIND = {
+    ClaudeAgentSpanKind.CONVERSATION: "AGENT",
+    ClaudeAgentSpanKind.SUBAGENT: "AGENT",
+    ClaudeAgentSpanKind.ASSISTANT_TURN: "LLM",
+    ClaudeAgentSpanKind.TOOL_EXECUTION: "TOOL",
+    ClaudeAgentSpanKind.MCP_TOOL: "TOOL",
+}
+
+
 class ClaudeAgentAttributes:
     """Semantic attributes for Claude Agent SDK spans.
 
@@ -27,6 +36,7 @@ class ClaudeAgentAttributes:
     # Span Kind
     # =========================================================================
     SPAN_KIND = "claude_agent.span_kind"
+    GEN_AI_SPAN_KIND = "gen_ai.span.kind"
 
     # =========================================================================
     # Agent/Conversation Attributes
