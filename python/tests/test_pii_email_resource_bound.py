@@ -9,6 +9,9 @@ import pytest
 
 # Reuse the protected helper's cited call contract without modifying its file.
 from test_sdk_cap_pii_class_fix import sdk as sdk, surfaces
+# The earlier release's redaction, kept unchanged as an oracle independent of the
+# module under test.
+from test_pii_redaction_covers_earlier import earlier_redact_pii_in_string
 
 
 TOKEN = "<EMAIL_ADDRESS>"
@@ -32,6 +35,7 @@ RESOURCE_KINDS = (
     "positive-after-failures",
     "retained-prefix",
     "many-positives",
+    "card-tokens-before-at-signs",
 )
 EMAIL_CASES = (
     ("plain", "alice@example.com", "<EMAIL_ADDRESS>"),
@@ -155,6 +159,10 @@ def _resource_case(kind, n):
         return prefix + "alice@example.com", prefix + TOKEN
     elif kind == "many-positives":
         return "a@b.co;" * n, (TOKEN + ";") * n
+    elif kind == "card-tokens-before-at-signs":
+        # The card token is local-part text: only the last at-sign has a domain.
+        prefix = "<CREDIT_CARD>@" * (n - 1)
+        return prefix + "<CREDIT_CARD>@b.co", prefix + TOKEN
     else:
         raise AssertionError(f"unknown resource kind: {kind}")
     return text, text
@@ -214,8 +222,9 @@ def test_other_pii_patterns_keep_order_and_complete_output(pii_module):
     _scanner(pii_module)
     assert pii_module.redact_pii_in_string(MIXED_INPUT) == MIXED_EXPECTED
     assert pii_module.redact_pii_in_string(MIXED_INPUT.split(" | ", 1)[1]) == MIXED_EXPECTED.split(" | ", 1)[1]
+    # Cards have their own pass, which runs before email and these patterns.
     assert [token for _, token in pii_module._PII_PATTERNS] == [
-        "<SSN>", "<CREDIT_CARD>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
+        "<SSN>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
     ]
 
 
@@ -265,8 +274,8 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
     from fi_instrumentation.instrumentation.config import TraceConfig
 
     # Record complete pre-redaction strings, including dynamically formatted
-    # tracebacks. The old expression is used only on these bounded export cases;
-    # no large malformed resource case is ever passed to this regex oracle.
+    # tracebacks. The oracle is the earlier release's redaction, never the module under
+    # test; every value of these bounded export cases redacts the same in both.
     expected_complete_values = set()
     original_redact_value = TraceConfig.redact_value
 
@@ -275,9 +284,7 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
         if isinstance(value, str) and text in value:
             oracle = value
             if enabled:
-                oracle = LEGACY_EMAIL.sub(TOKEN, oracle)
-                for pattern, replacement in pii_module._PII_PATTERNS:
-                    oracle = pattern.sub(replacement, oracle)
+                oracle = earlier_redact_pii_in_string(oracle)
             assert result == oracle, "complete pre-redaction value changed unexpectedly"
             expected_complete_values.add(oracle)
         return result
