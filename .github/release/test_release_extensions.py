@@ -495,7 +495,18 @@ class ExtensionTests(unittest.TestCase):
                     self.assertLess(names.index(dep), names.index(p['name']))
             workflow = (release_plan.REPO_ROOT / '.github/workflows/release-typescript.yml').read_text()
             self.assertNotIn('matrix:', workflow, 'a matrix would ignore the sorted list order')
-            self.assertIn('npm_release.py publish', workflow)
+            # The build workflow stages and verifies without credentials; one top-level job publishes.
+            self.assertIn('npm_release.py verify', workflow)
+            for forbidden in ('npm_release.py publish', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'id-token:', 'contents: write'):
+                self.assertNotIn(forbidden, workflow)
+            release = (release_plan.REPO_ROOT / '.github/workflows/release.yml').read_text()
+            publish = re.search(r'^  typescript:\n(.*?)(?=^  [\w-]+:\n|\Z)', release, re.M | re.S).group(1)
+            self.assertNotIn('matrix:', publish, 'a matrix would ignore the sorted list order')
+            self.assertIn('npm_release.py publish', publish)
+            self.assertIn('environment: npm-publish', publish)
+            self.assertIn("&& needs.typescript-build.outputs.verified == 'true'", publish)
+            self.assertEqual(release.count('secrets.NPM_TOKEN }}'), 1)
+            self.assertIn('NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}', publish)
 
     def test_real_repo_has_complete_manifest_and_runtime_markers(self):
         root = release_plan.REPO_ROOT
