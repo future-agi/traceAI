@@ -25,31 +25,32 @@ const apis: [name: string, run: (text: string, secrets: string[]) => unknown][] 
   ["scrubText", (text, secrets) => scrubText(text, secrets)],
   ["scrubValue", (text, secrets) => scrubValue(text, secrets, "")],
 ];
-const best = (run: () => unknown) => {
-  let low = Infinity;
-  for (let r = 0; r < 3; r++) { const started = process.hrtime.bigint(); run(); low = Math.min(low, Number(process.hrtime.bigint() - started) / 1e6); }
-  return low;
-};
-// The least of two measurements of each 4x ratio (a noisy point is measured again once).
+const RUNS = 5, LIMIT = 5.5, FLOOR_MS = 5;
+const time = (run: () => unknown) => { const before = process.cpuUsage(); run(); const used = process.cpuUsage(before); return (used.user + used.system) / 1000; };
+// Each 4x ratio compares the least of RUNS timings (CPU time) of each size after a warm-up run. The sizes are timed in turn in every
+// round, so other work on the machine slows them alike, and while a ratio is at or above the limit up to two more rounds of RUNS are
+// taken. A smaller size under FLOOR_MS counts as FLOOR_MS, so a few milliseconds of noise do not inflate a ratio. A linear search
+// grows about 4x per 4x and a quadratic one about 16x, so the 5.5 limit over the least times still fails a quadratic search.
 const ratios = (make: (n: number) => string, secrets: string[], run: (text: string, secrets: string[]) => unknown, sizes: number[]) => {
   const texts = sizes.map(make);
   run(texts[0], secrets);
-  return texts.slice(1).map((text, i) => {
-    let ratio = Infinity;
-    for (let attempt = 0; attempt < 2 && ratio >= 5.5; attempt++) ratio = Math.min(ratio, best(() => run(text, secrets)) / Math.max(best(() => run(texts[i], secrets)), 1));
-    return ratio;
-  });
+  const low = texts.map(() => Infinity);
+  const round = () => { for (let r = 0; r < RUNS; r++) texts.forEach((text, i) => { low[i] = Math.min(low[i], time(() => run(text, secrets))); }); };
+  const ratio = (i: number) => low[i + 1] / Math.max(low[i], FLOOR_MS);
+  round();
+  for (let attempt = 0; attempt < 2 && texts.slice(1).some((_, i) => ratio(i) >= LIMIT); attempt++) round();
+  return texts.slice(1).map((_, i) => ratio(i));
 };
 
 describe("forced pieces are looked for in linear time", () => {
   afterEach(() => { jest.restoreAllMocks(); });
   test.each(apis)("%s: the userinfo shape at 16k, 64k and 256k repeats", (_, run) => {
-    for (const ratio of ratios(userinfo, userinfoSecrets, run, [16_000, 64_000, 256_000])) expect(ratio).toBeLessThan(5.5);
+    for (const ratio of ratios(userinfo, userinfoSecrets, run, [16_000, 64_000, 256_000])) expect(ratio).toBeLessThan(LIMIT);
     const output = run(userinfo(1000), userinfoSecrets) as string;
     expect(output).not.toContain("PLNTx");
   }, 300_000);
   test.each(apis)("%s: many forced pieces at 80k, 320k and 1.28M characters", (_, run) => {
-    for (const ratio of ratios(manyPieces, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(5.5);
+    for (const ratio of ratios(manyPieces, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(LIMIT);
   }, 300_000);
   // A long shown run and forced pieces of more and more lengths (up to 30): the search reads the reference-order output a bounded
   // number of times however many lengths there are.
@@ -60,7 +61,7 @@ describe("forced pieces are looked for in linear time", () => {
     return text;
   };
   test.each(apis)("%s: forced pieces of a growing number of lengths at 80k, 320k and 1.28M characters", (_, run) => {
-    for (const ratio of ratios(growingLengths, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(5.5);
+    for (const ratio of ratios(growingLengths, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(LIMIT);
     for (const length of [80_000, 1_280_000]) {
       const output = run(growingLengths(length), pieceSecrets) as string;
       for (const shown of ["PLNTpre pass", "sk-0", "qqqq", "MKE58F7"]) expect(output).not.toContain(shown);

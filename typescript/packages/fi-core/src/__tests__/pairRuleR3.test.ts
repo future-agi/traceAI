@@ -210,8 +210,19 @@ describe("the name path budget is checked before the depth budget", () => {
 describe("many unclosed quotes and many key tails stay linear", () => {
   // Sizes double from 25k up to 1.6M characters. A run that takes longer than the bound, or that grows by more than a linear factor
   // from one size to the next, fails at that size, so a quadratic reading stops at a small size instead of running for minutes.
+  // Times are CPU time. After a warm-up run each size is timed RUNS times and the least time counts, so a run slowed by other work
+  // on the machine does not read as growth; a step above the factor is timed RUNS more times, both sizes in turn, before it fails.
+  // A linear reading grows about 2x per doubling and a quadratic one about 4x, so a factor of 3.4 over the least times still fails
+  // a quadratic reading.
   const SIZES = [25_000, 50_000, 100_000, 200_000, 400_000, 800_000, 1_600_000];
-  const BOUND_MS = 10_000, FLOOR_MS = 40, GROWTH = 3.4;
+  const BOUND_MS = 10_000, FLOOR_MS = 60, GROWTH = 3.4, RUNS = 5;
+  const time = (text: string) => { const before = process.cpuUsage(); scrubText(text); const used = process.cpuUsage(before); return (used.user + used.system) / 1000; };
+  // The least of RUNS timings; a run over the bound ends the timing at once.
+  const least = (text: string) => {
+    let low = Infinity;
+    for (let r = 0; r < RUNS; r++) { const elapsed = time(text); low = Math.min(low, elapsed); if (elapsed > BOUND_MS) break; }
+    return low;
+  };
   const inputs: [string, (n: number) => string][] = [
     ["many unclosed quotes in prose", n => "x " + '"' + '\\"'.repeat(Math.ceil(n / 2))],
     ["many unclosed quotes after an opening brace", n => "{" + '"' + '\\"'.repeat(Math.ceil(n / 2))],
@@ -221,17 +232,22 @@ describe("many unclosed quotes and many key tails stay linear", () => {
     ["many key tails with unclosed values", n => "{" + '"k":"\\"'.repeat(Math.ceil(n / 6))],
   ];
   test.each(inputs)("%s", (_name, make) => {
-    let previous = 0;
+    scrubText(make(SIZES[0]));
+    let previous = 0, previousText = "";
     for (const size of SIZES) {
       const text = make(size);
-      const start = process.hrtime.bigint();
-      scrubText(text);
-      const elapsed = Number(process.hrtime.bigint() - start) / 1e6;
+      let elapsed = least(text);
       expect({ size, elapsed: elapsed <= BOUND_MS }).toEqual({ size, elapsed: true });
-      if (previous >= FLOOR_MS) expect({ size, grew: elapsed / previous <= GROWTH }).toEqual({ size, grew: true });
+      if (previous >= FLOOR_MS) {
+        if (elapsed / previous > GROWTH) {
+          for (let r = 0; r < RUNS; r++) { previous = Math.min(previous, time(previousText)); elapsed = Math.min(elapsed, time(text)); }
+        }
+        expect({ size, grew: elapsed / Math.max(previous, FLOOR_MS) <= GROWTH }).toEqual({ size, grew: true });
+      }
       previous = elapsed;
+      previousText = text;
     }
-  }, 120_000);
+  }, 300_000);
 });
 
 describe("known secrets are read before private keys and bare media", () => {
