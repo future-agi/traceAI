@@ -124,6 +124,10 @@ After the span ends, it waits up to two seconds for a flush, capped by the remai
 
 Remove any copied Lambda tracing helper, manual invocation span or explicit flush when adopting the wrapper. Do not combine it with `AwsLambdaInstrumentor` or an auto-instrumenting Lambda layer. Do not shut down the shared provider after each invocation. The old example's `LAMBDA_TRACE_CAPTURE_CONTENT` switch does not apply to this metadata-only wrapper.
 
+## Tool spans
+
+On an `FITracer`, `@tracer.tool(tool_call_id_arg="call_id")` records the value of the decorated function's `call_id` argument as `gen_ai.tool.call.id`, which ties the tool span to the model's tool call. Inside a tool span, `span.set_tool_call_id(call_id)` sets the same attribute once the id is known.
+
 ## Context and privacy
 
 Use `using_attributes(session_id=..., user_id=..., metadata=...)` to attach application context. The core also provides `using_session`, `using_user`, `using_tags`, and `suppress_tracing`.

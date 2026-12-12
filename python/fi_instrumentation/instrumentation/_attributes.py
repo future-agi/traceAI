@@ -293,6 +293,7 @@ def get_tool_attributes(
     name: str,
     description: Optional[str] = None,
     parameters: Union[str, Dict[str, Any]],
+    tool_call_id: Optional[str] = None,
 ) -> Dict[str, AttributeValue]:
     if isinstance(parameters, str):
         parameters_json = parameters
@@ -306,6 +307,8 @@ def get_tool_attributes(
     }
     if description is not None:
         attributes[GEN_AI_TOOL_DESCRIPTION] = description
+    if isinstance(tool_call_id, str) and tool_call_id:
+        attributes[GEN_AI_TOOL_CALL_ID] = tool_call_id
     return attributes
 
 
@@ -585,6 +588,7 @@ GEN_AI_CONVERSATION_ID = SpanAttributes.GEN_AI_CONVERSATION_ID
 TAG_TAGS = SpanAttributes.TAG_TAGS
 GEN_AI_TOOL_DESCRIPTION = SpanAttributes.GEN_AI_TOOL_DESCRIPTION
 GEN_AI_TOOL_NAME = SpanAttributes.GEN_AI_TOOL_NAME
+GEN_AI_TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID
 TOOL_PARAMETERS = SpanAttributes.TOOL_PARAMETERS
 USER_ID = SpanAttributes.USER_ID
 
