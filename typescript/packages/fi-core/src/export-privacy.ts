@@ -644,7 +644,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       // Names and non-structural scalar surfaces enter the same value policy.
       const redacted = redactValue(tcForPreScrub, value) as string;
       const scrubbed = redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy);
-      const secretClean = !tc.piiRedaction && tc.secretRedaction && scrubbed !== REDACTED_VALUE
+      const secretClean = !tc.piiRedaction && (tc.secretRedaction ?? true) && scrubbed !== REDACTED_VALUE
         ? redactSecretsInString(scrubbed) : scrubbed;
       return vectorPolicy(secretClean);
     };
@@ -733,7 +733,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
         // A shortened mapped URL still needs the conservative query policy.
         if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
-        if (!tc.piiRedaction && tc.secretRedaction && clean !== REDACTED_VALUE) clean = redactSecretsInString(clean);
+        if (!tc.piiRedaction && (tc.secretRedaction ?? true) && clean !== REDACTED_VALUE) clean = redactSecretsInString(clean);
         return vectorPolicy(clean);
       }
       if (Array.isArray(item) && !types.isProxy(item)) {

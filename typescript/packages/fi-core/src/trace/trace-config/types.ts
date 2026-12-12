@@ -35,7 +35,10 @@ export type TraceConfigOptions = {
 /**
  * A full tracing configuration object that includes all possible options with their final values
  */
-export type TraceConfig = Readonly<Required<TraceConfigOptions>>;
+export type TraceConfig = Readonly<
+  Required<Omit<TraceConfigOptions, "secretRedaction">> &
+    Pick<TraceConfigOptions, "secretRedaction">
+>;
 
 export type TraceConfigKey = keyof TraceConfig;
 

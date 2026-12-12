@@ -387,7 +387,7 @@ import {
             typeof capped === "string"
               ? this.config.piiRedaction
                 ? redactPiiInString(capped)
-                : this.config.secretRedaction
+                : (this.config.secretRedaction ?? true)
                   ? redactSecretsInString(capped)
                   : capped
               : capped;

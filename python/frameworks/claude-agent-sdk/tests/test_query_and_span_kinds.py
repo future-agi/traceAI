@@ -208,3 +208,35 @@ async def test_claude_sdk_client_sets_gen_ai_span_kind(monkeypatch):
         instrumentor.uninstrument()
         ClaudeAgentInstrumentor._instance = None
         ClaudeAgentInstrumentor._is_instrumented = False
+
+
+def test_repeated_query_calls_do_not_duplicate_tracing_hooks():
+    """Reusing one options object across multiple query() calls must inject tracing hooks once."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from traceai_claude_agent_sdk._client_wrapper import inject_tracing_hooks
+
+    class _FakeHookMatcher:
+        def __init__(self, matcher=None, hooks=None):
+            self.matcher = matcher
+            self.hooks = hooks or []
+
+    fake_sdk = SimpleNamespace(HookMatcher=_FakeHookMatcher)
+    import sys
+
+    prev = sys.modules.get("claude_agent_sdk")
+    sys.modules["claude_agent_sdk"] = fake_sdk  # type: ignore[assignment]
+    try:
+        opts = SimpleNamespace(hooks={"PreToolUse": [_FakeHookMatcher(hooks=[lambda *a: None])]})
+        tracer = MagicMock()
+        for _ in range(3):
+            inject_tracing_hooks(opts, tracer)
+        assert len(opts.hooks["PreToolUse"]) == 2  # 1 tracing hook + 1 user hook
+        assert len(opts.hooks["PostToolUse"]) == 1
+        assert len(opts.hooks["SubagentStart"]) == 1
+    finally:
+        if prev is None:
+            sys.modules.pop("claude_agent_sdk", None)
+        else:
+            sys.modules["claude_agent_sdk"] = prev

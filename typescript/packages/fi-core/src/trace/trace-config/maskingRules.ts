@@ -269,7 +269,7 @@ export function redactValue(
   ) {
     return redactPiiInValue(capped);
   }
-  if (config.secretRedaction) {
+  if (config.secretRedaction ?? true) {
     return redactSecretsInValue(capped);
   }
   return capped;

@@ -1,3 +1,5 @@
+import type { TraceConfig } from "../trace/trace-config/types";
+import { redactValue } from "../trace/trace-config/maskingRules";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -193,5 +195,30 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+
+describe("TraceConfig backwards compatibility (optional secretRedaction)", () => {
+  it("accepts a TraceConfig literal omitting secretRedaction and still defaults secret redaction on", () => {
+    const legacyConfig: TraceConfig = {
+      hideInputs: false,
+      hideOutputs: false,
+      hideInputMessages: false,
+      hideOutputMessages: false,
+      hideInputImages: false,
+      hideInputText: false,
+      hideOutputText: false,
+      hideEmbeddingVectors: false,
+      base64ImageMaxLength: 32000,
+      piiRedaction: false,
+      hideErrorDetails: false,
+    };
+    const out = redactValue(
+      legacyConfig,
+      "Bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+      "custom.note",
+    );
+    expect(String(out)).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
   });
 });

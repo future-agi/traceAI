@@ -171,6 +171,22 @@ class TurnTracker:
         return str(content)
 
 
+
+_TRACEAI_HOOK_MARKER = "_traceai_tracing_hook"
+
+
+def _has_tracing_hook(matchers: list[Any]) -> bool:
+    """Return True if any HookMatcher in *matchers* already holds a TraceAI hook."""
+    for matcher in matchers:
+        hooks = getattr(matcher, "hooks", None)
+        if not hooks:
+            continue
+        for hook in hooks:
+            if getattr(hook, _TRACEAI_HOOK_MARKER, False):
+                return True
+    return False
+
+
 def inject_tracing_hooks(
     options: Any, tracer: trace_api.Tracer, config: TraceConfig | None = None
 ) -> None:
@@ -199,19 +215,24 @@ def inject_tracing_hooks(
     try:
         from claude_agent_sdk import HookMatcher
 
-        pre_hook = create_pre_tool_use_hook(tracer)
-        post_hook = create_post_tool_use_hook(tracer, config=config)
-        start_hook = create_subagent_start_hook(tracer)
+        pre_list = options.hooks["PreToolUse"]
+        post_list = options.hooks["PostToolUse"]
+        subagent_list = options.hooks.setdefault("SubagentStart", [])
 
-        # Insert at beginning to ensure we trace before user hooks
-        pre_matcher = HookMatcher(matcher=None, hooks=[pre_hook])
-        post_matcher = HookMatcher(matcher=None, hooks=[post_hook])
+        if not _has_tracing_hook(pre_list):
+            pre_hook = create_pre_tool_use_hook(tracer)
+            setattr(pre_hook, _TRACEAI_HOOK_MARKER, True)
+            pre_list.insert(0, HookMatcher(matcher=None, hooks=[pre_hook]))
 
-        options.hooks["PreToolUse"].insert(0, pre_matcher)
-        options.hooks["PostToolUse"].insert(0, post_matcher)
-        options.hooks.setdefault("SubagentStart", []).insert(
-            0, HookMatcher(matcher=None, hooks=[start_hook])
-        )
+        if not _has_tracing_hook(post_list):
+            post_hook = create_post_tool_use_hook(tracer, config=config)
+            setattr(post_hook, _TRACEAI_HOOK_MARKER, True)
+            post_list.insert(0, HookMatcher(matcher=None, hooks=[post_hook]))
+
+        if not _has_tracing_hook(subagent_list):
+            start_hook = create_subagent_start_hook(tracer)
+            setattr(start_hook, _TRACEAI_HOOK_MARKER, True)
+            subagent_list.insert(0, HookMatcher(matcher=None, hooks=[start_hook]))
 
         logger.debug("Injected OpenTelemetry tracing hooks")
     except ImportError:
