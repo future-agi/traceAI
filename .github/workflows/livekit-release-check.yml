@@ -75,3 +75,4 @@ jobs:
             python/frameworks/livekit/dist/*
             python/frameworks/livekit/release-tests.xml
           if-no-files-found: error
+          retention-days: 1

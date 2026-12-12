@@ -83,3 +83,4 @@ jobs:
             java/examples/quarkus-langchain4j-example/target/surefire-reports/
             java/examples/quarkus-langchain4j-example/target/failsafe-reports/
             java/examples/quarkus-langchain4j-example/target/packaged-application.log
+          retention-days: 1

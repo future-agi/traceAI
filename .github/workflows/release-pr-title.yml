@@ -1,7 +1,7 @@
-# No checkout and no execution of PR code: safe for forks on pull_request_target.
+# The title comes from the event payload; no checkout or privileged trigger is needed.
 name: Conventional PR title
 on:
-  pull_request_target:
+  pull_request:
     branches: [dev, main]
     types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:

@@ -331,7 +331,7 @@ class ExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'a.whl').write_text('not the old registry wheel')
             env = {'TAG': 'tag', 'NAME': 'a', 'VERSION': '1.0.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'a' * 40, 'REGISTRY_PUBLISHED': 'true'}
-            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch.object(github_release, 'release_commits', return_value=(None, None)), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
                 github_release.main()
                 command = run.call_args.args[0]
                 self.assertNotIn(str(Path(d) / 'a.whl'), command)
@@ -495,7 +495,18 @@ class ExtensionTests(unittest.TestCase):
                     self.assertLess(names.index(dep), names.index(p['name']))
             workflow = (release_plan.REPO_ROOT / '.github/workflows/release-typescript.yml').read_text()
             self.assertNotIn('matrix:', workflow, 'a matrix would ignore the sorted list order')
-            self.assertIn('npm_release.py publish', workflow)
+            # The build workflow stages and verifies without credentials; one top-level job publishes.
+            self.assertIn('npm_release.py verify', workflow)
+            for forbidden in ('npm_release.py publish', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'id-token:', 'contents: write'):
+                self.assertNotIn(forbidden, workflow)
+            release = (release_plan.REPO_ROOT / '.github/workflows/release.yml').read_text()
+            publish = re.search(r'^  typescript:\n(.*?)(?=^  [\w-]+:\n|\Z)', release, re.M | re.S).group(1)
+            self.assertNotIn('matrix:', publish, 'a matrix would ignore the sorted list order')
+            self.assertIn('npm_release.py publish', publish)
+            self.assertIn('environment: npm-publish', publish)
+            self.assertIn("&& needs.typescript-build.outputs.verified == 'true'", publish)
+            self.assertEqual(release.count('secrets.NPM_TOKEN }}'), 1)
+            self.assertIn('NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}', publish)
 
     def test_real_repo_has_complete_manifest_and_runtime_markers(self):
         root = release_plan.REPO_ROOT

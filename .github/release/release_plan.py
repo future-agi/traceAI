@@ -3,7 +3,7 @@
 
 --check validates Python and npm runtime versions and release-please coverage without network.
 --offline inventories publishable packages without registry calls. --only NAME ...
-limits the plan. --root allows a separate source tree. No command publishes anything.
+limits the plan (ECOSYSTEM:NAME selects one registry when a name exists in more than one). --root allows a separate source tree. No command publishes anything.
 The release publisher, not release-please, owns tags and GitHub releases.
 """
 from __future__ import annotations
@@ -287,12 +287,16 @@ def skip_reason(skip: dict, package: dict) -> str | None:
 
 
 def consistency_problems(packages: list[dict]) -> list[str]:
-    problems, seen = [], {}
+    problems, seen, tags = [], {}, {}
     for p in packages:
         key = f"{p['ecosystem']}:{pypi_normalize(p['name']) if p['ecosystem'] == 'python' else p['name']}"
         if key in seen:
             problems.append(f"{p['dir']}: name {p['name']} is also used by {seen[key]}")
         seen[key] = p["dir"]
+        # The tag also names the build artifact and the GitHub release, so it must be unique across ecosystems.
+        if p["tag"] in tags:
+            problems.append(f"{p['dir']}: tag {p['tag']} is also used by {tags[p['tag']]}")
+        tags[p["tag"]] = p["dir"]
         for rel, v in p.get("declared", {}).items():
             if v != p["version"]:
                 symbol, manifest = {"typescript": ("VERSION", "package.json"), "java": ("the marked traceAI version", "java/pom.xml")}.get(
@@ -379,12 +383,31 @@ def published_versions(p: dict, *, strict: bool = True) -> set[str] | None:
     raise ValueError(f"Unknown ecosystem: {eco}")
 
 
+def selected(only: set[str], package: dict) -> bool:
+    """Whether --only names this package, by NAME or by ECOSYSTEM:NAME."""
+    return package["name"] in only or f"{package['ecosystem']}:{package['name']}" in only
+
+
+def selection_problems(packages: list[dict], only: set[str] | None) -> list[str]:
+    """A plain NAME in --only must not select one name in two registries (for example PyPI and NuGet)."""
+    ecosystems: dict[str, set[str]] = {}
+    for p in packages:
+        if only and p["name"] in only:
+            ecosystems.setdefault(p["name"], set()).add(p["ecosystem"])
+    return [f"--only {name} matches packages in {', '.join(sorted(ecos))}; select one with "
+            + " or ".join(f"{eco}:{name}" for eco in sorted(ecos))
+            for name, ecos in sorted(ecosystems.items()) if len(ecos) > 1]
+
+
 def plan(packages: list[dict], config: dict, *, offline: bool = False, only: set[str] | None = None, include_published: bool = False, root: Path = REPO_ROOT) -> dict:
+    problems = selection_problems(packages, only)
+    if problems:
+        raise ValueError("; ".join(problems))
     out = {eco: [] for eco in ECOSYSTEMS}
     out["skipped"] = []
     skip = config.get("skip", {})
     for p in packages:
-        if only and p["name"] not in only:
+        if only and not selected(only, p):
             continue
         reason = skip_reason(skip, p)
         if reason is not None:
@@ -426,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--include-published", action="store_true", help="include existing registry versions for tag/release reconciliation")
-    ap.add_argument("--only", nargs="*", metavar="NAME")
+    ap.add_argument("--only", nargs="*", metavar="NAME", help="NAME, or ECOSYSTEM:NAME when a name exists in more than one ecosystem")
     ap.add_argument("--go-gate", metavar="DIR", help="exit 1 unless the Go module in DIR can be tagged")
     ap.add_argument("--root", default=str(REPO_ROOT))
     args = ap.parse_args(argv)
@@ -446,7 +469,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         print(f"release: {len(packages)} packages, versions and coverage consistent", file=sys.stderr)
         return 0
-    result = plan(packages, load_config(), offline=args.offline, only=set(args.only or []) or None, include_published=args.include_published, root=root)
+    only = set(args.only or []) or None
+    problems = selection_problems(packages, only)
+    if problems:
+        for problem in problems:
+            print(f"release: {problem}", file=sys.stderr)
+        return 2
+    result = plan(packages, load_config(), offline=args.offline, only=only, include_published=args.include_published, root=root)
     json.dump(result, sys.stdout, indent=2)
     print()
     return 0

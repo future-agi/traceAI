@@ -56,3 +56,4 @@ jobs:
             java/traceai-javaagent/target/surefire-reports/
             java/traceai-javaagent/target/failsafe-reports/
           if-no-files-found: warn
+          retention-days: 1
