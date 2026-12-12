@@ -1,0 +1,129 @@
+"""Release notes list a release's commits when its package has no changelog section. All offline: fake gh."""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import github_release
+import release_notes
+
+
+class PreviousTagTests(unittest.TestCase):
+    def test_picks_the_highest_lower_version_of_the_same_package(self):
+        tags = ['traceai-openai-v0.1.9', 'traceai-openai-v0.1.10', 'traceai-openai-v0.2.0', 'traceai-openai-v0.1.2']
+        self.assertEqual(github_release.previous_tag(tags, 'traceai-openai-v0.2.0', '0.2.0'), 'traceai-openai-v0.1.10')
+
+    def test_ignores_other_packages_and_non_release_versions(self):
+        tags = ['traceai-openai-agents-v0.1.5', 'traceai-openai-v0.1.0-rc.1', 'traceai-openai-vnext', 'go/openai/v0.1.4']
+        self.assertIsNone(github_release.previous_tag(tags, 'traceai-openai-v0.2.0', '0.2.0'))
+
+    def test_go_module_tags(self):
+        tags = ['go/openai/v0.1.4', 'go/openai/v0.1.5', 'go/bedrock/v0.1.9']
+        self.assertEqual(github_release.previous_tag(tags, 'go/openai/v0.1.6', '0.1.6'), 'go/openai/v0.1.5')
+
+    def test_a_first_release_has_none(self):
+        self.assertIsNone(github_release.previous_tag([], 'a-v0.1.0', '0.1.0'))
+        self.assertIsNone(github_release.previous_tag(['a-v0.1.0'], 'a-v0.1.0', '0.1.0'))
+
+
+class NotesTests(unittest.TestCase):
+    def test_changelog_section_wins_over_commits(self):
+        text = '# Changelog\n\n## [1.2.0]\n\n- from the changelog\n'
+        body = release_notes.notes('a', '1.2.0', changelog_text=text, install='pip install a', commits=['x'], since='a-v1.1.0')
+        self.assertIn('from the changelog', body)
+        self.assertNotIn('Changes since', body)
+
+    def test_commits_listed_when_no_section(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='pip install a',
+                                   commits=['fix: one', 'feat: two'], since='a-v1.1.0')
+        self.assertTrue(body.startswith('Changes since `a-v1.1.0`:\n\n- fix: one\n- feat: two'))
+        self.assertTrue(body.endswith('**Install:** `pip install a`\n'))
+
+    def test_long_lists_are_cut(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i',
+                                   commits=[f'c{i}' for i in range(release_notes.MAX_COMMITS + 3)], since='a-v1.1.0')
+        self.assertEqual(body.count('\n- c'), release_notes.MAX_COMMITS)
+        self.assertIn('- … and 3 more', body)
+
+    def test_no_commits_since_the_previous_tag(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i', commits=[], since='a-v1.1.0')
+        self.assertIn('No commits to this package since `a-v1.1.0`', body)
+
+    def test_unknown_commits_keep_the_old_pointer(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i')
+        self.assertIn('see the commits since the previous tag', body)
+
+    def test_handles_in_subjects_do_not_notify(self):
+        body = release_notes.notes('a', '1.2.0', changelog_text=None, install='i', since='a-v1.1.0', commits=[
+            'fix: thanks @some-user for the report',
+            'docs: write to team@example.com',
+            'chore: keep `@pinned` as written',
+        ])
+        self.assertIn('- fix: thanks `@some-user` for the report', body)
+        self.assertNotIn(' @some-user', body)
+        self.assertIn('- docs: write to team@example.com', body)
+        self.assertIn('- chore: keep `@pinned` as written', body)
+        self.assertNotIn('``@pinned``', body)
+
+
+class ReleaseCommitsTests(unittest.TestCase):
+    def _gh(self, pages):
+        def gh(*args):
+            target = args[0] if args[0] != '--paginate' else args[1]
+            if '/git/matching-refs/tags/' in target:
+                return 'refs/tags/a-v1.0.0\nrefs/tags/a-v1.1.0\nrefs/tags/a-v1.2.0\n'
+            if target.endswith('/commits/a-v1.1.0'):
+                return '2026-12-01T00:00:00Z\n'
+            page = int(target.rsplit('page=', 1)[1])
+            return pages[page - 1] if page <= len(pages) else ''
+        return gh
+
+    def test_stops_at_the_previous_tag_date(self):
+        page = ('2026-12-03T00:00:00Z\tfeat: newest\n'
+                '2026-12-02T00:00:00Z\tfix: older\n'
+                '2026-12-01T00:00:00Z\tchore: the previous release\n'
+                '2026-11-30T00:00:00Z\tfeat: before it\n')
+        with patch.object(github_release, '_gh_api', side_effect=self._gh([page])) as gh:
+            since, commits = github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, 'python/frameworks/a')
+        self.assertEqual(since, 'a-v1.1.0')
+        self.assertEqual(commits, ['feat: newest', 'fix: older'])
+        self.assertIn('&path=python/frameworks/a', gh.call_args_list[2].args[0])
+
+    def test_pages_exhausted_before_the_previous_tag_gives_nothing(self):
+        page = '2026-12-03T00:00:00Z\tfeat: x\n' * 3
+        with patch.object(github_release, '_gh_api', side_effect=self._gh([page] * github_release.COMMIT_PAGES)):
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
+
+    def test_end_of_history_returns_what_was_read(self):
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(['2026-12-03T00:00:00Z\tfeat: x\n'])):
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), ('a-v1.1.0', ['feat: x']))
+
+
+class MainTests(unittest.TestCase):
+    def _run(self, release_commits):
+        with tempfile.TemporaryDirectory() as d:
+            env = {'TAG': 'a-v1.2.0', 'NAME': 'a', 'VERSION': '1.2.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'f' * 40,
+                   'GITHUB_REPOSITORY': 'o/r', 'CHANGELOG': 'python/frameworks/a/CHANGELOG.md'}
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a']), \
+                 patch.object(github_release, 'release_commits', release_commits), \
+                 patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
+                github_release.main()
+                self.assertEqual(run.call_count, 2)
+                return (Path(d) / 'release-notes.md').read_text()
+
+    def test_notes_list_the_commits(self):
+        lookup = Mock(return_value=('a-v1.1.0', ['feat: newest']))
+        body = self._run(lookup)
+        self.assertIn('- feat: newest', body)
+        self.assertEqual(lookup.call_args.args[4], 'python/frameworks/a')
+
+    def test_a_failed_lookup_does_not_stop_the_release(self):
+        body = self._run(Mock(side_effect=RuntimeError('network')))
+        self.assertIn('see the commits since the previous tag', body)
+
+
+if __name__ == '__main__':
+    unittest.main()
