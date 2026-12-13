@@ -32,14 +32,35 @@ _HEX = frozenset("0123456789abcdefABCDEF")
 _SIMPLE = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _WORK_FACTOR = 32
 _SCAN_CAP = 1_048_576
+_OVERSIZED_TRUNCATE_CHARS = 65_536
 _BACKSTOP_HEADER_WINDOW = 1024
 _DECODE_PASSES = 3
 _WHOLE = "[image-redacted]"
+_OVERSIZED_WHOLE = "[oversized-value-redacted]"
 _MARK = "__REDACTED__"
 _ZERO_DATA = re.compile(r"data:", re.IGNORECASE | re.ASCII)
 _ZERO_IMAGE = re.compile(r"image/", re.IGNORECASE | re.ASCII)
+_OVERSIZED_DATA_IMAGE_RE = re.compile(r"data:[^;\s\"']{0,64}image/", re.IGNORECASE | re.ASCII)
+_OVERSIZED_IMAGE_JSON = re.compile(
+    r'"type"\s*:\s*"(?:image|image_url|input_image)"'
+    r'|"media_type"\s*:\s*"image/'
+    r'|"mime_?[Tt]ype"\s*:\s*"image/',
+    re.IGNORECASE | re.ASCII,
+)
+_UNSCANNABLE_BINARY_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _CAP_INTEGER = re.compile(r"[+-]?[0-9]+")
 _logger = logging.getLogger(__name__)
+_oversized_text_warned = False
+_oversized_image_warned = False
+_oversized_unscannable_warned = False
+
+
+def _reset_oversized_warnings_for_test() -> None:
+    """Internal test helper to reset one-time oversized attribute warning flags."""
+    global _oversized_text_warned, _oversized_image_warned, _oversized_unscannable_warned
+    _oversized_text_warned = False
+    _oversized_image_warned = False
+    _oversized_unscannable_warned = False
 
 
 def _normalize_image_cap(value: Any) -> int:
@@ -1091,11 +1112,103 @@ def _inspect_scope(base: _View, maximum: int, image: bool, damaged: bool,
     return None
 
 
+def _warn_oversized_image(total_bytes: int) -> None:
+    global _oversized_image_warned
+    if not _oversized_image_warned:
+        _oversized_image_warned = True
+        _logger.warning(
+            "Span string attribute exceeded %d-byte scan cap (%d bytes) and contained an image payload; "
+            "redacting with %s.",
+            _SCAN_CAP,
+            total_bytes,
+            _WHOLE,
+        )
+
+
+def _warn_oversized_unscannable(total_bytes: int) -> None:
+    global _oversized_unscannable_warned
+    if not _oversized_unscannable_warned:
+        _oversized_unscannable_warned = True
+        _logger.warning(
+            "Span string attribute exceeded %d-byte scan cap (%d bytes) and could not be safely scanned; "
+            "redacting with %s.",
+            _SCAN_CAP,
+            total_bytes,
+            _OVERSIZED_WHOLE,
+        )
+
+
+def _handle_oversized_string(
+    text: str,
+    maximum: int,
+    image_key: bool,
+    *,
+    remaining: int,
+    depth: int,
+    damaged: bool,
+    verify_output: bool,
+) -> Tuple[str, int]:
+    """Fail-closed on oversized image/unscannable payloads; truncate plain oversized text with byte count."""
+    global _oversized_text_warned
+    total_bytes = len(text) if text.isascii() else len(text.encode("utf-8", errors="replace"))
+    if image_key:
+        _warn_oversized_image(total_bytes)
+        return _WHOLE, 1
+    header = text[:_BACKSTOP_HEADER_WINDOW]
+    if (
+        (_ZERO_DATA.search(header) and _ZERO_IMAGE.search(header))
+        or _OVERSIZED_IMAGE_JSON.search(header)
+        or _OVERSIZED_DATA_IMAGE_RE.search(text)
+        or _OVERSIZED_IMAGE_JSON.search(text)
+    ):
+        _warn_oversized_image(total_bytes)
+        return _WHOLE, 1
+    prefix = text[:_OVERSIZED_TRUNCATE_CHARS]
+    if _UNSCANNABLE_BINARY_RE.search(prefix):
+        _warn_oversized_unscannable(total_bytes)
+        return _OVERSIZED_WHOLE, 1
+    if depth >= _FENCE_DEPTH:
+        _warn_oversized_unscannable(total_bytes)
+        return _OVERSIZED_WHOLE, 1
+    scanned_prefix, _ = _cap_string_counted(
+        prefix,
+        maximum,
+        image_key,
+        remaining=remaining,
+        depth=depth,
+        damaged=damaged,
+        verify_output=verify_output,
+    )
+    if scanned_prefix in (_WHOLE, _MARK):
+        if _ZERO_DATA.search(prefix) or _ZERO_IMAGE.search(prefix) or _has_image_signature(prefix):
+            _warn_oversized_image(total_bytes)
+            return _WHOLE, 1
+        _warn_oversized_unscannable(total_bytes)
+        return _OVERSIZED_WHOLE, 1
+    if not _oversized_text_warned:
+        _oversized_text_warned = True
+        _logger.warning(
+            "Span string attribute exceeded %d-byte scan cap (%d bytes); "
+            "truncating plain text with byte-count marker.",
+            _SCAN_CAP,
+            total_bytes,
+        )
+    return f"{scanned_prefix}... [truncated, {total_bytes} bytes]", 1
+
+
 def _cap_string_counted(text: str, maximum: int, image_key: bool, *,
                         remaining: int = _DECODE_PASSES, depth: int = 0,
                         damaged: bool = False, verify_output: bool = True) -> Tuple[str, int]:
     if len(text) > _SCAN_CAP:
-        return _WHOLE, 1
+        return _handle_oversized_string(
+            text,
+            maximum,
+            image_key,
+            remaining=remaining,
+            depth=depth,
+            damaged=damaged,
+            verify_output=verify_output,
+        )
     if not text:
         return text, 0
     edits = _Edits(len(text))

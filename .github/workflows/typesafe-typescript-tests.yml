@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   typesafe:
     name: TypeSafe SDK 0.5.7 and 0.7.0 / Node ${{ matrix.node }}

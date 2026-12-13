@@ -452,6 +452,35 @@ def test_init_coexists_with_an_existing_otel_provider(fresh_state):
     assert [s.name for s in app_exporter.get_finished_spans()] == ["chat fake", "after"]
 
 
+@pytest.mark.parametrize(("keyword", "environment", "expected"), [
+    (8192, "4096", 8192),
+    (None, "4096", 4096),
+    (None, None, 15 * 1024 * 1024),
+], ids=["keyword-over-env", "env", "default"])
+def test_init_builds_its_http_exporter_with_the_request_size_limit(fresh_state, monkeypatch, keyword, environment,
+                                                                    expected):
+    monkeypatch.delenv("FI_OTLP_HTTP_MAX_REQUEST_BYTES", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("FI_OTLP_HTTP_MAX_REQUEST_BYTES", environment)
+    options = {"max_request_bytes": keyword} if keyword is not None else {}
+    # A local collector that receives nothing: no span is started, so only the built exporter is read.
+    with MockServer() as server:
+        provider = _manager.init(api_key="fi-api-PLACEHOLDER", secret_key="fi-secret-PLACEHOLDER",
+                                 base_url=server.url, batch=False, **options)
+        exporter = _manager._state.overlays[provider].span_exporter
+        assert isinstance(exporter, HTTPSpanExporter)
+        assert exporter._fi_max_request_bytes == expected
+        _manager.shutdown()
+        assert server.trace_requests() == []
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "4096"])
+def test_init_refuses_an_invalid_request_size_limit_as_register_does(fresh_state, value):
+    with pytest.raises(ValueError, match="positive integer"):
+        _manager.init(api_key="fi-api-PLACEHOLDER", secret_key="fi-secret-PLACEHOLDER",
+                      base_url="http://127.0.0.1:1", batch=False, max_request_bytes=value)
+
+
 def test_sample_rate_applies_to_the_agent_provider(fresh_state):
     provider = _manager.init(span_exporter=InMemorySpanExporter(), batch=False, sample_rate=0.0)
     tracer = provider.get_tracer("t")
@@ -1902,7 +1931,7 @@ def test_a_credential_shaped_value_in_a_prompt_is_redacted_only_for_future_agi(f
     # The application's own exporter gets the span as the code recorded it.
     assert app_exporter.get_finished_spans()[0].attributes["input.value"] == prompt
     (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["input.value"] == "use <redacted> for the call"
+    assert span.attributes["input.value"] == "use <API_KEY> for the call"
 
 
 def test_an_application_attribute_named_like_a_credential_is_redacted_for_future_agi(fresh_state):
@@ -1989,7 +2018,7 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
     with using_session(_PROVIDER_KEY):
         fakeailib.complete("ping")
     (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["session.id"] == "<redacted>"
+    assert span.attributes["session.id"] == "<API_KEY>"
 
 
 def test_a_registered_future_agi_provider_gets_the_privacy_catalog_too(fresh_state):

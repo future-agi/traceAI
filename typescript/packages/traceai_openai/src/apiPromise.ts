@@ -35,7 +35,10 @@ export function observeAPIPromise<T>(
   // unhandled, while every native consumer/helper handles this same rejection.
   // A detached asResponse().catch(...) would silently consume dropped errors.
   const transport = observed as SDKPromise<T> & { responsePromise?: Promise<unknown> };
-  if (transport.responsePromise) {
+  if (
+    transport.responsePromise &&
+    !Object.prototype.hasOwnProperty.call(observed, "asResponse")
+  ) {
     transport.responsePromise = transport.responsePromise.catch(reject);
   }
 

@@ -40,6 +40,18 @@ def _input_hidden(tracer: Any) -> bool:
     return bool(config is not None and (config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images))
 
 
+def _output_hidden(config: Any) -> bool:
+    """True when any output hide setting is on (outputs, output messages or output text).
+
+    Provider-prefixed response fields such as ``cohere.tool_calls.*`` are not
+    covered by the core mask, so the extractor checks this before emitting them.
+    """
+    return bool(
+        config is not None
+        and (config.hide_outputs or config.hide_output_messages or config.hide_output_text)
+    )
+
+
 def _response_side(response: Dict[str, Any]) -> Dict[str, Any]:
     """The response fields that carry generated content, usage and identity only."""
     out: Dict[str, Any] = {k: response[k] for k in _RESPONSE_FIELDS if k in response}

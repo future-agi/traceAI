@@ -81,6 +81,11 @@ def parse_env_headers(s: str) -> Dict[str, str]:
         match = _HEADER_PATTERN.fullmatch(header.strip())
         if not match:
             parts = header.split("=", 1)
+            if len(parts) != 2:
+                logger.warning(
+                    "Header format invalid (missing '='): skipping malformed header entry"
+                )
+                continue
             name, value = parts
             encoded_header = f"{urllib.parse.quote(name)}={urllib.parse.quote(value)}"
             match = _HEADER_PATTERN.fullmatch(encoded_header.strip())
@@ -93,7 +98,8 @@ def parse_env_headers(s: str) -> Dict[str, str]:
                 continue
             logger.warning(
                 "Header values in environment variables should be URL encoded, attempting to "
-                "URL encode header: {name}: ****"
+                "URL encode header: %s: ****",
+                name,
             )
 
         name, value = header.split("=", 1)

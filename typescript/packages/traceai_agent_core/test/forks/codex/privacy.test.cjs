@@ -15,7 +15,7 @@ test("credential aliases share a policy across fields, JSON, and assignments", (
     "proxy-authorization",
   ]) {
     const marker = "synthetic-private-value";
-    assert.equal(redactValue({ [key]: marker })[key], "[REDACTED]");
+    assert.equal(redactValue({ [key]: marker })[key], "<redacted>");
     for (const value of [
       marker,
       `"${marker} with spaces"`,

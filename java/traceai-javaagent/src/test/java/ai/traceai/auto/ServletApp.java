@@ -19,6 +19,8 @@ import java.util.*;
  * makes it and then completes the request from another thread; {@code /appspan} makes it under the
  * application's own span; {@code /own/...} is served by a servlet that overrides the public service
  * method; {@code /outside} (javax only) makes the AI call on the same thread outside any request.
+ * {@code /dispatch} goes asynchronous and dispatches to {@code /call} from another thread;
+ * {@code /forward} forwards to {@code /call} on the request thread. Neither makes a call of its own.
  */
 public final class ServletApp {
     static final HttpClient CLIENT = HttpClient.newHttpClient();
@@ -28,9 +30,26 @@ public final class ServletApp {
         endpoint = args[1];
         List<String[]> requests = new ArrayList<>();
         for (int i = 2; i < args.length; i++) requests.add(args[i].split("\\|", -1));
+        boolean counting = "1".equals(System.getenv("SERVLET_APP_COUNT_ADVICE")) && countAdvice();
         if (args[0].equals("tomcat")) tomcat(requests); else javax(requests);
+        if (counting) System.out.println("ADVICE_ENTERS=" + ADVICE_ENTERS.get() + " ADVICE_EXITS=" + ADVICE_EXITS.get());
         System.out.println("DONE");
     }
+
+    static final java.util.concurrent.atomic.AtomicInteger ADVICE_ENTERS = new java.util.concurrent.atomic.AtomicInteger(), ADVICE_EXITS = new java.util.concurrent.atomic.AtomicInteger();
+    static volatile java.lang.reflect.Method[] published;
+    /** Puts counting handles in front of the agent's published servlet advice entry; false when the agent published none. */
+    static boolean countAdvice() throws NoSuchMethodException {
+        Object handles = System.getProperties().get("traceai.auto.servlet.advice");
+        System.out.println("ADVICE_HANDLES=" + (handles instanceof java.lang.reflect.Method[]));
+        if (!(handles instanceof java.lang.reflect.Method[] methods)) return false;
+        published = methods;
+        System.getProperties().put("traceai.auto.servlet.advice", new java.lang.reflect.Method[] {
+            ServletApp.class.getMethod("countedEnter", Object.class), ServletApp.class.getMethod("countedExit", Object.class)});
+        return true;
+    }
+    public static Object countedEnter(Object request) throws ReflectiveOperationException { ADVICE_ENTERS.incrementAndGet(); return published[0].invoke(null, request); }
+    public static void countedExit(Object token) throws ReflectiveOperationException { ADVICE_EXITS.incrementAndGet(); published[1].invoke(null, token); }
 
     /** One chat call through the JDK HttpClient. The test orders exported spans by start time. */
     static void callProvider(String label) throws IOException, InterruptedException {
@@ -40,8 +59,18 @@ public final class ServletApp {
     }
 
     static final class JakartaServlet extends jakarta.servlet.http.HttpServlet {
-        @Override protected void doGet(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        @Override protected void doGet(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) throws IOException, jakarta.servlet.ServletException {
             if (request.getRequestURI().equals("/appspan")) { applicationSpan(request.getParameter("label")); response.getWriter().write("ok"); return; }
+            if (request.getRequestURI().equals("/forward")) { request.getRequestDispatcher("/call").forward(request, response); return; }
+            if (request.getRequestURI().equals("/dispatch")) {
+                jakarta.servlet.AsyncContext async = request.startAsync();
+                Thread dispatcher = new Thread(() -> {
+                    try { Thread.sleep(50); } catch (InterruptedException ignored) { }
+                    async.dispatch("/call");
+                }, "async-dispatcher");
+                dispatcher.start();
+                return;
+            }
             try { callProvider(request.getParameter("label")); } catch (InterruptedException error) { throw new IOException(error); }
             switch (request.getRequestURI()) {
                 case "/throw" -> throw new IllegalStateException("handler fails after its AI call");

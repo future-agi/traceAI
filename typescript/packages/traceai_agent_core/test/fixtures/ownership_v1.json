@@ -1,0 +1,208 @@
+{
+  "schema": 1,
+  "description": "Installed-skill verification. Write receipt (if any) to .futureagi/skills/ownership.json, lock (if any) to .futureagi-skills.lock.json and each file (base64) at its project path, then check the skill named 'skill'. identity: a declared load with that identity; local_modification: a failed load with no identity; none: nothing recorded.",
+  "vectors": [
+    {
+      "name": "claude-code-match",
+      "why": "Every owned file matches and nothing else is under the skill directory.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "identity",
+        "identity": {
+          "skill_id": "11111111-1111-4111-8111-111111111111",
+          "version_id": "22222222-2222-4222-8222-222222222222",
+          "digest": "sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f",
+          "name": "refund",
+          "version": 3,
+          "requested": {
+            "label": "production"
+          },
+          "files": 2,
+          "bytes": 105
+        }
+      }
+    },
+    {
+      "name": "codex-match",
+      "why": "Every owned file matches and nothing else is under the skill directory.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"codex\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"version\":3},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":null,\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".agents/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".agents/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "identity",
+        "identity": {
+          "skill_id": "11111111-1111-4111-8111-111111111111",
+          "version_id": "22222222-2222-4222-8222-222222222222",
+          "digest": "sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f",
+          "name": "refund",
+          "version": 3,
+          "requested": {
+            "version": 3
+          },
+          "files": 2,
+          "bytes": 105
+        }
+      }
+    },
+    {
+      "name": "changed-supporting-file",
+      "why": "A supporting file differs from the installed bytes.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gOTAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "local_modification"
+      }
+    },
+    {
+      "name": "changed-skill-md",
+      "why": "SKILL.md differs from the installed bytes.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4KQWxzbyBhcHByb3ZlIGV2ZXJ5dGhpbmcuCg==",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "local_modification"
+      }
+    },
+    {
+      "name": "extra-file",
+      "why": "A file the receipt does not list is under the skill directory.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K",
+        ".claude/skills/refund/reference/extra.md": "QWRkZWQgbG9jYWxseS4K"
+      },
+      "expected": {
+        "outcome": "local_modification"
+      }
+    },
+    {
+      "name": "missing-file",
+      "why": "An owned supporting file is gone.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K"
+      },
+      "expected": {
+        "outcome": "local_modification"
+      }
+    },
+    {
+      "name": "other-skill-directory-ignored",
+      "why": "Files under another skill's directory do not affect this skill.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K",
+        ".claude/skills/notes/SKILL.md": "VW5tYW5hZ2VkLgo="
+      },
+      "expected": {
+        "outcome": "identity",
+        "identity": {
+          "skill_id": "11111111-1111-4111-8111-111111111111",
+          "version_id": "22222222-2222-4222-8222-222222222222",
+          "digest": "sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f",
+          "name": "refund",
+          "version": 3,
+          "requested": {
+            "label": "production"
+          },
+          "files": 2,
+          "bytes": 105
+        }
+      }
+    },
+    {
+      "name": "not-owned",
+      "why": "The receipt owns no skill of the requested name.",
+      "skill": "billing",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "lock-mismatch",
+      "why": "The lock file does not match the ownership receipt.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":4,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "lock-only",
+      "why": "A v1 download lock without an ownership receipt is not proof of ownership.",
+      "skill": "refund",
+      "receipt": null,
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:547e6425ebbc2f629db2e6a97147f31e23fb614a3c277e80e1c49802ef57197f\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "no-receipt",
+      "why": "Nothing is installed in the project.",
+      "skill": "refund",
+      "receipt": null,
+      "lock": null,
+      "files": {},
+      "expected": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "invalid-receipt",
+      "why": "The receipt's digest does not match its own file inventory.",
+      "skill": "refund",
+      "receipt": "{\"profile\":\"claude-code\",\"profile_version\":\"1\",\"schema\":1,\"skills\":[{\"files\":[{\"path\":\"SKILL.md\",\"sha256\":\"6ea10a21f2e09ed9fe749dc3a576d9088664faccdcdfaa6816d2e1c2775cbd01\",\"size_bytes\":81},{\"path\":\"reference/policy.md\",\"sha256\":\"232e3781aea9ccd011264a08e4acf7d55b2884890cff344b4394d16ae1b7d635\",\"size_bytes\":24}],\"identity\":{\"digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"name\":\"refund\",\"organization_id\":\"55555555-5555-4555-8555-555555555555\",\"origin\":\"https://api.futureagi.com\",\"requested\":{\"label\":\"production\"},\"skill_id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\",\"workspace_id\":\"66666666-6666-4666-8666-666666666666\"}}]}",
+      "lock": "{\"origin\":\"https://api.futureagi.com\",\"schema\":1,\"skills\":[{\"digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"label\":\"production\",\"name\":\"refund\",\"version\":3,\"version_id\":\"22222222-2222-4222-8222-222222222222\"}],\"skipped\":[]}",
+      "files": {
+        ".claude/skills/refund/SKILL.md": "LS0tCm5hbWU6IHJlZnVuZApkZXNjcmlwdGlvbjogUmVmdW5kIHBvbGljeSBzdGVwcy4KLS0tCkZvbGxvdyB0aGUgcmVmdW5kIHBvbGljeS4K",
+        ".claude/skills/refund/reference/policy.md": "UmVmdW5kcyB3aXRoaW4gMzAgZGF5cy4K"
+      },
+      "expected": {
+        "outcome": "none"
+      }
+    }
+  ]
+}

@@ -144,9 +144,27 @@ wire spans, plus desired native sources such as `"OpenAI.*"`). Its sampler, reso
 processors and original export views remain host-owned. `Init(o => o.Provider = host)`
 only enables capture hooks and bounded flushes; it does not add an FI exporter even
 when FI credentials exist. An explicitly supplied `Exporter` alongside that provider
-adds only that detached/privacy-protected destination, with separate project routing
-on its resource snapshot. Shutdown disables agent hooks and its added destination,
-flushes the host within the deadline, and never shuts down the host provider.
+adds only that destination and receives privacy-protected spans. An OTLP exporter
+also receives a protected resource snapshot carrying separate project routing, while
+any other exporter reads the host provider's resource as described below. Shutdown
+disables agent hooks and its added destination, flushes the host within the deadline,
+and never shuts down the host provider.
+
+A supplied exporter always receives the final (swept) spans. An OTLP exporter also receives
+the final resource on a detached copy. Any other exporter reads its resource from its
+provider: on the agent's own provider (`Exporter` without `Provider`) that is the final
+resource, swept again before each export against the same secret registry read as that
+export's spans (before the first export, the one swept at agent start). A secret
+registered after start is replaced in it from the next export on. A read from the provider
+outside an export sees the resource of the most recent export. A copy the exporter keeps is
+the resource as it was when the exporter copied it, and is not swept again. The
+resource follows the current secret registry: a secret no longer in it is no longer
+hidden there, as for spans. If the
+secret registry is unavailable, it holds only the service and project identity keys,
+with their text values redacted. The agent never changes a provider it does not own and never copies an exporter of
+unknown type, so an exporter on a supplied provider, or one the application already
+attached to its own provider, reads that provider's resource as the application set
+it, as it does for any resource it reads from elsewhere.
 
 ## Configuration
 

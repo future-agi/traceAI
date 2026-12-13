@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: go-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || format('{0}-{1}', github.sha, github.run_id) }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
 
 jobs:
   test:
@@ -258,6 +258,7 @@ jobs:
   langchaingo-compatibility:
     name: langchaingo / ${{ matrix.sdk }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

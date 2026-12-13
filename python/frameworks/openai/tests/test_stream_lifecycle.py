@@ -340,6 +340,11 @@ def test_cancel_async_close_finishes(tracing, base_url, close_method):
                 yield CHUNK_BYTES
 
             async def aclose(self):
+                # httpx2 >= 2.17 lets a cancelled Response.aclose() run again, and asyncio.run's
+                # shutdown of the SDK's stream generators does so. Only the first close blocks,
+                # or that retry waits forever.
+                if closing.is_set():
+                    return
                 closing.set()
                 await asyncio.Event().wait()
 

@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import inspect
+import logging
 import sys
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -164,9 +165,9 @@ class _PrivacySampler(Sampler):
 
 
 class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
-    def __init__(self, wrapped: Tracer, config: TraceConfig = TraceConfig()) -> None:
+    def __init__(self, wrapped: Tracer, config: Optional[TraceConfig] = None) -> None:
         super().__init__(wrapped)
-        self._self_config = config
+        self._self_config = config if config is not None else TraceConfig()
         self._self_id_generator = _IdGenerator()
         self._self_active_sampler: ContextVar[Optional[_PrivacySampler]] = ContextVar(
             "fi_active_sampler", default=None
@@ -550,15 +551,21 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         )
 
 
+_logger = logging.getLogger(__name__)
+
+
 class _ChainContext:
     def __init__(self, span: "FiSpan") -> None:
         self._span = span
 
     def process_output(self, output: ReturnType) -> ReturnType:
-        attributes = getattr(self._span, "attributes", {})
-        has_output = OUTPUT_VALUE in attributes
-        if not has_output:
-            self._span.set_output(value=output)
+        try:
+            attributes = getattr(self._span, "attributes", {})
+            has_output = OUTPUT_VALUE in attributes
+            if not has_output:
+                self._span.set_output(value=output)
+        except Exception:
+            _logger.debug("Failed to record chain output on span", exc_info=True)
         return output
 
 
@@ -575,15 +582,19 @@ def _chain_context(
     streaming: bool = False,
 ) -> Iterator[_ChainContext]:
     span_name = name or _infer_span_name(instance=instance, callable=wrapped)
-    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
-    bound_args.apply_defaults()
-    arguments = bound_args.arguments
+    input_attributes: Dict[str, Any] = {}
+    try:
+        bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
+        bound_args.apply_defaults()
+        arguments = bound_args.arguments
 
-    if len(arguments) == 1:
-        argument = next(iter(arguments.values()))
-        input_attributes = get_input_attributes(argument)
-    else:
-        input_attributes = get_input_attributes(arguments)
+        if len(arguments) == 1:
+            argument = next(iter(arguments.values()))
+            input_attributes = get_input_attributes(argument)
+        else:
+            input_attributes = get_input_attributes(arguments)
+    except Exception:
+        _logger.debug("Failed to serialize chain input attributes", exc_info=True)
 
     start_span = partial(_stream_span, tracer) if streaming else tracer.start_as_current_span
     with start_span(
@@ -600,10 +611,13 @@ class _ToolContext:
         self._span = span
 
     def process_output(self, output: ReturnType) -> ReturnType:
-        attributes = getattr(self._span, "attributes", {})
-        has_output = OUTPUT_VALUE in attributes
-        if not has_output:
-            self._span.set_output(value=output)
+        try:
+            attributes = getattr(self._span, "attributes", {})
+            has_output = OUTPUT_VALUE in attributes
+            if not has_output:
+                self._span.set_output(value=output)
+        except Exception:
+            _logger.debug("Failed to record tool output on span", exc_info=True)
         return output
 
 
@@ -622,23 +636,36 @@ def _tool_context(
     tool_call_id_arg: Optional[str] = None,
 ) -> Iterator[_ToolContext]:
     tool_name = name or _infer_span_name(instance=instance, callable=wrapped)
-    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
-    bound_args.apply_defaults()
-    arguments = bound_args.arguments
-    input_attributes = get_input_attributes(arguments)
-    tool_description = description or _infer_tool_description(wrapped)
-    tool_parameters = parameters or _infer_tool_parameters(
-        callable=wrapped,
-        tool_name=tool_name,
-        tool_description=tool_description,
-    )
-    tool_call_id = _find_tool_call_id(bound_args, tool_call_id_arg)
-    tool_attributes = get_tool_attributes(
-        name=tool_name,
-        description=tool_description,
-        parameters=tool_parameters,
-        tool_call_id=tool_call_id,
-    )
+    input_attributes: Dict[str, Any] = {}
+    tool_attributes: Dict[str, Any] = {}
+    bound_args: Optional[inspect.BoundArguments] = None
+    try:
+        bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
+        bound_args.apply_defaults()
+        arguments = bound_args.arguments
+        input_attributes = get_input_attributes(arguments)
+    except Exception:
+        _logger.debug("Failed to serialize tool input attributes", exc_info=True)
+    try:
+        tool_description = description or _infer_tool_description(wrapped)
+        tool_parameters = parameters or _infer_tool_parameters(
+            callable=wrapped,
+            tool_name=tool_name,
+            tool_description=tool_description,
+        )
+        tool_call_id = (
+            _find_tool_call_id(bound_args, tool_call_id_arg)
+            if bound_args is not None
+            else None
+        )
+        tool_attributes = get_tool_attributes(
+            name=tool_name,
+            description=tool_description,
+            parameters=tool_parameters,
+            tool_call_id=tool_call_id,
+        )
+    except Exception:
+        _logger.debug("Failed to serialize tool metadata attributes", exc_info=True)
     start_span = partial(_stream_span, tracer) if streaming else tracer.start_as_current_span
     with start_span(
         tool_name,
@@ -682,8 +709,12 @@ def _stream_span(tracer: FITracer, name: str, **kwargs: Any) -> Iterator[FiSpan]
     except BaseException as exception:
         if span.is_recording():
             span.record_exception(exception, escaped=True)
+            try:
+                exc_text = str(exception)
+            except Exception:
+                exc_text = f"<unprintable {type(exception).__name__}>"
             span.set_status(
-                Status(StatusCode.ERROR, f"{type(exception).__name__}: {exception}")
+                Status(StatusCode.ERROR, f"{type(exception).__name__}: {exc_text}")
             )
         raise
     finally:

@@ -938,7 +938,10 @@ def _exporter(settings: AutoConfig, kwargs: Mapping[str, Any]) -> Any:
     if transport != Transport.HTTP:
         raise ValueError(f"Invalid transport: {transport}")
     _, endpoint = _normalized_endpoint(settings.base_url)
-    exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"))
+    # The request size limit goes to the exporter built here, as register() passes it to the one it builds; the
+    # constructor validates it the same way and falls back to FI_OTLP_HTTP_MAX_REQUEST_BYTES, then 15 MiB.
+    exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"),
+                                max_request_bytes=kwargs.get("max_request_bytes"))
     # The configured base URL is Future AGI, wherever it is hosted.
     _pin_http_headers(exporter, headers)
     return exporter

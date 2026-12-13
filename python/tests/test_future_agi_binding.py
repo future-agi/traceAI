@@ -209,7 +209,9 @@ def test_a_refused_form_is_not_built_when_future_agi_keys_are_set(form):
         _cls(transport)(endpoint=template.replace("{port}", "50051"), timeout=2)
     message = str(raised.value)
     assert "FI_BASE_URL" in message or "endpoint" in message
-    assert FI_KEY not in message and FI_SECRET not in message and "futureagi" not in message.lower()
+    # The message ends with its code, which may name futureagi; the text before it names no host.
+    text = message.replace(f"(code {getattr(raised.value, 'code', None)})", "")
+    assert FI_KEY not in message and FI_SECRET not in message and "futureagi" not in text.lower()
 
 
 _NO_KEY_FORMS = [f for f in FORMS if f[3] != "fi" and f[0] != "grpc-ipv6"]  # the exporter itself rejects the ipv6 form

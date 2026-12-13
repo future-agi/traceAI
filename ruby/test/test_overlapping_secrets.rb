@@ -192,8 +192,15 @@ class OverlappingSecretsTest < Minitest::Test
     with_limits(MATCH_ROUNDS: 1) { assert_equal "see #{PLACEHOLDER} here", clean('see AAAAAAAAAAAAXYYYYYYYYYYYY here'.sub('AAAAAAAAAAAAX', PLACEHOLDER), ['XYYYYYYYYYYYY']) }
   end
 
+  # The overlap union closes a chain whose secrets all occur in the text by position, before the matcher runs: the matcher
+  # then has no step to take. A chain already broken by a placeholder in the text still goes to the matcher, and the
+  # step cap replaces that value whole.
   def test_hitting_the_step_cap_replaces_the_whole_value
-    with_limits(MATCH_STEPS: 1) { assert_equal PLACEHOLDER, clean("see #{CHAIN_TEXT} here", CHAIN) }
+    with_limits(MATCH_STEPS: 1) do
+      assert_equal "see #{PLACEHOLDER} here", clean("see #{CHAIN_TEXT} here", CHAIN)
+      assert_equal PLACEHOLDER, clean("see #{CHAIN_TEXT.sub(CHAIN[0], PLACEHOLDER)} here", CHAIN.drop(1))
+    end
+    assert_equal "see #{PLACEHOLDER} here", clean("see #{CHAIN_TEXT.sub(CHAIN[0], PLACEHOLDER)} here", CHAIN.drop(1))
   end
 
   # The work counter is an optional argument; a build without it is called with two (its work is then unobserved, and

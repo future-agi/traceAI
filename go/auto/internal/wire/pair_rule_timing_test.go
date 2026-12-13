@@ -15,6 +15,41 @@ const (
 	pairRuleTimingBound = 30 * time.Second
 )
 
+// Measure the value readers' allowed ranges, not elapsed time. On these
+// inputs an unbounded reader would get the whole remaining suffix at each
+// call. Assert the bound before calling it, so a regression fails promptly.
+func TestSweepScanBounds(t *testing.T) {
+	const copies = 16_000
+	prefix := "token" + testEscEquals
+	doc := "token" + testBackslash + testEscEquals
+	for _, tc := range []struct {
+		name, text, want string
+		document         bool
+		calls, window    int
+	}{
+		{"marker", strings.Repeat(prefix+"<omitted ", copies), strings.Repeat(prefix+"<omitted ", copies), false, 0, 0},
+		{"marker after value", strings.Repeat(prefix+"X<omitted ", copies), strings.Repeat(prefix+CredentialRedacted+"<omitted ", copies), false, copies, 1},
+		{"document marker", `{"m":"` + strings.Repeat(doc+"<omitted ", copies) + `"}`, `{"m":"` + strings.Repeat(doc+"<omitted ", copies) + `"}`, true, 0, 0},
+		{"short JSON strings", `[` + strings.Repeat(`"`+doc+`x",`, copies) + `0]`, `[` + strings.Repeat(`"`+doc+CredentialRedacted+`",`, copies) + `0]`, true, copies, 1},
+		{"decoded pieces", `[` + strings.Repeat(`"token=<redacted>\"x",`, copies) + `0]`, `[` + strings.Repeat(`"token=<redacted>",`, copies) + `0]`, true, copies, len(CredentialRedacted) + 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPairScan(tc.text, nil)
+			calls := 0
+			got := p.sweep(tc.document, true, func(start int, header bool) int {
+				calls++
+				if calls > tc.calls || p.limit != start+tc.window {
+					t.Fatalf("reader %d given [%d,%d)", calls, start, p.limit)
+				}
+				return p.sweepValueEnd(start, header)
+			})
+			if calls != tc.calls || got != tc.want {
+				t.Fatalf("wrong output or reader count: got %d calls; want %d", calls, tc.calls)
+			}
+		})
+	}
+}
+
 func TestPairRuleLinearTime(t *testing.T) {
 	units := []struct{ name, unit string }{
 		{"question-marks", "q=" + strings.Repeat("?", 9) + "token=v&"},
@@ -24,12 +59,16 @@ func TestPairRuleLinearTime(t *testing.T) {
 		{"word-separators", "--token a=b:c%3Dd "},
 		{"quoted-equals", `"token"=v `},
 		{"encoded-escapes", "--token\n" + strings.Repeat("%41", 40) + "=v "},
+		// A JSON-escaped '=' (one backslash, then u003d) read only by the final emit.
+		{"escaped-equals", "token" + "\\" + "u003d" + "v "},
+		// A long backslash run before an escaped '=' after a one-letter name (no pair), then a pair whose value ends at ", a=1".
+		{"escaped-backslash-runs", "m" + strings.Repeat("\\", 40) + "u003dx token" + "\\" + "u003a" + "v, a=1, "},
 	}
 	export := func(value string) (string, time.Duration) {
 		start := time.Now()
 		budget := newPrivacyBudget()
 		budget.nodes, budget.bytes = 1<<30, 1<<30
-		got := privacyWalk(value, "", nil, budget, 0, mediaHint{}, nil, false).(string)
+		got := privacyExportWalk(value, "", nil, budget, 0, mediaHint{}, nil, false).(string)
 		return got, time.Since(start)
 	}
 	for _, u := range units {

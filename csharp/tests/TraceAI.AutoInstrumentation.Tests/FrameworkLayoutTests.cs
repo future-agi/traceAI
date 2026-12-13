@@ -33,4 +33,11 @@ public class FrameworkLayoutTests : InitIsolation
             links.GetMethod("Add",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!=null,
             links.FullName+" "+string.Join(";",links.GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public).Select(c=>c.ToString())));
     }
+    [Fact]
+    public void TracerProviderResourceFieldIsRecognized()
+    {
+        var sdk=typeof(Sdk).Assembly.GetType("OpenTelemetry.Trace.TracerProviderSdk");
+        Assert.True(RuntimeLayout.ProviderResource!=null,"TracerProviderSdk Resource fields: "+string.Join(";",
+            sdk?.GetFields(BindingFlags.Instance|BindingFlags.NonPublic).Where(f=>f.FieldType==typeof(Resource)).Select(f=>f.Name)??["type not found"]));
+    }
 }

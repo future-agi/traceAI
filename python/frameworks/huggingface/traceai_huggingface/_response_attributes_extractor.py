@@ -1,13 +1,15 @@
 import logging
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
-from fi_instrumentation import safe_json_dumps
+from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     MessageAttributes,
     SpanAttributes,
 )
 from opentelemetry.util.types import AttributeValue
+
+from traceai_huggingface._utils import _hides_tool_calls
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -95,6 +97,9 @@ class _TextGenerationResponseAttributesExtractor:
 class _ChatCompletionResponseAttributesExtractor:
     """Extract span attributes from HuggingFace chat_completion response."""
 
+    def __init__(self, config: Optional[TraceConfig] = None) -> None:
+        self._config = config if isinstance(config, TraceConfig) else TraceConfig()
+
     def get_attributes(
         self,
         response: Optional[Any],
@@ -179,6 +184,9 @@ class _ChatCompletionResponseAttributesExtractor:
 
                 if tool_calls:
                     yield f"huggingface.choices.{i}.tool_calls_count", len(tool_calls)
+                # The core mask does not know these provider keys, so the tool
+                # call names and arguments are guarded here; the count is kept.
+                if tool_calls and not _hides_tool_calls(self._config):
                     for j, tc in enumerate(tool_calls[:5]):  # Limit to 5
                         if hasattr(tc, "function"):
                             func = tc.function

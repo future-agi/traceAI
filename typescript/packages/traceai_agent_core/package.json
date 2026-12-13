@@ -100,6 +100,7 @@
     "build": "node build.cjs",
     "test": "node --test --test-concurrency=4 test/*.test.cjs test/forks/*/*.test.cjs",
     "test:conformance": "node test/conformance/run.cjs",
+    "test:bench": "node --test --test-concurrency=1 test/skills-timing.bench.cjs",
     "prepare": "pnpm run build"
   },
   "files": [

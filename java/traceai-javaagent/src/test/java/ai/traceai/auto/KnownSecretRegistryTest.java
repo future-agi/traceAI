@@ -231,15 +231,16 @@ class KnownSecretRegistryTest {
         assertEquals("x<redacted>DEFGHIJKL", first.snapshot().scrub(text));
         assertEquals("x<redacted>DEFGHIJKL", second.snapshot().scrub(text));
     }
-    /** Known secrets are applied one at a time, longest first (one length in a fixed order), before the pair rule, never merged into
-     *  one span: each expectation is the shared reference's export of the text with the two secrets registered, in either order. */
+    /** Known secrets are applied one at a time, longest first (one length in a fixed order), before the pair rule, which reads the
+     *  text that pass wrote; the overlap union then writes each run of overlapping occurrences as one placeholder, after the pair rule.
+     *  Each expectation is the shared reference's export of the text with the two secrets registered, in either order. */
     @Test void overlappingSecretsNextToACredentialNameAreAppliedOneAtATimeBeforeThePairRule() {
         String[][] cases = {
-            {"abcTAILV", "TAILVpas", "log abcTAILVpassword=v1 then", "log abc<redacted>sword=v1 then", "log abc<redacted>sword=v1 then"},
+            {"abcTAILV", "TAILVpas", "log abcTAILVpassword=v1 then", "log <redacted>sword=v1 then", "log <redacted>sword=v1 then"},
             {"abcTAILV", "TAILVpas", "log TAILVpassword=v1 abcTAILVtoken: v2", "log <redacted>sword=v1 <redacted>token: <redacted>", "log <redacted>sword=v1 <redacted>token: <redacted>"},
             {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcTAILVpassword=v1 then", "log abcTAILVpassword=<redacted>", "log abcTAILVpassword=<redacted>"},
-            {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcdTAILVTAILVword=v1 then", "log abcd<redacted>d=v1 then", "log abcd<redacted>d=v1 then"},
-            {"abcTAILV", "TAILVpas", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?abc<redacted>sword=<redacted>&k=1", "https://h.example/p?abc<redacted>sword=<redacted>&k=1"},
+            {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcdTAILVTAILVword=v1 then", "log <redacted>d=v1 then", "log <redacted>d=v1 then"},
+            {"abcTAILV", "TAILVpas", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?<redacted>sword=<redacted>&k=1", "https://h.example/p?<redacted>sword=<redacted>&k=1"},
             {"abcdTAILVTAIL", "TAILVTAILVwor", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?abcTAILVpassword=<redacted>", "https://h.example/p?abcTAILVpassword=<redacted>&k=1"},
         };
         List<String> failures = new ArrayList<>();

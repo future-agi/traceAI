@@ -157,7 +157,7 @@ const DISPATCHER_ROWS: Row[] = [
 ];
 
 /** What the transport the exporter built will actually send and dial. */
-function outgoing(exporter: unknown, transport: "http" | "grpc"): { headers: Record<string, string>; tls: boolean; host: string } {
+async function outgoing(exporter: unknown, transport: "http" | "grpc"): Promise<{ headers: Record<string, string>; tls: boolean; host: string }> {
   const parameters = (exporter as any)._delegate._transport._parameters;
   if (transport === "grpc") {
     const metadata = parameters.metadata() as grpc.Metadata;
@@ -166,7 +166,8 @@ function outgoing(exporter: unknown, transport: "http" | "grpc"): { headers: Rec
     return { headers, tls: parameters.credentials()._isSecure(), host: String(parameters.address).replace(/:\d+$/, "") };
   }
   const http = (exporter as any)._delegate._transport._transport._parameters;
-  const headers = Object.fromEntries(Object.entries(http.headers() as Record<string, string>).map(([name, value]) => [name.toLowerCase(), value]));
+  const rawHeaders = await http.headers();
+  const headers = Object.fromEntries(Object.entries(rawHeaders as Record<string, string>).map(([name, value]) => [name.toLowerCase(), value]));
   const url = new URL(http.url);
   return { headers, tls: url.protocol === "https:", host: url.hostname.replace(/^\[|\]$/g, "") };
 }
@@ -207,7 +208,7 @@ describe("the one decider, over the table", () => {
 });
 
 describe("the same table, end to end through each transport", () => {
-  test.each(ROWS)("$name", row => {
+  test.each(ROWS)("$name", async row => {
     const { metadata, headers } = setup(row);
     if (row.fiEnv) { if (row.transport === "grpc") process.env.FI_GRPC_COLLECTOR_ENDPOINT = row.target; else process.env.FI_BASE_URL = row.target; }
     const options: Record<string, unknown> = { ...(row.fiEnv ? {} : { endpoint: row.target }), ...(headers ? { headers } : {}), ...(metadata ? { metadata } : {}),
@@ -220,7 +221,7 @@ describe("the same table, end to end through each transport", () => {
       return;
     }
     expect(error).toBeUndefined();
-    const sent = outgoing(exporter, row.transport);
+    const sent = await outgoing(exporter, row.transport);
     expect(sent.host).toBe(row.expect.host);
     expect(sent.tls).toBe(row.expect.tls);
     expect(sentKeys(sent.headers)).toBe(row.expect.keysSent);

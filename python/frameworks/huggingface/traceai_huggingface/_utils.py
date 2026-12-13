@@ -39,6 +39,30 @@ def _input_hidden(tracer: Any) -> bool:
     return bool(config is not None and (config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images))
 
 
+def _hides_tool_definitions(config: Any) -> bool:
+    """Whether the request's ``tools`` and ``tool_choice`` are left off the span.
+
+    The core mask has no rule for the ``huggingface.*`` keys, so they are guarded here. They follow
+    ``hide_inputs``, as the core does for ``gen_ai.tool.definitions``: they are a separate request
+    parameter, not part of the input messages. The tool count is kept.
+    """
+    return bool(config is not None and config.hide_inputs)
+
+
+def _hides_tool_calls(config: Any) -> bool:
+    """Whether the response's tool call names and arguments are left off the span.
+
+    They follow every output hide setting (``hide_outputs``, ``hide_output_messages`` and
+    ``hide_output_text``), the same settings under which the core redacts ``output.value``, which
+    carries these tool calls in the response JSON. This applies on the non-stream and stream paths
+    alike. The tool call count is kept.
+    """
+    return bool(
+        config is not None
+        and (config.hide_outputs or config.hide_output_messages or config.hide_output_text)
+    )
+
+
 def _field(obj: Any, name: str) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(name)

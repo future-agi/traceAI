@@ -111,7 +111,37 @@ class NpmTests(unittest.TestCase):
             npm_release.verify(Path('/fixture'), packages, Path('/dist'), Path(d))
             self.assertFalse((Path(d) / 'published').exists())
         self.assertEqual([c[-1] for c in commands if c[:2] == ['npm', 'install']], ['/dist/fresh.tgz'])
+        self.assertIn(['npm', 'audit', '--omit=dev', '--audit-level=moderate'], commands)
         self.assertEqual(sum(c[0] == 'node' for c in commands), 2, 'CJS require and ESM import of the fresh package')
+
+    def test_validate_tarball_contents_rejects_tests_and_vectors(self):
+        import io
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / 'bad.tgz'
+            with tarfile.open(bad, 'w:gz') as tf:
+                for member in ('package/dist/index.js', 'package/src/__tests__/foo.test.ts'):
+                    info = tarfile.TarInfo(member)
+                    info.size = 2
+                    tf.addfile(info, io.BytesIO(b'ok'))
+            with self.assertRaisesRegex(ValueError, 'forbidden test/fixture files'):
+                npm_release.validate_tarball_contents(bad)
+
+            bad_vec = Path(d) / 'bad-vec.tgz'
+            with tarfile.open(bad_vec, 'w:gz') as tf:
+                info = tarfile.TarInfo('package/vectors/cases.json')
+                info.size = 2
+                tf.addfile(info, io.BytesIO(b'{}'))
+            with self.assertRaisesRegex(ValueError, 'forbidden test/fixture files'):
+                npm_release.validate_tarball_contents(bad_vec)
+
+            clean = Path(d) / 'clean.tgz'
+            with tarfile.open(clean, 'w:gz') as tf:
+                info = tarfile.TarInfo('package/dist/index.js')
+                info.size = 2
+                tf.addfile(info, io.BytesIO(b'ok'))
+            npm_release.validate_tarball_contents(clean)
 
     def test_publish_waits_for_every_dependency_before_uploading_consumer(self):
         packages = [{'name': n, 'version': '1.0.0', 'workspace_dependencies': deps, 'tag': n,

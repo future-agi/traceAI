@@ -18,8 +18,8 @@ const schema = new Map<string, (v: unknown) => boolean>([
     id: uuid, version_id: uuid, name: slug, digest, version, requested_version: version, requested_label: label,
   }).map(([key, check]): [string, (v: unknown) => boolean] => [`${prefix}.${key}`, check])),
   ["fi.skill.files", count], ["fi.skill.bytes", count], ["fi.skill.via_context.version_id", uuid],
-  ["fi.skill.load.via", v => ["sdk.read_file", "sdk.read_all", "context.read", "deepagents.read", "explicit", "lock"].some(s => v === s)],
-  ["fi.skill.load.evidence", v => v === "delivered" || v === "declared"], ["fi.skill.load.cached", flag], ["fi.skill.load.root_file", flag],
+  ["fi.skill.load.via", v => ["sdk.read_file", "sdk.read_all", "context.read", "deepagents.read", "explicit", "lock", "host.claude-code", "host.codex"].some(s => v === s)],
+  ["fi.skill.load.evidence", v => v === "delivered" || v === "agent_read" || v === "declared"], ["fi.skill.load.cached", flag], ["fi.skill.load.root_file", flag],
   ["fi.skills.version_ids", list(uuid)], ["fi.skills.ids", list(uuid)], ["fi.skills.refs", list(ref)],
   ["fi.skills.count", count], ["fi.skills.truncated", flag], ["fi.context.binding_id", uuid], ["fi.context.session_id", uuid],
   ["fi.context.linked_skill_version_ids", list(uuid)], ["gen_ai.agent.name", slug], ["gen_ai.agent.id", uuid],
@@ -54,3 +54,10 @@ export function startingStandalone<T>(start: () => T): T {
   try { return start(); } finally { standaloneStarts--; }
 }
 export const inStandaloneStart = () => standaloneStarts > 0;
+
+let fiTracerStarts = 0;
+export function startingFITracer<T>(start: () => T): T {
+  fiTracerStarts++;
+  try { return start(); } finally { fiTracerStarts--; }
+}
+export const inFITracerStart = () => fiTracerStarts > 0;

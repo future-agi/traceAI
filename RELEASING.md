@@ -97,13 +97,16 @@ Sources: [PyPI publisher setup](https://docs.pypi.org/trusted-publishers/adding-
 ### npm
 
 - [x] **`NPM_TOKEN`** (set 2026-10-29): granular token `traceai-github-release`, read and write on the `@traceai` scope only, bypass 2FA, **expires 2027-01-27**. It publishes the first release, including first-time package names, which cannot have a trusted publisher until they exist.
-- [ ] **Move to npm trusted publishing before January 2027.** npm removes direct publishing with 2FA-bypass tokens then. The workflow already installs npm 11.21.1 and has `id-token: write` in both the caller and the reusable job. npm tries OIDC first and falls back to the token.
+- [ ] **Move to npm trusted publishing before January 2027.** npm removes direct publishing with 2FA-bypass tokens then. The workflow already installs npm 11.21.1, and the `Publish TypeScript` job in `release.yml` is the only job with `id-token: write`. npm tries OIDC first and falls back to the token.
   - **Timing:** a new npm trusted publisher expires if it is not used within **2 days**, so configure them right before a release, not in advance.
-  - **Per package:** for each `@traceai` package, go to Settings → Trusted publisher → GitHub Actions and enter owner `future-agi`, repository `traceAI`, workflow **`release.yml`** (npm checks the calling workflow when `workflow_call` is used), with no environment. Allow `npm publish`.
+  - **Per package:** for each `@traceai` package, go to Settings → Trusted publisher → GitHub Actions and enter owner `future-agi`, repository `traceAI`, workflow **`release.yml`** (the publish job runs in that top-level workflow) and environment **`npm-publish`**. Allow `npm publish`.
   - **Enable the OIDC-only path:** after configuring the per-package trusted publishers, set the GitHub Actions repository variable **`NPM_TRUSTED_PUBLISHING=true`** before deleting `NPM_TOKEN`. The credential gate accepts either this explicit opt-in or an existing token; the opt-in does not configure npm's trusted publishers for you.
   - **After a successful OIDC release:** set each package's publishing access to "Require two-factor authentication and disallow tokens", then revoke the token and delete the `NPM_TOKEN` secret. Keep `NPM_TRUSTED_PUBLISHING=true` for future releases.
 - A non-dry-run main release with pending npm uploads or tag/release reconciliation **fails** if neither a token nor the trusted-publishing opt-in is configured. PRs, dry runs and selections with no pending npm releases do not require npm credentials. An enabled but incorrectly configured trusted publisher fails at npm rather than silently skipping publication.
 - [ ] Publishing uses `npm publish <verified tarball> --access public --provenance` on a GitHub-hosted Linux runner. `package.json` `repository.url` must match the GitHub repository for trusted publishing. Already-published names are never renamed.
+- [ ] Create the GitHub environment **`npm-publish`**, add the release maintainers as **required reviewers** and restrict deployment branches to **`main`**. GitHub creates a missing environment on first use without any protection rule, so the approval step exists only once this is configured. Keep `NPM_TOKEN` a repository secret: the plan job's credential gate tests only whether it is set, and the publish job is the only job that passes its value to npm.
+
+**Protected npm publishing.** The npm release runs as two jobs. `Build TypeScript` (`release-typescript.yml`) checks out without persisted credentials, installs, builds, packs and clean-installs the exact tarballs with read-only repository access and no secrets, then uploads the verified tarballs as the `npm-packages` artifact. `Publish TypeScript` in `release.yml` starts only after that build succeeded and reported `verified=true`, and only on a release event with an npm credential; it is the only job with `NPM_TOKEN` and `id-token: write`, and it runs in the protected **`npm-publish`** environment. When a release run reaches it, GitHub pauses the job as *Waiting* and asks the required reviewers to approve: open the run, select **Review deployments**, tick `npm-publish` and select **Approve and deploy**. The job then downloads exactly the verified tarballs and publishes them in dependency order. Rejecting the deployment uploads nothing to npm; the other ecosystems carry on and the Release verdict reports the TypeScript result.
 
 ### Maven Central: primary Java distribution
 
@@ -130,11 +133,13 @@ The NuGet publisher is enabled only when `nuget-build` succeeds and `publish_nug
 - [ ] On **rubygems.org**, create a Trusted Publisher for each gem: **`traceai-auto`** and **`traceai-roast`**. Use repository owner **`future-agi`**, repository **`traceAI`**, workflow filename **`release.yml`**, and environment **`rubygems`**.
 - [ ] Create the GitHub environment **`rubygems`** and restrict deployment branches to **`main`**.
 - [ ] Once both publisher entries are configured, set repository **variable** **`RUBYGEMS_TRUSTED_PUBLISHING=true`** (lowercase `true`). No stored RubyGems API key or token fallback is used.
-- [ ] The read-only **`ruby-build`** job uses Ruby **3.3**, builds each planned gemspec, and uploads a tag-named artifact. The top-level **`ruby`** job uses the pinned `rubygems/configure-rubygems-credentials` action with `id-token: write` and `trusted-publisher: true`, then pushes only that artifact to rubygems.org.
+- [ ] The read-only **`ruby-build`** job uses Ruby **3.3**, builds each planned gemspec, installs the exact gem into a clean gem home (without loading its code) to check its name, version and packaged files, and uploads a tag-named artifact only after that check passed. The top-level **`ruby`** job uses the pinned `rubygems/configure-rubygems-credentials` action with `id-token: write` and `trusted-publisher: true`, then pushes only that artifact to rubygems.org.
 - [ ] Publication requires a successful **`ruby-build`** and **`publish_ruby=true`**: the same main/non-PR/non-dry-run release-event gate plus the explicit RubyGems opt-in. The opt-in does not create or validate the registry's trusted publishers; a misconfigured publisher fails the upload.
 - [ ] Both fresh uploads and reconciliation must observe the planned version in **`https://rubygems.org/api/v1/versions/<name>.json`** before the GitHub tag/release is created. Already-published versions skip gem building, artifact upload/download, OIDC login and gem push; reruns only verify the registry and repair missing tags/releases. Both Ruby jobs contribute to the final Release verdict.
 
 Missing credentials disable uploads for that ecosystem and emit a warning; build/check jobs still run. Go can create its source tags on main without registry credentials. Setup does not retroactively start a failed/finished run: rerun Release after finishing the checklist.
+
+**Short-lived artifacts.** Every `actions/upload-artifact` step in the release workflows and the test workflows sets `retention-days: 1`. Release artifacts (the plan, distributions, tarballs and gems) are handed from a build job to a publish job inside the same workflow run, and no later run downloads them, so none is kept longer. Approve a waiting `npm-publish` deployment, and rerun a failed publish job, within a day of the build; after that its artifact has expired and the job cannot download it. Use **Re-run all jobs** instead: the run builds and verifies again, and versions already on a registry are reconciled, not uploaded again.
 
 ## Checks and dry runs
 
@@ -146,7 +151,10 @@ python3 .github/release/release_plan.py --check
 python3 .github/release/release_plan.py --offline
 python3 .github/release/release_plan.py                    # read-only live registry queries
 python3 .github/release/release_plan.py --only traceAI-openai @traceai/openai
+python3 .github/release/release_plan.py --only python:fi-instrumentation-otel   # the name is also a NuGet package
 ```
+
+`--only` (and the dispatch `packages` input) selects by package name. A name that exists in more than one ecosystem, such as `fi-instrumentation-otel` on PyPI and NuGet, is refused unless it is written as `ecosystem:name`, so one selection cannot publish a name to two registries. Each tag, which also names the build artifact and the GitHub release, must be unique across ecosystems; `--check` enforces this.
 
 For the real release-please strategy regression test (offline after installing the tool):
 

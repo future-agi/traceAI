@@ -74,6 +74,8 @@ class FiTracingProcessor(TracingProcessor):
         self._tokens: dict[str, object] = {}
         self._trace_inputs: dict[str, Any] = {}
         self._trace_outputs: dict[str, Any] = {}
+        self._trace_errors: dict[str, Status] = {}
+        self._trace_fallback_errors: dict[str, Status] = {}
         self._reverse_handoffs_dict: OrderedDict[str, str] = OrderedDict()
 
     def on_trace_start(self, trace: Trace) -> None:
@@ -98,6 +100,8 @@ class FiTracingProcessor(TracingProcessor):
         """
         initial_input = self._trace_inputs.pop(trace.trace_id, None)
         final_output = self._trace_outputs.pop(trace.trace_id, None)
+        trace_error = self._trace_errors.pop(trace.trace_id, None)
+        fallback_error = self._trace_fallback_errors.pop(trace.trace_id, None)
         if root_span := self._root_spans.pop(trace.trace_id, None):
             try:
                 if initial_input:
@@ -117,7 +121,15 @@ class FiTracingProcessor(TracingProcessor):
                 logger.warning("Failed to convert trace attributes")
             finally:
                 try:
-                    root_span.set_status(Status(StatusCode.OK))
+                    if getattr(trace, "error", None):
+                        root_status = _get_span_status(trace)
+                    elif trace_error is not None:
+                        root_status = trace_error
+                    elif fallback_error is not None and not final_output:
+                        root_status = fallback_error
+                    else:
+                        root_status = Status(StatusCode.OK)
+                    root_span.set_status(root_status)
                 finally:
                     root_span.end()
 
@@ -173,7 +185,13 @@ class FiTracingProcessor(TracingProcessor):
                         end_time = _as_utc_nano(datetime.fromisoformat(span.ended_at))
                     except ValueError:
                         pass
-                otel_span.set_status(status=_get_span_status(span))
+                span_status = _get_span_status(span)
+                if span_status.status_code == StatusCode.ERROR:
+                    if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+                        self._trace_errors.setdefault(span.trace_id, span_status)
+                    else:
+                        self._trace_fallback_errors.setdefault(span.trace_id, span_status)
+                otel_span.set_status(status=span_status)
             finally:
                 otel_span.end(end_time)
 
@@ -254,8 +272,14 @@ class FiTracingProcessor(TracingProcessor):
 
     def shutdown(self) -> None:
         """Called when the application stops."""
-        # TODO
-        pass
+        self._root_spans.clear()
+        self._otel_spans.clear()
+        self._tokens.clear()
+        self._trace_inputs.clear()
+        self._trace_outputs.clear()
+        self._trace_errors.clear()
+        self._trace_fallback_errors.clear()
+        self._reverse_handoffs_dict.clear()
 
 
 def _as_utc_nano(dt: datetime) -> int:

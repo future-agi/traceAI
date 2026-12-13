@@ -22,6 +22,17 @@ with Python 3.15. Use Python 3.14 or earlier for
 silently omitted, and it does not restrict core-only or `[grpc]` installs.
 Framework instrumentors have their own runtime constraints.
 
+**New Python evaluation projects:** use Agent Learning Kit in a fresh virtual
+environment (`python -m pip install agent-learning-kit==0.3.7`). It provides
+`fi.alk.evals` and depends on the **base** tracing distribution. Normal HTTP
+or gRPC tracing does not require the standalone `ai-evaluation` wheel.
+
+The `[evaluation]` extra of `fi-instrumentation-otel==1.5.0` still declares
+both `ai-evaluation` and the platform SDK `futureagi`. Keep existing pinned
+environments separate; do not add that extra to your kit environment, and do
+not install the kit over `futureagi==0.7.0`. Those two wheels overwrite some
+of the same `fi/` files, even when their dependencies resolve successfully.
+
 ## Quickstart
 
 Use Python 3.10–3.13 for this OpenAI example.
@@ -141,6 +152,14 @@ With zero-code tracing, the copy of each span sent to Future AGI also passes the
 ## Use your OpenTelemetry pipeline
 
 Pass your own OpenTelemetry `TracerProvider` to `OpenAIInstrumentor().instrument(tracer_provider=provider)` to use an existing exporter. The `register()` helper configures Future AGI by default. On current source, `register(span_exporter=...)` replaces that destination; older published versions may not include this option.
+
+### OTLP/HTTP request size
+
+The HTTP exporter keeps each uncompressed protobuf request at or under 15 MiB by default, below the collector's 16 MiB body limit. `max_export_batch_size` counts spans, not bytes, so a batch of large spans can be bigger than that. Each batch is measured before it is sent: a batch that fits is sent as one request, as before; a larger batch is split at span boundaries, in span order, into requests that each fit. If one of those requests fails, the export reports a failure and the remaining requests are not sent. The deadline is the exporter's timeout from the start of the export; it is checked before every request, so no request starts after it, and none is sent after the exporter shuts down. Known limit: on releases whose export takes no per-call timeout, the one chunk in flight may run up to the upstream exporter's own timeout, plus its retries, past the deadline.
+
+A span that does not fit in a request on its own is dropped, with a warning that reports only span counts and byte sizes (logged at most once a minute per exporter; drops in between are reported by the next one), and is counted in `HTTPSpanExporter.oversize_spans_dropped`. To change the limit, use `register(max_request_bytes=8 * 1024 * 1024)` or set `FI_OTLP_HTTP_MAX_REQUEST_BYTES=8388608` before the exporter is created; the keyword takes precedence. Lower it if your collector's own limit is lower, because a request it refuses is not retried in smaller parts.
+
+This applies to the HTTP exporter that `register()`, `fi_instrumentation.init()`, `BatchSpanProcessor` and `SimpleSpanProcessor` create, and to `HTTPSpanExporter` built directly. An exporter you pass with `register(span_exporter=...)` is used as given: if it is itself an `HTTPSpanExporter`, or wraps one (for example `StrandsSpanExporter(HTTPSpanExporter())`), it splits batches with its own limit and may drop oversize spans. Only exporters that are not `HTTPSpanExporter` (gRPC or other classes) are unchanged.
 
 ### OTLP headers from the environment
 

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
 
 import opentelemetry.context as context_api
-from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
 from fi_instrumentation.fi_types import SpanAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
@@ -20,7 +20,12 @@ from traceai_huggingface._response_attributes_extractor import (
     _FeatureExtractionResponseAttributesExtractor,
     _TextGenerationResponseAttributesExtractor,
 )
-from traceai_huggingface._utils import _finish_tracing, _response_view, _to_dict
+from traceai_huggingface._utils import (
+    _finish_tracing,
+    _hides_tool_calls,
+    _response_view,
+    _to_dict,
+)
 from traceai_huggingface._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,9 @@ class _WithTracer(ABC):
     def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+        # Use the exact FITracer config: explicit options override environment values.
+        config = getattr(tracer, "_self_config", None)
+        self._config = config if isinstance(config, TraceConfig) else TraceConfig()
 
     @contextmanager
     def _start_as_current_span(
@@ -239,8 +247,8 @@ class _ChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -336,7 +344,9 @@ class _ChatCompletionWrapper(_WithTracer):
                     span._span.set_attribute(
                         f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message.content", full_content
                     )
-                    if tool_calls:
+                    # Set directly on the span, so the core mask has no rule for
+                    # this provider key: the output settings are applied here.
+                    if tool_calls and not _hides_tool_calls(self._config):
                         span._span.set_attribute("huggingface.tool_calls", safe_json_dumps(tool_calls))
                     _finish_tracing(
                         status=trace_api.Status(status_code=trace_api.StatusCode.OK),
@@ -359,8 +369,8 @@ class _AsyncChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,

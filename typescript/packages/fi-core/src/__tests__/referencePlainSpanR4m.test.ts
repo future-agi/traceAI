@@ -30,7 +30,9 @@ const cases = [
     input: 'begin "https://e.invalid/?%74oken=&safe=qLBG3D7DPVPLNT&password=f5FDjxBcI2PLNT&tail=jr8tZIzREWPLNT" end',
     secrets: ["&safe=qLBG3D7DPVPLNT", "VPLNT&password=f5FDjxBcI2PLNT&tail="],
     hidden: ["&safe=", "qLBG3D7DPVPLNT", "&password=", "f5FDjxBcI2PLNT", "&tail="],
-    kept: ['begin "https://e.invalid/?%74oken='],
+    // The empty %74oken value gets an inserted placeholder, a rewrite with no position record: the run of both values meets the URL
+    // token, which is then one placeholder (Reference.close_overlaps, fail closed on a rewritten URL token).
+    kept: ['begin "'],
     d2: 'begin "https://e.invalid/?%74oken=<redacted>',
   },
   {
@@ -38,7 +40,7 @@ const cases = [
     input: 'begin "https://e.invalid/?%74oken=&safe=qLBG3D7DPVPLNT&next=pass%77ord%3Df5FDjxBcI2PLNT&tail=jr8tZIzREWPLNT" end',
     secrets: ["&safe=qLBG3D7DPVPLNT", "VPLNT&next=pass%77ord%3Df5FDjxBcI2PLNT&tail="],
     hidden: ["&safe=", "qLBG3D7DPVPLNT", "&next=pass%77ord", "f5FDjxBcI2PLNT", "&tail="],
-    kept: ['begin "https://e.invalid/?%74oken='],
+    kept: ['begin "'],
   },
   {
     name: "a registered value over 'sk-pr' leaves the key shape hidden",

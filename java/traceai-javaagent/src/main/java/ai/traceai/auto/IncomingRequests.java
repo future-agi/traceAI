@@ -19,7 +19,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 /**
  * Joins the caller's trace on incoming servlet requests.
  *
- * <p>While {@code HttpServlet#service} or a subclass's override of it runs (jakarta.servlet and
+ * <p>While the agent is active and {@code HttpServlet#service} or a subclass's override of it runs (jakarta.servlet and
  * javax.servlet, so Spring MVC, Jersey and CXF on Tomcat, Jetty and Undertow too), the request's W3C {@code traceparent} and {@code tracestate}
  * become the agent's current context on the request thread. AI calls made there take the remote
  * span as their parent, and the agent's parent-based sampler applies the caller's sampled flag and
@@ -34,6 +34,13 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
  */
 public final class IncomingRequests {
     static final String INTEGRATION = "servlet";
+    /**
+     * System property holding this JVM's {@code Method[] {enter, exit}} for the servlet advice. Advice code is
+     * inlined into application classes and cannot keep a static field, so this per-JVM entry is its cache. It is
+     * published only while the servlet integration is enabled. Its value is not a String: code that writes every
+     * system property out through {@code Properties.store} or {@code Properties.list} meets it.
+     */
+    static final String ADVICE = "traceai.auto.servlet.advice";
     private static final Set<String> SERVLETS = Set.of("jakarta.servlet.http.HttpServlet", "javax.servlet.http.HttpServlet");
     private static final Set<String> REQUESTS = Set.of("jakarta.servlet.http.HttpServletRequest", "javax.servlet.http.HttpServletRequest");
     /** Set while the outermost service call of a request runs on this thread; nested calls change nothing. */
@@ -97,14 +104,26 @@ public final class IncomingRequests {
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(ServiceAdvice.class).on(named("service").and(isPublic())
                     .and(takesArguments(2)).and(takesArgument(0, namedOneOf("jakarta.servlet.ServletRequest", "javax.servlet.ServletRequest"))))))
                 .installOn(instrumentation);
+            if (TraceAIAuto.transportEnabled(INTEGRATION)) publishAdvice();
         } catch (Throwable ignored) { TraceAIAuto.integrationFailed(INTEGRATION); }
+    }
+
+    /**
+     * Resolves the advice targets once, as the advice itself would (through the system class loader), and publishes
+     * them for every servlet call in this JVM. The first copy of the agent to publish keeps the entry.
+     */
+    static void publishAdvice() {
+        try {
+            Class<?> type = ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests");
+            System.getProperties().putIfAbsent(ADVICE, new Method[] {type.getMethod("enter", Object.class), type.getMethod("exit", Object.class)});
+        } catch (Throwable ignored) { }
     }
 
     /** Called reflectively from the servlet advice; returns an undo token, or null when nothing changed. */
     public static Object enter(Object request) {
         try {
             if (INSIDE.get() != null) return null;
-            if (!TraceAIAuto.transportEnabled(INTEGRATION) || TraceAIAuto.besideOtelJavaAgent()) return null;
+            if (TraceAIAuto.currentRuntime() == null || !TraceAIAuto.transportEnabled(INTEGRATION) || TraceAIAuto.besideOtelJavaAgent()) return null;
             Context current = Context.current();
             Context extracted = W3CTraceContextPropagator.getInstance().extract(current, request, GETTER);
             SpanContext remote = Span.fromContext(extracted).getSpanContext();
@@ -133,13 +152,22 @@ public final class IncomingRequests {
     }
 
     public static class ServiceAdvice {
+        // The handles come from the published entry (ADVICE is a compile-time constant, so the inlined code holds the
+        // key itself); the lookup below runs only while the entry is absent.
         @Advice.OnMethodEnter(suppress = Throwable.class)
         public static Object enter(@Advice.Argument(0) Object request) throws Exception {
-            return ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("enter", Object.class).invoke(null, request);
+            Object handles = System.getProperties().get(ADVICE);
+            Method enter = handles instanceof Method[] ? ((Method[])handles)[0]
+                : ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("enter", Object.class);
+            return enter.invoke(null, request);
         }
         @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
         public static void exit(@Advice.Enter Object token) throws Exception {
-            if (token != null) ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("exit", Object.class).invoke(null, token);
+            if (token == null) return;
+            Object handles = System.getProperties().get(ADVICE);
+            Method exit = handles instanceof Method[] ? ((Method[])handles)[1]
+                : ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("exit", Object.class);
+            exit.invoke(null, token);
         }
     }
     private IncomingRequests() {}

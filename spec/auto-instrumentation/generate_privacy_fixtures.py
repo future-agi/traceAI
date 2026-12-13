@@ -9,6 +9,7 @@ import argparse
 import base64
 import binascii
 import bisect
+import heapq
 import json
 import re
 import unicodedata
@@ -138,28 +139,32 @@ def next_pair(text, start, spaced):
                 or (length - rest <= 2 and text[rest:] in JAVA_FINAL_TERMINATORS))
 
 
-def pair_value_end(text, start):
+def pair_value_end(text, start, limit=None):
     """The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
-    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other."""
+    private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other.
+
+    limit (the sweep's bound; the end of the text when None) ends the read: the result is min(true end, limit). The scan
+    never moves past limit; only the bounded look-ahead (next_pair) reads past it, so the result before limit is the unbounded one."""
     length = len(text)
-    if start >= length:
-        return length
+    limit = length if limit is None else limit
+    if start >= limit:
+        return limit
     if text.startswith("-----BEGIN", start):
-        end = text.find("-----END", start)
+        end = text.find("-----END", start, limit)
         if end < 0:
-            return length
-        close = text.find("-----", end + 8)
-        return length if close < 0 else close + 5
+            return limit
+        close = text.find("-----", end + 8, limit)
+        return limit if close < 0 else close + 5
     first, i = text[start], start
     if first in "\"'":
         i = start + 1
-        while i < length and text[i] != first:
+        while i < limit and text[i] != first:
             i += 2 if text[i] == "\\" else 1
-        if i >= length:
-            return length
+        if i >= limit:
+            return limit
         i += 1
     depth = 0
-    while i < length:
+    while i < limit:
         c = text[i]
         if c in "([{":
             depth += 1
@@ -171,7 +176,7 @@ def pair_value_end(text, start):
             if c == " " and next_pair(text, i + 1, False):
                 return i
         i += 1
-    return length
+    return limit
 
 
 def encoded_space_width(text, end, floor):
@@ -351,9 +356,260 @@ def separator_at(text, k):
     return 3 if c == "%" and text[k + 1:k + 3] in ENCODED_EQUALS else 0
 
 
-def separator_value_end(text, k, size):
+# the JSON escapes of '=' and ':' after their backslash run, any hex case. The pair rule's sweep reads them as separators.
+ESCAPED_SEPARATOR_TAILS = ("d", "D", "a", "A")
+
+
+def escaped_separator_width(text, i):
+    """the width of a JSON-escaped '=' or ':' that starts at i, or 0. The separator is a run of one or more backslashes (JSON
+    escaping at any nesting depth) followed by the five characters u003d, u003D, u003a or u003A; the width is the run and those five
+    characters. Only the sweep reads it (Reference.sweep, run once on each final exported string); separator_at, line_starts_pair,
+    dashes_separator, data_uri_end and consumed_end never do. Unlike ':', an escaped ':' before "//" is a separator too (it can only
+    over-redact)."""
+    j = i
+    while j < len(text) and text[j] == "\\":
+        j += 1
+    if j > i and text[j:j + 4] == "u003" and text[j + 4:j + 5] in ESCAPED_SEPARATOR_TAILS:
+        return j - i + 5
+    return 0
+
+
+# Escaped spellings. Exact registered secrets and the URL catalog's userinfo and sensitive query value edits are also recognized
+# through ONE layer of JSON string escapes, for recognition only (Reference.escaped_edits): each edit replaces only its matched
+# source span, and every other character keeps its original spelling.
+SHORT_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+# The placeholder and the omission markers are never inside a secret match; a URL edit stops before an omission marker.
+MARKERS = re.compile(r"<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
+OMISSION_MARKERS = re.compile(r"<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
+
+
+def unicode_escape_at(text, i):
+    """The code unit of the escape at i when it is a backslash, a lowercase u and four ASCII hexadecimal digits of either case;
+    else None (no escape, or a truncated one)."""
+    digits = text[i + 2:i + 6]
+    if text.startswith("\\u", i) and len(digits) == 4 and all(c in HEX_DIGITS for c in digits):
+        return int(digits, 16)
+    return None
+
+
+def escaped_view(text):
+    """The decoded view of text under one layer of JSON string escapes: (view, starts, ends, boundary), one entry per view
+    character. Character k of the view stands for the half-open source interval text[starts[k]:ends[k]]; boundary[k] is true for a
+    character no secret match may hold.
+
+    One forward read. A backslash and one of '"', a backslash, '/', 'b', 'f', 'n', 'r', 't' is one character (two source characters). A
+    backslash, a lowercase u and four ASCII hexadecimal digits of either case is one code unit (six source characters); an escaped
+    high surrogate immediately followed by an escaped low surrogate is one character (twelve source characters). The read then goes
+    on after the escape, so a decoded character is never read again as part of an escape (\\\\u0041 is a backslash, then u0041).
+
+    Boundaries keep their spelling and no U+FFFD is written:
+    - a backslash that starts no complete escape (any other character after it, a u without four hexadecimal digits, or the end of
+      the text) is a boundary on its own, and the read resumes at the next character as ordinary text;
+    - a complete \\u escape of a surrogate that is not half of an adjacent high/low pair is a boundary of its six characters, and
+      the read resumes after them (a valid escape right after it is decoded);
+    - the placeholder and each omission marker are boundaries of their characters.
+    A boundary is in the view as its source characters, so a URL token, which never holds a backslash, stops at it too."""
+    view, starts, ends, boundary = [], [], [], []
+
+    def emit(character, start, end, stop=False):
+        view.append(character)
+        starts.append(start)
+        ends.append(end)
+        boundary.append(stop)
+
+    length, i = len(text), 0
+    while i < length:
+        c = text[i]
+        if c == "<":
+            marker = MARKERS.match(text, i)
+            if marker:
+                for k in range(i, marker.end()):
+                    emit(text[k], k, k + 1, True)
+                i = marker.end()
+                continue
+        if c != "\\":
+            emit(c, i, i + 1)
+            i += 1
+            continue
+        short = text[i + 1:i + 2]
+        if short and short in SHORT_ESCAPES:
+            emit(SHORT_ESCAPES[short], i, i + 2)
+            i += 2
+            continue
+        unit = unicode_escape_at(text, i)
+        if unit is None:
+            # An invalid or truncated escape, or a final backslash: the backslash alone is the boundary.
+            emit(c, i, i + 1, True)
+            i += 1
+            continue
+        if 0xD800 <= unit <= 0xDBFF:
+            low = unicode_escape_at(text, i + 6)
+            if low is not None and 0xDC00 <= low <= 0xDFFF:
+                emit(chr(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)), i, i + 12)
+                i += 12
+                continue
+        if 0xD800 <= unit <= 0xDFFF:
+            # An unpaired surrogate: its six characters are the boundary, kept as they are.
+            for k in range(i, i + 6):
+                emit(text[k], k, k + 1, True)
+            i += 6
+            continue
+        emit(chr(unit), i, i + 6)
+        i += 6
+    return "".join(view), starts, ends, boundary
+
+
+def secret_runs(view, boundary, secrets, placeholder, source=None):
+    """The union of the registered secrets' matches in a decoded view (escaped_view), as sorted, disjoint view runs (i, j): every
+    exact secret (eight characters or more, not the placeholder) at every position, a match that holds a boundary dropped, and
+    overlapping coverage coalesced into one run (touching runs stay apart). With source, the view's (starts, ends), only a match whose
+    source holds at least one escape is kept (its source is longer than the match)."""
+    reach = [0] * len(view)
+    for secret in {s for s in secrets if len(s) >= 8 and s != placeholder}:
+        found = view.find(secret)
+        while found >= 0:
+            end = found + len(secret)
+            if not any(boundary[found:end]) and (source is None or source[1][end - 1] - source[0][found] > end - found):
+                reach[found] = max(reach[found], end)
+            found = view.find(secret, found + 1)
+    runs, covered_start, covered_end = [], -1, -1
+    for k, end in enumerate(reach):
+        if end <= k:
+            continue
+        if k < covered_end:
+            covered_end = max(covered_end, end)
+            continue
+        if covered_end > covered_start:
+            runs.append((covered_start, covered_end))
+        covered_start, covered_end = k, end
+    if covered_end > covered_start:
+        runs.append((covered_start, covered_end))
+    return runs
+
+
+def raw_secret_runs(text, secrets, placeholder):
+    """The runs (start, end) of text the raw secret pass of Reference.text replaces, by position: secrets longest first (then in
+    order), each found left to right without overlap in every stretch of text that holds no placeholder and no run an earlier secret
+    took. Replacing these runs with the placeholder gives the raw pass's result on the same text."""
+    taken, found = [], text.find(placeholder)
+    while found >= 0:
+        taken.append((found, found + len(placeholder)))
+        found = text.find(placeholder, found + len(placeholder))
+    runs = []
+    for secret in sorted({s for s in secrets if len(s) >= 8 and s != placeholder}, key=lambda s: (-len(s), s)):
+        free, position = [], 0
+        for start, end in sorted(taken + runs):
+            if start > position:
+                free.append((position, start))
+            position = max(position, end)
+        free.append((position, len(text)))
+        for first, last in free:
+            found = text.find(secret, first, last)
+            while found >= 0:
+                runs.append((found, found + len(secret)))
+                found = text.find(secret, found + len(secret), last)
+    return sorted(runs)
+
+
+def merge_edits(edits, placeholder):
+    """Coalesce source edits (start, end, replacement) read in order of start: edits that overlap become one edit over their union,
+    written as the placeholder unless both write the same text (fail closed). Touching edits stay apart. One forward pass."""
+    merged = []
+    for start, end, replacement in edits:
+        if merged and start < merged[-1][1]:
+            first, last, written = merged[-1]
+            merged[-1] = (first, max(last, end), written if written == replacement else placeholder)
+        else:
+            merged.append((start, end, replacement))
+    return merged
+
+
+def apply_edits(text, edits):
+    """Write the sorted, disjoint source edits once; every other character is copied in its original spelling."""
+    if not edits:
+        return text
+    out, copied = [], 0
+    for start, end, replacement in edits:
+        out.append(text[copied:start])
+        out.append(replacement)
+        copied = end
+    out.append(text[copied:])
+    return "".join(out)
+
+
+def secret_occurrences(text, secrets, placeholder, view=None):
+    """Every occurrence of the registered secrets (secrets: already filtered, eight characters or more, not the placeholder) in text,
+    grouped into maximal runs of overlapping occurrences: sorted lists [start, end, raw, count]. Runs that only touch stay apart.
+
+    - Raw occurrences: each secret found at every position (overlapping and self-overlapping matches included); one that holds a
+      character of a placeholder already in text (found left to right, without overlap, as raw_secret_runs finds them) is not kept.
+    - Escaped occurrences, with view (escaped_view of text): each secret found at every position of the decoded view, a match that
+      holds a boundary dropped, and only a match whose source holds at least one escape kept (any other match is a raw occurrence
+      already); its source interval is the occurrence.
+    raw is true for a run that holds at least one raw occurrence; count is the number of occurrences in the run."""
+    held, found = [], text.find(placeholder)
+    while found >= 0:
+        held.append(found)
+        found = text.find(placeholder, found + len(placeholder))
+    spans = []
+    for secret in secrets:
+        found = text.find(secret)
+        while found >= 0:
+            end = found + len(secret)
+            # The first placeholder that ends after found; the occurrence is kept when it starts at or after end.
+            k = bisect.bisect_left(held, found - len(placeholder) + 1)
+            if k == len(held) or held[k] >= end:
+                spans.append((found, end, True))
+            found = text.find(secret, found + 1)
+    if view is not None:
+        chars, starts, ends, boundary = view
+        for secret in secrets:
+            found = chars.find(secret)
+            while found >= 0:
+                end = found + len(secret)
+                if not any(boundary[found:end]) and ends[end - 1] - starts[found] > end - found:
+                    spans.append((starts[found], ends[end - 1], False))
+                found = chars.find(secret, found + 1)
+    runs = []
+    for start, end, raw in sorted(spans):
+        if runs and start < runs[-1][1]:
+            run = runs[-1]
+            run[1], run[2], run[3] = max(run[1], end), run[2] or raw, run[3] + 1
+        else:
+            runs.append([start, end, raw, 1])
+    return runs
+
+
+def map_spans(spans, edits):
+    """The image of each span (start, end) of a text (non-empty) in the text the sorted, disjoint edits (start, end, replacement)
+    write from it: (start', end'), the smallest span of the written text that holds every character the span's characters became.
+
+    A span end inside an edit's source moves to that edit's written start (a start) or written end (an end): the replacement is
+    then inside the image. Every other position moves by the length change of the edits before it. An edit that writes at a
+    position without reading (start == end, as the pair rule writes an empty value) is inside an image only when the span holds the
+    characters on both sides of that position. Each image is read with two binary searches over the edits."""
+    if not edits:
+        return list(spans)
+    starts, shifts = [edit[0] for edit in edits], [0]
+    for start, end, replacement in edits:
+        shifts.append(shifts[-1] + len(replacement) - (end - start))
+
+    def image(position, is_end):
+        character = position - 1 if is_end else position
+        k = bisect.bisect_right(starts, character) - 1
+        if k >= 0 and character < edits[k][1]:
+            start, _, replacement = edits[k]
+            return start + shifts[k] + (len(replacement) if is_end else 0)
+        return character + shifts[k + 1] + (1 if is_end else 0)
+
+    return [(image(start, False), image(end, True)) for start, end in spans]
+
+
+def separator_value_end(text, k, size, limit=None):
     """The true end of the value of the pair whose separator (of size) is at k, as the separator branch reads it: up to 8 spaces after
-    the separator, then pair_value_end, or the line end after a list header name (read back over name characters)."""
+    the separator, then pair_value_end, or the line end after a list header name (read back over name characters). With a limit (the
+    sweep's bound) the result is min(true end, limit) and no scan moves past limit."""
+    limit = len(text) if limit is None else limit
     value = k + size
     while value < len(text) and value - k - size < 8 and text[value] == " ":
         value += 1
@@ -361,24 +617,32 @@ def separator_value_end(text, k, size):
     while name > 0 and k - name < NAME_CAP and text[name - 1] in PAIR_NAME_CHARS:
         name -= 1
     if normalize(text[name:k]) in PAIR_LIST_HEADERS:
-        while value < len(text) and text[value] not in "\n\r":
+        while value < limit and text[value] not in "\n\r":
             value += 1
-        return value
-    return pair_value_end(text, value)
+        return min(value, limit)
+    return pair_value_end(text, value, limit)
 
 
-def consumed_end(text, start, stop, decide):
+def consumed_end(text, start, stop, decide, limit=None):
     """Phase 1e, I1 (general invariant): no rule leaves an '=', ':' or %3D unread at the end of the text it consumed. While
     text[start:stop] ends at a separator that is a credential or undecided pair (decide(k, size, floor) gives that pair's value end,
-    or -1), the replacement runs on to that pair's value end. Each step moves forward."""
+    or -1), the replacement runs on to that pair's value end. Each step moves forward.
+
+    A limit below the end of the text (the sweep's bound) ends the read once the replacement reaches it: every later step
+    would only move on past it, so the result is min(unbounded end, limit), and each decide reads with the same limit. With no limit
+    (the base pass) every step is taken as before, the last decide at the end of the text included."""
+    length = len(text)
+    limit = length if limit is None else limit
     while stop > start:
+        if limit < length and stop >= limit:
+            return limit
         if text[stop - 1] in "=:" and separator_at(text, stop - 1):
             size = 1
         elif stop - 3 >= start and separator_at(text, stop - 3) == 3:
             size = 3
         else:
             return stop
-        end = decide(stop - size, size, start)
+        end = decide(stop - size, size, start, limit=limit)
         if end <= stop:
             return stop
         stop = end
@@ -463,18 +727,20 @@ def json_name(text, colon):
     return (-1, quote, close, True) if floor > 0 else None
 
 
-def json_string_end(text, start):
-    """The index after a quoted string that starts at start (a backslash escapes the next character), or the end of the text."""
+def json_string_end(text, start, limit=None):
+    """The index after a quoted string that starts at start (a backslash escapes the next character), or the end of the text. With a
+    limit (the sweep's bound) the result is min(that index, limit) and the scan stops at limit."""
+    limit = len(text) if limit is None else limit
     quote = text[start]
     i = start + 1
-    while i < len(text):
+    while i < limit:
         if text[i] == "\\":
             i += 2
             continue
         if text[i] == quote:
             return i + 1
         i += 1
-    return len(text)
+    return limit
 
 
 def json_member_boundary(text, end):
@@ -484,12 +750,14 @@ def json_member_boundary(text, end):
     return end >= len(text) or text[end] in ",}]"
 
 
-def escaped_string_end(text, start):
+def escaped_string_end(text, start, limit=None):
     """The index after an escaped JSON string inside a JSON string (\\"...\\") that starts at start, or the end of the text. The text is
     read one escape level down: \\\\ is a backslash of the inner string, which escapes the inner character after it, and the first \\"
-    that no inner backslash escapes closes the string."""
+    that no inner backslash escapes closes the string. With a limit (the sweep's bound) the result is min(that index,
+    limit) and the scan stops at limit."""
     length, i, inner_escape = len(text), start + len(ESCAPED_QUOTE), False
-    while i < length:
+    limit = length if limit is None else limit
+    while i < limit:
         if text[i] == "\\" and i + 1 < length:
             outer, i = text[i + 1], i + 2
             if inner_escape:
@@ -497,58 +765,68 @@ def escaped_string_end(text, start):
             elif outer == "\\":
                 inner_escape = True
             elif outer == '"':
-                return i
+                return min(i, limit)
         else:
             i += 1
             inner_escape = False
-    return length
+    return limit
 
 
-def entity_string_end(text, start):
+def entity_string_end(text, start, limit=None):
     """The index after a string quoted with &quot; that starts at start (a backslash escapes the next character or &quot;), or the end
-    of the text."""
+    of the text. With a limit (the sweep's bound) the result is min(that index, limit) and the scan stops at limit."""
     length, i, size = len(text), start + len(ENTITY_QUOTE), len(ENTITY_QUOTE)
-    while i < length:
+    limit = length if limit is None else limit
+    while i < limit:
         if text[i] == "\\":
             i += 1 + (size if text.startswith(ENTITY_QUOTE, i + 1) else 1)
         elif text.startswith(ENTITY_QUOTE, i):
-            return i + size
+            return min(i + size, limit)
         else:
             i += 1
-    return length
+    return limit
 
 
-def json_value_end(text, start, list_header=False, quote='"'):
+def json_value_end(text, start, list_header=False, quote='"', limit=None):
     """The end of the value of a quoted credential name (the JSON quoted-name ruling).
 
     (a) A quoted string ends at its closing quote; under a name quoted with &quot; or with an escaped quote (\\"), a value that opens
     with the same spelling is a string that it closes. (b) A number, true, false or null ends there only when optional space and then
     ',', '}', ']' or the end of the text follow it. (c) Anything else (an object or array included) is prose: the value runs to its
-    true end, as for name=value, which for a list header (cookie, set-cookie, authorization, proxy-authorization) is the line end."""
+    true end, as for name=value, which for a list header (cookie, set-cookie, authorization, proxy-authorization) is the line end.
+
+    With a limit (the sweep's bound) the result is min(that end, limit) and no scan moves past limit."""
     length = len(text)
     if start >= length:
         return start
+    limit = length if limit is None else limit
+    if start >= limit:
+        return limit
     if quote == ENTITY_QUOTE and text.startswith(ENTITY_QUOTE, start):
-        return entity_string_end(text, start)
+        return entity_string_end(text, start, limit)
     if quote == ESCAPED_QUOTE and text.startswith(ESCAPED_QUOTE, start):
-        return escaped_string_end(text, start)
+        return escaped_string_end(text, start, limit)
     first = text[start]
     if first in "\"'":
-        return json_string_end(text, start)
+        return json_string_end(text, start, limit)
     # The scalar is read only over characters a number or literal can hold, so the probe never runs past this pair's value; Java's
     # scalar runs to the next of ',', '}', ']', space, tab, CR or LF, so anything else after the run makes it no JSON scalar.
     end = start
-    while end < length and text[end] in JSON_SCALAR_CHARS:
+    while end < limit and text[end] in JSON_SCALAR_CHARS:
         end += 1
+    if end >= limit:
+        # The run reaches the limit (with no limit, the end of the text): every reading below ends at or past it, since a scalar
+        # character is no line break and no pair_value_end boundary.
+        return limit
     if (end >= length or text[end] in ",}] \t\r\n") and json_member_boundary(text, end):
         scalar = text[start:end]
         if scalar in ("true", "false", "null") or JSON_NUMBER.match(scalar):
             return end
     if list_header:
-        while start < length and text[start] not in "\n\r":
+        while start < limit and text[start] not in "\n\r":
             start += 1
         return start
-    return pair_value_end(text, start)
+    return pair_value_end(text, start, limit)
 
 
 def privacy_catalog():
@@ -642,7 +920,47 @@ def privacy_catalog():
                                                         'fixed sentinels are checked for registered substrings. Preserve unrelated '
                                                         'original numeric lexemes in every structural edit. Raw escaped registered '
                                                         'strings are redacted at their source owner, not by injecting unescaped '
-                                                        'markers into JSON.'},
+                                                        'markers into JSON.',
+                                          'escaped_spellings': "Exact registered secrets and the URL catalog's userinfo and "
+                                                               'sensitive query value edits are also recognized through one '
+                                                               'layer of JSON string escapes in every exported text value and '
+                                                               'text key, for recognition only. Read once, left to right: a '
+                                                               'backslash and one of quote, backslash, slash, b, f, n, r or t is '
+                                                               'one character; a backslash, a lowercase u and four ASCII '
+                                                               'hexadecimal digits of either case is one code unit, and an '
+                                                               'escaped high surrogate immediately followed by an escaped low '
+                                                               'surrogate is one character. A decoded character is never read '
+                                                               'again as part of an escape. A backslash that starts no complete '
+                                                               'escape (any other next character, a u without four hexadecimal '
+                                                               'digits, or the end of the text) is a boundary on its own, and the '
+                                                               'next character is read as ordinary text; a complete u escape of a '
+                                                               'surrogate that is not half of an adjacent high/low pair is a '
+                                                               'boundary of its six characters. Boundaries keep their spelling (no '
+                                                               'U+FFFD), and no secret match holds a boundary, the placeholder or '
+                                                               'an omission marker. Secrets: the same effective snapshot and '
+                                                               'eight-character minimum, exact match, no case folding or '
+                                                               'normalization; overlapping coverage coalesces. URLs: tokens of the '
+                                                               'existing grammar on the decoded view (HTTP(S), or a relative / or ? '
+                                                               'reference at a text boundary) whose source holds an escape; the '
+                                                               'userinfo edit owns user:password only, and a sensitive query value '
+                                                               'edit owns the value only (the placeholder for a credential or '
+                                                               'signed name, the omission marker for a media value, the '
+                                                               'placeholder from a credential pair after a second ? to the end of '
+                                                               'the value), with one percent-read and no recursive decoding; a URL '
+                                                               'edit stops before an omission marker. No credential-name, '
+                                                               'value-shape or media heuristic runs on decoded prose. Each decoded '
+                                                               'character maps to its half-open source interval; an edit owns the '
+                                                               'source from the start of its first character to the end of its '
+                                                               'last, and everything else keeps its original spelling (an escaped '
+                                                               'scheme stays escaped). On a final exported string these edits and '
+                                                               "the escaped-separator sweep's edits are computed on the same base, "
+                                                               'merged by position (overlapping edits become one placeholder) and '
+                                                               'written once; inside a parsed JSON document each logical string '
+                                                               '(leaf or key) is read on its own before the document is serialized '
+                                                               "again, and the container's own escapes are not decoded. The read is "
+                                                               'forward-only and charged to max_text_chars, and every decoded query '
+                                                               'name passes the name path budget; exhaustion makes the whole '
+                                                               'exported value the placeholder. A second export is byte-identical.'},
                      'patterns': [{'id': 'token', 'contains': 'token', 'example': 'x-vault-token'},
                                   {'id': 'secret', 'contains': 'secret', 'example': 'client_secret'},
                                   {'id': 'key', 'contains': 'key', 'example': 'Ocp-Apim-Subscription-Key'},
@@ -1144,6 +1462,11 @@ class PathBudget(ValueError):
     """A name of more than limits.max_depth components: the whole exported value becomes the placeholder (fail closed)."""
 
 
+class EscapedBudget(PathBudget):
+    """The escaped-spelling read of a text exhausts the text budget (limits.max_text_chars) it is charged to: the whole exported
+    value becomes the placeholder (fail closed), as for the name path budget."""
+
+
 class Span(tuple):
     """A span (start, end) the catalog replaced, by position. omission is true for an omission the catalog wrote (a data URI or a
     media value), false for a placeholder. The kind is recorded when the span is written, never read back from its text."""
@@ -1232,6 +1555,10 @@ def replace_runs(value, runs, spans, replacement="<redacted>"):
 
 
 class Reference:
+    # The overlap union of text() (close_overlaps). check_overlap_invariant switches it off on one instance to read the export
+    # without it; every export writes it.
+    overlap_union = True
+
     def __init__(self, catalog):
         self.catalog = catalog
         self.credentials = catalog["credentials"]
@@ -1445,7 +1772,30 @@ class Reference:
         in one is replaced to its true end.
 
         The separator of name=value is '=', ':' or %3D (%3d). The gap between a name and its separator is read back whole; one that
-        is not readable (readable_gap) leaves the name undecided, and its pair is replaced."""
+        is not readable (readable_gap) leaves the name undecided, and its pair is replaced.
+
+        This is the base pass alone. JSON-escaped separators are read by sweep, which runs once on each final exported
+        string after every other step (scrub), never inside this rule."""
+        return self._pairs(text, skip, False)
+
+    def sweep(self, text, document=False):
+        """hide the value of a credential pair written with a JSON-escaped '=' or ':' (a backslash run and u003d, u003D, u003a
+        or u003A: escaped_separator_width). It runs once on each final exported string, after every other step, so every step before
+        it reads exactly the text it reads without it, and it only replaces spans of its input with the placeholder: the result never
+        hides less than without it. document is true for the final text of a value parsed as a JSON object or array: a value then
+        stops at the close of its enclosing JSON string, and a separator inside an object key is not read (the document stays valid
+        JSON with the same keys). A value never touches an omission marker: one that starts at a marker writes nothing, and one that
+        runs into a marker stops before it. A value that starts at or runs into a placeholder is replaced (the placeholder with it)."""
+        return self._pairs(text, (), True, document)
+
+    def _pairs(self, text, skip, escaped, document=False, edits=None):
+        """One pass of the pair rule. escaped is false for the base pass (credential_pairs). escaped is true for the sweep:
+        every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is a credential
+        or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D. The sweep's end rule
+        (sweep_bound) is computed before the value is read: it skips the pair, or gives the bound every value-end read then stops at,
+        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep).
+        edits, when a list, receives each write (start, stop, replacement) on text, in order: export_text merges the sweep's
+        writes with the escaped-spelling edits on the same text and writes once."""
         length, out, copied, known, i = len(text), [], 0, {}, 0
         # The ':' that follows a --name and its gap: the pair's separator, never the start of "://" user information.
         dashes_colon = -1
@@ -1462,6 +1812,62 @@ class Reference:
             k = bisect.bisect_right(starts, position) - 1
             return skip[k][1] if k >= 0 and position < skip[k][1] else -1
 
+        # The sweep's end rule. The positions of the omission markers are found once, on the first sweep value, and read
+        # with a forward pointer (mark_at); the last scan for the close of an enclosing JSON string is kept (close_from, close_at,
+        # close_key), so the rule stays linear.
+        marks, mark_at = None, 0
+        close_from, close_at, close_key = length + 1, -1, False
+
+        def document_close(begin):
+            """The close of the JSON string that holds begin, and whether that string is an object key. Read from begin, a backslash
+            steps over the character after it and the first other '"' is the close (the end of the text when there is none); the
+            string is a key when optional JSON whitespace and ':' follow its close. A later begin inside the last scan gives the same
+            close (a value start never follows a backslash, so both reads step alike from it), so that scan is reused."""
+            nonlocal close_from, close_at, close_key
+            if not (close_from <= begin <= close_at and text[begin - 1] != "\\"):
+                k = begin
+                while k < length and text[k] != '"':
+                    k += 2 if text[k] == "\\" else 1
+                close_from, close_at, close_key = begin, min(k, length), False
+                if close_at < length:
+                    after = close_at + 1
+                    while after < length and text[after] in " \t\n\r":
+                        after += 1
+                    close_key = after < length and text[after] == ":"
+            return close_at, close_key
+
+        def sweep_bound(begin):
+            """The bound of a sweep value that starts at begin, or -1 when nothing is written; computed before any read of the value.
+            In a document the value stops at the close of its JSON string, and a separator in an object key (the close is followed by
+            optional JSON whitespace and ':') writes nothing. A value never touches an omission marker ("<omitted", with no colon, so a
+            bare "<omitted>" counts too): one that starts at a marker writes nothing; one that runs into a marker stops before it. There
+            is no stop at a placeholder: a value that starts at or runs into one is replaced, the placeholder with it. Every value-end
+            read of the pair then runs with this bound as its limit, which gives min(true end, bound): exactly the end the rule cuts
+            the true end back to, with no read past the bound (the skip decisions read nothing of the value)."""
+            nonlocal marks, mark_at
+            bound = length
+            if document:
+                close, key = document_close(begin)
+                if key:
+                    return -1
+                bound = close
+            if marks is None:
+                marks, found = [], text.find("<omitted")
+                while found >= 0:
+                    marks.append(found)
+                    found = text.find("<omitted", found + 1)
+            # The value starts strictly increase over one pass (each starts after the separator it follows, past the last write), so the
+            # pointer only moves forward; a start before the last one (never taken) would be found again by bisection.
+            if mark_at > 0 and marks[mark_at - 1] >= begin:
+                mark_at = bisect.bisect_left(marks, begin)
+            while mark_at < len(marks) and marks[mark_at] < begin:
+                mark_at += 1
+            if mark_at < len(marks):
+                if marks[mark_at] == begin:
+                    return -1
+                bound = min(bound, marks[mark_at])
+            return bound
+
         def quoted_pair(quoted):
             """Whether the quoted name of json_name's result is a credential or undecided pair, and the name: a name past its window is
             not read (undecided); a name that ends at a percent escape is decoded once (I2), undecided when a %XX remains or it
@@ -1474,23 +1880,26 @@ class Reference:
             escaped = escaped_name(name, plain, len(name), 0) if opening >= 0 else None
             return overflow or credential(name) or (escaped is not None and (escaped[1] or credential(escaped[0]))), name
 
-        def equals_value_end(k, size, name):
+        def equals_value_end(k, size, name, limit=None):
             """The value end of a quoted name with '=' or %3D at k (phase 1e r2): up to 8 spaces after the separator, then the true end
-            of the value (pair_value_end), or the line end for a list header name."""
+            of the value (pair_value_end), or the line end for a list header name. With a limit (the sweep's bound) the result is
+            min(that end, limit)."""
+            limit = length if limit is None else limit
             value = k + size
             while value < length and value - k - size < 8 and text[value] == " ":
                 value += 1
             if normalize(name) in PAIR_LIST_HEADERS:
-                while value < length and text[value] not in "\n\r":
+                while value < limit and text[value] not in "\n\r":
                     value += 1
-                return value
-            return pair_value_end(text, value)
+                return min(value, limit)
+            return pair_value_end(text, value, limit)
 
-        def decide(k, size, floor, read_end=True):
+        def decide(k, size, floor, read_end=True, limit=None):
             """Phase 1e, I1: a separator inside or at the end of consumed text (read back no further than floor) is handed to the
             branch that reads it at k: the quoted-name branch for a ':' after a quoted name, or for an '=' or %3D after a quoted name
             that is a credential or undecided pair (phase 1e r2), else the separator branch. The end of that pair's value when it
-            is a credential or undecided pair (k itself when read_end is false), else -1."""
+            is a credential or undecided pair (k itself when read_end is false), else -1. With a limit (the sweep's bound) a value
+            end is min(that end, limit) and no scan moves past limit."""
             quoted = json_name(text, k)
             if quoted is not None and quoted[0] >= floor:
                 pair, name = quoted_pair(quoted)
@@ -1499,15 +1908,16 @@ class Reference:
                         return -1
                     if not read_end:
                         return k
+                    bound = length if limit is None else limit
                     value = k + 1
-                    while value < length and java_space(text[value]):
+                    while value < bound and java_space(text[value]):
                         value += 1
-                    return json_value_end(text, value, normalize(name) in PAIR_LIST_HEADERS, quoted[1])
+                    return json_value_end(text, value, normalize(name) in PAIR_LIST_HEADERS, quoted[1], limit)
                 if pair and QUOTED_EQUALS:
-                    return equals_value_end(k, size, name) if read_end else k
+                    return equals_value_end(k, size, name, limit) if read_end else k
             if not self.separator_pair(text, k, size, floor, credential)[0]:
                 return -1
-            return separator_value_end(text, k, size) if read_end else k
+            return separator_value_end(text, k, size, limit) if read_end else k
 
         def quoted_equals(k):
             """Whether the '=' or %3D at k follows a quoted name that is a credential or undecided pair (phase 1e r2)."""
@@ -1554,6 +1964,16 @@ class Reference:
         while i < length:
             c = text[i]
             start, stop, replacement, userinfo = -1, -1, redacted, False
+            # The sweep reads JSON-escaped separators only. A position with none moves on; a backslash run is passed whole,
+            # so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
+            width = escaped_separator_width(text, i) if escaped else 0
+            if escaped and not width:
+                if c == "\\":
+                    while i < length and text[i] == "\\":
+                        i += 1
+                else:
+                    i += 1
+                continue
             quoted = json_name(text, i) if c == ":" and i > 0 else None
             if quoted is not None:
                 opening, quote, close, overflow = quoted
@@ -1630,6 +2050,48 @@ class Reference:
                     else:
                         # The value runs to its true end; a separator at the end of it is read too (I1, general invariant).
                         stop = consumed_end(text, value, pair_value_end(text, value), decide)
+            elif width and quoted_equals(i):
+                # The sweep: an escaped '=' or ':' after a quoted name that is a credential or undecided pair, read as the
+                # quoted '=' / %3D branch reads its separator, with the escaped separator's width.
+                value = i + width
+                while value < length and value - i - width < 8 and text[value] == " ":
+                    value += 1
+                name = quoted_pair(json_name(text, i))[1]
+                # The sweep's end rule first (sweep_bound): a pair it skips reads nothing of its value; else every read stops at the
+                # bound.
+                bound = sweep_bound(value)
+                if bound < 0:
+                    i += width
+                    continue
+                start = value
+                stop = equals_value_end(i, width, name, bound)
+                if normalize(name) not in PAIR_LIST_HEADERS:
+                    stop = consumed_end(text, value, stop, decide, bound)
+            elif width:
+                # The sweep: an escaped '=' or ':' read as the separator branch reads '=', ':' or %3D, with the escaped
+                # separator's width; the name is read back from the start of the backslash run.
+                pair, name, overflow = self.separator_pair(text, i, width, copied, credential)
+                if not pair:
+                    # No position inside the run or its five characters can write: a later backslash in the run has a backslash
+                    # before it, so it has neither a quoted name nor a name to read back, and the five characters hold no backslash.
+                    # Pass them whole (the output is what a step of one gives; the scan stays linear in a long backslash run).
+                    i += width
+                    continue
+                value = i + width
+                while value < length and value - i - width < 8 and text[value] == " ":
+                    value += 1
+                # The sweep's end rule first (sweep_bound), as above.
+                bound = sweep_bound(value)
+                if bound < 0:
+                    i += width
+                    continue
+                start = value
+                if not overflow and normalize(name) in PAIR_LIST_HEADERS:
+                    stop = value
+                    while stop < bound and text[stop] not in "\n\r":
+                        stop += 1
+                else:
+                    stop = consumed_end(text, value, pair_value_end(text, value, bound), decide, bound)
             elif c == "-" and (i == 0 or text[i - 1].isspace() or encoded_space_width(text, i, 0)) and flag_dashes(text, i):
                 # A --name, or (phase 1e r2) a single-dash flag with a full credential name: -password, never -p or a cluster -abc
                 # that is no credential name.
@@ -1729,6 +2191,8 @@ class Reference:
                     i = max(span_end, i + 1)
                     continue
             if start >= copied and stop >= start:
+                if edits is not None:
+                    edits.append((start, stop, replacement))
                 out.append(text[copied:start])
                 out.append(replacement)
                 copied = stop
@@ -2081,7 +2545,7 @@ class Reference:
         candidate = base + question + "&".join(pairs) + hashmark + fragment
         return candidate != value and URL.fullmatch(candidate) is not None
 
-    def text(self, value, secrets, framed=False, structured=False):
+    def text(self, value, secrets, framed=False, structured=False, budget=None):
         def token(original, group, start):
             if group == "data":
                 return self.data_text(original)
@@ -2092,54 +2556,364 @@ class Reference:
                 original, closing_quote = original[:-1], "'"
             return self.url_value(original) + closing_quote
 
+        # The tokens the catalog rewrites, recorded for the overlap union only: (start, original, group, written).
+        written = []
+
+        def recorded(original, group, start):
+            replacement = token(original, group, start)
+            if replacement != original:
+                written.append((start, original, group, replacement))
+            return replacement
+
         # An outer scalar boundary does not prove the value is a single URL:
         # messages/errors may start with one URL and contain several more. Exact
         # URLs still frame literal data-URI queries before prose tokenization.
         whole_url = framed and self.is_url_value(value)
+        # The overlap union (close_overlaps) reads the text as this call receives it. Each step below records its edits on the
+        # text it reads, only when that text holds a run of occurrences to close; no step reads anything else for it.
+        source, steps = value, []
         if not whole_url:
-            value = substitute(TEXT, value, token)
+            joined = []
+            if not structured:
+                # An escaped spelling of a registered secret that a raw replacement overlaps is replaced whole, together with that
+                # replacement, before the raw steps run (joined_edits). Every other text reaches the raw steps unchanged.
+                joined = self.joined_edits(value, secrets, budget)
+                value = apply_edits(value, joined)
+            runs = self.overlap_runs(source, secrets, budget, escaped=not structured)
+            if runs:
+                steps.append((source, joined, (), value))
+            before = value
+            value = substitute(TEXT, value, recorded if runs else token)
+            if runs:
+                steps.append((before,) + self.catalog_edits(before, written) + (value,))
+            before = value
             for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
                 value = "<redacted>".join(part.replace(secret, "<redacted>") for part in value.split("<redacted>"))
+            if runs:
+                raw = [(start, end, "<redacted>") for start, end in raw_secret_runs(before, secrets, "<redacted>")]
+                steps.append((before, raw, (), value))
             for shape in self.credentials["value_shapes"]:
-                value = re.sub(shape["regex"], "<redacted>", value, flags=re.I if "i" in shape["flags"] else 0)
+                before, flags = value, re.I if "i" in shape["flags"] else 0
+                value = re.sub(shape["regex"], "<redacted>", value, flags=flags)
+                if runs:
+                    matched = [match.span() + ("<redacted>",) for match in re.finditer(shape["regex"], before, flags=flags)]
+                    steps.append((before, matched, (), value))
             # The pair rule runs last, after known secrets and value shapes. Re-dumped JSON of a structured string is not read
             # again: each of its leaf strings went through the rule on its own.
-            return value if structured else self.credential_pairs(value)
+            if structured:
+                return self.close_overlaps(value, runs, steps)
+            before, edits = value, ([] if runs else None)
+            value = self._pairs(value, (), False, False, edits)   # credential_pairs(value), with its writes recorded
+            if runs:
+                steps.append((before, edits, (), value))
+            return self.close_overlaps(value, runs, steps)
         # A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value
         # shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping
         # only the spans still recorded. The skip never looks at placeholder text.
+        runs = self.overlap_runs(source, secrets, budget, escaped=False)
         value, spans = self.framed_url(value)
+        if runs:
+            catalog = [] if value == source else [(0, source, "url", value)]
+            steps.append((source,) + self.catalog_edits(source, catalog) + (value,))
         for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
-            runs, offset = [], 0
+            found_runs, offset = [], 0
             for part in value.split("<redacted>"):
                 found = part.find(secret)
                 while found >= 0:
-                    runs.append((offset + found, offset + found + len(secret)))
+                    found_runs.append((offset + found, offset + found + len(secret)))
                     found = part.find(secret, found + len(secret))
                 offset += len(part) + len("<redacted>")
-            value, spans = replace_runs(value, runs, spans)
+            before = value
+            value, spans = replace_runs(value, found_runs, spans)
+            if runs:
+                steps.append((before, [(start, end, "<redacted>") for start, end in found_runs], (), value))
         for shape in self.credentials["value_shapes"]:
-            runs = [match.span() for match in re.finditer(shape["regex"], value, flags=re.I if "i" in shape["flags"] else 0)]
-            value, spans = replace_runs(value, runs, spans)
-        return self.credential_pairs(value, spans)
+            shape_runs = [match.span() for match in re.finditer(shape["regex"], value, flags=re.I if "i" in shape["flags"] else 0)]
+            before = value
+            value, spans = replace_runs(value, shape_runs, spans)
+            if runs:
+                steps.append((before, [(start, end, "<redacted>") for start, end in shape_runs], (), value))
+        before, edits = value, ([] if runs else None)
+        value = self._pairs(value, spans, False, False, edits)   # credential_pairs(value, spans), with its writes recorded
+        if runs:
+            steps.append((before, edits, (), value))
+        return self.close_overlaps(value, runs, steps)
 
-    def scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True):
+    def overlap_runs(self, text, secrets, budget=None, escaped=True):
+        """The runs of overlapping registered-secret occurrences in text (as text() receives it) that the overlap union closes: the
+        runs of secret_occurrences that hold at least one raw occurrence. A run of escaped occurrences alone is left to export_text,
+        as before. escaped (a text that is neither a whole URL value nor a JSON document, which joined_edits reads) adds the escaped
+        occurrences when the text holds a backslash: the view is the one joined_edits read and charged for this same text (built
+        again here; a port reuses it).
+
+        A text with no registered secret of eight characters or more is not read. Otherwise the occurrence read is charged to the
+        text budget (len(text)) exactly when one of these runs holds two or more occurrences, once per text; exhaustion raises
+        EscapedBudget, and the whole exported value becomes the placeholder."""
+        redacted = self.credentials["replacement"]
+        filtered = sorted({s for s in secrets if len(s) >= 8 and s != redacted})
+        if not filtered or not self.overlap_union:
+            return []
+        view = escaped_view(text) if escaped and "\\" in text else None
+        runs = [run for run in secret_occurrences(text, filtered, redacted, view) if run[2]]
+        if budget is not None and any(run[3] >= 2 for run in runs):
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (overlapping secrets)")
+        return runs
+
+    def catalog_edits(self, text, written):
+        """The URL and data URI catalog's rewrites of text (substitute over TEXT, or framed_url over a whole URL value) as edits on
+        text: (edits, opaque). written holds each rewritten token (start, original, group, replacement), in order.
+
+        A token's edits are exact when they are known by position:
+        - a URL token whose userinfo and sensitive query value edits (escaped_url_edits, enclosing single quotes handled as in
+          text()) write exactly the catalog's replacement: those edits;
+        - a token the catalog replaced whole with the placeholder or an omission marker: one edit over the token.
+        Any other rewrite (a URL path or fragment pair, a data URI inside a query value, anything else whose positions are not
+        recorded) is one edit over the whole token, listed in opaque too. The token is the smallest unit located in the output for
+        such a rewrite: a URL token as TEXT frames it (an enclosing closing single quote stays outside it, as in text()), or the
+        whole value for a whole URL value. The overlap union writes a run that meets it as one placeholder over the whole token."""
+        redacted = self.credentials["replacement"]
+        edits, opaque = [], []
+        for start, original, group, replacement in written:
+            # text() keeps an enclosing closing single quote after the URL it rewrites; the quote is no part of the token's edit.
+            closing = "'" if group == "url" and start and text[start - 1] == "'" and original.endswith("'") else ""
+            end = start + len(original) - len(closing)
+            replacement = replacement[:len(replacement) - len(closing)]
+            if group == "url":
+                core = original[:len(original) - len(closing)]
+                fine = merge_edits(sorted(edit for edit in self.escaped_url_edits(core) if edit[0] < edit[1]), redacted)
+                if apply_edits(core, fine) == replacement:
+                    edits.extend((start + first, start + last, written_text) for first, last, written_text in fine)
+                    continue
+            edits.append((start, end, replacement))
+            if not MARKERS.fullmatch(replacement):
+                opaque.append((start, end))
+        return edits, opaque
+
+    def close_overlaps(self, value, runs, steps):
+        """The overlap union, after every step of text(): each run of overlapping registered-secret occurrences (overlap_runs, on the
+        text text() received) becomes ONE placeholder in the result, and nothing outside the runs changes but the tokens the
+        fail-closed rule below replaces whole.
+
+        steps holds each step's edits on the text it read, in order: (before, edits, opaque, after), with
+        apply_edits(before, edits) == after (checked). Each run is carried through every step by position (map_spans), so its image
+        in value holds exactly what its characters became. A run is written as one placeholder over its image unless at some step
+        one edit's source holds the whole run (the run is then inside that edit's placeholder, omission marker or quoted
+        placeholder, and nothing of it is left).
+
+        Fail closed: a run whose span meets an opaque catalog edit (catalog_edits: a token whose rewrite is not known by position)
+        is never kept at that step, even when that edit's source holds the whole run. map_spans moves a span end inside an edit to
+        the edit's written start or end, so the run's image then holds the whole written token (the URL token, or the whole URL
+        value), and the token becomes one placeholder together with the rest of the run.
+        Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
+        if not runs:
+            return value
+        redacted = self.credentials["replacement"]
+        spans = [(start, end) for start, end, _, _ in runs]
+        keep = [False] * len(spans)
+        for before, edits, opaque, after in steps:
+            assert apply_edits(before, edits) == after, "overlap union: a step's edits do not write its result"
+            starts = [edit[0] for edit in edits]
+            for i, (start, end) in enumerate(spans):
+                if any(first < end and start < last for first, last in opaque):
+                    # The image widens to the whole written token below; the token is replaced whole.
+                    continue
+                k = bisect.bisect_right(starts, start) - 1
+                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                    keep[i] = True
+            spans = map_spans(spans, edits)
+        writes = []
+        for (start, end), kept in zip(spans, keep):
+            if kept or start >= end:
+                continue
+            if writes and start < writes[-1][1]:
+                writes[-1][1] = max(writes[-1][1], end)
+            else:
+                writes.append([start, end])
+        return apply_edits(value, [(start, end, redacted) for start, end in writes if value[start:end] != redacted])
+
+    def escaped_url_edits(self, token):
+        """The URL catalog's edits on one decoded URL token, as (start, end, replacement) positions in the token, never its rendered
+        URL: the userinfo edit owns user:password only (not the scheme or '@'); a sensitive query value edit owns the value only (not
+        its name, '=', the next pair or the fragment). A credential or signed query name gives the placeholder, a media value its
+        omission marker, and a credential pair after a second '?' in the value the placeholder from that pair's value to the value's
+        end, as framed_url decides them (one percent-read of names and values; nested URLs are not decoded). An empty value is no
+        edit. Path pairs, fragment pairs and data URIs inside a value are not part of this read."""
+        redacted = self.credentials["replacement"]
+        edits = []
+        base, question, raw_query = token.partition("#")[0].partition("?")
+        userinfo = USERINFO.match(base)
+        if userinfo:
+            edits.append((len(userinfo.group(1)), userinfo.end() - 1, redacted))
+        if not question:
+            return edits
+        parsed, offset = [], len(base) + 1
+        for pair in raw_query.split("&"):
+            raw_name, equals, raw_value = pair.partition("=")
+            parsed.append((offset + len(raw_name) + len(equals), raw_name, equals, raw_value, unquote_plus(raw_name),
+                           unquote_plus(raw_value)))
+            offset += len(pair) + 1
+        # The decoded query is one flat object for media hints, as in framed_url; every decoded name passes the name path budget.
+        hints = self.index_hints((name, decoded) for _, _, equals, _, name, decoded in parsed if equals)
+        for value, raw_name, equals, raw_value, name, decoded in parsed:
+            if not equals or not raw_value:
+                continue
+            end = value + len(raw_value)
+            if self.query_name(name) or self.question_name(raw_name):
+                edits.append((value, end, redacted))
+                continue
+            replacement = self.media_string(decoded, name, hints=hints)
+            if replacement is not None:
+                edits.append((value, end, replacement))
+                continue
+            cut = self.second_question_cut(raw_value)
+            if 0 <= cut < len(raw_value):
+                edits.append((value + cut, end, redacted))
+        return edits
+
+    def escaped_edits(self, text, secrets, budget=None):
+        """The escaped-spelling edits on text, as sorted, disjoint source edits (start, end, replacement).
+
+        text is read through one layer of JSON string escapes (escaped_view), for recognition only. On that view:
+        - every exact registered secret (the same snapshot and filter as text(): eight characters or more, not the placeholder; no
+          case folding or normalization) is found at every position, a match that holds a boundary is dropped, and the union of the
+          rest is marked by position (overlapping coverage coalesces into one run);
+        - every URL token of the existing grammar (TEXT's url group: HTTP(S), or a relative '/' or '?' reference at a text boundary
+          of the view) whose source holds at least one escape gets the catalog's userinfo and sensitive query value edits
+          (escaped_url_edits). A token with no escape was read by the catalog already, on the same spelling.
+        No credential-name, value-shape or media heuristic runs on decoded prose. Each run [i, j) of the view owns the source from
+        the start of character i to the end of character j - 1; everything else keeps its original spelling (https:\\/\\/ stays
+        escaped). A URL edit that would reach an omission marker stops before it, and writes nothing when it starts at one.
+        Overlapping edits merge into one (merge_edits).
+
+        A text with no backslash has no escaped spelling and is not read. Otherwise the read is charged to the text budget
+        (len(text)); exhaustion raises EscapedBudget, and the whole exported value becomes the placeholder."""
+        if "\\" not in text:
+            return []
+        if budget is not None:
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (escaped spellings)")
+        redacted = self.credentials["replacement"]
+        view, starts, ends, boundary = escaped_view(text)
+        edits = [(starts[first], ends[last - 1], redacted) for first, last in secret_runs(view, boundary, secrets, redacted)]
+        omissions = [match.start() for match in OMISSION_MARKERS.finditer(text)]
+        for start, end, group in scan_text(TEXT, view):
+            if group != "url" or all(ends[k] - starts[k] == 1 for k in range(start, end)):
+                continue
+            # Enclosing single quotes in prose stay outside the token, as in text().
+            if start and view[start - 1] == "'" and view[end - 1] == "'":
+                end -= 1
+            for first, last, replacement in self.escaped_url_edits(view[start:end]):
+                if first >= last:
+                    continue
+                source_start, source_end = starts[start + first], ends[start + last - 1]
+                for marker in omissions:
+                    if source_start <= marker < source_end:
+                        source_end = marker
+                        break
+                if source_end > source_start:
+                    edits.append((source_start, source_end, replacement))
+        edits.sort()
+        return merge_edits(edits, redacted)
+
+    def joined_edits(self, text, secrets, budget=None):
+        """The joined edits of a text before its raw steps (text(), a text that is not a whole URL value and not a JSON document), as
+        sorted, disjoint source edits (start, end, placeholder). An escaped spelling of a registered secret that a raw replacement
+        overlaps is replaced whole, together with that replacement, as ONE placeholder.
+
+        All three sets are read on this same text:
+        - escaped runs: the view matches of escaped_edits (the same decoder, boundaries and secret filter) whose source holds at least
+          one escape, overlapping ones coalesced (secret_runs);
+        - raw secret runs: the runs the raw secret pass replaces (raw_secret_runs);
+        - URL credential edits: the URL catalog's userinfo and sensitive query value edits (escaped_url_edits) of each URL token of
+          the text that an escaped run overlaps, a token's enclosing single quotes and omission markers handled as in escaped_edits.
+        They are merged by position as merge_edits merges (overlapping edits become one over their union; touching edits stay
+        apart). Each merged edit that holds an escaped run and a raw secret run or URL credential edit is returned; nothing else is,
+        so an escaped run that no raw replacement overlaps is left to export_text as before.
+
+        A text with no backslash, or with no registered secret of eight characters or more, is not read. Otherwise the read is
+        charged to the text budget (len(text)) before the view is built; exhaustion raises EscapedBudget, and the whole exported value
+        becomes the placeholder."""
+        redacted = self.credentials["replacement"]
+        if "\\" not in text or not any(len(s) >= 8 and s != redacted for s in secrets):
+            return []
+        if budget is not None:
+            budget[1] -= len(text)
+            if budget[1] < 0:
+                raise EscapedBudget("privacy text budget (escaped spellings)")
+        view, starts, ends, boundary = escaped_view(text)
+        escaped = [(starts[first], ends[last - 1]) for first, last in secret_runs(view, boundary, secrets, redacted, (starts, ends))]
+        if not escaped:
+            return []
+        raw = raw_secret_runs(text, secrets, redacted)
+        omissions = [match.start() for match in OMISSION_MARKERS.finditer(text)]
+        for start, end, group in scan_text(TEXT, text):
+            if group != "url" or not any(first < end and start < last for first, last in escaped):
+                continue
+            if start and text[start - 1] == "'" and text[end - 1] == "'":
+                end -= 1
+            for first, last, _ in self.escaped_url_edits(text[start:end]):
+                if first >= last:
+                    continue
+                source_start, source_end = start + first, start + last
+                for marker in omissions:
+                    if source_start <= marker < source_end:
+                        source_end = marker
+                        break
+                if source_end > source_start:
+                    raw.append((source_start, source_end))
+        # Each merged group: [start, end, holds an escaped run, holds a raw replacement].
+        merged = []
+        items = [(first, last, True) for first, last in escaped] + [(first, last, False) for first, last in raw]
+        for first, last, is_escaped in sorted(items):
+            if merged and first < merged[-1][1]:
+                held = merged[-1]
+                held[1], held[2], held[3] = max(held[1], last), held[2] or is_escaped, held[3] or not is_escaped
+            else:
+                merged.append([first, last, is_escaped, not is_escaped])
+        return [(first, last, redacted) for first, last, has_escaped, has_raw in merged if has_escaped and has_raw]
+
+    def export_text(self, text, secrets, budget=None):
+        """A final exported string that is not a JSON document: the escaped-spelling edits and the sweep's writes, both computed on
+        this same text (the base every other step wrote), merged by position and written once. With no escaped-spelling edit the
+        result is sweep(text)."""
+        sweep = []
+        self._pairs(text, (), True, False, sweep)
+        edits = heapq.merge(self.escaped_edits(text, secrets, budget), sweep)
+        return apply_edits(text, merge_edits(edits, self.credentials["replacement"]))
+
+    def scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
+              _inner=False):
+        # _inner marks a value inside a parsed JSON string (its leaves and keys): those texts are serialized into the enclosing string,
+        # and only that final string is swept (the escaped-separator sweep, sweep). Each of those texts gets its escaped-spelling edits
+        # (escaped_edits) on its own, before serialization.
         if _budget is None:
             # The exported value as a whole: a name (a path, a map key, a pair name in text) of more than max_depth components
             # makes the whole value the placeholder, as Java's agent exports it.
             try:
-                return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed)
+                return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed, _inner)
             except PathBudget:
                 return self.credentials["replacement"]
-        return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed)
+        return self._scrub(value, path, siblings, secrets, _media, _audio, _depth, _budget, _hints, framed, _inner)
 
-    def map_key(self, name, secrets):
+    def map_key(self, name, secrets, final=False, budget=None):
         """A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or
-        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule."""
+        magic-byte media value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key (one
+        that is exported as it is, not one inside a parsed JSON string) then gets its escaped-spelling edits and the sweep, written
+        once (export_text); a key inside a parsed JSON string gets its escaped-spelling edits before the document is serialized
+        again. Both happen before the collision check."""
         replacement = self.media_string(name, "", framed=True)
-        return replacement if replacement is not None else self.text(name, secrets, framed=True)
+        if replacement is not None:
+            return replacement
+        key = self.text(name, secrets, framed=True, budget=budget)
+        if final:
+            return self.export_text(key, secrets, budget)
+        return apply_edits(key, self.escaped_edits(key, secrets, budget))
 
-    def _scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True):
+    def _scrub(self, value, path="", siblings=None, secrets=(), _media=False, _audio=False, _depth=0, _budget=None, _hints=None, framed=True,
+               _inner=False):
         limits = self.catalog["limits"]
         budget = _budget if _budget is not None else [limits["max_nodes"], limits["max_text_chars"]]
         budget[0] -= 1
@@ -2164,8 +2938,8 @@ class Reference:
             out = {}
             for name, item in value.items():
                 child_path = path + "." + name if path else name
-                cleaned = self.scrub(item, child_path, None, secrets, _media, _audio, _depth + 1, budget, hints)
-                key = self.map_key(name, secrets)
+                cleaned = self.scrub(item, child_path, None, secrets, _media, _audio, _depth + 1, budget, hints, _inner=_inner)
+                key = self.map_key(name, secrets, not _inner, budget)
                 # Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
                 out[key] = self.credentials["replacement"] if key in out else cleaned
             return out
@@ -2175,7 +2949,7 @@ class Reference:
                 raise ValueError("privacy structure budget")
             if payload and value and all(isinstance(v, (int, float, bool)) for v in value):
                 return self.media["other_replacement"]
-            return [self.scrub(item, path + "." + str(i), None, secrets, _media, _audio, _depth + 1, budget, hints)
+            return [self.scrub(item, path + "." + str(i), None, secrets, _media, _audio, _depth + 1, budget, hints, _inner=_inner)
                     for i, item in enumerate(value)]
         if not isinstance(value, str):
             if value is not None and payload:
@@ -2195,10 +2969,20 @@ class Reference:
                 pass  # Malformed/embedded JSON policy belongs to the S1 boundary.
             else:
                 structured = isinstance(parsed, (dict, list))
-                clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget)
+                clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget, _inner=True)
                 if clean != parsed:
                     value = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-        return self.text(value, secrets, framed=framed, structured=structured)
+        value = self.text(value, secrets, framed=framed, structured=structured, budget=budget)
+        if structured:
+            # the sweep runs once on the final string, after every other step (a re-dumped or raw JSON document as a document). A
+            # document's own escapes are its container's: its logical strings (leaves and keys) got their escaped-spelling edits
+            # before it was serialized again.
+            return value if _inner else self.sweep(value, True)
+        if _inner:
+            # A logical string inside a parsed JSON document: its remaining literal escapes are read here, before serialization.
+            return apply_edits(value, self.escaped_edits(value, secrets, budget))
+        # A final string: the escaped-spelling edits and the sweep, on this same text, written once.
+        return self.export_text(value, secrets, budget)
 
     def harvest(self, request):
         """Only already-parsed credentials; never read a transport or buffer bodies."""
@@ -2239,7 +3023,9 @@ def golden_cases(catalog):
             inputs["siblings"] = siblings
         if secrets:
             inputs["known_secrets"] = list(secrets)
-        cases.append({"name": name, "covers": list(covers), "input": inputs, "expected": expected})
+        case = {"name": name, "covers": list(covers), "input": inputs, "expected": expected}
+        cases.append(case)
+        return case
 
     def sites(prefix, name, private, covers, public=17):
         original, expected = (secret, redacted) if private else (public, public)
@@ -3089,8 +3875,9 @@ def golden_cases(catalog):
 
     # Phase 1d. The cases are authored here from the rulings, not read from the reference's output.
     def prose_pair(prefix, text, clean, covers):
-        add(prefix + "-prose", "free_text_urls", text, clean, covers=covers)
-        add(prefix + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers)
+        prose = add(prefix + "-prose", "free_text_urls", text, clean, covers=covers)
+        body = add(prefix + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers)
+        return prose, body
 
     # Item 1: the name read-back stops at any %XX escape: the hex digits of %3D are not part of the name that follows it.
     for word in sorted(catalog["credentials"]["vocabulary"]["words"]) + ["password"]:
@@ -3271,6 +4058,181 @@ def golden_cases(catalog):
             ("before-flag", "log --password %0D --token TAILX", "log --password " + redacted + " --token " + redacted),
             ("encoded-space", "log --password %20TAILX then more", "log --password %20" + redacted + " then more")):
         prose_pair("pair-rule-1e-i5-" + label, text, clean, covers)
+
+    # A backslash run of any depth followed by u003d, u003D, u003a or u003A acts as a pair separator in prose.
+    # One pass hides the value and leaves control inputs unchanged. The fixtures use a backslash constant and plain
+    # text, with literal expectations independent of the reference implementation.
+    covers = ["escaped-json-separator", "credential-pair-rule"]
+    bs = "\\"
+    eq, eq_upper, co, co_upper = bs + "u003d", bs + "u003D", bs + "u003a", bs + "u003A"
+    # A rewritten piece ends in a literal separator, the placeholder and the piece close.
+    # Pin the fixed point: the literal pair consumes the close and the outside tail, but not the containing JSON string's close.
+    decoded_equals = 'cfg ' + escaped + 'password=' + redacted
+    decoded_colon = 'log ' + escaped + 'note token:' + redacted
+    decoded_document = json.dumps({"m": decoded_equals}, separators=(",", ":"))
+    quoted_name = 'log ' + escaped + 'password' + escaped + eq + redacted
+    language_texts = {
+        "quoted-equals": {"go": decoded_equals, "typescript": decoded_equals},
+        "quoted-equals-upper": {"go": decoded_equals, "typescript": decoded_equals},
+        "quoted-colon": {"go": decoded_colon, "typescript": decoded_colon},
+        "quoted-colon-upper": {"go": decoded_colon, "typescript": decoded_colon},
+        "json-in-json": {"go": decoded_document, "typescript": decoded_document},
+        # Neither port rewrites this unclosed piece; the final sweep still reads the original quoted name.
+        "quoted-name": {"go": quoted_name, "typescript": quoted_name},
+        # Go can supply the missing close to decode the outer piece. TypeScript requires an actual closing quote.
+        "fragment": {"go": 'x ' + escaped + 'pre ' + escaped + ' token=' + redacted,
+                     "typescript": 'x ' + escaped + 'pre ' + escaped + ' token' + bs + eq + redacted},
+    }
+    for label, text, clean in (
+            ("quoted-equals", "cfg " + escaped + "password" + eq + '" TAILV', "cfg " + escaped + "password" + eq + redacted),
+            ("quoted-equals-upper", "cfg " + escaped + "password" + eq_upper + '" TAILV', "cfg " + escaped + "password" + eq_upper + redacted),
+            ("quoted-colon", "log " + escaped + "note token" + co + '" TAILV', "log " + escaped + "note token" + co + redacted),
+            ("quoted-colon-upper", "log " + escaped + "note token" + co_upper + '" TAILV', "log " + escaped + "note token" + co_upper + redacted),
+            ("bare-equals", "log password" + eq + "TAILV then more", "log password" + eq + redacted),
+            ("bare-colon", "log api_key" + co + " TAILV then more", "log api_key" + co + " " + redacted),
+            ("double-backslash", "log password" + bs + eq + "TAILV then more", "log password" + bs + eq + redacted),
+            ("value-end", "log token" + eq + "TAILV, model=keep", "log token" + eq + redacted + ", model=keep"),
+            ("list-header", "log cookie" + co + " a=1; b=TAILX\nthen more", "log cookie" + co + " " + redacted + "\nthen more"),
+            ("quoted-name", "log " + escaped + "password" + escaped + eq + "TAILV then more", "log " + escaped + "password" + escaped + eq + redacted),
+            ("json-in-json", '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + bs + '" TAILV"}',
+             '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + redacted + '"}'),
+            ("fragment", "x " + escaped + "pre " + escaped + " token" + bs + eq + escaped + "TAILV end",
+             "x " + escaped + "pre " + escaped + " token" + bs + eq + redacted),
+            ("control-name", "log model" + eq + "keep then more", "log model" + eq + "keep then more"),
+            ("control-other-escape", "log password" + bs + "u003bTAILV then more", "log password" + bs + "u003bTAILV then more"),
+            ("control-quoted-model", "cfg " + escaped + "model" + eq + '" keep', "cfg " + escaped + "model" + eq + '" keep')):
+        prose, body = prose_pair("pair-rule-escaped-sep-" + label, text, clean, covers)
+        if label in language_texts:
+            # Both sites pin the same leaf on first and subsequent exports. Other ports read 'expected'.
+            leaves = language_texts[label]
+            prose["expected_by_language"] = leaves
+            body["expected_by_language"] = {lang: {"message": leaf} for lang, leaf in leaves.items()}
+            prose["override_reason"] = body["override_reason"] = "piece decoders rewrite escaped separators to literal ones"
+
+    # Escaped spellings: exact registered secrets and the URL catalog's userinfo and sensitive query value edits, recognized through
+    # ONE layer of JSON string escapes. Each edit replaces only its matched source span; every other character keeps its original
+    # spelling. Synthetic secrets; texts built from the backslash constant. Each row is pinned in prose and at a JSON site, and
+    # check_cases pins that a second export is byte-identical. No language overrides.
+    covers = ["escaped-spellings"]
+    fable, slash, max_depth = "FABLE/123", bs + "/", catalog["limits"]["max_depth"]
+    escaped_url = "go https:" + slash + slash + "h.invalid" + slash + "p?"
+    for label, text, clean, secrets in (
+            # One secret written with two kinds of escape (an escaped slash and a u escape of 'A'), in quotes, in escaped quotes and in
+            # bare prose.
+            ("mixed-escape", 'pre "F' + bs + "u0041BLE" + slash + '123" post', 'pre "' + redacted + '" post', (fable,)),
+            ("backslash-quoted", "pre " + escaped + "FABLE" + slash + "123" + escaped + " post",
+             "pre " + escaped + redacted + escaped + " post", (fable,)),
+            ("unicode-escape", "xF" + bs + "u0041BLE/123y", "x" + redacted + "y", (fable,)),
+            # An escaped high/low surrogate pair is one character of the secret.
+            ("surrogate-pair", "xFABLE" + bs + "uD83D" + bs + "uDE80123y", "x" + redacted + "y", ("FABLE\U0001F680123",)),
+            # The escapes of a quote and a backslash inside the secret.
+            ("quote-backslash", "xFABLE" + escaped + bs * 2 + "123y", "x" + redacted + "y", ('FABLE"' + bs + "123",)),
+            # A public escape beside a hit keeps its spelling.
+            ("public-escape-beside-hit", '"a' + slash + 'b" F' + bs + "u0041BLE" + slash + "123", '"a' + slash + 'b" ' + redacted, (fable,)),
+            # Boundaries keep their spelling, and the secret after each is still matched: an unpaired high surrogate (a valid escape
+            # right after it is decoded), a lone low surrogate, an invalid escape and a truncated \u escape (the backslash alone).
+            ("unpaired-high-surrogate", "x" + bs + "uD83D" + bs + "u0046ABLE" + slash + "123y", "x" + bs + "uD83D" + redacted + "y",
+             (fable,)),
+            ("unpaired-low-surrogate", "x" + bs + "uDE80F" + bs + "u0041BLE" + slash + "123y", "x" + bs + "uDE80" + redacted + "y",
+             (fable,)),
+            ("invalid-escape", "x" + bs + "qF" + bs + "u0041BLE" + slash + "123y", "x" + bs + "q" + redacted + "y", (fable,)),
+            ("truncated-escape", "x" + bs + "u12F" + bs + "u0041BLE" + slash + "123y", "x" + bs + "u12" + redacted + "y", (fable,)),
+            # URL userinfo: the edit owns user:password only; the escaped scheme and '@' keep their spelling.
+            ("userinfo", "go https:" + slash + slash + "user:pass@host/ now", "go https:" + slash + slash + redacted + "@host/ now", ()),
+            ("userinfo-escaped-colon-at", "go HTTPS:" + slash + slash + "al" + bs + "u003Apw" + bs + "u0040h.invalid" + slash + "p now",
+             "go HTTPS:" + slash + slash + redacted + bs + "u0040h.invalid" + slash + "p now", ()),
+            # A sensitive (signed) query value in an escaped URL: the edit owns the value only.
+            ("query-value", escaped_url + "s" + bs + "u0076=demo&model=ok#f", escaped_url + "s" + bs + "u0076=" + redacted + "&model=ok#f",
+             ()),
+            # Controls, unchanged: nothing is decoded twice (\\/ and \\u0041), no case folding, no userinfo without a password, plain
+            # backslashes and public text, and a decoded query name of limits.max_depth components.
+            ("control-double-escaped", "a FABLE" + bs * 2 + "/123 b F" + bs * 2 + "u0041BLE/123 c", None, (fable,)),
+            ("control-case", "fABLE" + slash + "123 and F" + bs + "u0061BLE" + slash + "123", None, (fable,)),
+            ("control-double-escaped-url", "go https:" + bs * 2 + "/" + bs * 2 + "/user:pass@host/ now", None, ()),
+            ("control-userinfo-name-only", "go https:" + slash + slash + "name@h.invalid" + slash + "p now", None, ()),
+            ("control-plain-backslashes", "C:" + bs + "temp" + bs + "new folder" + bs + "q.txt and https:" + slash + slash
+             + "example.invalid" + slash + "docs?page=2", None, (fable,)),
+            ("control-budget-at-max", escaped_url + ("0" + bs + "u002e") * (max_depth - 1) + "field=demo now", None, ())):
+        clean = text if clean is None else clean
+        add("escaped-spelling-" + label + "-prose", "free_text_urls", text, clean, covers=covers, secrets=secrets)
+        add("escaped-spelling-" + label + "-json", "response_body", {"message": text}, {"message": clean}, covers=covers,
+            secrets=secrets)
+    # Budget exhaustion fails closed: a decoded query name of max_depth + 1 components (its dots written as u escapes, so the raw read
+    # sees one short name) exhausts the name path budget, and the whole exported value is the placeholder at both sites.
+    over = escaped_url + ("0" + bs + "u002e") * max_depth + "field=demo now"
+    add("escaped-spelling-budget-over-max-prose", "free_text_urls", over, redacted, covers=covers + ["name-path-budget"])
+    add("escaped-spelling-budget-over-max-json", "response_body", {"message": over}, redacted, covers=covers + ["name-path-budget"])
+    # A map key is read the same way, before the collision check.
+    add("escaped-spelling-map-key", "response_body", {"F" + bs + "u0041BLE" + slash + "123 note": "keep", "model": "keep"},
+        {redacted + " note": "keep", "model": "keep"}, covers=covers + ["map-keys"], secrets=(fable,))
+    # Joined edits: an escaped spelling of a registered secret that a raw replacement of another registered secret overlaps is
+    # replaced whole, together with that replacement, as one placeholder (Reference.joined_edits). Synthetic secrets; each row is
+    # pinned in prose and at a JSON site, and check_cases pins that a second export is byte-identical.
+    joined_covers = covers + ["escaped-spellings-joined"]
+    long_secret, short_secret = "ABCDEFGHIJ", "J0123456"
+    for label, text, clean, secrets in (
+            # The raw hit starts inside the escaped spelling (its escaped 'A') and runs past its end.
+            ("end", bs + "u0041BCDEFGHIJ0123456 x", redacted + " x", (long_secret, short_secret)),
+            # The raw hit ends inside the escaped spelling (its escaped 'I'), which it starts before.
+            ("start", "56789ABCDEFGH" + bs + "u0049J x", redacted + " x", (long_secret, "56789ABC")),
+            # The raw hit is inside the escaped spelling (escaped 'A' and 'L').
+            ("inside", "x " + bs + "u0041BCDEFGHIJK" + bs + "u004C y", "x " + redacted + " y", ("ABCDEFGHIJKL", "CDEFGHIJ")),
+            # One raw hit overlaps two escaped spellings that touch each other: one placeholder for all three.
+            ("two-escaped", bs + "u0041BCDEFGHIJKLMNO" + bs + "u0050 z", redacted + " z", ("ABCDEFGH", "EFGHIJKL", "IJKLMNOP")),
+            # Controls: an escaped spelling that touches a raw hit without overlapping it stays its own placeholder, and a text with no
+            # backslash takes the raw steps alone.
+            ("control-adjacent", bs + "u0041BCDEFGHIJKLMNOP z", redacted + redacted + " z", ("ABCDEFGH", "IJKLMNOP")),
+            ("control-no-backslash", long_secret + " then " + short_secret + " x", redacted + " then " + redacted + " x",
+             (long_secret, short_secret))):
+        add("escaped-spelling-joined-" + label + "-prose", "free_text_urls", text, clean, covers=joined_covers, secrets=secrets)
+        add("escaped-spelling-joined-" + label + "-json", "response_body", {"message": text}, {"message": clean},
+            covers=joined_covers, secrets=secrets)
+    add("escaped-spelling-joined-map-key", "response_body", {bs + "u0041BCDEFGHIJ0123456 x": "keep", "model": "keep"},
+        {redacted + " x": "keep", "model": "keep"}, covers=joined_covers + ["map-keys"], secrets=(long_secret, short_secret))
+    # The overlap union (Reference.close_overlaps): no character of any registered-secret occurrence of the text survives, overlapping
+    # and self-overlapping occurrences included, raw or escaped, and each run of overlapping occurrences is ONE placeholder; runs that
+    # only touch stay apart. The longest-first raw pass and the pair rule run as before, so the pair rule reads the names it read
+    # before (D1XDZ11B is replaced first and the pair rule still reads "auth"); the union is written after them, over the run only.
+    # Synthetic secrets; each row is pinned in prose and at a JSON site, and check_cases pins that a second export is byte-identical.
+    union_covers = ["escaped-spellings-joined"]
+    for label, text, clean, secrets in (
+            # Two secrets that share "J": the longer is replaced first and the rest of the shorter is closed with it.
+            ("raw-overlap", "ABCDEFGHIJ0123456 x", redacted + " x", (long_secret, short_secret)),
+            # A chain of three: the middle one is replaced first, and both ends are closed with it.
+            ("raw-three", "ABCDEFGHIJKLMNOPQRST z", redacted + " z", ("ABCDEFGH", "FGHIJKLMNO", "MNOPQRST")),
+            # A self-overlapping secret, found at 0 and at 2.
+            ("raw-self", "ABABABABAB q", redacted + " q", ("ABABABAB",)),
+            # Two overlapping raw occurrences, the second holding "au" of the name "auth": D1XDZ11B is replaced first, the pair rule
+            # reads "auth" (the value is replaced), then the run is closed, the "au" it holds with it.
+            ("pair-protect-1", "D1XDZ11Bauth=TAILV6", redacted + "th=" + redacted, ("XDZ11Bau", "D1XDZ11B")),
+            # The longer secret takes "ap" of "api_key"; the pair rule reads "i_key" (still a credential name), so the value is
+            # replaced; then the run is closed over the rest of "api_key:".
+            ("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + redacted + " " + redacted, ("api_key:", "YXXBDC1ap")),
+            # Two raw occurrences and an escaped one (its escaped 'P') in one run.
+            ("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", redacted + " z", ("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
+            # Control: two occurrences that only touch stay two placeholders.
+            ("control-raw-touching", "ABCDEFGHIJK0123456 x", redacted + redacted + " x", (long_secret, "K0123456"))):
+        add("escaped-spelling-joined-" + label + "-prose", "free_text_urls", text, clean, covers=union_covers, secrets=secrets)
+        add("escaped-spelling-joined-" + label + "-json", "response_body", {"message": text}, {"message": clean},
+            covers=union_covers, secrets=secrets)
+    add("escaped-spelling-joined-raw-overlap-map-key", "response_body", {"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
+        {redacted + " x": "keep", "model": "keep"}, covers=union_covers + ["map-keys"], secrets=(long_secret, short_secret))
+    # Fail closed: a run that meets a URL token whose rewrite is not known by position (here a URL path pair) makes that whole
+    # token ONE placeholder, together with the rest of the run; a whole URL value with such a rewrite becomes the placeholder as a
+    # whole value. Over-redaction is accepted; no character of a registered-secret occurrence survives (without the rule, the
+    # "0123456" tail of J0123456 would be left after the raw replacement of ABCDEFGHIJ). In prose the pair rule runs the path
+    # pair's value to the end of the text first, as for pair-rule-1b-path-mid.
+    path_url = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
+    path_covers = union_covers + ["url-path-pairs"]
+    add("escaped-spelling-joined-url-path-run-prose", "free_text_urls", "see " + path_url + " next", "see " + redacted,
+        covers=path_covers, secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-path-run-json", "response_body", {"message": "see " + path_url + " next"},
+        {"message": "see " + redacted}, covers=path_covers, secrets=(long_secret, short_secret))
+    # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
+    add("escaped-spelling-joined-url-whole-value-run-prose", "free_text_urls", path_url, redacted, covers=path_covers,
+        secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-whole-value-run-json", "response_body", {"url": path_url}, {"url": redacted},
+        covers=path_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
     return cases
 
 
@@ -3303,7 +4265,7 @@ def check_cases(reference, cases):
                      "json-quoted-name-ruling", "url-path-pairs", "whole-url-pair-rule", "map-keys", "name-path-budget",
                      "bounded-names", "quoted-name-spellings", "pair-name-gaps", "omission-spans", "url-path-every-pair",
                      "credential-like-host", "encoded-name-read-back", "dashes-gap-whitespace", "dashes-colon-value",
-                     "encoded-gaps"})
+                     "encoded-gaps", "escaped-spellings", "escaped-spellings-joined"})
     required.update("vocabulary:" + word for word in reference.credentials["vocabulary"]["words"])
     required.update("seed:" + name for name in reference.credentials["seed_names"])
     required.update("seed:" + name for item in reference.credentials["missed_name_sources"] for name in item["names"])
@@ -3322,6 +4284,201 @@ def check_cases(reference, cases):
     required.update({"threshold", "audio-arrays", "data-uri"})
     assert required <= coverage, "unpinned catalog rules: " + repr(sorted(required - coverage))
     print(f"privacy golden cases: {len(cases)} passed; idempotency: {len(cases)} passed; coverage: {len(required)} rules/sites pinned")
+
+
+def check_overlap_invariant(reference, count=50):
+    """Seeded property check of the overlap union over count cases of each of four families and one fixed case
+    (Reference.close_overlaps). The expected exports are built from the parts of each case with a brute-force union (every secret
+    tried at every position), never from the reference's own helpers:
+    - I1 and I3: no character of any registered-secret occurrence of the original text survives, and each maximal run of overlapping
+      occurrences is exactly one placeholder (runs that only touch stay apart); self-overlapping secrets included;
+    - I2: where no registered secret overlaps another or a credential name, the export equals the export without the union (the
+      pair rule's output as before); where secrets run into a credential name, the pair rule's value is what it was without the
+      union, and only the runs before the separator change.
+    - monotonic second export, over every case of every family: with e1 the export of the case and e2 the export of e1 (the same
+      snapshot), e2 hides every character e1 hid and holds no text that e1 did not hold outside its placeholders and omission
+      markers (monotonic below); e2 may hide more.
+    Families: A raw chains, contained and self-overlapping secrets and touching occurrences in prose; B the same with some characters
+    of the run written as \\u escapes (escaped and raw occurrences in one run); C non-overlapping secrets beside a credential pair; D
+    overlapping secrets that run into a credential name before its '='; E one fixed case whose second export hides more (the union
+    leaves a shorter name before the '=' that the second export reads as a credential name). A and B are read in prose and at a
+    JSON site, and a second export of A, B and C is byte-identical."""
+    redacted = reference.credentials["replacement"]
+    state = [20261207]
+
+    def monotonic(once, twice):
+        """Whether twice (the export of once) hides at least every character once hid. twice is split at its placeholders and
+        omission markers into literal pieces; the pieces must be found in once in order, each on characters outside once's markers,
+        the first piece at the start of once and the last at its end (greedy, earliest match). Then twice is once with some
+        stretches written as one marker each, and every marker of once lies inside such a stretch: twice never shows a character
+        once hid, and holds no text once did not hold outside its markers. A twice with no marker must equal once."""
+        hidden = [False] * len(once)
+        for marker in MARKERS.finditer(once):
+            hidden[marker.start():marker.end()] = [True] * (marker.end() - marker.start())
+        pieces = MARKERS.split(twice)
+        if len(pieces) == 1:
+            return twice == once
+
+        def shown(at, piece):
+            return once.startswith(piece, at) and not any(hidden[at:at + len(piece)])
+
+        if not shown(0, pieces[0]):
+            return False
+        position = len(pieces[0])
+        for piece in pieces[1:-1]:
+            at = once.find(piece, position)
+            while at >= 0 and any(hidden[at:at + len(piece)]):
+                at = once.find(piece, at + 1)
+            if at < 0:
+                return False
+            position = at + len(piece)
+        last = len(once) - len(pieces[-1])
+        return last >= position and shown(last, pieces[-1])
+
+    # The check itself rejects a second export that shows text again or adds text.
+    assert monotonic(redacted + "key=val", redacted + "key=" + redacted), "monotonic: hiding more"
+    assert not monotonic(redacted + "key=" + redacted, redacted + "key=val"), "monotonic: a hidden value shown again"
+    assert not monotonic("x " + redacted + " y", "x " + redacted + " y z"), "monotonic: added text"
+    assert not monotonic("x " + redacted + " y", "x y"), "monotonic: a marker dropped"
+
+    def draw(n):
+        # A 64-bit linear congruential generator: the same cases on every platform and Python version.
+        state[0] = (state[0] * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (state[0] >> 33) % n
+
+    def pick(alphabet, size):
+        return "".join(alphabet[draw(len(alphabet))] for _ in range(size))
+
+    def union(text, secrets):
+        covered = sorted((i, i + len(secret)) for secret in secrets for i in range(len(text) - len(secret) + 1)
+                         if text[i:i + len(secret)] == secret)
+        runs = []
+        for start, end in covered:
+            if runs and start < runs[-1][1]:
+                runs[-1][1] = max(runs[-1][1], end)
+            else:
+                runs.append([start, end])
+        return runs
+
+    def close(text, runs):
+        out, copied = [], 0
+        for start, end in runs:
+            out.append(text[copied:start] + redacted)
+            copied = end
+        return "".join(out) + text[copied:]
+
+    def export(text, secrets, union_on=True):
+        reference.overlap_union = union_on
+        try:
+            return reference.scrub(text, "", None, tuple(secrets), framed=False)
+        finally:
+            del reference.overlap_union
+
+    def chained(core):
+        # Two to four secrets of eight to twelve characters along core, each one starting inside the one before.
+        secrets, start = [], draw(max(1, len(core) - 16))
+        for _ in range(2 + draw(3)):
+            end = min(len(core), start + 8 + draw(5))
+            if end - start < 8:
+                break
+            secrets.append(core[start:end])
+            start = start + 1 + draw(end - start - 1)
+        return secrets
+
+    letters, digits, cases = "ABCDEFGH", "012345", 0
+    for _ in range(count):
+        # A: raw chains, a contained secret, a self-overlapping secret, touching occurrences.
+        kind = draw(4)
+        if kind == 0:
+            core = pick(letters + digits, 16 + draw(12))
+            secrets = chained(core)
+        elif kind == 1:
+            core = pick(letters + digits, 14 + draw(8))
+            outer = core[draw(4):][:12]
+            secrets = [outer, outer[1 + draw(3):][:8]]
+        elif kind == 2:
+            unit = pick(letters, 1 + draw(3))
+            secrets = [(unit * 12)[:8 + draw(4)]]
+            core = unit * (12 + draw(6))
+        else:
+            first, second = pick(letters, 8 + draw(3)), pick(digits, 8 + draw(3))
+            secrets, core = [first, second], first + second + (first if draw(2) else "")
+        text = "x " + core + " yz " + core[:len(core) // 2] + " end"
+        expected = close(text, union(text, secrets))
+        once = export(text, secrets)
+        assert once == expected, f"overlap union A: {text!r} {secrets!r}"
+        twice = export(once, secrets)
+        assert twice == expected, f"overlap union A, second export: {text!r} {secrets!r}"
+        assert monotonic(once, twice), f"overlap union A, monotonic second export: {text!r} {secrets!r}"
+        json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
+        assert json_site == {"message": expected}, f"overlap union A, JSON site: {text!r} {secrets!r}"
+        cases += 1
+
+        # B: some characters of the run written as \u escapes of their code point; letters only, so no escape spells a raw match.
+        decoded = pick(letters, 16 + draw(10))
+        secrets = chained(decoded)
+        spelled, starts, ends = [], [], []
+        for character in "x " + decoded + " end":
+            starts.append(sum(len(part) for part in spelled))
+            spelled.append("\\u%04X" % ord(character) if character in letters and draw(3) == 0 else character)
+            ends.append(starts[-1] + len(spelled[-1]))
+        text = "".join(spelled)
+        runs = [[starts[start], ends[end - 1]] for start, end in union("x " + decoded + " end", secrets)]
+        expected = close(text, runs)
+        once = export(text, secrets)
+        assert once == expected, f"overlap union B: {text!r} {secrets!r}"
+        twice = export(once, secrets)
+        assert twice == expected, f"overlap union B, second export: {text!r} {secrets!r}"
+        assert monotonic(once, twice), f"overlap union B, monotonic second export: {text!r} {secrets!r}"
+        json_site = reference.scrub({"message": text}, "", None, tuple(secrets))
+        assert json_site == {"message": expected}, f"overlap union B, JSON site: {text!r} {secrets!r}"
+        cases += 1
+
+        # C: secrets that overlap neither each other nor a credential name, beside a credential pair (touching or apart): the
+        # export is the one without the union.
+        name = ("api_key", "password", "token", "auth", "secret_key")[draw(5)]
+        first, second = pick(letters, 8 + draw(3)), pick(digits, 8 + draw(3))
+        gap = " " if draw(2) else ""
+        value = "TAILV" + pick("6789", 2 + draw(3))
+        text = "log " + first + gap + second + " " + name + "=" + value + (" then " + first if draw(2) else "")
+        before = export(text, (first, second), union_on=False)
+        once = export(text, (first, second))
+        assert once == before, f"overlap union C: {text!r}"
+        assert value not in before and first not in before and second not in before, f"overlap union C, pair rule: {text!r}"
+        twice = export(once, (first, second))
+        assert twice == before, f"overlap union C, second export: {text!r}"
+        assert monotonic(once, twice), f"overlap union C, monotonic second export: {text!r}"
+        cases += 1
+
+        # D: overlapping secrets that run into a credential name before its '=' (as pair-protect-1 and -2): only the runs before
+        # the separator change; the pair rule's value is what it was without the union.
+        name = ("api_key", "auth", "password", "token")[draw(4)]
+        full = pick(letters + digits, 10 + draw(6)) + name
+        secrets = chained(full) if draw(2) else [full[-len(name) - 6:][:8 + draw(3)], full[-len(name) - 9:][:9]]
+        secrets = [secret for secret in secrets if len(secret) >= 8]
+        value = "TAILV" + pick("6789", 2 + draw(3))
+        text = "note " + full + "=" + value
+        separator = len("note " + full)
+        before = export(text, secrets, union_on=False)
+        expected = close(text[:separator], union(text, secrets)) + before[before.rindex("="):]
+        assert all(end <= separator for _, end in union(text, secrets)), f"overlap union D, case: {text!r} {secrets!r}"
+        once = export(text, secrets)
+        assert once == expected, f"overlap union D: {text!r} {secrets!r}"
+        # The second export reads the shortened name before the '='; it may hide more, never less.
+        assert monotonic(once, export(once, secrets)), f"overlap union D, monotonic second export: {text!r} {secrets!r}"
+        cases += 1
+
+    # E: the second export hides more. ABCDEFGH is replaced first and the pair rule reads "monkey" (an excluded name), so "val"
+    # stays; the union then closes the run ABCDEFGHmon, which leaves "key" before the '='. The second export reads "key", a
+    # credential name, and replaces "val". e2 hides more than e1 and shows nothing e1 hid.
+    text, secrets = "ABCDEFGHmonkey=val", ("ABCDEFGH", "DEFGHmon")
+    once = export(text, secrets)
+    twice = export(once, secrets)
+    assert once == redacted + "key=val", f"overlap union E: {once!r}"
+    assert twice == redacted + "key=" + redacted, f"overlap union E, second export: {twice!r}"
+    assert twice != once and monotonic(once, twice), f"overlap union E, monotonic second export: {once!r} {twice!r}"
+    cases += 1
+    print(f"overlap union property cases: {cases} passed (families A-D seeded, E fixed; monotonic second export on every case)")
 
 
 def changed_leaves(before, after, path=""):
@@ -3397,6 +4554,7 @@ def main():
     reference = Reference(catalog)
     cases = golden_cases(catalog)
     check_cases(reference, cases)
+    check_overlap_invariant(reference)
     check_wire(reference)
     committed = SPEC / "privacy.json"
     current_catalog = committed.exists() and committed.read_bytes() == catalog_bytes(catalog)

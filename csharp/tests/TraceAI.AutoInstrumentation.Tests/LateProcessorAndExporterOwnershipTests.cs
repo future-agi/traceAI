@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -5,6 +6,7 @@ using FIInstrumentation;
 using FIInstrumentation.Context;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
+using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using TraceAI.AutoInstrumentation.Wire;
 using Xunit;
@@ -131,6 +133,192 @@ public class LateProcessorAndExporterOwnershipTests
         }
         using var source=new ActivitySource("Host.Borrowed"); using(var activity=source.StartActivity("host")) Assert.NotNull(activity);
         Assert.Equal(2,exporter.Spans.Count); Assert.Same(host,exporter.ParentProvider);
+    }
+    /// <summary>An in-memory exporter that records, at each export, the resource it reads from its provider. It assigns no field
+    /// during Export (the queue is shared), so what it records is what the exporter itself saw.</summary>
+    private sealed class ResourceRecordingExporter : BaseExporter<Activity>
+    {
+        internal readonly ConcurrentQueue<Dictionary<string,object>> Seen=new();
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            Seen.Enqueue((ParentProvider?.GetResource()??Resource.Empty).Attributes.ToDictionary(pair=>pair.Key,pair=>pair.Value));
+            return ExportResult.Success;
+        }
+    }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsTheSweptResourceAndCallerProvidersStayUnchanged()
+    {
+        // A credential pair written with a JSON-escaped '=' (a backslash and u003d, not the character '=').
+        const string raw="log password\\u003dTAILV then more";
+        // The base resource privacy leaves it as it is: only the export sweep hides its value.
+        var probe=new AutoProcessor(new AutoConfig(Options()));
+        Assert.Equal(raw,probe.SanitizeResource(new Resource([new("project_version_name",raw)])).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+
+        // The agent's own provider: the caller's exporter reads the final (swept) resource from it.
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=raw;
+        using(var agent=new Agent(new AutoConfig(options)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(exporter.Seen);
+        Assert.All(exporter.Seen,seen=> {
+            Assert.Equal("log password\\u003d<redacted>",seen["project_version_name"]);
+            Assert.DoesNotContain("TAILV",string.Join(" ",seen.Values),StringComparison.Ordinal);
+        });
+
+        // A supplied provider is the caller's: its resource and the exporter's association with it are never changed.
+        var hostExporter=new ResourceRecordingExporter();
+        using var host=Sdk.CreateTracerProviderBuilder().AddSource(TraceAIAuto.Source.Name)
+            .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes(new Dictionary<string,object> { ["deployment.note"]=raw })).Build();
+        var supplied=Options(hostExporter); supplied.Provider=host;
+        using(var agent=new Agent(new AutoConfig(supplied)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(hostExporter.Seen);
+        Assert.Same(host,hostExporter.ParentProvider);
+        Assert.Equal(raw,host.GetResource().Attributes.Single(pair=>pair.Key=="deployment.note").Value);
+    }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsAResourceSweptAgainstTheRegisteredSecrets()
+    {
+        // A registered secret written with one JSON escape ('\/' for '/'). The raw pass matches only the secret's literal text and the
+        // separator sweep reads only escaped '=' and ':', so neither changes this value: only the final emit's escaped-spelling read,
+        // given the registry snapshot, replaces it.
+        const string secret="MAPLE/7316", escaped=@"MAPLE\/7316", value="before "+escaped+" after";
+        TraceAIAuto.RegisterSecret(secret);
+        try
+        {
+        var probe=new AutoProcessor(new AutoConfig(Options()));
+        var sanitized=probe.SanitizeResource(new Resource([new("project_version_name",value)]));
+        Assert.Equal(value,sanitized.Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        // The final emit without the registry snapshot (ExportResource's EmitResource call without its secrets) leaves it as it is.
+        Assert.Equal(value,ExportSnapshot.EmitResource(sanitized).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+
+        // The agent's own provider: the caller's non-OTLP exporter reads ExportResource's result, swept against the registered secret.
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=value;
+        using(var agent=new Agent(new AutoConfig(options)))
+        {
+            using(var activity=TraceAIAuto.Source.StartActivity("resource")) Assert.NotNull(activity);
+            Assert.True(agent.Flush(3000));
+        }
+        Assert.NotEmpty(exporter.Seen);
+        Assert.All(exporter.Seen,seen=> {
+            var version=Assert.IsType<string>(seen["project_version_name"]);
+            // Only the escaped spelling is replaced; the text around it stays (not the fail-closed whole-value placeholder).
+            Assert.Equal("before <redacted> after",version);
+            for(int i=0;i+4<=secret.Length;i++) Assert.DoesNotContain(secret.Substring(i,4),version,StringComparison.Ordinal);
+        });
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsAResourceSweptAgainstASecretRegisteredAfterStart()
+    {
+        // Registered only after the agent has started. One attribute carries it JSON-escaped ('\/' for '/'), which only the final
+        // emit's escaped-spelling read replaces; the other carries it as written, which the sanitize step's raw pass replaces.
+        const string secret="CEDAR/5148", escaped=@"CEDAR\/5148", name="before "+escaped+" after", id="id "+secret+" end";
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=name; options.ProjectVersionId=id;
+        try
+        {
+            int earlier;
+            using(var agent=new Agent(new AutoConfig(options)))
+            {
+                // Control: before registration the value is not a known secret, so the exporter reads both spellings as written.
+                using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+                earlier=exporter.Seen.Count;
+                Assert.True(earlier>0);
+                Assert.All(exporter.Seen,seen=> { Assert.Equal(name,seen["project_version_name"]); Assert.Equal(id,seen["project_version_id"]); });
+
+                TraceAIAuto.RegisterSecret(secret);
+                using(var activity=TraceAIAuto.Source.StartActivity("after")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+            }
+            var later=exporter.Seen.Skip(earlier).ToArray();
+            Assert.NotEmpty(later);
+            Assert.All(later,seen=> {
+                // Only the escaped spelling is replaced; the text around it stays (not the fail-closed whole-value placeholder).
+                Assert.Equal("before <redacted> after",seen["project_version_name"]);
+                var plain=Assert.IsType<string>(seen["project_version_id"]);
+                for(int i=0;i+4<=secret.Length;i++) Assert.DoesNotContain(secret.Substring(i,4),plain,StringComparison.Ordinal);
+                var all=string.Join(" ",seen.Values);
+                Assert.DoesNotContain(secret,all,StringComparison.Ordinal); Assert.DoesNotContain(escaped,all,StringComparison.Ordinal);
+            });
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
+    [Fact]
+    public void AgentStartReadsTheSecretRegistryOnceForTheSanitizedAndTheExportResource()
+    {
+        // A supplied exporter adds the export resource at start; it must reuse the sanitized resource's registry read, so starting
+        // with one makes no more reads on this thread than starting without one.
+        static int ReadsAtStart(BaseExporter<Activity>? exporter)
+        {
+            int before=KnownSecrets.ExportReadsOnThisThread;
+            using(new Agent(new AutoConfig(Options(exporter)))) return KnownSecrets.ExportReadsOnThisThread-before;
+        }
+        try
+        {
+            int without=ReadsAtStart(null), with=ReadsAtStart(new ResourceRecordingExporter());
+            Assert.True(without>=1,"agent start without an exporter made no registry read");
+            Assert.Equal(without,with);
+        }
+        finally { InitIsolation.ResetSecrets(); }
+    }
+    private static readonly string[] IdentityKeys=["service.name","service.namespace","service.version","service.instance.id",
+        "project_name","project_type","project_version_name","project_version_id"];
+    private static void AssertClosedResource(Dictionary<string,object> seen,params string[] raw)
+    {
+        Assert.NotEmpty(seen);
+        Assert.All(seen,pair=> {
+            Assert.Contains(pair.Key,IdentityKeys);
+            if(pair.Value is string text) Assert.Equal(WirePrivacy.Redacted,text);
+        });
+        Assert.Equal(WirePrivacy.Redacted,seen["project_name"]);
+        foreach(var key in new[] { "eval_tags","metadata","semantic_convention" }) Assert.False(seen.ContainsKey(key),key);
+        var all=string.Join(" ",seen.Values);
+        foreach(var value in raw) Assert.DoesNotContain(value,all,StringComparison.Ordinal);
+    }
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public void BorrowedNonOtlpExporterReadsTheClosedResourceWhenTheRegistryIsUnavailable(bool afterStart)
+    {
+        // The registry fails before the agent starts (the start resource falls back closed), or after a first good export (the
+        // next export's resource falls back closed). Either way the exporter reads identity keys only, with closed values.
+        const string project="PRIVATE_PROJECT_5148", version="PRIVATE_VERSION_5148";
+        var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectName=project; options.ProjectVersionName=version;
+        try
+        {
+            if(!afterStart) KnownSecrets.FailClosed();
+            int earlier=0;
+            using(var agent=new Agent(new AutoConfig(options)))
+            {
+                if(afterStart)
+                {
+                    using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
+                    Assert.True(agent.Flush(3000));
+                    earlier=exporter.Seen.Count;
+                    // Control: with the registry available the resource keeps its routing keys (not the closed fallback).
+                    Assert.True(earlier>0);
+                    Assert.All(exporter.Seen,seen=>Assert.Equal("fi",seen["semantic_convention"]));
+                    KnownSecrets.FailClosed();
+                }
+                using(var activity=TraceAIAuto.Source.StartActivity("closed")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+            }
+            var later=exporter.Seen.Skip(earlier).ToArray();
+            Assert.NotEmpty(later);
+            Assert.All(later,seen=>AssertClosedResource(seen,project,version));
+
+            // The export resource itself, read against an unavailable registry (a null snapshot), is the same closed fallback.
+            var probe=new AutoProcessor(new AutoConfig(Options()));
+            var direct=probe.ExportResource(new Resource([new("project_name",project),new("project_version_name",version),new("deployment.note",version)]),null);
+            AssertClosedResource(direct.Attributes.ToDictionary(pair=>pair.Key,pair=>pair.Value),project,version);
+        }
+        finally { InitIsolation.ResetSecrets(); }
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]

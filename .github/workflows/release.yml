@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       packages:
-        description: Space-separated package names (empty = all unfinished releases)
+        description: Space-separated package names, or ecosystem:name for a name used by two ecosystems (empty = all unfinished releases)
         type: string
         default: ''
       dry_run:
@@ -90,6 +90,7 @@ jobs:
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan.json
+          retention-days: 1
       - name: Credential and event gates
         id: gates
         env:
@@ -251,18 +252,59 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/release/github_release.py --install "pip install $NAME==$VERSION" --dist "$RUNNER_TEMP/dist"
-  typescript:
-    name: TypeScript (dependency ordered)
+  typescript-build:
+    name: Build TypeScript
     needs: plan
     if: github.event_name != 'pull_request' && needs.plan.outputs.typescript != '[]'
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     uses: ./.github/workflows/release-typescript.yml
     with:
       packages: ${{ needs.plan.outputs.typescript }}
-      publish: ${{ needs.plan.outputs.publish_typescript == 'true' }}
-    secrets: inherit
+  typescript:
+    name: Publish TypeScript (dependency ordered)
+    needs: [plan, typescript-build]
+    # Only this job holds the npm credential and id-token: write. It runs after the build job's
+    # clean-install check reported success, the release-event/npm credential gate, and an approval
+    # in the protected npm-publish environment, and it publishes exactly the verified tarballs.
+    if: >-
+      !cancelled() && needs.typescript-build.result == 'success'
+      && needs.typescript-build.outputs.verified == 'true'
+      && needs.plan.outputs.publish_typescript == 'true'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      PACKAGES: ${{ needs.plan.outputs.typescript }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Configure npm registry
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          registry-url: https://registry.npmjs.org
+      - name: Use npm 11 (trusted publishing needs npm 11.5.1 or later)
+        # npm tries OIDC trusted publishing first and falls back to NODE_AUTH_TOKEN, so this
+        # works with the token today and with trusted publishers once they are configured.
+        run: npm install -g npm@11.21.1 && npm --version
+      - name: Download the verified tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/dist
+      - name: Publish, wait for public availability, then tag and release (dependency-first, top-level workflow for OIDC)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release/npm_release.py publish --packages "$PACKAGES" --dist "$RUNNER_TEMP/dist"
   java:
     needs: plan
     if: github.event_name != 'pull_request' && needs.plan.outputs.java != '[]'
@@ -311,12 +353,35 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/dist"
           gem build "$NAME.gemspec" --output "$RUNNER_TEMP/dist/$NAME-$VERSION.gem"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Install the exact gem in a clean gem home and check its name, version and files
+        id: verify
         if: '!matrix.registry_published'
+        env:
+          GEM_HOME: ${{ runner.temp }}/gem-smoke
+          GEM_PATH: ${{ runner.temp }}/gem-smoke
+        # Checks the packaged gem without loading the agent code it ships. The file list comes from
+        # the built .gem: the installed specification does not keep it.
+        run: |
+          gem="$RUNNER_TEMP/dist/$NAME-$VERSION.gem"
+          gem install --local --ignore-dependencies --no-document "$gem"
+          ruby -rrubygems/package -e '
+            built = Gem::Package.new(ARGV[0]).spec
+            want = "#{ENV.fetch("NAME")}-#{ENV.fetch("VERSION")}"
+            abort("#{ARGV[0]}: the gem is #{built.full_name}, the plan says #{want}") unless built.full_name == want
+            abort("#{want}: the gem packages no files") if built.files.empty?
+            installed = Gem::Specification.find_by_name(built.name, built.version.to_s)
+            missing = built.files.reject { |f| File.file?(File.join(installed.full_gem_path, f)) }
+            abort("#{want}: the installed gem lacks #{missing.join(", ")}") unless missing.empty?
+            puts "#{want}: installed with all #{built.files.size} packaged files"' "$gem"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+      - name: Keep the verified gem for the publish job
+        if: steps.verify.outputs.verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.tag }}
           path: ${{ runner.temp }}/dist/*.gem
           if-no-files-found: error
+          retention-days: 1
   ruby:
     name: Publish RubyGems
     needs: [plan, ruby-build]
@@ -458,7 +523,7 @@ jobs:
         run: python3 .github/release/github_release.py --install "dotnet add package $NAME --version $VERSION" --dist "$RUNNER_TEMP/dist"
   release:
     name: Release
-    needs: [plan, python-core-build, python-core, python-build, python, typescript, java, go, ruby-build, ruby, nuget-build, nuget]
+    needs: [plan, python-core-build, python-core, python-build, python, typescript-build, typescript, java, go, ruby-build, ruby, nuget-build, nuget]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

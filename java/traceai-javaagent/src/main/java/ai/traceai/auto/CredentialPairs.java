@@ -97,7 +97,7 @@ final class CredentialPairs {
     }
     private static boolean encodedNbsp(String text, int k) { return k >= 0 && k + 6 <= text.length() && text.regionMatches(true, k, "%C2%A0", 0, 6); }
     private static boolean jsonSpaceEscape(char c) { return c == 't' || c == 'n' || c == 'r' || c == 'f' || c == 'b'; }
-    private static int hex4(String text, int k) {
+    static int hex4(String text, int k) {
         if (k + 4 > text.length()) return -1;
         int value = 0;
         for (int j = k; j < k + 4; j++) {
@@ -149,14 +149,16 @@ final class CredentialPairs {
 
     /** The true end of a name=value value: a pair boundary with no bracket open, or the end of the text. A value that starts with a
      *  private key header runs to the key's end line; a quoted value is read to its closing quote and then on like any other. */
-    static int pairValueEnd(String text, int start) {
-        int length = text.length();
+    static int pairValueEnd(String text, int start) { return pairValueEnd(text, start, text.length()); }
+    static int pairValueEnd(String text, int start, int length) {
         if (start >= length) return length;
         if (text.startsWith("-----BEGIN", start)) {
-            int end = text.indexOf("-----END", start);
-            if (end < 0) return length;
-            int close = text.indexOf("-----", end + 8);
-            return close < 0 ? length : close + 5;
+            int end = start;
+            while (end <= length - 8 && !text.startsWith("-----END", end)) end++;
+            if (end > length - 8) return length;
+            int close = end + 8;
+            while (close <= length - 5 && !text.startsWith("-----", close)) close++;
+            return close > length - 5 ? length : close + 5;
         }
         char first = text.charAt(start);
         int i = start;
@@ -270,10 +272,23 @@ final class CredentialPairs {
         return c == '%' && encodedEquals(text, k) ? 3 : 0;
     }
 
+    /** the width of a JSON-escaped '=' or ':' that starts at {@code i}, or 0. The separator is a run of one or more
+     *  backslashes (JSON escaping at any nesting depth) followed by the five characters u003d, u003D, u003a or u003A; the width is the
+     *  run and those five characters. Only the sweep reads it ({@link #sweep}, run once on each final exported string);
+     *  {@link #separatorAt}, lineStartsPair, {@link #dashesSeparator}, the data URI end and {@link #consumedEnd} never do. Unlike ':',
+     *  an escaped ':' before "//" is a separator too (it can only over-redact). */
+    static int escapedSeparatorWidth(String text, int i) {
+        int length = text.length(), j = i;
+        while (j < length && text.charAt(j) == '\\') j++;
+        if (j == i || j + 5 > length || !text.startsWith("u003", j)) return 0;
+        char tail = text.charAt(j + 4);
+        return tail == 'd' || tail == 'D' || tail == 'a' || tail == 'A' ? j - i + 5 : 0;
+    }
+
     /** The value end of the pair whose separator (of {@code size}) is at {@code k}: up to 8 spaces after it, then the true end, or the
      *  line end after a list header name. */
-    static int separatorValueEnd(String text, int k, int size) {
-        int length = text.length(), value = k + size;
+    static int separatorValueEnd(String text, int k, int size, int length) {
+        int value = k + size;
         while (value < length && value - k - size < 8 && text.charAt(value) == ' ') value++;
         int name = k;
         while (name > 0 && k - name < NAME_CAP && nameChar(text.charAt(name - 1))) name--;
@@ -281,7 +296,7 @@ final class CredentialPairs {
             while (value < length && text.charAt(value) != '\n' && text.charAt(value) != '\r') value++;
             return value;
         }
-        return pairValueEnd(text, value);
+        return pairValueEnd(text, value, length);
     }
 
     interface Decide { int at(int k, int size, int floor); }
@@ -289,7 +304,12 @@ final class CredentialPairs {
     /** No rule leaves an '=', ':' or %3D unread at the end of the text it consumed: while text[start, stop) ends at a separator of a
      *  credential or undecided pair, the replacement runs on to that pair's value end. */
     static int consumedEnd(String text, int start, int stop, Decide decide) {
+        return consumedEnd(text, start, stop, decide, text.length());
+    }
+    static int consumedEnd(String text, int start, int stop, Decide decide, int limit) {
         while (stop > start) {
+            // A sweep cut ends the read. At actual EOF, BASE still checks a trailing separator's name budget.
+            if (limit < text.length() && stop >= limit) return limit;
             int size;
             char last = text.charAt(stop - 1);
             if ((last == '=' || last == ':') && separatorAt(text, stop - 1) != 0) size = 1;
@@ -350,25 +370,29 @@ final class CredentialPairs {
         return floor > 0 ? new JsonName(-1, quote, close, true) : null;
     }
 
-    static int jsonStringEnd(String text, int start) {
+    static int jsonStringEnd(String text, int start, int limit) {
         char quote = text.charAt(start);
-        int i = start + 1;
-        while (i < text.length()) {
+        for (int i = start + 1; i < limit; i++) {
             char c = text.charAt(i);
-            if (c == '\\') { i += 2; continue; }
-            if (c == quote) return i + 1;
-            i++;
+            if (c == '\\') i++;
+            else if (c == quote) return i + 1;
         }
-        return text.length();
+        return limit;
     }
 
-    static boolean jsonMemberBoundary(String text, int end) {
-        while (end < text.length() && Character.isWhitespace(text.charAt(end))) end++;
-        return end >= text.length() || ",}]".indexOf(text.charAt(end)) >= 0;
+    private static final class MemberBoundary {
+        int from = -1, until = -1;
+        boolean at(String text, int end) {
+            if (end < from || end > until) {
+                from = until = end;
+                while (until < text.length() && Character.isWhitespace(text.charAt(until))) until++;
+            }
+            return until == text.length() || ",}]".indexOf(text.charAt(until)) >= 0;
+        }
     }
 
-    static int escapedStringEnd(String text, int start) {
-        int length = text.length(), i = start + ESCAPED_QUOTE.length();
+    static int escapedStringEnd(String text, int start, int length) {
+        int i = start + ESCAPED_QUOTE.length();
         boolean innerEscape = false;
         while (i < length) {
             if (text.charAt(i) == '\\' && i + 1 < length) {
@@ -382,8 +406,8 @@ final class CredentialPairs {
         return length;
     }
 
-    static int entityStringEnd(String text, int start) {
-        int length = text.length(), size = ENTITY_QUOTE.length(), i = start + size;
+    static int entityStringEnd(String text, int start, int length) {
+        int size = ENTITY_QUOTE.length(), i = start + size;
         while (i < length) {
             if (text.charAt(i) == '\\') i += 1 + (text.startsWith(ENTITY_QUOTE, i + 1) ? size : 1);
             else if (text.startsWith(ENTITY_QUOTE, i)) return i + size;
@@ -394,16 +418,16 @@ final class CredentialPairs {
 
     /** The end of the value of a quoted credential name: (a) a string to its closing quote of the same spelling, (b) a number, true,
      *  false or null only before ',', '}', ']' or the end, (c) anything else (objects and arrays included) to its true end. */
-    static int jsonValueEnd(String text, int start, boolean listHeader, String quote) {
-        int length = text.length();
-        if (start >= length) return start;
-        if (quote.equals(ENTITY_QUOTE) && text.startsWith(ENTITY_QUOTE, start)) return entityStringEnd(text, start);
-        if (quote.equals(ESCAPED_QUOTE) && text.startsWith(ESCAPED_QUOTE, start)) return escapedStringEnd(text, start);
+    private static int jsonValueEnd(String text, int start, boolean listHeader, String quote, int length, MemberBoundary boundary) {
+        if (start >= length) return length;
+        if (quote.equals(ENTITY_QUOTE) && text.startsWith(ENTITY_QUOTE, start)) return Math.min(length, entityStringEnd(text, start, length));
+        if (quote.equals(ESCAPED_QUOTE) && text.startsWith(ESCAPED_QUOTE, start)) return escapedStringEnd(text, start, length);
         char first = text.charAt(start);
-        if (first == '"' || first == '\'') return jsonStringEnd(text, start);
+        if (first == '"' || first == '\'') return jsonStringEnd(text, start, length);
         int end = start;
         while (end < length && jsonScalarChar(text.charAt(end))) end++;
-        if ((end >= length || ",}] \t\r\n".indexOf(text.charAt(end)) >= 0) && jsonMemberBoundary(text, end)) {
+        if (end == length) return length;
+        if (",}] \t\r\n".indexOf(text.charAt(end)) >= 0 && boundary.at(text, end)) {
             String scalar = text.substring(start, end);
             if (scalar.equals("true") || scalar.equals("false") || scalar.equals("null") || JSON_NUMBER.matcher(scalar).matches()) return end;
         }
@@ -411,7 +435,7 @@ final class CredentialPairs {
             while (start < length && text.charAt(start) != '\n' && text.charAt(start) != '\r') start++;
             return start;
         }
-        return pairValueEnd(text, start);
+        return pairValueEnd(text, start, length);
     }
 
     /** The index of the last '@' in [from, to), or -1: the search never goes below the start of the token being read. */
@@ -434,27 +458,117 @@ final class CredentialPairs {
      *
      * <p>A name read within a bounded window that runs on past it, a gap between a name and its separator that is not 0 to 8 plain
      * spaces, and a name that ends at a percent escape and still holds one after one decode are undecided: the pair is replaced.
+     *
+     * <p>This is the base pass alone. JSON-escaped separators are read by {@link #sweep}, which runs once on each final
+     * exported string after every other step, never inside this rule.
      */
-    static String redactCredentialPairs(String text) { return new Pass(text, null, null).run(); }
+    static String redactCredentialPairs(String text) { return new Pass(text, null, null, false, false).run(); }
 
     /**
      * The rule over a whole URL value: it skips only the spans the catalog itself replaced there ({@code starts}, {@code ends}: sorted,
      * disjoint placeholder spans, recorded by position during the catalog pass; omission spans are not passed and shield nothing).
      */
-    static String redactCredentialPairs(String text, int[] starts, int[] ends) { return new Pass(text, starts, ends).run(); }
+    static String redactCredentialPairs(String text, int[] starts, int[] ends) { return new Pass(text, starts, ends, false, false).run(); }
+
+    /** The base pass, as {@link #redactCredentialPairs(String, int[], int[])} (starts and ends may be null); with {@code record}, each
+     *  write is also listed there by position in {@code text}, in order (an empty value writes at one position). */
+    static String redactCredentialPairs(String text, int[] starts, int[] ends, java.util.List<EscapedSpellings.Edit> record) {
+        Pass pass = new Pass(text, starts, ends, false, false);
+        pass.record = record;
+        return pass.run();
+    }
+
+    /**
+     * hide the value of a credential pair written with a JSON-escaped '=' or ':' ({@link #escapedSeparatorWidth}). It runs once
+     * on each final exported string, after every other step, so every step before it reads exactly the text it reads without it, and it
+     * only replaces spans of its input with the placeholder: the result never hides less than without it. {@code document} is true for
+     * the final text of a value parsed as a JSON object or array: a value then stops at the close of its enclosing JSON string, and a
+     * separator inside an object key is not read (the document stays valid JSON with the same keys). A value never touches an omission
+     * marker: one that starts at a marker writes nothing, and one that runs into a marker stops before it. A value that starts at or runs
+     * into a placeholder is replaced (the placeholder with it). Off whenever the pair rule is off.
+     */
+    static String sweep(String text, boolean document) { return sweep(text, document, null); }
+    // Report the scan window at value-reader entry (used to test work bounds without a clock).
+    static String sweep(String text, boolean document, java.util.function.IntConsumer window) { return sweep(text, document, window, null); }
+    // Also add the sweep's own scanning to work[0], when work is not null (used to test that the work is linear, without a clock): one
+    // per loop step, the backslash run read at each step, each value read, each close-of-string scan and each omission-marker search.
+    static String sweep(String text, boolean document, java.util.function.IntConsumer window, long[] work) {
+        if (!enabled || text == null || text.indexOf('\\') < 0) return text;
+        Pass pass = new Pass(text, null, null, true, document);
+        pass.window = window;
+        pass.work = work;
+        return pass.run();
+    }
+
+    /** Collect the same writes without rendering: the escaped-spelling pass reads the unchanged base. */
+    static void sweepEdits(String text, EscapedSpellings.Edits edits) {
+        if (!enabled) return;
+        Pass pass = new Pass(text, null, null, true, false);
+        pass.edits = edits;
+        pass.run();
+    }
+
+    /** The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too. */
+    private static final String OMITTED_MARK = "<omitted";
 
     /** One run of the rule over one text. */
     private static final class Pass {
         final String text;
         final int length;
         final int[] skipStarts, skipEnds;
+        /** false for the base pass; true for the sweep, which reads JSON-escaped separators only. */
+        final boolean escaped;
+        /** the sweep's document mode (see {@link CredentialPairs#sweep}); read by the sweep only. */
+        final boolean document;
         final HashMap<String, Boolean> known = new HashMap<>();
         final Decide decideEnd = (k, size, floor) -> decide(k, size, floor, true);
+        /** Forward-only marker cursor. Keep it past EOF after the first unsuccessful search. */
+        int nextMark = -1;
+        java.util.function.IntConsumer window;
+        EscapedSpellings.Edits edits;
+        /** The writes of a rendered pass, listed by position for the overlap union; null when not asked for. */
+        java.util.List<EscapedSpellings.Edit> record;
+        /** the sweep's work count (see {@link CredentialPairs#sweep(String, boolean, java.util.function.IntConsumer, long[])}); null
+         *  except in tests. */
+        long[] work;
+        int closeFrom = Integer.MAX_VALUE, closeAt = -1;
+        boolean closeKey;
 
-        Pass(String text, int[] starts, int[] ends) {
-            this.text = text; this.length = text.length();
+        Pass(String text, int[] starts, int[] ends, boolean escaped, boolean document) {
+            this.text = text; this.length = text.length(); this.escaped = escaped; this.document = document;
             boolean any = starts != null && starts.length > 0;
             this.skipStarts = any ? starts : null; this.skipEnds = any ? ends : null;
+        }
+
+        /** The close of the JSON string that holds {@code begin} (closeKey: whether that string is an object key). Read from begin, a
+         *  backslash steps over the character after it and the first other '"' is the close (the end of the text when there is none);
+         *  the string is a key when optional JSON whitespace and ':' follow its close. A later begin inside the last scan gives the same
+         *  close (a value start never follows a backslash, so both reads step alike from it), so that scan is reused. */
+        int documentClose(int begin) {
+            if (!(closeFrom <= begin && begin <= closeAt && text.charAt(begin - 1) != '\\')) {
+                int k = begin;
+                while (k < length && text.charAt(k) != '"') k += text.charAt(k) == '\\' ? 2 : 1;
+                closeFrom = begin; closeAt = Math.min(k, length); closeKey = false;
+                if (work != null) work[0] += closeAt - begin;
+                if (closeAt < length) {
+                    int after = closeAt + 1;
+                    while (after < length && " \t\n\r".indexOf(text.charAt(after)) >= 0) after++;
+                    closeKey = after < length && text.charAt(after) == ':';
+                }
+            }
+            return closeAt;
+        }
+
+        /** Exclusive scan bound, or -1 for a JSON key or marker-start value. Compute it before any value-end reader. */
+        int sweepBound(int begin) {
+            int close = document ? documentClose(begin) : length;
+            if (closeKey) return -1;
+            if (nextMark < begin) {
+                int found = text.indexOf(OMITTED_MARK, begin);
+                nextMark = found < 0 ? Integer.MAX_VALUE : found;
+                if (work != null) work[0] += (found < 0 ? length : found) - begin;
+            }
+            return nextMark == begin ? -1 : Math.min(close, nextMark);
         }
 
         boolean credential(String name) {
@@ -542,19 +656,21 @@ final class CredentialPairs {
         }
 
         /** The value end of a quoted name with '=' or %3D at {@code k}: up to 8 spaces, then the true end, or the line end for a list header. */
-        int equalsValueEnd(int k, int size, String name) {
+        int equalsValueEnd(int k, int size, String name, int limit) {
             int value = k + size;
-            while (value < length && value - k - size < 8 && text.charAt(value) == ' ') value++;
+            while (value < limit && value - k - size < 8 && text.charAt(value) == ' ') value++;
             if (listHeader(name)) {
-                while (value < length && text.charAt(value) != '\n' && text.charAt(value) != '\r') value++;
+                while (value < limit && text.charAt(value) != '\n' && text.charAt(value) != '\r') value++;
                 return value;
             }
-            return pairValueEnd(text, value);
+            return pairValueEnd(text, value, limit);
         }
 
         /** A separator inside or at the end of consumed text, handed to the branch that reads it at {@code k}: the end of that pair's
          *  value when it is a credential or undecided pair ({@code k} itself when {@code readEnd} is false), else -1. */
-        int decide(int k, int size, int floor, boolean readEnd) {
+        final MemberBoundary boundary = new MemberBoundary();
+        int decide(int k, int size, int floor, boolean readEnd) { return decide(k, size, floor, readEnd, length); }
+        int decide(int k, int size, int floor, boolean readEnd, int limit) {
             JsonName quoted = jsonName(text, k);
             if (quoted != null && quoted.opening() >= floor) {
                 QuotedPair qp = quotedPair(quoted);
@@ -562,13 +678,13 @@ final class CredentialPairs {
                     if (!qp.pair()) return -1;
                     if (!readEnd) return k;
                     int value = k + 1;
-                    while (value < length && Character.isWhitespace(text.charAt(value))) value++;
-                    return jsonValueEnd(text, value, listHeader(qp.name()), quoted.quote());
+                    while (value < limit && Character.isWhitespace(text.charAt(value))) value++;
+                    return jsonValueEnd(text, value, listHeader(qp.name()), quoted.quote(), limit, boundary);
                 }
-                if (qp.pair()) return readEnd ? equalsValueEnd(k, size, qp.name()) : k;
+                if (qp.pair()) return readEnd ? equalsValueEnd(k, size, qp.name(), limit) : k;
             }
             if (!separatorPair(k, floor).pair()) return -1;
-            return readEnd ? separatorValueEnd(text, k, size) : k;
+            return readEnd ? separatorValueEnd(text, k, size, limit) : k;
         }
 
         boolean quotedEquals(int k) {
@@ -614,6 +730,16 @@ final class CredentialPairs {
                 int start = -1, stop = -1;
                 String replacement = REDACTED;
                 boolean userinfo = false;
+                // The sweep reads JSON-escaped separators only. A position with none moves on; a backslash run is passed
+                // whole, so each run is read once. At an escaped separator c is a backslash, so no base branch below can fire.
+                // (Named escapedWidth: the --name branch below declares its own width locals.)
+                int escapedWidth = escaped ? escapedSeparatorWidth(text, i) : 0;
+                if (work != null) { work[0]++; for (int j = i; j < length && text.charAt(j) == '\\'; j++) work[0]++; }
+                if (escaped && escapedWidth == 0) {
+                    if (c == '\\') { while (i < length && text.charAt(i) == '\\') i++; }
+                    else i++;
+                    continue;
+                }
                 JsonName quoted = c == ':' && i > 0 ? jsonName(text, i) : null;
                 if (quoted != null) {
                     QuotedPair qp = quotedPair(quoted);
@@ -622,7 +748,7 @@ final class CredentialPairs {
                         while (value < length && Character.isWhitespace(text.charAt(value))) value++;
                         if (skipStarts != null && skipped(value) >= 0) { i = Math.max(skipped(value), i + 1); continue; }
                         boolean header = listHeader(qp.name());
-                        int end = jsonValueEnd(text, value, header, quoted.quote());
+                        int end = jsonValueEnd(text, value, header, quoted.quote(), length, boundary);
                         if (!header) end = consumedEnd(text, value, end, decideEnd);
                         if (end > value) { start = value; stop = end; replacement = quoted.quote() + REDACTED + quoted.quote(); }
                     }
@@ -649,7 +775,7 @@ final class CredentialPairs {
                     if (skipStarts != null && skipped(value) >= 0) { i = Math.max(skipped(value), i + 1); continue; }
                     String name = quotedPair(jsonName(text, i)).name();
                     start = value;
-                    stop = equalsValueEnd(i, size, name);
+                    stop = equalsValueEnd(i, size, name, length);
                     if (!listHeader(name)) stop = consumedEnd(text, value, stop, decideEnd);
                 } else if (c == '=' || c == ':' || c == '%' && encodedEquals(text, i)) {
                     // The separator: '=', ':', or '=' percent-encoded. The gap before it is read back whole.
@@ -665,6 +791,25 @@ final class CredentialPairs {
                             while (stop < length && text.charAt(stop) != '\n' && text.charAt(stop) != '\r') stop++;
                         } else stop = consumedEnd(text, value, pairValueEnd(text, value), decideEnd);
                     }
+                } else if (escapedWidth != 0) {
+                    boolean header;
+                    if (quotedEquals(i)) header = listHeader(quotedPair(jsonName(text, i)).name());
+                    else {
+                        SeparatorPair sp = separatorPair(i, copied);
+                        if (!sp.pair()) { i += escapedWidth; continue; }
+                        header = !sp.overflow() && listHeader(sp.name());
+                    }
+                    start = i + escapedWidth;
+                    while (start < length && start - i - escapedWidth < 8 && text.charAt(start) == ' ') start++;
+                    int limit = sweepBound(start);
+                    if (limit < 0) { i += escapedWidth; continue; }
+                    if (window != null) window.accept(limit - start);
+                    if (header) {
+                        stop = start;
+                        while (stop < limit && text.charAt(stop) != '\n' && text.charAt(stop) != '\r') stop++;
+                    } else stop = consumedEnd(text, start, pairValueEnd(text, start, limit),
+                        (k, size, floor) -> decide(k, size, floor, true, limit), limit);
+                    if (work != null) work[0] += stop - start;
                 } else if (c == '-' && (i == 0 || pySpace(text.charAt(i - 1)) || encodedSpaceWidth(text, i, 0) != 0) && flagDashes(text, i) != 0) {
                     // A --name, or a single-dash flag with a full credential name (never -p or a cluster that is no credential name).
                     int dashes = flagDashes(text, i), end = i + dashes;
@@ -734,8 +879,12 @@ final class CredentialPairs {
                     if (spanEnd >= 0 && !(userinfo && stop > spanEnd)) { i = Math.max(spanEnd, i + 1); continue; }
                 }
                 if (start >= copied && stop >= start) {
-                    if (out == null) out = new StringBuilder(length);
-                    out.append(text, copied, start).append(replacement);
+                    if (edits != null) edits.add(start, stop, replacement);
+                    else {
+                        if (record != null) record.add(new EscapedSpellings.Edit(start, stop, replacement));
+                        if (out == null) out = new StringBuilder(length);
+                        out.append(text, copied, start).append(replacement);
+                    }
                     copied = stop;
                     i = Math.max(stop, i + 1);
                     continue;

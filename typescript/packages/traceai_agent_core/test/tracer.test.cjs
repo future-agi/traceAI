@@ -51,6 +51,101 @@ function attrs(span) {
     (span.attributes || []).map((a) => [a.key, Object.values(a.value)[0]]),
   );
 }
+// First in this file on purpose: fi-core's secret registry is process-wide, so this reads it
+// before any other test here has exported content.
+test("a bracketed marker at a credential-named path is not learned, so later markers are exported as written", async (t) => {
+  const registry = () => globalThis[Symbol.for("traceai.secrets")]?.values() ?? [];
+  const f = await fixture(t),
+    tracer = c.createTurnTracer({ config: f.config });
+  assert.deepEqual(registry().filter((value) => /\[REDACTED/.test(value)), []);
+  // fi-core treats `session`, `key` and `auth_header` as credential names; agent-core's key check does
+  // not, so these values reach fi-core as bracketed markers: the configured credential (replaced after
+  // redaction), an address with a trailing newline, a JSON-encoded address and query-pair values.
+  const inputs = [
+    JSON.stringify({ session: "test-secret", visible: "public-sibling-1" }),
+    JSON.stringify({ session: "me@example.com\n", visible: "public-sibling-2" }),
+    JSON.stringify({ session: JSON.stringify("me@example.com"), visible: "public-sibling-3" }),
+    "GET /callback?session=alice@example.com 200",
+    "GET /v1/items?key=sk-abcdefgh12345678 200",
+    "GET /callback?session=%5BREDACTED_EMAIL%5D 200",
+    // Control: agent-core keeps this value and fi-core learns it at a credential-named path.
+    JSON.stringify({ auth_header: "synthetic-control-value-0001", visible: "public-sibling-4" }),
+  ];
+  inputs.forEach((input, i) =>
+    tracer.startTurn({ sessionId: "s", turnId: "member-" + i, input }).end(),
+  );
+  await tracer.flush();
+  const later = "note [REDACTED] and [REDACTED_EMAIL] kept";
+  tracer.startTurn({ sessionId: "s", turnId: "later", input: later }).end();
+  await tracer.shutdown();
+  const learned = registry();
+  // Discovery ran on this export path.
+  assert.ok(learned.includes("synthetic-control-value-0001"));
+  assert.deepEqual(learned.filter((value) => /\[REDACTED|%5BREDACTED/i.test(value)), []);
+  const exported = spans(f).map((span) => attrs(span)["input.value"]);
+  assert.ok(exported.includes(later), JSON.stringify(exported));
+  assert.ok(!JSON.stringify(spans(f)).includes("test-secret"));
+  for (let i = 1; i <= 4; i++) {
+    const text = exported.find(
+      (value) => typeof value === "string" && value.includes(`public-sibling-${i}`),
+    );
+    assert.ok(text, `public-sibling-${i}`);
+  }
+  // fi-core may also replace the member at export; either way it is never the configured credential.
+  const first = JSON.parse(
+    exported.find((value) => typeof value === "string" && value.includes("public-sibling-1")),
+  );
+  assert.ok(["[REDACTED]", "<redacted>"].includes(first.session), first.session);
+});
+test("a JSON list of many redacted paths is exported with its attributes while several secrets are registered", async (t) => {
+  const { registerSecret } = require("@traceai/fi-core");
+  for (let i = 0; i < 12; i++)
+    registerSecret("synthetic-registered-value-" + String(i).padStart(4, "0"));
+  const f = await fixture(t),
+    tracer = c.createTurnTracer({ config: f.config });
+  const list = (n) =>
+    JSON.stringify(Array.from({ length: n }, (_, i) => "/Users/me/repo/f" + i + ".ts"));
+  // After redaction, 2000 items pass the display limit and are cut; 800 items fit whole.
+  for (const n of [2000, 800])
+    tracer.startTurn({ sessionId: "paths", turnId: "paths-" + n, input: list(n) }).end();
+  await tracer.shutdown();
+  const exported = spans(f);
+  const describe = () =>
+    JSON.stringify(
+      exported.map((span) => {
+        const a = attrs(span), v = a["input.value"];
+        return {
+          name: span.name,
+          attributes: Object.keys(a).length,
+          status: span.status,
+          input: typeof v === "string" ? { length: v.length, head: v.slice(0, 60), tail: v.slice(-60) } : String(v),
+        };
+      }),
+    );
+  // Both spans are exported with the same attributes: neither is cut down by
+  // fi-core's node budget, however many secrets are registered.
+  assert.equal(exported.length, 2, describe());
+  for (const span of exported) {
+    assert.ok(attrs(span)["fi.span.kind"], describe());
+    assert.notEqual(span.name, "<unknown: host-truncated>", describe());
+  }
+  const counts = exported.map((span) => Object.keys(attrs(span)).length);
+  assert.equal(counts[0], counts[1], describe());
+  const values = exported.map((span) => attrs(span)["input.value"]);
+  for (const value of values) {
+    assert.equal(typeof value, "string", describe());
+    assert.ok(!value.includes("/Users/me/"), describe());
+  }
+  // Both lists stay valid JSON within the 20,000-byte display limit:
+  // 800 items fit whole, while 2000 items are truncated readably with a trailing marker.
+  const parsed = values.map((value) => JSON.parse(value));
+  const whole = parsed.find((list) => list.length === 800);
+  assert.deepEqual(whole, Array(800).fill("[REDACTED_LOCATION]"));
+  const truncated = parsed.find((list) => list.length !== 800);
+  assert.ok(Array.isArray(truncated) && truncated.length > 100, describe());
+  assert.deepEqual(truncated.at(-1), { _truncated: true });
+  for (const value of values) assert.ok(Buffer.byteLength(value) <= 20000, describe());
+});
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {
   const f = await fixture(t), tracer = c.createTurnTracer({config: f.config});
   for (const surface of ["cli", "app", "untrusted-value", undefined])
@@ -202,16 +297,12 @@ for (const usagePlan of ["request", "turn"])
         for (const field of ["input.value", "output.value"]) {
           const text = attrs(span)[field];
           if (size > 1048576) assert.equal(text, "[REDACTED_SIZE_LIMIT]");
-          else if (size > 20000) {
-            // fi-core fails closed on a truncated JSON prefix and redacts the whole
-            // field. Content is lost but nothing leaks (asserted above); restoring
-            // readable truncation of oversized JSON is tracked as a follow-up.
-            assert.equal(text, "<redacted>");
-          } else {
+          else {
             assert.match(text, /PUBLIC_CONTENT/);
             assert.match(text, /\[REDACTED\]|<redacted>/);
-            assert.ok(text.length <= 20000);
-            if (size > 20000) assert.equal(text.length, 20000);
+            assert.ok(Buffer.byteLength(text) <= 20000);
+            assert.doesNotThrow(() => JSON.parse(text));
+            if (size > 20000) assert.ok(Buffer.byteLength(text) >= 19000);
           }
         }
     });
@@ -683,7 +774,8 @@ for (const newline of ['\n', '\r\n']) for (const scalar of ['|', 'first']) {
       assert.ok(!actual.includes('SYNTHETIC_YAML_CANARY'), actual);
       if (name === 'raw') assert.ok(actual.includes('retained'), actual);
       else for (const span of spans(f)) for (const field of ['input.value', 'output.value'])
-        assert.equal(attrs(span)[field], 'tool result: "<redacted>"');
+        // The credential line is redacted inside the JSON; the public line beside it survives.
+        assert.ok(attrs(span)[field].startsWith('tool result: {') && attrs(span)[field].includes('public: retained'), attrs(span)[field]);
       assert.equal(spans(f).length, 2);
     });
   }
@@ -706,7 +798,7 @@ for (const newline of ['\n', '\r\n']) for (const ending of ['eof', 'newline', 'm
       assert.match(attrs(span)['input.value'], /REDACTED|<redacted>/);
       assert.match(attrs(span)['output.value'], /REDACTED|<redacted>/);
       if (ending === 'mapping' || ending === 'folded') assert.match(attrs(span)['output.value'],
-        attrs(span)['input.value'].startsWith('tool result: ') ? /^tool result: "<redacted>"$/ : /public: retained/);
+        /public: retained/);
     }
   });
 }

@@ -27,6 +27,12 @@ public final class TraceAIAuto {
     private static final Object OTEL_RECHECK = new Object();
     private static volatile boolean otelRechecked, besideOtel;
     private static volatile AutoConfig config;
+    /** Set when a start fails after installing transformers; the integrations they serve are listed as inactive. */
+    private static volatile boolean startFailed;
+    /** Test hook: runs at the end of a start, before the agent turns active. */
+    static volatile Runnable beforeActivateForTest;
+    static final String INACTIVE = "disabled (agent inactive)";
+    static final String HELD_ELSEWHERE = "instrumented (by another copy of the agent in this JVM)";
     static final class RuntimeState {
         private final AutoConfig config;
         private final SdkTracerProvider provider;
@@ -132,12 +138,18 @@ public final class TraceAIAuto {
             STATUS.put("java.net.http", transportEnabled("java.net.http") ? "pending (enabled when loaded)" : "disabled");
             STATUS.put("okhttp", !transportEnabled("okhttp") ? "disabled" : present("okhttp3.OkHttpClient") ? "pending (enabled when loaded)" : "not_installed");
             TraceAIAgent.install(instrumentation);
+            Runnable hook = beforeActivateForTest;
+            if (hook != null) hook.run();
             active = true;
             STATUS.put("wire", config.enabled("wire") && config.flag("FI_WIRE_CAPTURE") ? "instrumented" : "disabled");
             Runtime.getRuntime().addShutdownHook(new Thread(TraceAIAuto::shutdown, "traceai-auto-shutdown"));
         } catch (Throwable ignored) {
             active = false; RuntimeState failed = RUNTIME.getAndSet(null);
             if (failed != null) failed.close(java.time.Duration.ofSeconds(5), false);
+            // Transformers installed before the failure stay in place and do nothing: list their integrations, and the
+            // ones still waiting for a class to load, as inactive.
+            startFailed = true;
+            STATUS.replaceAll((name, value) -> instrumentedHere(value) || value.startsWith("pending") ? INACTIVE : value);
             STATUS.put("wire", "failed"); warn("Initialization failed; application runs without auto-instrumentation");
         }
         finally { if (config != null && config.flag("FI_AUTO_DEBUG")) System.err.println(doctor()); }
@@ -258,27 +270,39 @@ public final class TraceAIAuto {
     static boolean transportEnabled(String name) { return config != null && config.enabled("wire") && config.flag("FI_WIRE_CAPTURE") && !AutoConfig.names(config.get("FI_DISABLED_INSTRUMENTATIONS")).contains(name); }
     /** A tool-span integration is on once its library's first class is rewritten; the chat calls themselves stay wire-captured. */
     static void toolIntegrationInstrumented(String name) {
+        if (startFailed) { STATUS.put(name, INACTIVE); return; }
         if (config == null || !config.enabled(name)) { STATUS.put(name, "disabled"); return; }
         String before = STATUS.get(name);
         if (before != null && before.startsWith("instrumented")) return;
         // Chat calls are covered only when wire capture is on; the manual-wrapper hint for chat spans stays.
         STATUS.put(name, "instrumented (execute_tool spans" + (transportEnabled(name) ? "; chat calls through wire" : "") + ")"
             + (before != null && before.startsWith("manual") ? "; chat spans: " + before : ""));
+        if (startFailed) STATUS.put(name, INACTIVE);
     }
+    /** An integration this copy of the agent instrumented; one woven by another copy keeps its entry. */
+    private static boolean instrumentedHere(String value) { return value.startsWith("instrumented") && !value.equals(HELD_ELSEWHERE); }
     /** Test hook: whether this JVM has an installed exporter runtime. */
     static boolean runtimeInstalled() { return RUNTIME.get() != null; }
     /** Test hook: closes the runtime and forgets every start, so the next start begins as in a new JVM (installed transformers stay). */
     static synchronized void resetForTest() {
         shutdown(java.time.Duration.ofSeconds(5));
         RUNTIME.set(null); initialized = false; REPEATED.set(false); WARNED.set(false); STATUS.clear(); config = null;
+        startFailed = false; beforeActivateForTest = null;
     }
     /** Test hook: one status entry of the doctor report. */
     static String statusOf(String key) { return STATUS.get(key); }
     /** An integration that is not a wire transport: gated on the agent being configured and its own name only. */
     static boolean integrationEnabled(String name) { return config != null && config.enabled(name); }
+    /**
+     * Called as a class is rewritten. After a failed start the installed transformers still match classes that load
+     * later, so their integration is listed as inactive. The check after the write covers an entry written while
+     * the failing start rewrote the others.
+     */
     static void integrationInstrumented(String name) {
+        if (startFailed) { STATUS.put(name, INACTIVE); return; }
         boolean enabled = GoogleAdk.INTEGRATION.equals(name) ? integrationEnabled(name) : name.equals("annotations") ? annotationsEnabled() : transportEnabled(name);
         STATUS.put(name, enabled ? "instrumented" : "disabled");
+        if (startFailed) STATUS.put(name, INACTIVE);
     }
     static void integrationFailed(String name) {
         STATUS.put(name, "failed");
@@ -445,7 +469,7 @@ public final class TraceAIAuto {
     /** True when this copy of the engine is running and its own settings switch annotations on: the advice prefers such a copy. */
     public static boolean annotationsActive() { return currentRuntime() != null && annotationsEnabled(); }
     /** Another copy of the engine in this JVM holds the annotation transformer; this copy leaves annotations to it. */
-    static void annotationsHeldElsewhere() { STATUS.put("annotations", "instrumented (by another copy of the agent in this JVM)"); }
+    static void annotationsHeldElsewhere() { STATUS.put("annotations", HELD_ELSEWHERE); }
     static boolean annotationsEnabled() { return config != null && config.enabled("annotations"); }
     public static void installOkHttp(Object builder) {
         try { if (transportEnabled("okhttp") && !besideOtelJavaAgent()) OkHttpTransport.install(builder); } catch (Throwable ignored) { integrationFailed("okhttp"); }

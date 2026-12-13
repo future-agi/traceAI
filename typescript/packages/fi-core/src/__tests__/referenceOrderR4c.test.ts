@@ -84,9 +84,9 @@ describe("a known secret that touches a JSON-like span, before a quoted pair nam
     ["takes a quoted key out before a longer run of keys", "\"AAAAAAAA\":\"\"\"auth\":\"\"{token\":\"TAILV111111", ["AAAAAAAA"],
       "<redacted>", "\"<redacted>\":\"\"\"auth\":\"<redacted>\"{token\":\"<redacted>\""],
     ["overlaps another secret in a literal that starts with a brace", "\"{x: TAILV8C0819,pass:\"", ["x: TAILV8C08", "819,pass"],
-      "\"{<redacted>19,pass:<redacted>", null],
+      "\"{<redacted>:<redacted>", null],
     ["ends a string that is followed by a closing brace", "\"pass\\\": 1.5}\"\":TAILVF\"", ["\": 1.5}\""],
-      "\"<redacted>\"\"<redacted>\"", "\"pass\\<redacted>\":\"<redacted>\""],
+      "<redacted>", "\"pass<redacted>\":\"<redacted>\""],
   ];
   for (const [title, text, secrets, expected] of cases) {
     for (const depth of [0, 30, 31]) {

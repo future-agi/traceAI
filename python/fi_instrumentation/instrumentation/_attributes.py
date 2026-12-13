@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, fields as dataclass_fields
 from datetime import datetime
 from json import JSONEncoder
 from types import ModuleType
@@ -248,18 +248,25 @@ def get_output_attributes(
     return attributes
 
 
+def _safe_str(obj: Any) -> str:
+    try:
+        return str(obj)
+    except Exception:
+        return f"<unprintable {type(obj).__name__}>"
+
+
 def _infer_serialized_io_value_and_mime_type(
     value: Any,
 ) -> Tuple[Any, Optional[FiMimeTypeValues]]:
     if isinstance(value, (str, bool, int, float)):
         return str(value), FiMimeTypeValues.TEXT
-    if isinstance(value, (Sequence, Mapping)):
+    if isinstance(value, (Sequence, Mapping, set, frozenset)):
         return _json_serialize(value), FiMimeTypeValues.JSON
     if _is_dataclass_instance(value):
         return _json_serialize(value), FiMimeTypeValues.JSON
     if pydantic is not None and isinstance(value, pydantic.BaseModel):
         return _json_serialize(value), FiMimeTypeValues.JSON
-    return str(value), FiMimeTypeValues.TEXT
+    return _safe_str(value), FiMimeTypeValues.TEXT
 
 
 class IOValueJSONEncoder(JSONEncoder):
@@ -271,21 +278,92 @@ class IOValueJSONEncoder(JSONEncoder):
                 return obj.model_dump()
             if isinstance(obj, datetime):
                 return obj.isoformat()
+            if isinstance(obj, (set, frozenset)):
+                return list(obj)
             return super().default(obj)
         except Exception:
-            return str(obj)
+            return _safe_str(obj)
+
+
+def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
+    if _seen is None:
+        _seen = set()
+    if isinstance(obj, Mapping):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return {
+                (k if isinstance(k, (str, int, float, bool)) or k is None else _safe_str(k)): _coerce_json_keys(v, _seen)
+                for k, v in obj.items()
+            }
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return [_coerce_json_keys(item, _seen) for item in obj]
+        finally:
+            _seen.discard(obj_id)
+    if _is_dataclass_instance(obj):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return {
+                f.name: _coerce_json_keys(getattr(obj, f.name), _seen)
+                for f in dataclass_fields(obj)
+            }
+        except Exception:
+            return _safe_str(obj)
+        finally:
+            _seen.discard(obj_id)
+    if pydantic is not None and isinstance(obj, pydantic.BaseModel):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return {
+                name: _coerce_json_keys(getattr(obj, name), _seen)
+                for name in type(obj).model_fields
+            }
+        except Exception:
+            return _safe_str(obj)
+        finally:
+            _seen.discard(obj_id)
+    return obj
 
 
 def _json_serialize(obj: Any, **kwargs: Any) -> str:
     """
-    Safely JSON dumps input and handles special types such as dataclasses and
-    pydantic models.
+    Safely JSON dumps input and handles special types such as dataclasses,
+    pydantic models, non-string dict keys, and circular references without
+    raising into the host application.
     """
-    return json.dumps(
-        obj,
-        cls=IOValueJSONEncoder,
-        ensure_ascii=False,
-    )
+    try:
+        return json.dumps(
+            obj,
+            cls=IOValueJSONEncoder,
+            ensure_ascii=False,
+        )
+    except Exception:
+        try:
+            return json.dumps(
+                _coerce_json_keys(obj),
+                cls=IOValueJSONEncoder,
+                ensure_ascii=False,
+            )
+        except Exception:
+            try:
+                return json.dumps(_safe_str(obj), ensure_ascii=False)
+            except Exception:
+                return json.dumps(f"<unserializable {type(obj).__name__}>")
 
 
 def get_tool_attributes(
