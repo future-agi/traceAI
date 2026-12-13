@@ -9,6 +9,12 @@
 Rows that need a core with ``provider_media`` skip on an older core unless
 TRACEAI_EXPECT_PROVIDER_ADAPTERS=1, which turns the skip into a failure.
 """
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import importlib
 import importlib.util
@@ -18,7 +24,7 @@ import pytest
 
 traceai = pytest.importorskip("traceai")
 
-from conftest import b64, flush, png, refs  # noqa: E402
+from _attachment_provider_helpers import b64, flush, png, refs  # noqa: E402
 from fi_instrumentation.attachments import AttachmentConfig  # noqa: E402
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402

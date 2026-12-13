@@ -1,4 +1,10 @@
 """T-TR/T-CH: F01 wire fixtures and channel/role rules (design sections 7 and 9)."""
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 
 import json
 import uuid
@@ -8,7 +14,7 @@ from fi_instrumentation.attachments import Bytes, CorrelationHandle
 from fi_instrumentation.attachments.protocol import wire_valid
 from opentelemetry.sdk.trace import TracerProvider
 
-from conftest import f01
+from _attachment_core_helpers import f01
 from test_policy_runtime import CONTEXT
 
 SDK_SHAPES = {"BootstrapRequest", "BootstrapResponse", "UploadRequest", "UploadResponse", "StatusResponse",

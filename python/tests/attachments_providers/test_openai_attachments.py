@@ -1,4 +1,10 @@
 """Real OpenAI SDK -> traceai_openai -> loopback F01: images, files, screenshots and speech."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import asyncio
 import json
@@ -9,7 +15,7 @@ import pytest
 openai = pytest.importorskip("openai")
 pytest.importorskip("traceai_openai")
 
-from conftest import PDF, b64, flush, png, refs, wait_uploads, wav  # noqa: E402
+from _attachment_provider_helpers import PDF, b64, flush, png, refs, wait_uploads, wav  # noqa: E402
 from fi_instrumentation import TraceConfig  # noqa: E402
 from fi_instrumentation.attachments import AttachmentConfig, create_attachment_manager  # noqa: E402
 from opentelemetry.sdk.trace import TracerProvider  # noqa: E402

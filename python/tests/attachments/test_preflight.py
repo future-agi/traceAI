@@ -13,7 +13,7 @@ from fi_instrumentation.attachments import (
 from fi_instrumentation.attachments.policy import decide
 from fi_instrumentation.instrumentation.config import TraceConfig
 
-from conftest import f01, make_manager
+from _attachment_core_helpers import f01, make_manager
 from test_policy_runtime import CONTEXT
 
 

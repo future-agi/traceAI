@@ -1,4 +1,10 @@
 """Real Groq SDK -> traceai_groq audio spans -> loopback F01 (same helper as traceai_openai)."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import asyncio
 
@@ -7,7 +13,7 @@ import pytest
 groq = pytest.importorskip("groq")
 pytest.importorskip("traceai_groq")
 
-from conftest import flush, refs, wav  # noqa: E402
+from _attachment_provider_helpers import flush, refs, wav  # noqa: E402
 from fi_instrumentation import TraceConfig  # noqa: E402
 from traceai_groq import GroqInstrumentor  # noqa: E402
 

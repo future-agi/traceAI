@@ -1,4 +1,10 @@
 """Lifecycle: an instrumented process exits promptly with attachments enabled, disabled, and after fork."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import os
 import subprocess
@@ -14,7 +20,7 @@ pytest.importorskip("traceai_openai")
 PROBE = textwrap.dedent("""
     import base64, os, ssl, sys, threading
     sys.path.insert(0, os.environ["PROBE_DIR"])
-    from conftest import png
+    from _attachment_provider_helpers import png
     import openai
     from fi_instrumentation.attachments import AttachmentConfig, AttachmentManager, create_attachment_manager
     from fi_instrumentation.attachments.protocol import HTTPTransport

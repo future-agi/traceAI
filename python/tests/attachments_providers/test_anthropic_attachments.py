@@ -1,4 +1,10 @@
 """Real Anthropic SDK -> traceai_anthropic -> loopback F01: vision, PDF and computer-use screenshots."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import asyncio
 import json
@@ -8,7 +14,7 @@ import pytest
 anthropic = pytest.importorskip("anthropic")
 pytest.importorskip("traceai_anthropic")
 
-from conftest import PDF, b64, flush, png, refs  # noqa: E402
+from _attachment_provider_helpers import PDF, b64, flush, png, refs  # noqa: E402
 from fi_instrumentation import TraceConfig  # noqa: E402
 from fi_instrumentation.attachments import AttachmentConfig, create_attachment_manager  # noqa: E402
 from traceai_anthropic import AnthropicInstrumentor  # noqa: E402

@@ -1,4 +1,10 @@
 """T-LC: strict no-op when disabled, bounded shutdown, fork safety (design section 8)."""
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 
 import os
 import subprocess
@@ -14,7 +20,7 @@ from fi_instrumentation.attachments import (
 )
 from fi_instrumentation.attachments import manager as manager_module
 
-from conftest import TransportDouble, make_manager
+from _attachment_core_helpers import TransportDouble, make_manager
 from test_policy_runtime import CONTEXT
 
 PROBE = Path(__file__).with_name("exit_probe.py")

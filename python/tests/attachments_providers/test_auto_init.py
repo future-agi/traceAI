@@ -1,4 +1,10 @@
 """The real auto path: traceai.init(attachment_config=enabled) -> OpenAI/Anthropic capture -> loopback F01."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import pytest
 
@@ -6,7 +12,7 @@ traceai = pytest.importorskip("traceai")
 openai = pytest.importorskip("openai")
 pytest.importorskip("traceai_openai")
 
-from conftest import b64, flush, png, refs  # noqa: E402
+from _attachment_provider_helpers import b64, flush, png, refs  # noqa: E402
 from fi_instrumentation import TraceConfig  # noqa: E402
 from fi_instrumentation.attachments import AttachmentConfig, CapturePolicy  # noqa: E402
 from opentelemetry import context as otel_context  # noqa: E402

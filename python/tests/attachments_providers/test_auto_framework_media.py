@@ -10,6 +10,12 @@ With the OpenAI instrumentor also enabled, each model call is uploaded ONCE, on 
 pii_redaction or hide_error_details in code, Agno (which reads them only from the environment)
 gets no media manager and its row is config_unsupported.
 """
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import importlib
 import json
@@ -19,7 +25,7 @@ import pytest
 
 traceai = pytest.importorskip("traceai")
 
-from conftest import flush, png, refs  # noqa: E402
+from _attachment_provider_helpers import flush, png, refs  # noqa: E402
 from fi_instrumentation import TraceConfig  # noqa: E402
 from fi_instrumentation.attachments import AttachmentConfig  # noqa: E402
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
@@ -219,7 +225,7 @@ def _owners(exporter):
 
 
 def _sent(provider, image):
-    from conftest import b64
+    from _attachment_provider_helpers import b64
 
     return [path for path, body, raw in provider.requests if b64(image).encode() in raw]
 
@@ -243,7 +249,7 @@ def test_auto_langchain_over_openai_uploads_once(f01, provider, auto_state, monk
     _openai_adapter()
     pytest.importorskip("langchain_openai")
     _adapter("traceai_langchain._attachments", "langchain_attachment_capabilities")
-    from conftest import b64
+    from _attachment_provider_helpers import b64
     from langchain_core.messages import HumanMessage
     from langchain_openai import ChatOpenAI
 

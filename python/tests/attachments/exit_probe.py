@@ -4,6 +4,12 @@ Run as ``python exit_probe.py <case>``. Prints ``DONE`` and exits 0 on success.
 Never imported by pytest: forking a threaded pytest process is unsafe (the
 latest OpenTelemetry SDK's own at-fork handler can deadlock a child).
 """
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 
 import asyncio
 import os
@@ -24,7 +30,7 @@ CONTEXT = CorrelationHandle("1234567890abcdef1234567890abcdef", "1234567890abcde
 
 def TransportDouble():
     # Imported lazily: the disabled case must not import the wire adapter.
-    from conftest import TransportDouble as Double
+    from _attachment_core_helpers import TransportDouble as Double
 
     return Double()
 

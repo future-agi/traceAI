@@ -1,4 +1,10 @@
 """T-RN: session and upload-capability renewal (design section 3)."""
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 
 import json
 import logging
@@ -10,7 +16,7 @@ from fi_instrumentation.attachments import Bytes, PcmFormat, RecordingOptions, T
 from fi_instrumentation.attachments.errors import TransferError
 from fi_instrumentation.attachments.protocol import Upload
 
-from conftest import TransportDouble, make_manager
+from _attachment_core_helpers import TransportDouble, make_manager
 from test_policy_runtime import CONTEXT
 
 

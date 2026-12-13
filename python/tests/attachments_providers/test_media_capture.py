@@ -1,9 +1,15 @@
 """The shared helper: preflight-before-read, strict decode, deny-wins folding, consumed audio."""
+import sys as _sys
+from pathlib import Path as _Path
+_prov_dir = str(_Path(__file__).resolve().parent)
+if _prov_dir not in _sys.path:
+    _sys.path.insert(0, _prov_dir)
+
 
 import base64
 
 import pytest
-from conftest import b64, flush, png, wav
+from _attachment_provider_helpers import b64, flush, png, wav
 from fi_instrumentation import TraceConfig
 from fi_instrumentation.attachments import CapturePolicy
 from fi_instrumentation.attachments.media_capture import (

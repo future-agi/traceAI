@@ -55,6 +55,10 @@ def all_copies():
         for name in FILES:
             path = Path(directory) / name
             if name in files and path.parent != SPEC_DIR:
+                # F01 attachment admission fixture table uses the same filename but is unrelated
+                # to the auto-instrumentation privacy catalog.
+                if path.relative_to(ROOT).as_posix() == "python/tests/attachments/f01/privacy-fixtures.json":
+                    continue
                 found[name].append(path)
     return {name: sorted(paths) for name, paths in found.items()}
 

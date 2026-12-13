@@ -1,3 +1,9 @@
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 import os
 from dataclasses import replace
 
@@ -101,7 +107,7 @@ from fi_instrumentation.attachments import FileIdentity, TrackSpec
 from fi_instrumentation.attachments.protocol import Limits, wire_valid
 from fi_instrumentation.attachments.sources import parse_wav, wav_header
 
-from conftest import TransportDouble, make_manager
+from _attachment_core_helpers import TransportDouble, make_manager
 
 MiB = 1024 * 1024
 

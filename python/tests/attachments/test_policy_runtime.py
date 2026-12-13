@@ -1,3 +1,9 @@
+import sys as _sys
+from pathlib import Path as _Path
+_att_dir = str(_Path(__file__).resolve().parent)
+if _att_dir not in _sys.path:
+    _sys.path.insert(0, _att_dir)
+
 import asyncio
 import json
 import os
@@ -201,7 +207,7 @@ def test_queue_and_memory_include_active(manager, transport):
 
 def test_oversize_rejected_before_copy(transport):
     """T-PF-15: a mutable buffer above sync_copy_bytes is refused; immutable bytes are not copied."""
-    from conftest import make_manager
+    from _attachment_core_helpers import make_manager
 
     manager = make_manager(transport, sync_copy_bytes=1024)
     try:
