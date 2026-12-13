@@ -56,7 +56,7 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
         try:
             from fi.evals import Protect
         except ImportError:
-            logger.warning("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
+            logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
             Protect = None
         from fi_instrumentation.instrumentation._tracers import FITracer
         from traceai_langchain._tracer import FiTracer as LangChainFiTracer
