@@ -1,3 +1,4 @@
+import os
 """Hook-based tool tracing for Claude Agent SDK.
 
 This module provides PreToolUse and PostToolUse hooks that trace all tool
@@ -411,9 +412,17 @@ def create_post_tool_use_hook(tracer: trace_api.Tracer, deferrals: Optional[Tool
 
             # Set output and duration. Inline media bytes never go through text serialization
             # or truncation; the attachment path uploads them from the typed tool result.
+            keep_inline_media = os.environ.get(
+                "TRACEAI_CLAUDE_AGENT_KEEP_INLINE_TOOL_MEDIA", ""
+            ).strip().lower() in ("1", "true", "yes")
+            serialized_output = (
+                safe_json_serialize(tool_response)
+                if keep_inline_media
+                else safe_json_serialize(media_safe(tool_response))
+            )
             span.set_attribute(
                 ClaudeAgentAttributes.TOOL_OUTPUT,
-                safe_json_serialize(media_safe(tool_response)),
+                serialized_output,
             )
             span.set_attribute(ClaudeAgentAttributes.TOOL_DURATION_MS, duration_ms)
 

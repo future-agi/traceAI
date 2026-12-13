@@ -217,3 +217,7 @@ and local paths are never fetched or opened. Call the manager's `flush()`
 before a short process exits. Upload completion means "transferred for
 validation"; playback needs an authorized occurrence through the media
 gateway.
+
+## Upgrade Notes
+
+- **Tool-output inline media:** Starting with this release, base64 inline media fields inside `tool.output` are replaced with `"[omitted]"` by default so raw binary blobs are not truncated into span text attributes (use `attachment_config=AttachmentConfig(enabled=True)` to upload typed media attachments). To preserve the previous inline-media serialization in `tool.output` when upgrading without attachment capture, set `TRACEAI_CLAUDE_AGENT_KEEP_INLINE_TOOL_MEDIA=true`.
