@@ -4,7 +4,7 @@ This package is versioned together with FIInstrumentation (`fi-instrumentation-o
 startup hook embeds the SDK sources, so a change to either one releases both at one version.
 Release notes are added here by the release process.
 
-## Unreleased
+## [1.0.1] (Pending NuGet Release)
 
 ### Changed
 - Exported strings go through the credential pair rule of privacy catalog version 4, after known secrets and value shapes: the value of every credential-named `name=value`, `name: value`, `name%3Dvalue`, quoted name, `--name value` or full-name `-name value` is replaced by `<redacted>` to the true end of the value. A name read past its 128-character window, a name after a `?` holding more than 8 `?`, and a name with an unreadable gap (more than 8 spaces, a tab or other whitespace, or encoded whitespace) before its separator are undecided, and their values are replaced.
