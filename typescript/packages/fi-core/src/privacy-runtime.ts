@@ -2152,7 +2152,7 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   layers.forEach((runs, k) => {
     for (const [from, to] of runs) { const start = back(from, false, k), end = back(to, true, k); if (cutIn(start, end) || headOf(start, end) || partOf(start, end)) add(start, end); }
   });
-  if (pairs) {
+  if (pairs && !output.includes("\\")) {
     const ranges: [number, number][] = [];
     credentialPairs(text, whole ? moved : [], ranges, moved);
     for (const [start, end] of ranges) {
@@ -2188,7 +2188,11 @@ function mapKey(name: string, secrets: readonly string[], incomplete = false): s
   if (media !== undefined) return media;
   // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
   const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
-  return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
+  const prevForcing = forcing;
+  forcing = false;
+  try {
+    return union ? union.close(orderedText(union.text, secrets, true, incomplete, true)) : orderedText(name, secrets, true, incomplete, true);
+  } finally { forcing = prevForcing; }
 }
 const privateKeyIndex = catalog.credentials.value_shapes.findIndex(item => item.id === "private-key-pem");
 const privateKeyShape = privateKeyIndex < 0 ? undefined : valueShapes[privateKeyIndex];
