@@ -129,6 +129,39 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p["skipped"], [{"name": "traceai", "reason": "the PyPI name belongs to another publisher"}])
         self.assertNotIn("declared", p["python"][0])
 
+    def test_an_ecosystem_scoped_skip_holds_that_registry_only(self):
+        nuget = {"ecosystem": "nuget", "name": "fi-instrumentation-otel", "version": "1.0.1", "dir": "csharp/src/FIInstrumentation",
+                 "project": "csharp/src/FIInstrumentation/FIInstrumentation.csproj", "tag": "nuget-fi-instrumentation-otel-v1.0.1",
+                 "core": False, "changelog": "csharp/src/FIInstrumentation/CHANGELOG.md"}
+        cfg = {"skip": {"nuget:fi-instrumentation-otel": "waits for its own review"}}
+        p = release_plan.plan(self.packages + [nuget], cfg, offline=True)
+        self.assertIn("fi-instrumentation-otel", [e["name"] for e in p["python"]])
+        self.assertEqual(p["nuget"], [])
+        self.assertEqual(p["skipped"], [{"name": "fi-instrumentation-otel", "reason": "waits for its own review"}])
+        self.assertEqual(release_plan.skip_reason({"skip-me": "x"}, {"ecosystem": "ruby", "name": "skip-me"}), "x")
+        self.assertIsNone(release_plan.skip_reason({"ruby:other": "x"}, {"ecosystem": "nuget", "name": "other"}))
+
+    def test_a_selected_name_publishes_to_one_ecosystem_only(self):
+        nuget = {"ecosystem": "nuget", "name": "fi-instrumentation-otel", "version": "1.0.1", "dir": "csharp/src/FIInstrumentation",
+                 "project": "csharp/src/FIInstrumentation/FIInstrumentation.csproj", "tag": "nuget-fi-instrumentation-otel-v1.0.1",
+                 "core": False, "changelog": "csharp/src/FIInstrumentation/CHANGELOG.md"}
+        packages = self.packages + [nuget]
+        # A plain name that exists on PyPI and NuGet is refused instead of selecting both registries.
+        with self.assertRaisesRegex(ValueError, "nuget:fi-instrumentation-otel"):
+            release_plan.plan(packages, {"skip": {}}, offline=True, only={"fi-instrumentation-otel"})
+        self.assertEqual(release_plan.selection_problems(packages, {"fi-instrumentation-otel"}),
+                         ["--only fi-instrumentation-otel matches packages in nuget, python; select one with "
+                          "nuget:fi-instrumentation-otel or python:fi-instrumentation-otel"])
+        p = release_plan.plan(packages, {"skip": {}}, offline=True, only={"nuget:fi-instrumentation-otel"})
+        self.assertEqual(([e["name"] for e in p["python"]], [e["tag"] for e in p["nuget"]]),
+                         ([], ["nuget-fi-instrumentation-otel-v1.0.1"]))
+        p = release_plan.plan(packages, {"skip": {}}, offline=True, only={"python:fi-instrumentation-otel", "traceAI-openai"})
+        self.assertEqual(([e["name"] for e in p["python"]], p["nuget"]), (["fi-instrumentation-otel", "traceAI-openai"], []))
+        # The tag names the build artifact and the GitHub release, so two ecosystems cannot share one.
+        clash = {**nuget, "tag": "fi-instrumentation-otel-v1.1.0"}
+        self.assertEqual(release_plan.consistency_problems(self.packages + [clash]),
+                         ["csharp/src/FIInstrumentation: tag fi-instrumentation-otel-v1.1.0 is also used by python"])
+
     def test_plan_skips_published_versions(self):
         have = {"traceAI-openai": {"0.1.9", "0.1.10"}, "fi-instrumentation-otel": {"1.0.0"}, "@traceai/openai": None}
         with patch.object(release_plan, 'published_versions', side_effect=lambda p, **kw: have.get(p["name"], set())):

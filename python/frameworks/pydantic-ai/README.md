@@ -441,7 +441,7 @@ The `examples/` directory contains ready-to-run scripts:
 ## Requirements
 
 - Python >= 3.9
-- pydantic-ai >= 0.0.1
+- pydantic-ai >= 0.0.1, or pydantic-ai-slim >= 0.0.6a1 on its own
 - opentelemetry-api >= 1.0.0
 - opentelemetry-sdk >= 1.0.0
 
