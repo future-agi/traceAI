@@ -152,11 +152,11 @@ class SessionTracker:
             # Note: In a real implementation, we would create a Link here
             # For now, we store the reference in attributes
             span.set_attribute(
-                "claude_agent.session.previous_trace_id",
+                ClaudeAgentAttributes.SESSION_PREVIOUS_TRACE_ID,
                 previous_info.trace_id,
             )
             span.set_attribute(
-                "claude_agent.session.previous_span_id",
+                ClaudeAgentAttributes.SESSION_PREVIOUS_SPAN_ID,
                 previous_info.span_id,
             )
 
@@ -223,11 +223,11 @@ class SessionTracker:
         # Link to source session
         if source_info and source_info.trace_id and source_info.span_id:
             span.set_attribute(
-                "claude_agent.session.fork_source_trace_id",
+                ClaudeAgentAttributes.SESSION_FORK_SOURCE_TRACE_ID,
                 source_info.trace_id,
             )
             span.set_attribute(
-                "claude_agent.session.fork_source_span_id",
+                ClaudeAgentAttributes.SESSION_FORK_SOURCE_SPAN_ID,
                 source_info.span_id,
             )
 
@@ -298,23 +298,23 @@ class SessionTracker:
 
         # Record aggregated metrics
         span.set_attribute(
-            "claude_agent.session.total_queries",
+            ClaudeAgentAttributes.SESSION_TOTAL_QUERIES,
             info.total_queries,
         )
         span.set_attribute(
-            "claude_agent.session.total_input_tokens",
+            ClaudeAgentAttributes.SESSION_TOTAL_INPUT_TOKENS,
             info.total_input_tokens,
         )
         span.set_attribute(
-            "claude_agent.session.total_output_tokens",
+            ClaudeAgentAttributes.SESSION_TOTAL_OUTPUT_TOKENS,
             info.total_output_tokens,
         )
         span.set_attribute(
-            "claude_agent.session.total_cost_usd",
+            ClaudeAgentAttributes.SESSION_TOTAL_COST_USD,
             info.total_cost_usd,
         )
         span.set_attribute(
-            "claude_agent.session.total_turns",
+            ClaudeAgentAttributes.SESSION_TOTAL_TURNS,
             info.total_turns,
         )
 

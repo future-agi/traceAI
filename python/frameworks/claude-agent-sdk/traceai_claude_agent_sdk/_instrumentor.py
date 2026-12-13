@@ -8,11 +8,13 @@ import logging
 import sys
 from typing import Any, Collection, Optional
 
+from fi_instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
 from ._attributes import ClaudeAgentAttributes, ClaudeAgentSpanKind
-from ._client_wrapper import wrap_claude_sdk_client
+from ._client_wrapper import wrap_claude_query, wrap_claude_sdk_client
+from ._privacy import _ClaudeAgentTraceConfig, shared_tracer
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -68,7 +70,11 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         """Initialize the instrumentor."""
         super().__init__()
         self._tracer: Optional[trace_api.Tracer] = None
+        self._config: TraceConfig | None = None
         self._original_client_class = None
+        self._wrapped_client_class = None
+        self._original_query = None
+        self._wrapped_query = None
 
     def instrumentation_dependencies(self) -> Collection[str]:
         """Return the instrumentation dependencies."""
@@ -80,6 +86,8 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         Args:
             **kwargs: Configuration options
                 - tracer_provider: OpenTelemetry tracer provider
+                - config: TraceConfig; when omitted, settings are read from
+                  the environment
         """
         if self._is_instrumented:
             logger.warning("Claude Agent SDK is already instrumented")
@@ -90,11 +98,22 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         if not tracer_provider:
             tracer_provider = trace_api.get_tracer_provider()
 
+        # Read environment-backed settings when instrumentation starts
+        config = kwargs.get("config")
+        if config is None:
+            config = TraceConfig()
+        if not isinstance(config, TraceConfig):
+            raise TypeError("config must be a TraceConfig")
+        self._config = _ClaudeAgentTraceConfig(config)
+
         # Create tracer
-        self._tracer = trace_api.get_tracer(
-            __name__,
-            "0.1.0",
-            tracer_provider,
+        self._tracer = shared_tracer(
+            trace_api.get_tracer(
+                __name__,
+                "0.1.0",
+                tracer_provider,
+            ),
+            config,
         )
 
         # Try to import and patch Claude Agent SDK
@@ -118,31 +137,40 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
             raise ImportError("Could not import claude_agent_sdk")
 
         # Check for ClaudeSDKClient
-        if not hasattr(claude_agent_sdk, "ClaudeSDKClient"):
+        if hasattr(claude_agent_sdk, "ClaudeSDKClient"):
+            self._original_client_class = claude_agent_sdk.ClaudeSDKClient
+            wrapped_class = wrap_claude_sdk_client(
+                self._original_client_class,
+                self._tracer,
+                config=self._config,
+            )
+            self._wrapped_client_class = wrapped_class
+            claude_agent_sdk.ClaudeSDKClient = wrapped_class
+
+            for module in list(sys.modules.values()):
+                try:
+                    if module and getattr(module, "ClaudeSDKClient", None) is self._original_client_class:
+                        setattr(module, "ClaudeSDKClient", wrapped_class)
+                except Exception:
+                    continue
+            logger.debug("Patched ClaudeSDKClient")
+        else:
             logger.warning("Claude Agent SDK missing ClaudeSDKClient")
-            return
 
-        # Store original class
-        self._original_client_class = claude_agent_sdk.ClaudeSDKClient
+        # Also patch top-level query() entry point
+        if hasattr(claude_agent_sdk, "query") and callable(claude_agent_sdk.query):
+            self._original_query = claude_agent_sdk.query
+            wrapped_query = wrap_claude_query(self._original_query, self._tracer)
+            self._wrapped_query = wrapped_query
+            claude_agent_sdk.query = wrapped_query
 
-        # Create wrapped class
-        wrapped_class = wrap_claude_sdk_client(
-            self._original_client_class,
-            self._tracer,
-        )
-
-        # Replace in module
-        claude_agent_sdk.ClaudeSDKClient = wrapped_class
-
-        # Also patch in any modules that have already imported it
-        for module in list(sys.modules.values()):
-            try:
-                if module and getattr(module, "ClaudeSDKClient", None) is self._original_client_class:
-                    setattr(module, "ClaudeSDKClient", wrapped_class)
-            except Exception:
-                continue
-
-        logger.debug("Patched ClaudeSDKClient")
+            for module in list(sys.modules.values()):
+                try:
+                    if module and getattr(module, "query", None) is self._original_query:
+                        setattr(module, "query", wrapped_query)
+                except Exception:
+                    continue
+            logger.debug("Patched claude_agent_sdk.query")
 
     def _uninstrument(self, **kwargs: Any) -> None:
         """Remove Claude Agent SDK instrumentation."""
@@ -159,18 +187,34 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
                 # Restore in other modules
                 for module in list(sys.modules.values()):
                     try:
-                        if module and hasattr(module, "ClaudeSDKClient"):
+                        if module and getattr(module, "ClaudeSDKClient", None) is self._wrapped_client_class:
                             setattr(module, "ClaudeSDKClient", self._original_client_class)
                     except Exception:
                         continue
 
                 self._original_client_class = None
+                self._wrapped_client_class = None
+
+            # Restore original top-level query()
+            if self._original_query:
+                claude_agent_sdk.query = self._original_query
+
+                for module in list(sys.modules.values()):
+                    try:
+                        if module and getattr(module, "query", None) is self._wrapped_query:
+                            setattr(module, "query", self._original_query)
+                    except Exception:
+                        continue
+
+                self._original_query = None
+                self._wrapped_query = None
 
         except ImportError:
             pass
 
         self._is_instrumented = False
         self._tracer = None
+        self._config = None
 
         logger.info("Claude Agent SDK instrumentation disabled")
 
@@ -181,11 +225,16 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
 
 
 # Convenience function for simple initialization
-def instrument_claude_agent_sdk(tracer_provider: Optional[Any] = None) -> ClaudeAgentInstrumentor:
+def instrument_claude_agent_sdk(
+    tracer_provider: Optional[Any] = None,
+    config: TraceConfig | None = None,
+) -> ClaudeAgentInstrumentor:
     """Convenience function to instrument Claude Agent SDK.
 
     Args:
         tracer_provider: Optional OpenTelemetry tracer provider
+        config: Optional TraceConfig; when omitted, settings are read from
+            the environment
 
     Returns:
         The instrumentor instance
@@ -203,5 +252,5 @@ def instrument_claude_agent_sdk(tracer_provider: Optional[Any] = None) -> Claude
     if tracer_provider:
         kwargs["tracer_provider"] = tracer_provider
 
-    instrumentor.instrument(**kwargs)
+    instrumentor.instrument(config=config, **kwargs)
     return instrumentor

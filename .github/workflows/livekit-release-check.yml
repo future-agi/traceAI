@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -71,3 +75,4 @@ jobs:
             python/frameworks/livekit/dist/*
             python/frameworks/livekit/release-tests.xml
           if-no-files-found: error
+          retention-days: 1
