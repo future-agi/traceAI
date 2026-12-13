@@ -310,13 +310,16 @@ class FiTracingProcessor(TracingProcessor):
 
         elif data.type in ("task", "turn"):
             # Feature detection keeps the declared 0.2.6 SDK floor working.
-            otel_span.set_attributes(
-                dict(
-                    _get_attributes_from_chat_completions_usage(
-                        getattr(data, "usage", None)
-                    )
+            usage_attrs = dict(
+                _get_attributes_from_chat_completions_usage(
+                    getattr(data, "usage", None)
                 )
             )
+            if usage_attrs:
+                # Aggregate usage stamped on wrapper task/turn CHAIN spans must not
+                # double-count per-trace usage alongside descendant LLM spans.
+                usage_attrs["fi.usage.contribution"] = "none"
+                otel_span.set_attributes(usage_attrs)
             if data.type == "turn":
                 otel_span.set_attribute("openai.agents.turn", data.turn)
                 otel_span.set_attribute("openai.agents.agent_name", data.agent_name)
