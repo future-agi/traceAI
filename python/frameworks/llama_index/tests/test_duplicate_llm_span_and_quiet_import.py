@@ -119,7 +119,7 @@ def test_import_without_optional_protect_emits_no_warning():
         "logging.getLogger('traceai_llamaindex').addHandler(H())\n"
         "sys.modules['fi.evals'] = None\n"
         "import traceai_llamaindex\n"
-        "bad = [m for lvl, m in records if lvl >= logging.WARNING and 'to trace protect' in m]\n"
+        "bad = [m for lvl, m in records if lvl >= logging.WARNING]\n"
         "assert not bad, f'unexpected warnings: {bad}'\n"
     )
     proc = subprocess.run(
