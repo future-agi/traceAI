@@ -11,3 +11,4 @@ export * from "./tracer.js";
 export * from "./capture.js";
 export { VERSION } from "./version.js";
 export * from "./skills.js";
+export { createContentSanitizer } from "./content.js";
