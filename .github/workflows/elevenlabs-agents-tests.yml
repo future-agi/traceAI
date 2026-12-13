@@ -31,7 +31,7 @@ jobs:
             distribution: wheel
           - python: '3.13'
             elevenlabs: '2.75.0'
-            instrumentation: '1.2.2'
+            instrumentation: '1.5.2'
             distribution: sdist
     env:
       ELEVENLABS_VERSION: ${{ matrix.elevenlabs }}

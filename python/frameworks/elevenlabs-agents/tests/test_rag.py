@@ -24,10 +24,15 @@ class RagAPI:
     def __init__(self):
         self.delivery = load_fixture("post_call_transcription_otel.json")
         self.conversation_id = self.delivery["data"]["conversation_id"]
+        turn_attrs = next(
+            attributes_to_dict(span["attributes"])
+            for _, span in iter_spans(self.delivery["data"]["otlp_traces"])
+            if span["spanId"] == TURN_ID
+        )
         self.info = {
             "chunks": [{"document_id": "doc_test", "chunk_id": "chunk_test", "vector_distance": 0.12}],
             "embedding_model": MODEL,
-            "retrieval_query": "usd eur rate zqx-privacy-marker-7f3a",
+            "retrieval_query": turn_attrs["elevenlabs.rag.retrieval_query"],
         }
         self.conversation = {
             "agent_id": "agent_test", "conversation_id": self.conversation_id,
