@@ -426,41 +426,41 @@ class _Request(_WithTracer, _WithOpenAI):
             logger.exception("Failed to parse request args")
             return wrapped(*args, **kwargs)
 
-        with self._start_as_current_span(
-            span_name=span_name,
-            secrets=secrets,
-            attributes=chain(
-                self._get_attributes_from_instance(instance, request_parameters),
-                self._get_attributes_from_request(
+        try:
+            span_cm = self._start_as_current_span(
+                span_name=span_name,
+                secrets=secrets,
+                attributes=chain(
+                    self._get_attributes_from_instance(instance, request_parameters),
+                    self._get_attributes_from_request(
+                        cast_to=cast_to,
+                        request_parameters=request_parameters,
+                    ),
+                ),
+                context_attributes=get_attributes_from_context(),
+                extra_attributes=self._get_extra_attributes_from_request(
                     cast_to=cast_to,
                     request_parameters=request_parameters,
                 ),
-            ),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._get_extra_attributes_from_request(
-                cast_to=cast_to,
-                request_parameters=request_parameters,
-            ),
-        ) as with_span:
-            # Add input data to span attributes before the request
-            with_span.set_attribute(
-                SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
             )
-            add_io_to_span_attributes(with_span, input_data, None)
+        except Exception:
+            logger.exception("Failed to initialize OpenAI tracing span; proceeding without tracing")
+            return wrapped(*args, **kwargs)
+
+        with span_cm as with_span:
+            try:
+                # Add input data to span attributes before the request
+                with_span.set_attribute(
+                    SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+                )
+                add_io_to_span_attributes(with_span, input_data, None)
+            except Exception:
+                logger.exception("Failed to set OpenAI request span attributes; proceeding with request")
             try:
                 with capture_request_credentials(instance, with_span):
                     response = wrapped(*args, **kwargs)
                 with_span.add_secrets(request_credentials(instance, None, {}))
                 with_span.add_secrets(response_credentials(response))
-
-                return self._finalize_response(
-                    response=response,
-                    with_span=with_span,
-                    cast_to=cast_to,
-                    request_parameters=request_parameters,
-                    instance=instance,
-                    request_options=args[1],
-                )
             except BaseException as e:
                 with_span.add_secrets(request_credentials(instance, getattr(e, "request", None), {}))
                 status = trace_api.Status(
@@ -470,6 +470,19 @@ class _Request(_WithTracer, _WithOpenAI):
                 with_span.record_exception(e)
                 with_span.finish_tracing(status=status)
                 raise
+            try:
+                return self._finalize_response(
+                    response=response,
+                    with_span=with_span,
+                    cast_to=cast_to,
+                    request_parameters=request_parameters,
+                    instance=instance,
+                    request_options=args[1],
+                )
+            except Exception:
+                logger.exception("Failed to finalize OpenAI response span; returning raw response")
+                with_span.finish_tracing()
+                return response
 
 
 class _AsyncRequest(_WithTracer, _WithOpenAI):
@@ -498,27 +511,36 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
         except Exception:
             logger.exception("Failed to parse request args")
             return await wrapped(*args, **kwargs)
-        with self._start_as_current_span(
-            span_name=span_name,
-            secrets=secrets,
-            attributes=chain(
-                self._get_attributes_from_instance(instance, request_parameters),
-                self._get_attributes_from_request(
+        try:
+            span_cm = self._start_as_current_span(
+                span_name=span_name,
+                secrets=secrets,
+                attributes=chain(
+                    self._get_attributes_from_instance(instance, request_parameters),
+                    self._get_attributes_from_request(
+                        cast_to=cast_to,
+                        request_parameters=request_parameters,
+                    ),
+                ),
+                context_attributes=get_attributes_from_context(),
+                extra_attributes=self._get_extra_attributes_from_request(
                     cast_to=cast_to,
                     request_parameters=request_parameters,
                 ),
-            ),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._get_extra_attributes_from_request(
-                cast_to=cast_to,
-                request_parameters=request_parameters,
-            ),
-        ) as with_span:
-            # Add input data to span attributes before the request
-            with_span.set_attribute(
-                SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
             )
-            add_io_to_span_attributes(with_span, input_data, None)
+        except Exception:
+            logger.exception("Failed to initialize async OpenAI tracing span; proceeding without tracing")
+            return await wrapped(*args, **kwargs)
+
+        with span_cm as with_span:
+            try:
+                # Add input data to span attributes before the request
+                with_span.set_attribute(
+                    SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+                )
+                add_io_to_span_attributes(with_span, input_data, None)
+            except Exception:
+                logger.exception("Failed to set async OpenAI request span attributes; proceeding with request")
             try:
                 with capture_request_credentials(instance, with_span):
                     response = await wrapped(*args, **kwargs)

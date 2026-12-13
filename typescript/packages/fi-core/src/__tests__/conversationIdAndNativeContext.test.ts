@@ -85,4 +85,53 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
       await provider.shutdown();
     }
   });
+  it("preserves phone-shaped correlation IDs at export when piiRedaction is enabled while still redacting free-text PII and secrets", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = register({
+      projectName: "qa-pii-correlation-id",
+      projectType: ProjectType.OBSERVE,
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+      traceConfig: { piiRedaction: true },
+    });
+
+    try {
+      const tracer = new FITracer({
+        tracer: provider.getTracer("fi-pii-test"),
+        traceConfig: { piiRedaction: true },
+      });
+      const phoneSessionId = "session-415-555-0199";
+      const phoneUserId = "415-555-0142";
+      let ctx = setSession(ROOT_CONTEXT, { sessionId: phoneSessionId });
+      ctx = setUser(ctx, { userId: phoneUserId });
+      ctx = setTags(ctx, ["tier-1", "pii-check"]);
+
+      context.with(ctx, () => {
+        const span = tracer.startSpan("fi-pii-span");
+        span.setAttribute("input.value", "call me at 415-555-0199");
+        span.setAttribute("conversation.id", "conv-415-555-0188");
+        span.end();
+
+        const secretSpan = tracer.startSpan("fi-secret-session-span");
+        secretSpan.setAttribute(
+          "session.id",
+          ["ghp", "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"].join("_"),
+        );
+        secretSpan.end();
+      });
+
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(2);
+
+      const attrs = spans[0].attributes;
+      expect(attrs["session.id"]).toBe(phoneSessionId);
+      expect(attrs["gen_ai.conversation.id"]).toBe(phoneSessionId);
+      expect(attrs["user.id"]).toBe(phoneUserId);
+      expect(attrs["conversation.id"]).toBe("conv-415-555-0188");
+      expect(attrs["input.value"]).toBe("call me at <PHONE_NUMBER>");
+
+      expect(spans[1].attributes["session.id"]).not.toContain("ghp_");
+    } finally {
+      await provider.shutdown();
+    }
+  });
 });

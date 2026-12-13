@@ -64,7 +64,7 @@ Prefer explicit instrumentation or another language? Pick your language. These e
 
 | Language | Instrumentation | Install / coordinates |
 | :--- | :--- | :--- |
-| [Python](#python) | Framework instrumentors · Python 3.10–3.13 for this example | `pip install fi-instrumentation-otel traceai-openai` |
+| [Python](#python) | Framework instrumentors · Python 3.10–3.15 | `pip install fi-instrumentation-otel traceai-openai` |
 | [TypeScript / JavaScript](#typescript--javascript) | Node.js instrumentors · OpenAI SDK 4 or 5 | `npm install @traceai/fi-core @traceai/openai` |
 | [Java](#java) | Client wrappers · Java 17+ | Maven: `com.futureagi:traceai-java-openai:1.0.0` |
 | [Go](#go) | Middleware · Go 1.26+ for OpenAI | `go get github.com/future-agi/traceAI/go/openai@latest` |

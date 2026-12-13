@@ -2098,6 +2098,12 @@ function beforeEdits(edits: readonly Edit[], p: number, end: boolean): number {
  * starts inside a shape's run (it holds the run's tail, or a part between its ends). Elsewhere the reads are the same either way.
  * `output`, `spans` and `edits` are the catalog's (catalogText or framedUrl); `found` holds the occurrences by start; `whole` marks a whole
  * URL value, whose pair rule skips the spans the catalog replaced. Each pass reads the text once (the shapes, then the pair rule). */
+let forcedSecrets: readonly string[] = [];
+function withForcedSecrets<T>(secrets: readonly string[], run: () => T): T {
+  const prev = forcedSecrets;
+  forcedSecrets = secrets;
+  try { return run(); } finally { forcedSecrets = prev; }
+}
 function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
   if (!found.length) return [];
   // Whether a cut occurrence overlaps [from, to): one that starts before `to` and reaches past `from`.
@@ -2153,6 +2159,19 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
     for (const [from, to] of runs) { const start = back(from, false, k), end = back(to, true, k); if (cutIn(start, end) || headOf(start, end) || partOf(start, end)) add(start, end); }
   });
   if (pairs) {
+    const escapedOverlaps: [number, number][] = [];
+    if (output.includes("\\") && forcedSecrets.length) {
+      const list = prepareSecrets(forcedSecrets);
+      if (list.length) {
+        const view = escapedView(output);
+        for (const secret of list) {
+          eachStart(view.view, secret, pos => {
+            const span = escapedSpan(view, pos, pos + secret.length);
+            if (span) escapedOverlaps.push(span);
+          });
+        }
+      }
+    }
     const ranges: [number, number][] = [];
     credentialPairs(text, whole ? moved : [], ranges, moved);
     for (const [start, end] of ranges) {
@@ -2161,7 +2180,10 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       while (context > 0 && start - context < 8 && pySpace(text[context - 1])) context--;
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
-      if (cutIn(name, to) || crosses(name, from, to)) add(from, to);
+      if (cutIn(name, to) || crosses(name, from, to)) {
+        const hitsEscaped = escapedOverlaps.some(([es, ee]) => es < to && ee > name);
+        if (!hitsEscaped) add(from, to);
+      }
     }
   }
   return result.sort((a, b) => a.start - b.start);
@@ -2177,18 +2199,32 @@ const byStart = (found: readonly OccurrenceRun[], forced: readonly OccurrenceRun
 /** A whole URL value at a framed site: the catalog pass records its spans, joined with the registered secrets it cuts (spanUnion);
  * known secrets and value shapes move them; the pair rule then reads the URL text and skips only the spans still recorded. */
 function wholeUrlText(value: string, secrets: readonly string[], incomplete: boolean): string {
-  const [url, spans, edits] = framedUrl(value, incomplete);
-  const found = secretIn(value, secrets) ? occurrenceRuns(value, secrets, edits) : [];
-  const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true)), value.length), secrets);
-  return credentialPairs(clean, moved, undefined, moved);
+  return withForcedSecrets(secrets, () => {
+    const [url, spans, edits] = framedUrl(value, incomplete);
+    const found = secretIn(value, secrets) ? occurrenceRuns(value, secrets, edits) : [];
+    const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true)), value.length), secrets);
+    return credentialPairs(clean, moved, undefined, moved);
+  });
 }
 /** A map key goes through the export rules of a string value at a framed site that need no context. */
 function mapKey(name: string, secrets: readonly string[], incomplete = false): string {
+  return withForcedSecrets(secrets, () => {
+    const media = mediaReplacement(name, "", noHints, true);
+    if (media !== undefined) return media;
+    // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
+    const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
+    return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
+  });
+}
+function mapKeyOrdered(name: string, secrets: readonly string[], incomplete = false): string {
   const media = mediaReplacement(name, "", noHints, true);
   if (media !== undefined) return media;
-  // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
   const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
-  return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
+  const prevForcing = forcing;
+  forcing = false;
+  try {
+    return union ? union.close(orderedText(union.text, secrets, true, incomplete, true)) : orderedText(name, secrets, true, incomplete, true);
+  } finally { forcing = prevForcing; }
 }
 const privateKeyIndex = catalog.credentials.value_shapes.findIndex(item => item.id === "private-key-pem");
 const privateKeyShape = privateKeyIndex < 0 ? undefined : valueShapes[privateKeyIndex];
@@ -3078,7 +3114,7 @@ function unreadableJSON(value: string, start: number, secrets: readonly string[]
   return countMarkers(credentialPairs(plain)) - countMarkers(plain) > countMarkers(credentialPairs(value)) - countMarkers(value);
 }
 export function scrubValue(value: any, secrets: readonly string[] = [], path = "", depth = 0, inheritedAudio = false, budget: PrivacyBudget = newBudget(), hints: PrivacyHints = noHints, framed = true, inheritedMedia = false, incomplete = false, ambiguousBase64 = true): any {
-  return pathBudgeted(() => walkValue(value, secrets, path, depth, inheritedAudio, budget, hints, framed, inheritedMedia, incomplete, ambiguousBase64));
+  return withForcedSecrets(secrets, () => pathBudgeted(() => walkValue(value, secrets, path, depth, inheritedAudio, budget, hints, framed, inheritedMedia, incomplete, ambiguousBase64)));
 }
 /** A name (a path, a map key, a pair name in text) of more than max_depth components exports the whole value as the placeholder. */
 function pathBudgeted<T>(scrub: () => T): T | string {
@@ -3105,6 +3141,7 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
       const maskedBytes = typeof token === "string" && (cleanToken !== token || policy!.textPolicy(cleanToken) !== token || logicalText(token, secrets, budget) !== token);
       const numericOutput = new Map<string, string>();
       const entries = new Map<string, unknown>();
+      const orderedKeys = new Map<string, string>();
       for (const [name, item] of items) {
         // Token bytes are another encoding of the same value, not harmless metadata.
         const masked = name === "logprobs" && policy?.maskedChoices.has(value) || policy?.maskedText.get(value)?.has(name) || name === "bytes" && maskedBytes;
@@ -3114,10 +3151,14 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
         // A key goes through the export text rules of a framed string value.
         const baseName = mapKey(name, secrets, numbers?.incompleteURLs);
         const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;
-        // Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
-        if (entries.has(cleanName)) { entries.set(cleanName, replacement); numericOutput.delete(cleanName); continue; }
+        const orderedBase = mapKeyOrdered(name, secrets, numbers?.incompleteURLs);
+        const orderedClean = policy ? replaceEdits(orderedBase, escapedEdits(orderedBase, secrets, budget)) : orderedBase;
+        // Two keys that are one after scrubbing (either directly or in reference order): one key is kept, in the first one's place, and its value is the placeholder.
+        const existingKey = entries.has(cleanName) ? cleanName : orderedKeys.get(orderedClean);
+        if (existingKey !== undefined) { entries.set(existingKey, replacement); numericOutput.delete(existingKey); continue; }
         if (typeof clean === "number" && lexeme !== undefined) numericOutput.set(cleanName, lexeme);
         entries.set(cleanName, clean);
+        orderedKeys.set(orderedClean, cleanName);
       }
       const result = Object.fromEntries(entries);
       numbers?.output.set(result, numericOutput);
@@ -4323,7 +4364,7 @@ export function scrubText(value: string, secrets: readonly string[] = [], depth 
 }
 function baseText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget): string {
   charge(budget, depth, value.length);
-  return pathBudgeted(() => {
+  return withForcedSecrets(secrets, () => pathBudgeted(() => {
     const opening = jsonTextStart(value);
     // A JSON text cut off at a quoted member's colon follows the value rule, not the prose fragment rule.
     if (value[opening] === "{" || value[opening] === "[") {
@@ -4336,7 +4377,7 @@ function baseText(value: string, secrets: readonly string[], depth: number, budg
       }
     }
     return scrubEmbeddedText(value, secrets, depth, budget, false);
-  });
+  }));
 }
 export function scrubAttribute(value: string, secrets: readonly string[] = [], incompleteURLs = false): string {
   return pathBudgeted(() => attributeText(value, secrets, incompleteURLs));
@@ -4359,7 +4400,7 @@ function attributeText(value: string, secrets: readonly string[], incompleteURLs
     // Carry that fact through owners even in diagnostics with JSON islands;
     // a whole-input prose prepass could corrupt their quoted/nested framing.
     const urlContext: JsonNumbers | undefined = incompleteURLs ? { input: new WeakMap(), output: new WeakMap(), incompleteURLs } : undefined;
-    return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext);
+    return withForcedSecrets(secrets, () => walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext));
   }
   // The public numeric-root result is plain text, not a quoted JSON marker.
   // Keep the original spelling/whitespace and never match String(parsed).
@@ -4704,7 +4745,7 @@ function responseTokens(value: unknown, format: LogprobFormat, budget: PrivacyBu
  * All passes share a budget; a budget failure belongs to the caller's fail-closed boundary.
  */
 export function scrubProviderResponse(value: unknown, secrets: readonly string[] = [], format: LogprobFormat = "openai.chat", textPolicy: (value: string) => unknown = value => value, incomplete = false): any {
-  return pathBudgeted(() => providerResponse(value, secrets, format, textPolicy, incomplete));
+  return withForcedSecrets(secrets, () => pathBudgeted(() => providerResponse(value, secrets, format, textPolicy, incomplete)));
 }
 function providerResponse(value: unknown, secrets: readonly string[], format: LogprobFormat, textPolicy: (value: string) => unknown, incomplete: boolean): any {
   const budget = newBudget();

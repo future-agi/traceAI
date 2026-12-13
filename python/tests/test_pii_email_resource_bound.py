@@ -32,6 +32,7 @@ RESOURCE_KINDS = (
     "positive-after-failures",
     "retained-prefix",
     "many-positives",
+    "card-tokens-before-at-signs",
 )
 EMAIL_CASES = (
     ("plain", "alice@example.com", "<EMAIL_ADDRESS>"),
@@ -155,6 +156,11 @@ def _resource_case(kind, n):
         return prefix + "alice@example.com", prefix + TOKEN
     elif kind == "many-positives":
         return "a@b.co;" * n, (TOKEN + ";") * n
+    elif kind == "card-tokens-before-at-signs":
+        # The email scan runs before the card step, so a card token in the text
+        # is ordinary text to it: '>' ends every local run, no address starts
+        # at an at-sign after it, and the text comes back unchanged.
+        text = "<CREDIT_CARD>@" * (n - 1) + "<CREDIT_CARD>@b.co"
     else:
         raise AssertionError(f"unknown resource kind: {kind}")
     return text, text
