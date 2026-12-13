@@ -11,6 +11,8 @@ on:
       - 'python/frameworks/langchain/**'
       - '.github/scripts/check_docs_links.py'
       - '.github/scripts/test_check_docs_links.py'
+      - 'python/tests/test_fi_namespace_isolation.py'
+      - 'typescript/packages/traceai_anthropic/src/__tests__/contextAttributes.test.ts'
       - '.github/workflows/docs-links-and-py314-smoke.yml'
   workflow_dispatch:
 
@@ -33,6 +35,8 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p 'test_check_docs_links.py'
       - name: Check README.md and CONTRIBUTING.md links
         run: python3 .github/scripts/check_docs_links.py --check-http README.md CONTRIBUTING.md
+      - name: Verify traceAI Python packages do not ship top-level fi/ namespace modules
+        run: python3 -m unittest discover -s python/tests -p 'test_fi_namespace_isolation.py'
 
   py314-plain-pip-smoke:
     name: Plain-pip quickstart smoke (Python ${{ matrix.python }})
