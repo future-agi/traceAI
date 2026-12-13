@@ -142,6 +142,30 @@ def test_check_collector_honors_fi_traces_url_and_reports_401_host():
         col_srv.server_close()
 
 
+@pytest.mark.parametrize(("overrides", "environ", "expected"), [
+    ({"base_url": "http://arg-base"}, {"FI_TRACES_URL": "http://env-traces"}, "http://arg-base"),
+    ({}, {"FI_BASE_URL": "http://env-base", "FI_TRACES_URL": "http://env-traces"}, "http://env-traces"),
+    ({"base_url": "http://arg-base", "traces_url": "http://arg-traces"}, {}, "http://arg-traces"),
+    ({"traces_url": "http://arg-traces"}, {"FI_BASE_URL": "http://env-base"}, "http://arg-traces"),
+    ({}, {"FI_BASE_URL": "http://env-base"}, "http://env-base"),
+    ({}, {"FI_TRACES_URL": "http://env-traces"}, "http://env-traces"),
+], ids=["arg-base-over-env-traces", "env-traces-over-env-base", "arg-traces-over-arg-base",
+        "arg-traces-over-env-base", "env-base-only", "env-traces-only"])
+def test_collector_base_url_follows_source_precedence(tmp_path, monkeypatch, overrides, environ, expected):
+    monkeypatch.chdir(tmp_path)  # no futureagi.toml in the working directory
+    cfg = resolve(overrides, environ={"FI_API_KEY": "k", "FI_SECRET_KEY": "s", **environ})
+    assert cfg.collector_base_url == expected
+
+
+def test_collector_base_url_prefers_the_environment_over_a_named_config_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    toml = tmp_path / "fi.toml"
+    toml.write_text('traces_url = "http://file-traces"\n', encoding="utf-8")
+    cfg = resolve(environ={"FI_API_KEY": "k", "FI_SECRET_KEY": "s", "FI_BASE_URL": "http://env-base",
+                           "FI_CONFIG_FILE": str(toml)})
+    assert cfg.collector_base_url == "http://env-base"
+
+
 def test_openai_wrapper_never_breaks_wrapped_call_on_tracing_error():
     openai_mod = pytest.importorskip("openai")
     traceai_openai_req = pytest.importorskip("traceai_openai._request")
