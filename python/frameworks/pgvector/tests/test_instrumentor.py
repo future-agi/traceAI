@@ -13,7 +13,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from traceai_pgvector import PgVectorInstrumentor
+from traceai_pgvector import PgVectorInstrumentor, _wrappers
 from traceai_pgvector._wrappers import query_attributes
 
 
@@ -546,3 +546,40 @@ def test_partial_install_rolls_back(telemetry, monkeypatch):
     assert not instrumentor.is_instrumented_by_opentelemetry
     assert not PsycopgInstrumentor().is_instrumented_by_opentelemetry
     assert not Psycopg2Instrumentor().is_instrumented_by_opentelemetry
+
+
+class PlainCursor:
+    def execute(self, query, params=None):
+        return self
+
+
+@pytest.mark.parametrize("base", [PlainCursor, psycopg2.extensions.cursor])
+def test_cursor_factory_without_tracer_closure_is_returned_unchanged(base, caplog):
+    assert _wrappers.enrich_cursor_factory(base, lambda: True) is base
+    assert "Unsupported OpenTelemetry PostgreSQL cursor factory" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "driver,factory",
+    [(psycopg2, Cursor2), (psycopg, Cursor3), (psycopg.Connection, Cursor3)],
+)
+def test_connect_fails_open_when_tracer_closure_is_missing(
+    telemetry, monkeypatch, caplog, driver, factory
+):
+    _, exporter, _ = telemetry
+    monkeypatch.setattr(
+        _wrappers,
+        "inspect",
+        SimpleNamespace(getclosurevars=lambda _: SimpleNamespace(nonlocals={})),
+    )
+    connection = driver.connect(cursor_factory=factory)
+    cursor = connection.cursor()
+    query = "SELECT * FROM secret_table ORDER BY embedding <-> %s LIMIT 5"
+    parameters = ([0.1, 0.2],)
+    assert cursor.execute(query, parameters) is cursor
+    assert cursor.calls == [(query, parameters, {})]
+    assert "Unsupported OpenTelemetry PostgreSQL cursor factory" in caplog.text
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert "db.vector.distance_type" not in spans[0].attributes
+    assert "secret" not in str(spans[0].attributes)

@@ -6,6 +6,7 @@ synthetic, all tables are temporary, and the only accepted host is localhost.
 
 import asyncio
 import os
+from types import SimpleNamespace
 
 import psycopg
 import psycopg2
@@ -13,7 +14,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from traceai_pgvector import PgVectorInstrumentor
+from traceai_pgvector import PgVectorInstrumentor, _wrappers
 
 PORT = os.environ.get("PGVECTOR_TEST_PORT")
 pytestmark = pytest.mark.skipif(
@@ -124,3 +125,23 @@ def test_real_async_driver_and_type_registration(database):
                 )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("driver", [psycopg2, psycopg])
+def test_real_connect_fails_open_without_tracer_closure(database, monkeypatch, driver):
+    dsn, exporter = database
+    monkeypatch.setattr(
+        _wrappers,
+        "inspect",
+        SimpleNamespace(getclosurevars=lambda _: SimpleNamespace(nonlocals={})),
+    )
+    connection = driver.connect(dsn)
+    try:
+        cursor = connection.cursor()
+        cursor.execute("SELECT 1")
+        assert cursor.fetchone()[0] == 1
+        spans = exporter.get_finished_spans()
+        assert len(spans) == 1
+        assert "db.vector.extension" not in spans[0].attributes
+    finally:
+        connection.close()

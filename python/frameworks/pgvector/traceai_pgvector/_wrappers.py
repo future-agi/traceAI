@@ -150,9 +150,20 @@ def enrich_cursor_factory(
     # OTel's instrument() ignores meter_provider and its new database semconv
     # metrics carry unfiltered SQL/connection identifiers. Disable only this
     # connection's metric recording; never change the application's meters.
-    tracer = inspect.getclosurevars(base.execute).nonlocals.get("_cursor_tracer")
+    try:
+        tracer = inspect.getclosurevars(base.execute).nonlocals.get("_cursor_tracer")
+    except Exception:  # noqa: BLE001 - e.g. a C-level execute has no closure
+        tracer = None
     if tracer is None:
-        raise RuntimeError("Unsupported OpenTelemetry PostgreSQL cursor factory")
+        # Fail open. This runs after the driver opened the connection, so
+        # raising would break (and leak) every connect() in the application.
+        # The driver's spans still pass through DriverTracerProvider; they
+        # only lose pgvector metadata.
+        logging.getLogger(__name__).warning(
+            "Unsupported OpenTelemetry PostgreSQL cursor factory; "
+            "pgvector metadata is disabled for this connection"
+        )
+        return base
     if hasattr(tracer, "_record_metrics"):
         tracer._record_metrics = lambda *args, **kwargs: None
 
