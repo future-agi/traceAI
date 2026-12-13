@@ -937,7 +937,7 @@ def _exporter(settings: AutoConfig, kwargs: Mapping[str, Any]) -> Any:
         return exporter
     if transport != Transport.HTTP:
         raise ValueError(f"Invalid transport: {transport}")
-    _, endpoint = _normalized_endpoint(settings.base_url)
+    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
     # The request size limit goes to the exporter built here, as register() passes it to the one it builds; the
     # constructor validates it the same way and falls back to FI_OTLP_HTTP_MAX_REQUEST_BYTES, then 15 MiB.
     exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"),
@@ -1318,6 +1318,7 @@ def init(
     api_key: Optional[str] = None,
     secret_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    traces_url: Optional[str] = None,
     instrumentations: Optional[Iterable[str]] = None,
     disabled_instrumentations: Optional[Iterable[str]] = None,
     sample_rate: Optional[float] = None,
@@ -1346,7 +1347,7 @@ def init(
     global _warned_credentials, _exit_hook_registered
     overrides = {
         "project_name": project_name, "project_type": project_type, "api_key": api_key,
-        "secret_key": secret_key, "base_url": base_url, "sample_rate": sample_rate, "debug": debug,
+        "secret_key": secret_key, "base_url": base_url, "traces_url": traces_url, "sample_rate": sample_rate, "debug": debug,
         "project_version_name": project_version_name,
         "instrumentations": list(instrumentations) if instrumentations is not None else None,
         "disabled_instrumentations": list(disabled_instrumentations) if disabled_instrumentations is not None else None,
@@ -1376,6 +1377,10 @@ def init(
     if hasattr(provider, "force_flush"):
         _flush_on_sigterm(provider)
     auto_instrument(tracer_provider=provider, config=settings.trace_config, settings=settings, lazy=lazy)
+    if settings.has_credentials and "span_exporter" not in register_kwargs:
+        from fi_instrumentation.otel import _normalized_endpoint as _norm_ep
+        _, _resolved_ep = _norm_ep((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
+        logger.info("traceAI: trace export endpoint: %s", _resolved_ep)
     if settings.debug:
         logger.warning("%s", format_report())
     return provider

@@ -2169,6 +2169,18 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         except (UnsupportedFutureAGIEndpointError, UnsupportedOTLPExporterError):
             _close_after_refusal(self, _HTTPSpanExporter)
             raise
+        client_obj = getattr(self, "_client", None)
+        orig_client_export = getattr(client_obj, "export", None) if client_obj is not None else None
+        if client_obj is not None and callable(orig_client_export):
+            def _logged_client_export(*c_args: Any, **c_kwargs: Any) -> Any:
+                res = orig_client_export(*c_args, **c_kwargs)
+                if not getattr(res, "success", True):
+                    self._fi_log_export_failure(
+                        getattr(res, "status_code", None),
+                        str(getattr(res, "error", "") or ""),
+                    )
+                return res
+            client_obj.export = _logged_client_export
 
     @property
     def oversize_spans_dropped(self) -> int:
@@ -2356,6 +2368,48 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         except Exception:
             # Every span in it was encoded on its own already; let the exporter report the failure when it sends.
             return True
+
+    def _fi_log_export_failure(self, status_code: Optional[int], reason: str = "") -> None:
+        endpoint = getattr(self, "_endpoint", "") or ""
+        host = urlparse(endpoint).netloc or endpoint
+        if status_code in (401, 403):
+            logger.error(
+                "Failed to export spans to %s (host %s): HTTP %s %s. "
+                "Verify FI_API_KEY/FI_SECRET_KEY and check FI_BASE_URL / FI_TRACES_URL "
+                "(unset endpoints default to https://api.futureagi.com).",
+                endpoint,
+                host,
+                status_code,
+                reason,
+            )
+        elif status_code is not None:
+            logger.error(
+                "Failed to export spans to %s: HTTP %s %s.",
+                endpoint,
+                status_code,
+                reason,
+            )
+        else:
+            logger.error(
+                "Failed to export spans to %s%s.",
+                endpoint,
+                f": {reason}" if reason else "",
+            )
+
+    def _export(self, serialized_data: bytes, *args: Any, **kwargs: Any) -> Any:
+        parent_export = getattr(super(), "_export", None)
+        if callable(parent_export):
+            resp = parent_export(serialized_data, *args, **kwargs)
+            if resp is not None and not getattr(resp, "ok", True):
+                self._fi_log_export_failure(getattr(resp, "status_code", None), str(getattr(resp, "reason", "")))
+            return resp
+        client = getattr(self, "_client", None)
+        if client is not None and callable(getattr(client, "export", None)):
+            res = client.export(serialized_data)
+            if not getattr(res, "success", True):
+                self._fi_log_export_failure(getattr(res, "status_code", None), str(getattr(res, "error", "") or ""))
+            return res
+        raise AttributeError("OTLPSpanExporter has neither _export nor _client.export")
 
     def _fi_export_request(self, spans: Any, args: tuple, kwargs: Mapping[str, Any], contain: bool = False) -> Any:
         """One upstream export: one request body, sent through the session the exporter holds."""

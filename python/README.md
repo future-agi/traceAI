@@ -35,7 +35,7 @@ of the same `fi/` files, even when their dependencies resolve successfully.
 
 ## Quickstart
 
-Use Python 3.10–3.13 for this OpenAI example.
+Supports Python 3.10–3.15.
 
 ```bash
 pip install fi-instrumentation-otel traceai-openai
