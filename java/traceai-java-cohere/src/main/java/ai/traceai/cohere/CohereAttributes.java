@@ -70,7 +70,7 @@ final class CohereAttributes {
     void rawOutput(Object response) {
         if (tracer.getConfig().isHideOutputs()) return;
         JsonNode json = json(response);
-        if (json != null) tracer.setRawOutput(span, json.toString());
+        if (json != null) setRawOutputUnlessHidden(json.toString());
     }
 
     void chatOutput(Object response) {
@@ -80,7 +80,16 @@ final class CohereAttributes {
         String result = json.has("text") ? json.get("text").asText() : content(json.path("message").path("content"));
         tracer.setOutputValue(span, result);
         tracer.setOutputMessages(span, List.of(FITracer.message("assistant", result)));
-        tracer.setRawOutput(span, json.toString());
+        setRawOutputUnlessHidden(json.toString());
+    }
+
+    /** The only raw-output write: a response can echo request content, so any content hide setting skips it. */
+    private void setRawOutputUnlessHidden(Object response) {
+        if (tracer.getConfig().isHideInputs() || tracer.getConfig().isHideInputMessages()
+            || tracer.getConfig().isHideOutputs() || tracer.getConfig().isHideOutputMessages()) {
+            return;
+        }
+        tracer.setRawOutput(span, response);
     }
 
     void usage(Usage usage) {
