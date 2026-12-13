@@ -265,6 +265,165 @@ class TestFITracer:
         result = await async_tool("test")
         assert result == "async_test"
 
+    @staticmethod
+    def _start_attributes() -> Dict[str, Any]:
+        # FITracer.start_as_current_span and _stream_span both end in the OTel
+        # Tracer.start_span, which the autouse fixture replaces with a mock.
+        return dict(Tracer.start_span.call_args.kwargs["attributes"])
+
+    def test_tool_decorator_stamps_tool_call_id_from_arg(self, fi_tracer):
+        """The tool span carries gen_ai.tool.call.id from the named argument."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q, call_id):
+            return f"found_{q}"
+
+        assert lookup("x", "call_abc") == "found_x"
+        attributes = self._start_attributes()
+        assert attributes["gen_ai.tool.call.id"] == "call_abc"
+        assert attributes["gen_ai.span.kind"] == "TOOL"
+
+    def test_tool_decorator_skips_missing_tool_call_id(self, fi_tracer):
+        """A None or non-str value leaves the key off and the call succeeds."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q, call_id=None):
+            return f"found_{q}"
+
+        assert lookup("x", None) == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+        assert lookup("x", 42) == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+        assert lookup("x") == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+
+    def test_tool_decorator_tool_call_id_arg_not_in_signature(self, fi_tracer):
+        """An argument name the function does not have is skipped silently."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q):
+            return f"found_{q}"
+
+        assert lookup("x") == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+
+    def test_tool_decorator_tool_call_id_from_var_kwargs(self, fi_tracer):
+        """The id is found when the named argument arrives through **kwargs."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q, **kwargs):
+            return f"found_{q}"
+
+        assert lookup("x", call_id="call_kw") == "found_x"
+        assert self._start_attributes()["gen_ai.tool.call.id"] == "call_kw"
+
+    @pytest.mark.asyncio
+    async def test_tool_decorator_stamps_tool_call_id_async(self, fi_tracer):
+        """The async wrapper stamps the id too."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        async def lookup(q, call_id):
+            return f"found_{q}"
+
+        assert await lookup("x", call_id="call_async") == "found_x"
+        assert self._start_attributes()["gen_ai.tool.call.id"] == "call_async"
+
+    def test_tool_decorator_stamps_tool_call_id_generator(self, fi_tracer):
+        """A generator tool (streaming span) stamps the id at span start."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q, call_id):
+            yield q
+            yield q
+
+        assert list(lookup("x", "call_gen")) == ["x", "x"]
+        assert self._start_attributes()["gen_ai.tool.call.id"] == "call_gen"
+
+    @pytest.mark.asyncio
+    async def test_tool_decorator_stamps_tool_call_id_async_generator(self, fi_tracer):
+        """An async generator tool (streaming span) stamps the id at span start."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        async def lookup(q, call_id):
+            yield q
+
+        assert [item async for item in lookup("x", call_id="call_agen")] == ["x"]
+        assert self._start_attributes()["gen_ai.tool.call.id"] == "call_agen"
+
+    def test_tool_decorator_stamps_tool_call_id_on_method(self, fi_tracer):
+        """On a method, the id argument is found after self is bound."""
+        class Tools:
+            @fi_tracer.tool(tool_call_id_arg="call_id")
+            def lookup(self, q, call_id):
+                return f"found_{q}"
+
+        assert Tools().lookup("x", "call_method") == "found_x"
+        assert self._start_attributes()["gen_ai.tool.call.id"] == "call_method"
+
+    def test_tool_decorator_skips_empty_tool_call_id(self, fi_tracer):
+        """An empty string id is skipped."""
+        @fi_tracer.tool(tool_call_id_arg="call_id")
+        def lookup(q, call_id):
+            return f"found_{q}"
+
+        assert lookup("x", "") == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+
+    def test_tool_decorator_without_tool_call_id_arg(self, fi_tracer):
+        """Without tool_call_id_arg, no id is read even if a call_id argument exists."""
+        @fi_tracer.tool
+        def lookup(q, call_id):
+            return f"found_{q}"
+
+        assert lookup("x", "call_abc") == "found_x"
+        assert "gen_ai.tool.call.id" not in self._start_attributes()
+
+    def test_get_tool_attributes_tool_call_id(self):
+        """get_tool_attributes sets gen_ai.tool.call.id for a non-empty str only."""
+        from fi_instrumentation.instrumentation._attributes import get_tool_attributes
+
+        attributes = get_tool_attributes(name="t", parameters={}, tool_call_id="c1")
+        assert attributes["gen_ai.tool.call.id"] == "c1"
+        assert attributes["gen_ai.tool.name"] == "t"
+        assert "gen_ai.tool.call.id" not in get_tool_attributes(name="t", parameters={})
+        assert "gen_ai.tool.call.id" not in get_tool_attributes(
+            name="t", parameters={}, tool_call_id=""
+        )
+
+    def test_set_tool_call_id_rejects_non_tool_span(self, mock_trace_components):
+        """set_tool_call_id raises on a span whose kind is not TOOL."""
+        from fi_instrumentation.instrumentation._spans import FiSpan
+
+        span = FiSpan(mock_trace_components, config=TraceConfig(), span_kind="CHAIN")
+        with pytest.raises(ValueError, match="non-tool span"):
+            span.set_tool_call_id("c1")
+        mock_trace_components.set_attribute.assert_not_called()
+
+    def test_set_tool_call_id_on_tool_span(self, mock_trace_components):
+        """set_tool_call_id writes gen_ai.tool.call.id on a tool span."""
+        from fi_instrumentation.instrumentation._spans import FiSpan
+
+        span = FiSpan(mock_trace_components, config=TraceConfig(), span_kind="TOOL")
+        span.set_tool_call_id("c1")
+        mock_trace_components.set_attribute.assert_called_once_with(
+            "gen_ai.tool.call.id", "c1"
+        )
+
+    def test_set_tool_call_id_skips_empty_or_non_str(self, mock_trace_components):
+        """set_tool_call_id writes nothing for an empty or non-str id."""
+        from fi_instrumentation.instrumentation._spans import FiSpan
+
+        span = FiSpan(mock_trace_components, config=TraceConfig(), span_kind="TOOL")
+        span.set_tool_call_id("")
+        span.set_tool_call_id(None)  # type: ignore[arg-type]
+        mock_trace_components.set_attribute.assert_not_called()
+
+    def test_set_tool_with_tool_call_id(self, mock_trace_components):
+        """set_tool passes tool_call_id through to the span attributes."""
+        from fi_instrumentation.instrumentation._spans import FiSpan
+
+        span = FiSpan(mock_trace_components, config=TraceConfig(), span_kind="TOOL")
+        span.set_tool(name="t", parameters={}, tool_call_id="c1")
+        written = {
+            call.args[0]: call.args[1]
+            for call in mock_trace_components.set_attribute.call_args_list
+        }
+        assert written["gen_ai.tool.call.id"] == "c1"
+        assert written["gen_ai.tool.name"] == "t"
+
     def test_fi_tracer_decorator_error_handling(self, fi_tracer):
         """Test that decorators properly handle exceptions."""
         @fi_tracer.agent

@@ -35,7 +35,7 @@ of the same `fi/` files, even when their dependencies resolve successfully.
 
 ## Quickstart
 
-Use Python 3.10–3.13 for this OpenAI example.
+Supports Python 3.10–3.15.
 
 ```bash
 pip install fi-instrumentation-otel traceai-openai
@@ -134,6 +134,10 @@ The wrapper emits one `lambda.handler` server span with the invocation ID, trigg
 After the span ends, it waits up to two seconds for a flush, capped by the remaining invocation time minus 250 ms. Configure those limits with `flush_timeout_millis` and `reserve_millis`. A timed-out flush is **not cancelled** and may continue; later invocations skip flushing while it is in flight, preventing additional flush workers from accumulating. Delivery remains best effort. Use a batch processor and a finite exporter timeout; synchronous span processors can block inside span end, outside this wait budget.
 
 Remove any copied Lambda tracing helper, manual invocation span or explicit flush when adopting the wrapper. Do not combine it with `AwsLambdaInstrumentor` or an auto-instrumenting Lambda layer. Do not shut down the shared provider after each invocation. The old example's `LAMBDA_TRACE_CAPTURE_CONTENT` switch does not apply to this metadata-only wrapper.
+
+## Tool spans
+
+On an `FITracer`, `@tracer.tool(tool_call_id_arg="call_id")` records the value of the decorated function's `call_id` argument as `gen_ai.tool.call.id`, which ties the tool span to the model's tool call. Inside a tool span, `span.set_tool_call_id(call_id)` sets the same attribute once the id is known.
 
 ## Context and privacy
 
