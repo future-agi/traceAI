@@ -752,7 +752,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
   const output = result + value.slice(end);
   if (!secretIn(value, secrets)) return [output, spans];
   const found = occurrenceRuns(value, secrets, edits);
-  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false)), value.length);
+  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false, secrets)), value.length);
 }
 /** Whether any known secret occurs in the text. */
 function secretIn(value: string, secrets: readonly string[]): boolean {
@@ -2098,7 +2098,7 @@ function beforeEdits(edits: readonly Edit[], p: number, end: boolean): number {
  * starts inside a shape's run (it holds the run's tail, or a part between its ends). Elsewhere the reads are the same either way.
  * `output`, `spans` and `edits` are the catalog's (catalogText or framedUrl); `found` holds the occurrences by start; `whole` marks a whole
  * URL value, whose pair rule skips the spans the catalog replaced. Each pass reads the text once (the shapes, then the pair rule). */
-function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
+function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean, secrets: readonly string[]): OccurrenceRun[] {
   if (!found.length) return [];
   // Whether a cut occurrence overlaps [from, to): one that starts before `to` and reaches past `from`.
   const cuts = found.filter(run => run.cut), starts = cuts.map(run => run.start);
@@ -2152,7 +2152,20 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   layers.forEach((runs, k) => {
     for (const [from, to] of runs) { const start = back(from, false, k), end = back(to, true, k); if (cutIn(start, end) || headOf(start, end) || partOf(start, end)) add(start, end); }
   });
-  if (pairs && !output.includes("\\")) {
+  if (pairs) {
+    const escapedOverlaps: [number, number][] = [];
+    if (output.includes("\\")) {
+      const list = prepareSecrets(secrets);
+      if (list.length) {
+        const view = escapedView(output);
+        for (const secret of list) {
+          eachStart(view.view, secret, pos => {
+            const span = escapedSpan(view, pos, pos + secret.length);
+            if (span) escapedOverlaps.push(span);
+          });
+        }
+      }
+    }
     const ranges: [number, number][] = [];
     credentialPairs(text, whole ? moved : [], ranges, moved);
     for (const [start, end] of ranges) {
@@ -2161,14 +2174,19 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       while (context > 0 && start - context < 8 && pySpace(text[context - 1])) context--;
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
-      if (cutIn(name, to) || crosses(name, from, to)) add(from, to);
+      if (cutIn(name, to) || crosses(name, from, to)) {
+        // If an escaped spelling of a registered secret overlaps this pair, defer to the escaped-spelling pass
+        // so the pair rule does not consume part of the escaped secret before it is matched.
+        const hitsEscaped = escapedOverlaps.some(([es, ee]) => es < to && ee > name);
+        if (!hitsEscaped) add(from, to);
+      }
     }
   }
   return result.sort((a, b) => a.start - b.start);
 }
-function forcedRuns(value: string, output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
+function forcedRuns(value: string, output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean, secrets: readonly string[]): OccurrenceRun[] {
   if (!forcing) return [];
-  const forced = plainRuns(output, spans, edits, found, pairs, whole);
+  const forced = plainRuns(output, spans, edits, found, pairs, whole, secrets);
   forcedCount += forced.length;
   return forced;
 }
@@ -2179,7 +2197,7 @@ const byStart = (found: readonly OccurrenceRun[], forced: readonly OccurrenceRun
 function wholeUrlText(value: string, secrets: readonly string[], incomplete: boolean): string {
   const [url, spans, edits] = framedUrl(value, incomplete);
   const found = secretIn(value, secrets) ? occurrenceRuns(value, secrets, edits) : [];
-  const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true)), value.length), secrets);
+  const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true, secrets)), value.length), secrets);
   return credentialPairs(clean, moved, undefined, moved);
 }
 /** A map key goes through the export rules of a string value at a framed site that need no context. */
@@ -2187,6 +2205,12 @@ function mapKey(name: string, secrets: readonly string[], incomplete = false): s
   const media = mediaReplacement(name, "", noHints, true);
   if (media !== undefined) return media;
   // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
+  const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
+  return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
+}
+function mapKeyOrdered(name: string, secrets: readonly string[], incomplete = false): string {
+  const media = mediaReplacement(name, "", noHints, true);
+  if (media !== undefined) return media;
   const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
   const prevForcing = forcing;
   forcing = false;
@@ -3109,6 +3133,7 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
       const maskedBytes = typeof token === "string" && (cleanToken !== token || policy!.textPolicy(cleanToken) !== token || logicalText(token, secrets, budget) !== token);
       const numericOutput = new Map<string, string>();
       const entries = new Map<string, unknown>();
+      const orderedKeys = new Map<string, string>();
       for (const [name, item] of items) {
         // Token bytes are another encoding of the same value, not harmless metadata.
         const masked = name === "logprobs" && policy?.maskedChoices.has(value) || policy?.maskedText.get(value)?.has(name) || name === "bytes" && maskedBytes;
@@ -3118,10 +3143,14 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
         // A key goes through the export text rules of a framed string value.
         const baseName = mapKey(name, secrets, numbers?.incompleteURLs);
         const cleanName = policy ? replaceEdits(baseName, escapedEdits(baseName, secrets, budget)) : baseName;
-        // Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
-        if (entries.has(cleanName)) { entries.set(cleanName, replacement); numericOutput.delete(cleanName); continue; }
+        const orderedBase = mapKeyOrdered(name, secrets, numbers?.incompleteURLs);
+        const orderedClean = policy ? replaceEdits(orderedBase, escapedEdits(orderedBase, secrets, budget)) : orderedBase;
+        // Two keys that are one after scrubbing (either directly or in reference order): one key is kept, in the first one's place, and its value is the placeholder.
+        const existingKey = entries.has(cleanName) ? cleanName : orderedKeys.get(orderedClean);
+        if (existingKey !== undefined) { entries.set(existingKey, replacement); numericOutput.delete(existingKey); continue; }
         if (typeof clean === "number" && lexeme !== undefined) numericOutput.set(cleanName, lexeme);
         entries.set(cleanName, clean);
+        orderedKeys.set(orderedClean, cleanName);
       }
       const result = Object.fromEntries(entries);
       numbers?.output.set(result, numericOutput);
