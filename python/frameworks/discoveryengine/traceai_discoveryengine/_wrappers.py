@@ -194,7 +194,7 @@ def _has(message: Any, name: str) -> bool:
     if message is None:
         return False
     if isinstance(message, Mapping):
-        return message[name] if name in message else None is not None
+        return name in message and message[name] is not None
     try:
         return name in message
     except TypeError:

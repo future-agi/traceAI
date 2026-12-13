@@ -60,9 +60,14 @@ Span names use the `discoveryengine.` prefix followed by the method name.
 | Service | Method | Span kind |
 |---|---|---|
 | `SearchService` | `search`, `search_lite` | `RETRIEVER` |
-| `ConversationalSearchService` | `answer_query`, `stream_answer_query`, `converse_conversation` | `CHAIN` |
+| `ConversationalSearchService` | `answer_query`, `stream_answer_query` | `RETRIEVER` |
+| `ConversationalSearchService` | `converse_conversation` | `CHAIN` |
 | `RankService` | `rank` | `RERANKER` |
 | `GroundedGenerationService` | `check_grounding` | `EVALUATOR` |
+
+Upgrade note: `answer_query` keeps the `RETRIEVER` span kind it had in 0.1.x,
+and the newly traced `stream_answer_query` uses the same kind, so saved
+filters, evals and alerts keyed on `RETRIEVER` keep matching answer spans.
 
 Answers are retrieval-and-generation operations, not raw model calls. The
 integration does not invent a model name, token usage or cost. Google API
@@ -178,7 +183,7 @@ Core `TraceConfig` error-detail controls continue to apply.
 | Option | Behavior |
 |---|---|
 | `hide_inputs` / `FI_HIDE_INPUTS=true` | Records `input.value` as `__REDACTED__` and drops `gen_ai.retrieval.query`. The query is also removed from error text as described above. Counts and resource names stay. |
-| `hide_outputs` / `FI_HIDE_OUTPUTS=true` | No effect: no output text is recorded. |
+| `hide_outputs` / `FI_HIDE_OUTPUTS=true` | Turns off response-content capture (`output.value`) even when `capture_content=True`. Without `capture_content`, no output text is recorded, so it changes nothing. Counts, states and scores stay. |
 | `pii_redaction` / `FI_PII_REDACTION=true` | Replaces emails, phone numbers, SSNs, card numbers, IPv4 addresses and `sk-`/`pk-` style keys with tokens such as `<EMAIL_ADDRESS>` in every recorded text: attributes, the error status and the `exception` event. It runs after credentials (and the hidden query) are removed and before the size caps, so a cut cannot leave part of an email. With a core that includes the issue #195 fix (fi-instrumentation-otel after 1.3.0), a GCP project number inside a resource name is kept; older cores replace its last ten digits (`projects/123456789012/...` is recorded as `projects/12<PHONE_NUMBER>/...`). |
 
 Raised exceptions are re-raised unchanged and produce an ERROR span. A returned

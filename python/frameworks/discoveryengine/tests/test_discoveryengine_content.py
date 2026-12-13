@@ -186,6 +186,20 @@ def test_flattened_conversation_query_and_grounding_metrics():
     assert attrs(grounding)["discoveryengine.result_count"] == 1
 
 
+
+def test_zero_grounding_score_from_a_mapping_response_is_kept():
+    from traceai_discoveryengine import _wrappers
+
+    attributes, failure = _wrappers._response_attributes(
+        _wrappers.CHECK_GROUNDING, {"support_score": 0.0}, (), _wrappers.Options()
+    )
+    assert failure is None
+    assert attributes[_wrappers.GROUNDING_SCORE] == 0.0
+    assert _wrappers._has({"support_score": 0.0}, "support_score") is True
+    assert _wrappers._has({"support_score": None}, "support_score") is False
+    assert _wrappers._has({}, "support_score") is False
+
+
 def test_bad_capture_option_does_not_patch_clients():
     from traceai_discoveryengine import DiscoveryEngineInstrumentor
 

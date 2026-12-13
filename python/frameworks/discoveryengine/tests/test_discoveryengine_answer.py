@@ -1,4 +1,4 @@
-"""J3, AC-04: ConversationalSearchServiceClient.answer_query is one CHAIN span."""
+"""J3, AC-04: ConversationalSearchServiceClient.answer_query is one RETRIEVER span."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def fake():
         yield server
 
 
-def test_answer_query_is_one_chain_span_with_counts_not_the_answer(fake):
+def test_answer_query_is_one_retriever_span_with_counts_not_the_answer(fake):
     with instrumented() as traced:
         response = answer_client(fake).answer_query(request=answer_request(QUERY))
 

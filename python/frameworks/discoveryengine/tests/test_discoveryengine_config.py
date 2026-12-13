@@ -203,7 +203,9 @@ def test_capture_query_is_ignored_with_a_warning(fake, caplog):
     assert "capture_query is ignored" in caplog.text
 
 
-def test_hide_outputs_changes_nothing_because_no_output_text_is_recorded(fake):
+def test_hide_outputs_changes_nothing_without_capture_content(fake):
+    # hide_outputs only turns off capture_content output (see
+    # test_discoveryengine_content); by default no output text is recorded.
     with instrumented() as plain:
         answer_client(fake).answer_query(request=answer_request("same"))
     with instrumented(config=_config(hide_outputs=True)) as hidden:
