@@ -8,7 +8,7 @@ import { context, trace, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { FITracer, generateTraceConfig, TraceConfigOptions } from "@traceai/fi-core";
 import { isVectorOnlyQuery, queryAttributes } from "./queryAttributes";
 
-const VERSION = "0.1.1"; // x-release-please-version
+const VERSION = "0.2.0"; // x-release-please-version
 
 type QueryFunction = (this: any, ...args: any[]) => any;
 type QueryPrototype = { query: QueryFunction };
