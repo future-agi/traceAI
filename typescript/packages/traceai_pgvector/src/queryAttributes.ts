@@ -6,18 +6,52 @@ const metrics: Record<string, string> = {
   "<+>": "l1", "<~>": "hamming", "<%>": "jaccard",
 };
 
+// Unified pgvector query classifier used by both vectorOnly gating and span metadata.
+const SQL_NON_CODE = /--[^\n]*|\/\*[\s\S]*?\*\/|\x27(?:\x27\x27|\\.|[^\x27\\])*\x27|"(?:""|[^"])*"|\$([a-zA-Z_][\w]*|)\$[\s\S]*?\$\1\$/g;
+const PGVECTOR_OPERATOR = /<=>|<#>|<~>|<%>/;
+const PGVECTOR_TYPE = /::\s*(?:halfvec|sparsevec|vector)\b|\b(?:vector|halfvec|sparsevec)\s*\(|\bCREATE\s+INDEX\b[^;]*\bUSING\s+(?:hnsw|ivfflat)\b/i;
+const SHARED_OPERATOR = /<->|<\+>/;
+const OTHER_DISTANCE = /\b(?:to_tsvector|to_tsquery|plainto_tsquery|phraseto_tsquery|websearch_to_tsquery|ST_[A-Za-z0-9_]+|similarity|word_similarity|strict_word_similarity|geography|geometry)\b|::\s*(?:tsvector|tsquery|geometry|geography|point|box|circle|lseg|path|polygon)\b/i;
+
+function stripSqlLiteralsAndComments(text: string): string {
+  return text.replace(SQL_NON_CODE, " ");
+}
+
+function classifySql(text: unknown): { sql: string; isVector: boolean; operator?: string } {
+  if (typeof text !== "string" || !text) {
+    return { sql: "", isVector: false };
+  }
+  const sql = stripSqlLiteralsAndComments(text);
+  const hasPgvectorOp = PGVECTOR_OPERATOR.test(sql);
+  const hasSharedOp = SHARED_OPERATOR.test(sql) && !OTHER_DISTANCE.test(sql);
+  const operator = hasPgvectorOp
+    ? sql.match(PGVECTOR_OPERATOR)?.[0]
+    : hasSharedOp
+      ? sql.match(SHARED_OPERATOR)?.[0]
+      : undefined;
+  const isVector = Boolean(operator) || PGVECTOR_TYPE.test(sql);
+  return { sql, isVector, operator };
+}
+
+/** Returns true when SQL is a pgvector query (not full-text, PostGIS, or trigram distance). */
+export function isVectorOnlyQuery(text: unknown): boolean {
+  return classifySql(text).isVector;
+}
+
 /** Best-effort metadata, not a SQL parser. Never export parameter or row contents. */
 export function queryAttributes(text: string, values: unknown): { name: string; attributes: Attributes } {
-  // Ignore comments, literals and quoted identifiers when detecting operators.
-  const sql = text.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:""|[^"])*"|\$([a-zA-Z_][\w]*|)\$[\s\S]*?\$\1\$/g, " ");
-  const operator = sql.match(/<[-#=+~%]>/)?.[0];
-  const vector = !!operator || /::\s*(?:vector|halfvec|sparsevec)\b|\b(?:vector|halfvec|sparsevec)\s*\(/i.test(sql);
+  const { sql, operator } = classifySql(text);
   const command = sql.trim().match(/^\w+/)?.[0].toLowerCase();
   const operation = operator && (command === "select" || command === "with")
     ? "vectorSearch"
     : ["insert", "update", "delete"].includes(command ?? "") ? command! : "query";
-  const attributes: Attributes = { "db.system": "postgresql", "db.operation.name": operation };
-  if (vector) attributes[SemanticConventions.FI_SPAN_KIND] = "VECTOR_DB";
+  // Preserve fi.span.kind=VECTOR_DB on every instrumented pg span for backward
+  // compatibility with saved dashboards, filters, and alerts.
+  const attributes: Attributes = {
+    "db.system": "postgresql",
+    "db.operation.name": operation,
+    [SemanticConventions.FI_SPAN_KIND]: "VECTOR_DB",
+  };
   if (operator) {
     attributes["db.operation.type"] = "vector_search";
     attributes["db.vector.distance_metric"] = metrics[operator];
@@ -42,17 +76,4 @@ export function queryAttributes(text: string, values: unknown): { name: string; 
     }
   }
   return { name: `pgvector ${operation}`, attributes };
-}
-
-// Unified pgvector query classifier used by both vectorOnly gating and span metadata.
-const PGVECTOR_OPERATOR = /<=>|<#>|<~>|<%>/;
-const PGVECTOR_TYPE = /::\s*(?:halfvec|sparsevec|vector)\b|\bCREATE\s+INDEX\b[^;]*\bUSING\s+(?:hnsw|ivfflat)\b/i;
-const SHARED_OPERATOR = /<->|<\+>/;
-const OTHER_DISTANCE = /\b(?:to_tsvector|to_tsquery|plainto_tsquery|phraseto_tsquery|websearch_to_tsquery|ST_[A-Za-z0-9_]+|similarity|word_similarity|strict_word_similarity|geography|geometry)\b|::\s*(?:tsvector|tsquery|geometry|geography|point|box|circle|lseg|path|polygon)\b/i;
-
-/** Returns true when SQL is a pgvector query (not full-text, PostGIS, or trigram distance). */
-export function isVectorOnlyQuery(text: unknown): boolean {
-  if (typeof text !== "string" || !text) return false;
-  if (PGVECTOR_OPERATOR.test(text) || PGVECTOR_TYPE.test(text)) return true;
-  return SHARED_OPERATOR.test(text) && !OTHER_DISTANCE.test(text);
 }

@@ -226,12 +226,16 @@ for (const [version, pg] of versions) {
       parent.end();
     });
 
-    test("ordinary SQL is not classified as VECTOR_DB", async () => {
+    test("ordinary SQL preserves VECTOR_DB span kind without vector search metadata", async () => {
       const { client, submitted } = controlledClient(pg);
       const pending = client.query("SELECT '<=>' AS operator /* <-> */ FROM documents");
       submitted[0].callback(null, result);
       await pending;
-      expect(exporter.getFinishedSpans()[0].attributes["fi.span.kind"]).toBeUndefined();
+      const span = exporter.getFinishedSpans()[0];
+      expect(span.name).toBe("pgvector query");
+      expect(span.attributes["fi.span.kind"]).toBe("VECTOR_DB");
+      expect(span.attributes["db.operation.type"]).toBeUndefined();
+      expect(span.attributes["db.vector.distance_metric"]).toBeUndefined();
     });
 
     test("disable restores originals and enable can instrument again", async () => {

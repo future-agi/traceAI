@@ -17,14 +17,19 @@ describe("vector query metadata", () => {
     "SELECT '<=>'", 'SELECT "<->"', "SELECT $$<#>$$", "SELECT $text$<->$text$",
     "SELECT 1 -- <=>", "SELECT 1 /* <=> */", "SELECT 'it''s <=>'",
   ])("ignores syntax inside literals and comments: %s", (sql) => {
-    expect(queryAttributes(sql, []).attributes["fi.span.kind"]).toBeUndefined();
+    const { name, attributes } = queryAttributes(sql, []);
+    expect(name).toBe("pgvector query");
+    expect(attributes["fi.span.kind"]).toBe("VECTOR_DB");
+    expect(attributes["db.operation.type"]).toBeUndefined();
+    expect(attributes["db.vector.distance_metric"]).toBeUndefined();
   });
 
   test.each(["insert", "update", "delete"])("retains %s classification", (operation) => {
     const { name, attributes } = queryAttributes(`${operation} FROM docs`, []);
     expect(name).toBe(`pgvector ${operation}`);
     expect(attributes["db.operation.name"]).toBe(operation);
-    expect(attributes["fi.span.kind"]).toBeUndefined();
+    expect(attributes["fi.span.kind"]).toBe("VECTOR_DB");
+    expect(attributes["db.operation.type"]).toBeUndefined();
   });
 
   test("explicit vector insert is vector data, not a vector search", () => {

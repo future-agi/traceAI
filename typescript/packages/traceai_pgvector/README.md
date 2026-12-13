@@ -132,5 +132,5 @@ Apache-2.0
 
 ## Upgrade Notes
 
-- `vectorOnly: true` continues to trace only pgvector queries (skipping non-vector SQL without creating spans) using a unified vector query classifier.
-- Vector similarity queries emit `RETRIEVER` spans (`pgvector.vector_search`); non-vector queries emit `db.query` spans.
+- `vectorOnly: true` traces only pgvector queries (skipping non-vector SQL without creating spans) using the same unified classifier that populates vector query metadata.
+- All traced `pg` queries preserve `fi.span.kind=VECTOR_DB` for backward compatibility with existing filters and alerts. Vector similarity queries (`SELECT`/`WITH` with a pgvector distance operator) emit `pgvector vectorSearch` spans with `db.operation.type=vector_search` and `db.vector.distance_metric`; `INSERT`/`UPDATE`/`DELETE` emit `pgvector insert`/`pgvector update`/`pgvector delete`; other SQL emits `pgvector query`.
