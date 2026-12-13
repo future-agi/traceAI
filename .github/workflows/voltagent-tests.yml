@@ -26,6 +26,10 @@ env:
   FI_BASE_URL: http://127.0.0.1:9
   FI_GRPC_URL: http://127.0.0.1:9
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   voltagent:
     name: VoltAgent package and contract

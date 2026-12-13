@@ -143,6 +143,10 @@ for element in parent.findall("m:modules/m:module", ns):
     excluded.append({"manifest": str(path.relative_to(ROOT)), "reason": reason})
 for path in sorted(ROOT.glob("go/*/go.mod")):
     name = re.search(r"^module\s+(\S+)", path.read_text(), re.M)[1]
+    if path.parent.name == "auto":
+        # The one-import agent traces at the HTTP layer; it is not a framework family.
+        excluded.append({"manifest": str(path.relative_to(ROOT)), "reason": "zero-code HTTP-layer agent; not a framework integration"})
+        continue
     add("Go", path.parent.name, path, name)
 for path in sorted(ROOT.glob("csharp/src/*/*.csproj")):
     excluded.append({"manifest": str(path.relative_to(ROOT)), "reason": "manual-span SDK; no framework auto-instrumentors"})
@@ -191,6 +195,8 @@ section = f'''## Integrations
 Python and TypeScript provide framework instrumentors; Java provides client wrappers and framework modules; Go provides middleware and framework integrations. **C# provides [manual spans and activities](csharp/src/FIInstrumentation/), not automatic framework instrumentation**, so its framework cells are intentionally empty.
 
 All {count} families are listed below, grouped by what they integrate. Runtime variants share a row: OpenAI includes Realtime; Google GenAI includes Live; AG2 includes its classic SDK. LangGraph ships in the LangChain integration. Shared SDKs are not counted as integrations. Package availability is not a claim of complete upstream feature compatibility; check each package's source and documentation for its scope.
+
+**OpenAI-compatible provider recipes:** [Qwen / Alibaba Cloud Model Studio (Python)](python/examples/qwen/) uses the maintained [OpenAI instrumentor](python/frameworks/openai/), not a separate Qwen package.
 
 {navigation}
 

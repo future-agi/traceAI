@@ -15,6 +15,18 @@ def get_env_collector_endpoint() -> Optional[str]:
     return os.getenv("FI_BASE_URL", "https://api.futureagi.com")
 
 
+def get_env_traces_endpoint() -> Optional[str]:
+    """Base URL that HTTP span exports go to.
+
+    FI_TRACES_URL, when set, names the trace collector separately from the
+    platform API in FI_BASE_URL (self-hosted Docker installs serve them on
+    different ports). Otherwise exports go to FI_BASE_URL as before. Platform
+    API calls (custom eval configs) always use FI_BASE_URL.
+    """
+    traces = (os.getenv("FI_TRACES_URL") or "").strip()
+    return traces or get_env_collector_endpoint()
+
+
 def get_env_grpc_collector_endpoint() -> Optional[str]:
     return os.getenv("FI_GRPC_URL", "https://grpc.futureagi.com")
 
@@ -69,6 +81,11 @@ def parse_env_headers(s: str) -> Dict[str, str]:
         match = _HEADER_PATTERN.fullmatch(header.strip())
         if not match:
             parts = header.split("=", 1)
+            if len(parts) != 2:
+                logger.warning(
+                    "Header format invalid (missing '='): skipping malformed header entry"
+                )
+                continue
             name, value = parts
             encoded_header = f"{urllib.parse.quote(name)}={urllib.parse.quote(value)}"
             match = _HEADER_PATTERN.fullmatch(encoded_header.strip())
@@ -81,7 +98,8 @@ def parse_env_headers(s: str) -> Dict[str, str]:
                 continue
             logger.warning(
                 "Header values in environment variables should be URL encoded, attempting to "
-                "URL encode header: {name}: ****"
+                "URL encode header: %s: ****",
+                name,
             )
 
         name, value = header.split("=", 1)
@@ -105,7 +123,7 @@ class UuidIdGenerator(IdGenerator):
 
 
 def get_custom_eval_template(
-    eval_name: str, base_url: Optional[str] = None
+    eval_name: str, base_url: Optional[str] = None, allow_insecure_http: bool = False
 ) -> Dict[str, Any]:
     """
     Check if a custom eval template exists for a given eval name.
@@ -113,19 +131,24 @@ def get_custom_eval_template(
     if not eval_name:
         raise ValueError("Eval name is required")
 
+    from_env = base_url is None
     if base_url is None:
         base_url = get_env_collector_endpoint()
 
     url = f"{base_url}/tracer/custom-eval-config/get_custom_eval_by_name/"
+    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
+
+    send_keys = _guard_future_agi_request(url, allow=allow_insecure_http, base=base_url, from_env=from_env)
 
     try:
         headers = {
             "Content-Type": "application/json",
-            **(get_env_fi_auth_header() or {}),
+            **((get_env_fi_auth_header() or {}) if send_keys else {}),
         }
 
-        response = requests.post(
+        response = _post_with_keys(
             url,
+            send_keys,
             headers=headers,
             json={"eval_template_name": eval_name},
         )

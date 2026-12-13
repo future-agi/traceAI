@@ -23,9 +23,35 @@ def section(text: str, version: str) -> str | None:
     return None
 
 
-def notes(name: str, version: str, *, changelog_text: str | None, install: str, changelog_path: str | None = None) -> str:
+MAX_COMMITS = 50
+
+# An @handle in a commit subject; not one inside an email address or code span.
+MENTION = re.compile(r"(?<![\w`])@([A-Za-z0-9][\w-]*)")
+
+
+def quiet_mentions(subject: str) -> str:
+    """``subject`` with each @handle shown as inline code, so the published
+    release notes do not notify that account."""
+    return MENTION.sub(r"`@\1`", subject)
+
+
+def commit_list(commits: list[str], since: str) -> str:
+    """The commit subjects of a release as a Markdown list, newest first."""
+    if not commits:
+        return f"_No commits to this package since `{since}`._"
+    shown = [f"- {quiet_mentions(subject)}" for subject in commits[:MAX_COMMITS]]
+    if len(commits) > MAX_COMMITS:
+        shown.append(f"- … and {len(commits) - MAX_COMMITS} more")
+    return f"Changes since `{since}`:\n\n" + "\n".join(shown)
+
+
+def notes(name: str, version: str, *, changelog_text: str | None, install: str, changelog_path: str | None = None,
+          commits: list[str] | None = None, since: str | None = None) -> str:
+    """The CHANGELOG section for the version; without one, the commits since ``since`` when they are known."""
     body = section(changelog_text, version) if changelog_text else None
     where = f" (`{changelog_path}`)" if changelog_path else ""
+    if body is None and commits is not None and since:
+        body = commit_list(commits, since)
     if body is None:
         body = f"_This version has no CHANGELOG entry{where}; see the commits since the previous tag._"
     return f"{body}\n\n**Install:** `{install}`\n"
