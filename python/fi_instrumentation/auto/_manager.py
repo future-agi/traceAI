@@ -937,7 +937,7 @@ def _exporter(settings: AutoConfig, kwargs: Mapping[str, Any]) -> Any:
         return exporter
     if transport != Transport.HTTP:
         raise ValueError(f"Invalid transport: {transport}")
-    _, endpoint = _normalized_endpoint(settings.collector_base_url)
+    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
     # The request size limit goes to the exporter built here, as register() passes it to the one it builds; the
     # constructor validates it the same way and falls back to FI_OTLP_HTTP_MAX_REQUEST_BYTES, then 15 MiB.
     exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"),
@@ -1379,7 +1379,7 @@ def init(
     auto_instrument(tracer_provider=provider, config=settings.trace_config, settings=settings, lazy=lazy)
     if settings.has_credentials and "span_exporter" not in register_kwargs:
         from fi_instrumentation.otel import _normalized_endpoint as _norm_ep
-        _, _resolved_ep = _norm_ep(settings.collector_base_url)
+        _, _resolved_ep = _norm_ep((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
         logger.info("traceAI: trace export endpoint: %s", _resolved_ep)
     if settings.debug:
         logger.warning("%s", format_report())

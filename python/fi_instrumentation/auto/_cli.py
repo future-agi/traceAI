@@ -80,10 +80,10 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
 
     if not settings.has_credentials:
         return False, settings.export_off or "FI_API_KEY and FI_SECRET_KEY are not set"
-    _, endpoint = _normalized_endpoint(settings.collector_base_url)
+    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
     keys = (
         {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
-        if _guard_future_agi_request(endpoint, named=True, base=settings.collector_base_url)
+        if _guard_future_agi_request(endpoint, named=True, base=(getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
         else {}
     )
     token = attach(set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))

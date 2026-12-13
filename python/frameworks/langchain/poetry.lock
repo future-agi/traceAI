@@ -2092,5 +2092,5 @@ langgraph = ["langgraph"]
 
 [metadata]
 lock-version = "2.1"
-python-versions = ">=3.10,<3.14"
-content-hash = "434e9282c27457c430dfb654a6cb2a881f8cbadc9c389fa392512db8d30abc46"
+python-versions = ">=3.10,<3.16"
+content-hash = "cbd86e145367fa21f69fa38fd1989c156e8d879077c57b4d96975d8af8606d1d"

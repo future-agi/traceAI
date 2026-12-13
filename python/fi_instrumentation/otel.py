@@ -2396,10 +2396,10 @@ class HTTPSpanExporter(_HTTPSpanExporter):
                 f": {reason}" if reason else "",
             )
 
-    def _export(self, serialized_data: bytes, timeout_sec: Optional[float] = None) -> Any:
+    def _export(self, serialized_data: bytes, *args: Any, **kwargs: Any) -> Any:
         parent_export = getattr(super(), "_export", None)
         if callable(parent_export):
-            resp = parent_export(serialized_data, timeout_sec)
+            resp = parent_export(serialized_data, *args, **kwargs)
             if resp is not None and not getattr(resp, "ok", True):
                 self._fi_log_export_failure(getattr(resp, "status_code", None), str(getattr(resp, "reason", "")))
             return resp
