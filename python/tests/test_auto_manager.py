@@ -452,6 +452,34 @@ def test_init_coexists_with_an_existing_otel_provider(fresh_state):
     assert [s.name for s in app_exporter.get_finished_spans()] == ["chat fake", "after"]
 
 
+def test_an_explicit_base_url_wins_over_fi_traces_url_from_the_environment(fresh_state, monkeypatch):
+    # FI_TRACES_URL in the environment points at a closed port; the base_url argument is the collector.
+    monkeypatch.setenv("FI_TRACES_URL", "http://127.0.0.1:9")
+    with MockServer() as server:
+        provider = _manager.init(api_key="fi-api-PLACEHOLDER", secret_key="fi-secret-PLACEHOLDER",
+                                 base_url=server.url, project_name="explicit-base", lazy=False)
+        assert _manager._state.settings.collector_base_url == server.url
+        import fakeailib
+
+        fakeailib.complete("ping")
+        assert provider.force_flush()
+        exported = decode_spans(server.collected)
+    assert [s["name"] for s in exported] == ["chat fake"]
+
+
+def test_an_explicit_traces_url_wins_over_fi_base_url_from_the_environment(fresh_state, monkeypatch):
+    with MockServer() as server:
+        provider = _manager.init(api_key="fi-api-PLACEHOLDER", secret_key="fi-secret-PLACEHOLDER",
+                                 traces_url=server.url, project_name="explicit-traces", lazy=False)
+        assert _manager._state.settings.collector_base_url == server.url
+        import fakeailib
+
+        fakeailib.complete("ping")
+        assert provider.force_flush()
+        exported = decode_spans(server.collected)
+    assert [s["name"] for s in exported] == ["chat fake"]
+
+
 @pytest.mark.parametrize(("keyword", "environment", "expected"), [
     (8192, "4096", 8192),
     (None, "4096", 4096),
