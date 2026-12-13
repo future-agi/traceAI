@@ -27,7 +27,7 @@ classifiers = [
 [tool.poetry.dependencies]
 python = ">3.9,<3.14"
 fi-instrumentation-otel = ">=1.2.2"
-redis = ">=4.5.0"
+redis = ">=5.0.0"
 redisvl = ">=0.1.0"
 wrapt = ">=1.0.0"
 
