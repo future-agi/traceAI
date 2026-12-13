@@ -13,6 +13,10 @@
 // ---------------------------------------------------------------------------
 const SECRET_QUICK_CHECK = /(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
 const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
+// The card step reads card digits of every script, so a decimal digit of any
+// script also admits the text.
+const DECIMAL = String.raw`\p{Nd}`;
+const DECIMAL_QUICK_CHECK = new RegExp(DECIMAL, "u");
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -161,7 +165,315 @@ function luhnOk(digits: string): boolean {
   return total % 10 === 0;
 }
 
-function redactCreditCards(text: string, regex: RegExp): string {
+// ---------------------------------------------------------------------------
+// The card step: the run pass (redactCreditCards), then the baseline card rule
+// (redactBaselineCardCandidates) over the text the run pass leaves.
+//
+// Card digit groups are joined by a hyphen, a tab or a space: the ASCII space or
+// one of the Unicode space separators (category Zs: no-break, figure, narrow
+// no-break, ideographic and the other typographic spaces). A line break ends a
+// digit run. Python keeps the same code points in pii_redaction.py.
+// ---------------------------------------------------------------------------
+const CARD_SPACE_CODE_POINTS = [
+  0x0009, 0x0020, 0x00a0, 0x1680,
+  ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), // U+2000..U+200A
+  0x202f, 0x205f, 0x3000,
+];
+// The run pass replaces each card run with this token.
+const CREDIT_CARD = "<CREDIT_CARD>";
+const CARD_SEPARATOR = `[${String.fromCodePoint(...CARD_SPACE_CODE_POINTS)}\\-]`;
+const CARD_SEPARATOR_RUN = new RegExp(`${CARD_SEPARATOR}+`, "u");
+const CARD_GROUP_SEPARATOR = new RegExp(`${CARD_SEPARATOR}+(?=${DECIMAL})`, "gu");
+
+// A card number starts and ends at the edge of a digit group that is not part
+// of a longer ASCII identifier: never right after or right before an ASCII
+// letter or underscore, and never right after or right before another decimal
+// digit, ASCII or not, as in Python. A run of decimal digits is therefore never
+// split between an ASCII and a non-ASCII digit: the card check always reads the
+// whole run. A JSON escape (a backslash and n, t or r in serialized text) before
+// the digits also starts a card.
+const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?<!\p{Nd})|(?<=\\[ntr]))`;
+const CARD_END = String.raw`(?![A-Za-z0-9_])(?!\p{Nd})`;
+
+// Card candidates of the run pass, not confirmed cards. Prefer a complete 17–19
+// digit grouped card before the generic candidate can end at the fourth group.
+const FOUR_GROUPS = `${DECIMAL}{4}(?:${CARD_SEPARATOR}${DECIMAL}{4}){3}`;
+const CARD_CANDIDATE = new RegExp(
+  `${CARD_START}(?:${FOUR_GROUPS}${CARD_SEPARATOR}${DECIMAL}{1,3}${CARD_END}` +
+    `|(?:${DECIMAL}${CARD_SEPARATOR}*?){13,19}${CARD_END})`,
+  "gu",
+);
+
+// A maximal run of decimal digit groups joined by card group separators. Its
+// edges match the baseline card rule's ASCII-only word boundary so every run
+// covers any baseline card match adjacent to a non-ASCII digit; CARD_CANDIDATE
+// keeps the stricter \p{Nd} edges. A separate regex object from CARD_CANDIDATE:
+// each keeps its own forward cursor.
+const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))`;
+const RUN_END = String.raw`(?![A-Za-z0-9_])`;
+const DIGIT_RUN = new RegExp(`${RUN_START}${DECIMAL}+(?:${CARD_SEPARATOR}+${DECIMAL}+)*${RUN_END}`, "gu");
+
+// The characters the IPv4 and phone passes after the card step can read between
+// the digits of one number: whitespace (every character that either
+// JavaScript's or Python's \s matches), a dot, a hyphen and brackets. A plus
+// sign can only start a number. Every one is a single UTF-16 code unit. Python
+// keeps the same code points in pii_redaction.py.
+const NUMBER_SPACE_CODE_POINTS = [
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x001c, 0x001d, 0x001e, 0x001f, 0x0020,
+  0x0085, 0x00a0, 0x1680,
+  ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), // U+2000..U+200A
+  0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+];
+const NUMBER_JOINER_CODES = new Set([...NUMBER_SPACE_CODE_POINTS, 0x2e, 0x2d, 0x28, 0x29]);
+const PLUS = 0x2b;
+const OPEN_BRACKET = 0x28;
+const DECIMAL_AT = new RegExp(DECIMAL, "uy");
+const DECIMAL_CODE_POINT = new RegExp(`^${DECIMAL}$`, "u");
+
+// A telephone number, from its optional '+1' and '(' to its last digit, with no
+// left edge, at a fixed index: the run pass uses it to tell whether a '(' or '+'
+// right before a card token starts a telephone number (see cardTokenStart).
+// Python keeps the same rule.
+const PHONE_AT = /(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/y;
+
+/** Whether a decimal digit starts at `index`, a code point start. */
+function isDecimalAt(text: string, index: number): boolean {
+  DECIMAL_AT.lastIndex = index;
+  return DECIMAL_AT.test(text);
+}
+
+/** Whether a later pass can read the code point at `index` as part of a number. */
+function isNumberCharAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return NUMBER_JOINER_CODES.has(code) || code === PLUS || isDecimalAt(text, index);
+}
+
+function codePointLength(text: string, index: number): number {
+  return text.codePointAt(index)! > 0xffff ? 2 : 1;
+}
+
+// Where the code point that ends at `index` starts.
+function codePointStartBefore(text: string, index: number): number {
+  if (index >= 2) {
+    const low = text.charCodeAt(index - 1);
+    const high = text.charCodeAt(index - 2);
+    if (low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff) return index - 2;
+  }
+  return index - 1;
+}
+
+/**
+ * Whether a digit before `index` can share a number with the digit at it, as
+ * Python's `_joined_before`: a digit one or two code points back, from `floor`
+ * on, with only number joiners between. The run's own groups never qualify, so
+ * such a digit is outside the run: it sits across a dot, bracket or line break,
+ * or it is in a group the run's edge rule left out (one glued to an ASCII letter
+ * or underscore). A number with three or more joiner characters between it and
+ * the run, for example across " - ", is not joined and stays outside the token.
+ */
+function joinedBefore(text: string, floor: number, index: number): boolean {
+  for (let width = 0; width < 2; width++) {
+    if (index - 1 < floor || !NUMBER_JOINER_CODES.has(text.charCodeAt(index - 1))) return false;
+    index--;
+    if (index > floor) {
+      const previous = codePointStartBefore(text, index);
+      if (previous >= floor && isDecimalAt(text, previous)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a digit at or after `index` can share a number with the digit before
+ * it, as Python's `_joined_after`.
+ */
+function joinedAfter(text: string, index: number): boolean {
+  for (let width = 0; width < 2; width++) {
+    if (index >= text.length || !NUMBER_JOINER_CODES.has(text.charCodeAt(index))) return false;
+    index++;
+    if (index < text.length && isDecimalAt(text, index)) return true;
+  }
+  return false;
+}
+
+/**
+ * Where the card token of a run starts, as Python's `_card_token_start`;
+ * `floor` is where the previous token ends. When a number joined to the run's
+ * first group by a dot, a bracket, a line break or a group separator may come
+ * before it (an IPv4 address or phone such as 212.555.0199 next to the card), a
+ * later pass could read that number across the run's edge. The token then also
+ * covers every number character before the run, from its first digit on, so no
+ * digit of either stays readable. Credentials and SSNs are replaced before the
+ * card step, so their tokens are never number characters.
+ *
+ * Last, a '(' or '+' right before the token's first digit is covered too when a
+ * telephone number starts at it, so the bracket or plus sign the phone pass
+ * would have replaced with the number is not left beside the token.
+ */
+function cardTokenStart(text: string, floor: number, runStart: number): number {
+  let start = runStart;
+  if (joinedBefore(text, floor, runStart)) {
+    while (start > floor) {
+      const previous = codePointStartBefore(text, start);
+      if (previous < floor || !isNumberCharAt(text, previous)) break;
+      start = previous;
+    }
+    // Joiners and plus signs are single code units.
+    while (!isDecimalAt(text, start)) start++;
+  }
+  if (start - 1 >= floor) {
+    const before = text.charCodeAt(start - 1);
+    if (before === OPEN_BRACKET || before === PLUS) {
+      PHONE_AT.lastIndex = start - 1;
+      if (PHONE_AT.test(text)) start--;
+    }
+  }
+  return start;
+}
+
+/** Where the card token of a run ends; mirrors `cardTokenStart`, as Python's `_card_token_end`. */
+function cardTokenEnd(text: string, runEnd: number): number {
+  if (!joinedAfter(text, runEnd)) return runEnd;
+  let end = runEnd;
+  let lastDigitEnd = runEnd;
+  while (end < text.length && isNumberCharAt(text, end)) {
+    const width = codePointLength(text, end);
+    if (isDecimalAt(text, end)) lastDigitEnd = end + width;
+    end += width;
+  }
+  return lastDigitEnd;
+}
+
+/**
+ * The value of the decimal digit at `codePoint`. Unicode encodes each set of
+ * decimal digits as ten consecutive code points from zero to nine, and a few
+ * sets follow each other directly (the fifty mathematical digits), so the value
+ * is the distance from the start of the consecutive run of decimal digits,
+ * modulo ten. No such run is longer than fifty code points; the walk back stops
+ * after a hundred.
+ */
+function decimalValue(codePoint: number): number {
+  if (codePoint >= 48 && codePoint <= 57) return codePoint - 48;
+  let zero = codePoint;
+  while (codePoint - zero < 100 && zero > 0 && DECIMAL_CODE_POINT.test(String.fromCodePoint(zero - 1))) zero--;
+  return (codePoint - zero) % 10;
+}
+
+/**
+ * Require 13-19 decimal digits, plausible grouping and a valid Luhn checksum, as
+ * Python's `_is_card_like`: one unbroken group, groups of 4-6 digits (Amex 4-6-5,
+ * Diners 4-6-4), or four-digit groups with a short final group. Groups are
+ * joined by any card group separator, and digits of other scripts count by
+ * their value.
+ */
+function isCardLike(candidate: string): boolean {
+  const groups = candidate.split(CARD_SEPARATOR_RUN).filter((group) => group.length > 0);
+  const digits = Array.from(groups.join(""));
+  if (digits.length < 13 || digits.length > 19) return false;
+  if (groups.length > 1) {
+    const sizes = groups.map((group) => Array.from(group).length);
+    const last = sizes[sizes.length - 1];
+    const fullGroups = sizes.every((size) => size >= 4 && size <= 6);
+    const shortFinalGroup = sizes.slice(0, -1).every((size) => size === 4) && last >= 1 && last <= 4;
+    if (!fullGroups && !shortFinalGroup) return false;
+  }
+  let total = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let digit = decimalValue(digits[digits.length - 1 - i].codePointAt(0)!);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    total += digit;
+  }
+  return total % 10 === 0;
+}
+
+/**
+ * Length of the card that starts `candidate`, or 0 when there is none, as
+ * Python's `_card_length`: the whole candidate when it passes `isCardLike`,
+ * else its longest whole-group prefix that does.
+ */
+function cardLength(candidate: string): number {
+  if (isCardLike(candidate)) return candidate.length;
+  const separators = Array.from(candidate.matchAll(CARD_GROUP_SEPARATOR));
+  for (let i = separators.length - 1; i >= 0; i--) {
+    const end = separators[i].index!;
+    if (isCardLike(candidate.slice(0, end))) return end;
+  }
+  return 0;
+}
+
+/**
+ * Replace the whole joined digit run around each card number, as Python's
+ * `_redact_credit_cards` does. A card is a run of whole digit groups that passes
+ * `isCardLike`. A rejected candidate is followed by its shorter whole-group
+ * prefixes, then by the candidate at its next digit-group start, so an earlier
+ * short number never hides a later card. An unbroken group is checked whole:
+ * digits glued to a card with no separator make one longer number, and digits
+ * glued to an ASCII identifier are not a card. The maximal run of digits joined
+ * by spaces, tabs or hyphens (CARD_SEPARATOR) that holds the card is replaced by
+ * one token, so no digit of the card and no neighbouring group of its run stays
+ * readable. When another number touches either end of the run (across a dot,
+ * bracket or line break, or a group glued to a word), the token also covers that
+ * number's digits, and the '(' or '+' that starts a telephone number right
+ * before the token (see `cardTokenStart`). Letters, escapes and the tokens of
+ * earlier passes beside the token are kept. The search moves forward only, runs
+ * are visited once each, and every code unit next to a token is read a bounded
+ * number of times.
+ */
+function redactCreditCards(text: string): string {
+  CARD_CANDIDATE.lastIndex = 0;
+  DIGIT_RUN.lastIndex = 0;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  let runStart = 0;
+  let runEnd = 0;
+  for (let match = CARD_CANDIDATE.exec(text); match; match = CARD_CANDIDATE.exec(text)) {
+    const candidate = match[0];
+    // The candidate, then its shorter whole-group prefixes.
+    const length = cardLength(candidate);
+    if (length === 0) {
+      // Move to the next group start, not past the whole candidate.
+      const separators = Array.from(candidate.matchAll(CARD_GROUP_SEPARATOR));
+      if (separators.length) {
+        CARD_CANDIDATE.lastIndex = match.index + separators[0].index! + separators[0][0].length;
+      }
+    }
+    if (length > 0) {
+      // Every card lies inside exactly one run; find it.
+      while (runEnd <= match.index) {
+        const run = DIGIT_RUN.exec(text);
+        if (run === null) {
+          // Unreachable: keep at least the card itself.
+          runStart = match.index;
+          runEnd = match.index + length;
+        } else {
+          runStart = run.index;
+          runEnd = run.index + run[0].length;
+        }
+      }
+      const tokenStart = cardTokenStart(text, copiedUntil, runStart);
+      const tokenEnd = cardTokenEnd(text, runEnd);
+      parts.push(text.slice(copiedUntil, tokenStart), CREDIT_CARD);
+      copiedUntil = tokenEnd;
+      CARD_CANDIDATE.lastIndex = copiedUntil;
+    }
+  }
+  if (parts.length === 0) return text;
+  parts.push(text.slice(copiedUntil));
+  return parts.join("");
+}
+
+/**
+ * The baseline card rule: the card candidates (the card pattern in PII_PATTERNS)
+ * and card check of the card step before the run pass, kept exactly as they are
+ * and run over the text the run pass leaves. Every candidate it confirms is
+ * replaced too, so the card step never leaves a card this rule would replace.
+ * Its candidates hold only ASCII digits, spaces and hyphens, so none reaches
+ * into a token.
+ */
+function redactBaselineCardCandidates(text: string, regex: RegExp): string {
   regex.lastIndex = 0;
   const parts: string[] = [];
   let copiedUntil = 0;
@@ -251,14 +563,16 @@ export function redactSecretsInValue<T>(value: T, seen?: Set<object>): T {
  * Scan `text` for PII patterns and replace each match with its entity token.
  */
 export function redactPiiInString(text: string): string {
-  if (!text || (!text.includes("@") && !QUICK_CHECK.test(text))) {
+  if (!text || (!text.includes("@") && !QUICK_CHECK.test(text) && !DECIMAL_QUICK_CHECK.test(text))) {
     return text;
   }
   let result = redactEmailAddresses(text);
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
     if (replacement === "<CREDIT_CARD>") {
-      result = redactCreditCards(result, regex);
+      // The card step: the whole joined digit run around each card, then every
+      // card the baseline card rule confirms in the text left over.
+      result = redactBaselineCardCandidates(redactCreditCards(result), regex);
     } else {
       result = result.replace(regex, replacement);
     }
