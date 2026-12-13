@@ -340,7 +340,7 @@ class TestTracedClientInit:
             wrapped = wrap_claude_sdk_client(MockClaudeSDKClient, mock_tracer)
             instance = wrapped(options=mock_options)
 
-            mock_inject.assert_called_once_with(mock_options, mock_tracer)
+            mock_inject.assert_called_once_with(mock_options, mock_tracer, config=None)
 
 
 class TestSpanNames:
