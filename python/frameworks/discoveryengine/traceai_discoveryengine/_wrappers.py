@@ -46,8 +46,10 @@ RANK = "rank"
 CHECK_GROUNDING = "check_grounding"
 ANSWER_OPERATIONS = (ANSWER_QUERY, STREAM_ANSWER_QUERY)
 _KINDS = {
-    ANSWER_QUERY: "CHAIN",
-    STREAM_ANSWER_QUERY: "CHAIN",
+    # Keep answer_query and stream_answer_query as RETRIEVER for upgrade
+    # compatibility with existing saved filters, evals, and alerts.
+    ANSWER_QUERY: RETRIEVER,
+    STREAM_ANSWER_QUERY: RETRIEVER,
     CONVERSE_CONVERSATION: "CHAIN",
     RANK: "RERANKER",
     CHECK_GROUNDING: "EVALUATOR",
