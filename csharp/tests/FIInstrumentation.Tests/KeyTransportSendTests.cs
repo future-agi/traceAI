@@ -32,19 +32,19 @@ public class KeyTransportSendTests : IDisposable
     {
         private readonly HttpListener _listener = new();
         public readonly int Port;
-        public readonly List<(string Method, string Path, string? ApiKey)> Requests = new();
-        public Sink(string? redirectTo = null)
+        public readonly List<(string Method, string Path, string? ApiKey, string? SecretKey)> Requests = new();
+        public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
-            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/"); _listener.Start();
+            _listener.Prefixes.Add($"http://{hostPrefix}:{Port}/"); _listener.Start();
             _ = Task.Run(async () =>
             {
                 while (_listener.IsListening)
                 {
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
-                    lock (Requests) Requests.Add((c.Request.HttpMethod, c.Request.Url!.AbsolutePath, c.Request.Headers["X-Api-Key"]));
-                    if (redirectTo != null) { c.Response.StatusCode = 302; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
+                    lock (Requests) Requests.Add((c.Request.HttpMethod, c.Request.Url!.AbsolutePath, c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
+                    if (redirectTo != null) { c.Response.StatusCode = redirectStatus; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
                     c.Response.Close();
                 }
             });
@@ -201,15 +201,34 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ARedirectIsNotFollowedAndNothingGoesToItsTarget(bool plaintextOptIn)
+    [InlineData(false, 302, "127.0.0.1")]
+    [InlineData(true, 302, "127.0.0.1")]
+    [InlineData(false, 307, "localhost")]
+    [InlineData(true, 307, "localhost")]
+    [InlineData(false, 308, "localhost")]
+    [InlineData(true, 308, "localhost")]
+    public void ARedirectIsNotFollowedAndNothingGoesToItsTarget(bool plaintextOptIn, int redirectStatus, string targetHost)
     {
-        using var target = new Sink();
-        using var first = new Sink(redirectTo: $"http://127.0.0.1:{target.Port}/redirected");
+        using var target = new Sink(hostPrefix: targetHost);
+        using var first = new Sink(redirectTo: $"http://{targetHost}:{target.Port}/redirected", redirectStatus: redirectStatus);
         if (plaintextOptIn) Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
-        RegisterAndSend(plaintextOptIn ? $"http://127.1:{first.Port}" : $"http://127.0.0.1:{first.Port}");
+        var endpoint = plaintextOptIn ? $"http://127.1:{first.Port}" : $"http://127.0.0.1:{first.Port}";
+        RegisterAndSend(endpoint);
         Assert.Equal(1, first.Count);
+        Assert.Equal("synthetic-fi-key-0001", first.Requests[0].ApiKey);
+        Assert.Equal("synthetic-fi-secret-0001", first.Requests[0].SecretKey);
+        Assert.Equal(0, target.Count);
+        Assert.DoesNotContain(target.Requests, r => r.ApiKey != null || r.SecretKey != null);
+
+        // Confirm directly via the guarded HttpClient that the 3xx response is returned unfollowed (failed export) with zero traffic to target.
+        var decision = FiKeyTransport.Decide(endpoint, grpc: false, keys: true, allowInsecureHttp: plaintextOptIn);
+        using var client = FiKeyTransport.CreateHttpClient(decision);
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}/tracer/v1/traces") { Content = new ByteArrayContent(Array.Empty<byte>()) };
+        req.Headers.Add("x-api-key", "test-key");
+        req.Headers.Add("x-secret-key", "test-secret");
+        using var resp = client.Send(req);
+        Assert.Equal(redirectStatus, (int)resp.StatusCode);
+        Assert.False(resp.IsSuccessStatusCode);
         Assert.Equal(0, target.Count);
     }
 

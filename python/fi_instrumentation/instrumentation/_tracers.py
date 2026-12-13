@@ -455,6 +455,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: None = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Callable[ParametersType, ReturnType]: ...
 
     @overload  # for @tracer.tool(name="name") usage (with parameters)
@@ -466,6 +467,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: Optional[str] = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Callable[
         [Callable[ParametersType, ReturnType]], Callable[ParametersType, ReturnType]
     ]: ...
@@ -478,6 +480,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: Optional[str] = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Union[
         Callable[ParametersType, ReturnType],
         Callable[
@@ -497,6 +500,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id_arg=tool_call_id_arg,
                 wrapped=wrapped,
                 instance=instance,
                 args=args,
@@ -529,6 +533,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id_arg=tool_call_id_arg,
                 wrapped=wrapped,
                 instance=instance,
                 args=args,
@@ -628,10 +633,12 @@ def _tool_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
     streaming: bool = False,
+    tool_call_id_arg: Optional[str] = None,
 ) -> Iterator[_ToolContext]:
     tool_name = name or _infer_span_name(instance=instance, callable=wrapped)
     input_attributes: Dict[str, Any] = {}
     tool_attributes: Dict[str, Any] = {}
+    bound_args: Optional[inspect.BoundArguments] = None
     try:
         bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
         bound_args.apply_defaults()
@@ -646,10 +653,16 @@ def _tool_context(
             tool_name=tool_name,
             tool_description=tool_description,
         )
+        tool_call_id = (
+            _find_tool_call_id(bound_args, tool_call_id_arg)
+            if bound_args is not None
+            else None
+        )
         tool_attributes = get_tool_attributes(
             name=tool_name,
             description=tool_description,
             parameters=tool_parameters,
+            tool_call_id=tool_call_id,
         )
     except Exception:
         _logger.debug("Failed to serialize tool metadata attributes", exc_info=True)
@@ -664,6 +677,24 @@ def _tool_context(
     ) as span:
         context = _ToolContext(span=span)
         yield context
+
+
+def _find_tool_call_id(
+    bound_args: inspect.BoundArguments, tool_call_id_arg: Optional[str]
+) -> Optional[str]:
+    """Read the tool call id from the named argument, or from **kwargs when the name lands there."""
+    if not tool_call_id_arg:
+        return None
+    arguments = bound_args.arguments
+    if tool_call_id_arg in arguments:
+        value = arguments[tool_call_id_arg]
+    else:
+        value = None
+        for parameter in bound_args.signature.parameters.values():
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+                value = arguments.get(parameter.name, {}).get(tool_call_id_arg)
+                break
+    return value if isinstance(value, str) and value else None
 
 
 @contextmanager

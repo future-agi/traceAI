@@ -62,6 +62,10 @@ decisions stamp their own rate. A register sampler option is recognized only whe
 produced by traceAI's own sampling factory, and
 application-owned providers remain untouched.
 
+## Tool spans
+
+`span.SetTool(name, description, parameters, toolCallId: callId)` or `span.SetToolCallId(callId)` records the model's tool call id as `gen_ai.tool.call.id`, which ties the tool span to the tool call that requested it.
+
 ## Hide sensitive content
 
 Configure masking before registering your tracer:

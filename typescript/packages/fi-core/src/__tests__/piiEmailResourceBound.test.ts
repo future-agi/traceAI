@@ -124,6 +124,13 @@ const RESOURCE_SHAPES: Array<[string, (n: number) => [string, string]]> = [
   ["unbounded valid local part", (n) => ["a.".repeat(n) + "z@example.test", EMAIL]],
   ["late valid domain suffix", (n) => ["a@" + "b.".repeat(n) + "test", EMAIL]],
   ["many accepted addresses", (n) => ["a@b.co!".repeat(n), "<EMAIL_ADDRESS>!".repeat(n)]],
+  // The email scan runs before the card step, so a card token in the text is
+  // ordinary text to it: '>' ends every local run, no address starts at an
+  // at-sign after it, and the text comes back unchanged.
+  ["card tokens before at-signs", (n) => {
+    const value = "<CREDIT_CARD>@".repeat(n - 1) + "<CREDIT_CARD>@b.co";
+    return [value, value];
+  }],
   ["failed prefix, real PII and retained suffix", (n) => {
     const prefix = "a.".repeat(n) + "@ | ";
     const suffix = " | ordinary " + "z.".repeat(n) + "@";

@@ -136,12 +136,15 @@ test("a JSON list of many redacted paths is exported with its attributes while s
     assert.equal(typeof value, "string", describe());
     assert.ok(!value.includes("/Users/me/"), describe());
   }
-  // 800 items fit whole and stay one JSON list of markers.
-  const whole = values.find((value) => value.startsWith("["));
-  assert.deepEqual(JSON.parse(whole), Array(800).fill("[REDACTED_LOCATION]"));
-  // 2000 items are cut at the display limit (20,000 characters); fi-core
-  // exports a cut JSON value as a notice rather than as broken JSON.
-  assert.ok(values.includes("<omitted: incomplete JSON>"), describe());
+  // Both lists stay valid JSON within the 20,000-byte display limit:
+  // 800 items fit whole, while 2000 items are truncated readably with a trailing marker.
+  const parsed = values.map((value) => JSON.parse(value));
+  const whole = parsed.find((list) => list.length === 800);
+  assert.deepEqual(whole, Array(800).fill("[REDACTED_LOCATION]"));
+  const truncated = parsed.find((list) => list.length !== 800);
+  assert.ok(Array.isArray(truncated) && truncated.length > 100, describe());
+  assert.deepEqual(truncated.at(-1), { _truncated: true });
+  for (const value of values) assert.ok(Buffer.byteLength(value) <= 20000, describe());
 });
 test("turn surface is an optional bounded attribute, not arbitrary source content", async (t) => {
   const f = await fixture(t), tracer = c.createTurnTracer({config: f.config});
@@ -294,16 +297,12 @@ for (const usagePlan of ["request", "turn"])
         for (const field of ["input.value", "output.value"]) {
           const text = attrs(span)[field];
           if (size > 1048576) assert.equal(text, "[REDACTED_SIZE_LIMIT]");
-          else if (size > 20000) {
-            // fi-core fails closed on a truncated JSON prefix and redacts the whole
-            // field. Content is lost but nothing leaks (asserted above); restoring
-            // readable truncation of oversized JSON is tracked as a follow-up.
-            assert.equal(text, "<redacted>");
-          } else {
+          else {
             assert.match(text, /PUBLIC_CONTENT/);
             assert.match(text, /\[REDACTED\]|<redacted>/);
-            assert.ok(text.length <= 20000);
-            if (size > 20000) assert.equal(text.length, 20000);
+            assert.ok(Buffer.byteLength(text) <= 20000);
+            assert.doesNotThrow(() => JSON.parse(text));
+            if (size > 20000) assert.ok(Buffer.byteLength(text) >= 19000);
           }
         }
     });

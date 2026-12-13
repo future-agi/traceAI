@@ -72,3 +72,34 @@ def test_python_openai_and_anthropic_spans_match_cross_sdk_conformance_fixture()
     by_name = {s.name: s for s in spans}
     _assert_canonical_attributes(dict(by_name["openai.chat.completions.create"].attributes), expected)
     _assert_canonical_attributes(dict(by_name["anthropic.messages.create"].attributes), expected)
+
+
+def test_python_preserves_phone_shaped_correlation_ids_when_pii_redaction_enabled():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = FITracer(
+        provider.get_tracer("cross-sdk-pii-conformance"),
+        config=TraceConfig(pii_redaction=True),
+    )
+
+    phone_session_id = "session-415-555-0199"
+    phone_user_id = "415-555-0142"
+    with using_attributes(
+        session_id=phone_session_id,
+        user_id=phone_user_id,
+        tags=["tier-1", "pii-check"],
+    ):
+        with tracer.start_as_current_span(
+            "openai.chat.completions.create",
+            attributes={"input.value": "call me at 415-555-0199"},
+        ):
+            pass
+
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes)
+    assert attrs["session.id"] == phone_session_id
+    assert attrs["gen_ai.conversation.id"] == phone_session_id
+    assert attrs["user.id"] == phone_user_id
+    assert attrs["input.value"] == "call me at <PHONE_NUMBER>"
