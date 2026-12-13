@@ -1,0 +1,94 @@
+name: TypeScript core provider tests
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'typescript/packages/fi-core/**'
+      - 'typescript/packages/fi-semantic-conventions/**'
+      - 'python/fi_instrumentation/fi_types.py'
+      - 'typescript/pnpm-lock.yaml'
+      - 'typescript/tsconfig*'
+      - '.github/workflows/fi-core-typescript-tests.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'typescript/packages/fi-core/**'
+      - 'typescript/packages/fi-semantic-conventions/**'
+      - 'python/fi_instrumentation/fi_types.py'
+      - 'typescript/pnpm-lock.yaml'
+      - 'typescript/tsconfig*'
+      - '.github/workflows/fi-core-typescript-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
+jobs:
+  provider:
+    name: Core provider OTel ${{ matrix.otel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        otel: ['2.0.1', '2.12.0']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.4'
+      - name: Install and build the workspace packages
+        working-directory: typescript
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack-bin" "$RUNNER_TEMP/tarballs"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" pnpm
+          export PATH="$RUNNER_TEMP/corepack-bin:$PATH"
+          pnpm --filter @traceai/fi-core... install --frozen-lockfile --ignore-scripts
+          pnpm --filter @traceai/fi-semantic-conventions run build
+          pnpm --filter @traceai/fi-core run build
+          pnpm --dir packages/fi-semantic-conventions pack --pack-destination "$RUNNER_TEMP/tarballs"
+          pnpm --dir packages/fi-core pack --pack-destination "$RUNNER_TEMP/tarballs"
+      - name: Verify packed @traceai/fi-core tarball contents and production dependency audit
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = path.join(process.env.RUNNER_TEMP, "tarballs");
+            const tgz = fs.readdirSync(dir).find(f => /^traceai-fi-core-.*\.tgz$/.test(f));
+            if (!tgz) { console.error("Missing fi-core tarball"); process.exit(1); }
+            const files = execFileSync("tar", ["-tzf", path.join(dir, tgz)], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+            if (!files.length) { console.error("Empty tarball file list"); process.exit(1); }
+            const bad = files.filter(p => /(?:^|\/)(?:__tests__|__mocks__|vectors)(?:\/|$)|\.test\.[^/]+$/i.test(p));
+            if (bad.length) { console.error("Forbidden files in tarball:", bad); process.exit(1); }
+            console.log("Packed fi-core tarball clean:", files.length, "files");
+          '
+          mkdir -p "$RUNNER_TEMP/fi-core-audit"
+          printf '{"name":"fi-core-audit","private":true}\n' > "$RUNNER_TEMP/fi-core-audit/package.json"
+          npm --prefix "$RUNNER_TEMP/fi-core-audit" install --ignore-scripts --no-fund --no-audit \
+            "$RUNNER_TEMP"/tarballs/traceai-fi-semantic-conventions-*.tgz \
+            "$RUNNER_TEMP"/tarballs/traceai-fi-core-*.tgz
+          npm --prefix "$RUNNER_TEMP/fi-core-audit" audit --omit=dev --audit-level=moderate
+      - name: Install the packed packages with the selected SDK
+        env:
+          OTEL_TEST_VERSION: ${{ matrix.otel }}
+        run: |
+          node typescript/packages/fi-core/test/install-sdk-fixture.cjs "$OTEL_TEST_VERSION" "$RUNNER_TEMP/sdk-fixture" \
+            "$RUNNER_TEMP"/tarballs/traceai-fi-core-*.tgz "$RUNNER_TEMP"/tarballs/traceai-fi-semantic-conventions-*.tgz
+      - name: Run regression and unit tests with only loopback networking
+        run: |
+          NODE="$(command -v node)"
+          sudo unshare --net sh -c '
+            ip link set lo up
+            export FI_CORE_PACKAGE_JSON="$1/node_modules/@traceai/fi-core/package.json"
+            "$2" --test "$3/typescript/packages/fi-core/test/provider-lifecycle.test.cjs" "$3/typescript/packages/fi-core/test/ambient-headers.test.cjs" "$3/typescript/packages/fi-core/test/fixture-rows.test.cjs" "$3/typescript/packages/fi-core/test/plaintext-oracle.test.cjs" &&
+            "$2" "$3/typescript/node_modules/jest/bin/jest.js" --config "$3/typescript/packages/fi-semantic-conventions/jest.config.js" --runInBand --no-cache &&
+            "$2" "$3/typescript/node_modules/jest/bin/jest.js" --config "$3/typescript/packages/fi-core/jest.config.js" --runInBand
+          ' sh "$RUNNER_TEMP/sdk-fixture" "$NODE" "$GITHUB_WORKSPACE"

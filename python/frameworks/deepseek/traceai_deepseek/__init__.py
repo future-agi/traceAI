@@ -1,4 +1,9 @@
+# Declared for the core's registry, which reads it from the source without importing this package: this package
+# defers to the shared OpenAI instrumentor for calls it also traces, so both can be on without a double span.
+DEFERS_TO_SHARED_OPENAI = True
+
 import logging
+import warnings
 from importlib import import_module
 from typing import Any, Collection
 
@@ -7,7 +12,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.debug("ai-evaluation is not installed")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -55,6 +60,14 @@ class DeepSeekInstrumentor(BaseInstrumentor):
         return _instruments
 
     def _instrument(self, **kwargs: Any) -> None:
+        warnings.warn(
+            "DeepSeekInstrumentor is a legacy Chat Completions integration. "
+            "Use traceAI-openai's OpenAIInstrumentor for shared DeepSeek Chat "
+            "Completions and Responses tracing. When both are enabled, the "
+            "shared instrumentor's tracer provider and privacy config apply.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if not (tracer_provider := kwargs.get("tracer_provider")):
             tracer_provider = trace_api.get_tracer_provider()
         if not (config := kwargs.get("config")):

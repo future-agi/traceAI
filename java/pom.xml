@@ -1,21 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.futureagi</groupId>
     <artifactId>traceai-java-parent</artifactId>
-    <version>1.0.0</version>
+    <version>1.4.1</version>
     <packaging>pom</packaging>
 
     <name>TraceAI Java SDK</name>
     <description>Enterprise-grade AI observability for Java applications</description>
     <url>https://github.com/future-agi/traceAI/tree/main/java</url>
 
-    <scm child.scm.connection.inherit.append.path="false"
-         child.scm.developerConnection.inherit.append.path="false"
-         child.scm.url.inherit.append.path="false">
+    <scm child.scm.connection.inherit.append.path="false" child.scm.developerConnection.inherit.append.path="false" child.scm.url.inherit.append.path="false">
         <connection>scm:git:https://github.com/future-agi/traceAI.git</connection>
         <developerConnection>scm:git:ssh://git@github.com/future-agi/traceAI.git</developerConnection>
         <url>https://github.com/future-agi/traceAI</url>
@@ -43,6 +39,10 @@
 
         <!-- Core -->
         <module>traceai-java-core</module>
+        <module>traceai-java-annotations</module>
+
+        <!-- Zero-code agent -->
+        <module>traceai-javaagent</module>
 
         <!-- LLM Providers -->
         <module>traceai-java-openai</module>
@@ -50,6 +50,7 @@
         <module>traceai-java-anthropic</module>
         <module>traceai-java-cohere</module>
         <module>traceai-java-google-genai</module>
+        <module>traceai-java-google-adk</module>
         <module>traceai-java-ollama</module>
         <module>traceai-java-bedrock</module>
         <module>traceai-java-vertexai</module>
@@ -64,11 +65,13 @@
         <module>traceai-java-mongodb</module>
         <module>traceai-java-redis</module>
         <module>traceai-java-azure-search</module>
+        <module>traceai-java-azure-search-v12</module>
         <module>traceai-java-pgvector</module>
         <module>traceai-java-elasticsearch</module>
 
         <!-- Frameworks -->
         <module>traceai-langchain4j</module>
+        <module>traceai-java-quarkus-langchain4j</module>
         <module>traceai-spring-ai</module>
         <module>traceai-spring-boot-starter</module>
         <module>traceai-java-semantic-kernel</module>
@@ -100,6 +103,7 @@
         <!-- Additional LLM SDK versions -->
         <cohere-java.version>1.9.3</cohere-java.version>
         <google-genai.version>1.1.0</google-genai.version>
+        <google-adk.version>1.15.0</google-adk.version>
         <ollama4j.version>1.0.79</ollama4j.version>
         <watsonx-ai.version>0.12.0</watsonx-ai.version>
 
@@ -112,6 +116,7 @@
         <mongodb.version>5.2.0</mongodb.version>
         <jedis.version>5.1.0</jedis.version>
         <azure-search.version>11.6.2</azure-search.version>
+        <azure-search-v12.version>12.0.3</azure-search-v12.version>
     </properties>
 
     <dependencyManagement>
@@ -314,6 +319,8 @@
                             <publishingServerId>central</publishingServerId>
                             <autoPublish>true</autoPublish>
                             <waitUntil>published</waitUntil>
+                            <!-- Central can take over the default 30 minutes to publish a full reactor bundle. -->
+                            <waitMaxTime>3600</waitMaxTime>
                         </configuration>
                     </plugin>
                 </plugins>

@@ -79,6 +79,8 @@ class FiTracingProcessor(TracingProcessor):
         self._tokens: dict[str, object] = {}
         self._trace_inputs: dict[str, dict[str, AttributeValue]] = {}
         self._trace_outputs: dict[str, dict[str, AttributeValue]] = {}
+        self._trace_errors: dict[str, Status] = {}
+        self._trace_fallback_errors: dict[str, Status] = {}
         self._parents: dict[str, Optional[str]] = {}
         self._span_inputs: dict[str, dict[str, AttributeValue]] = {}
         self._span_outputs: dict[str, dict[str, AttributeValue]] = {}
@@ -90,7 +92,8 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             trace: The trace that started.
         """
-        trace_data = trace.export() or {}
+        export_fn = getattr(trace, "export", None)
+        trace_data = (export_fn() if callable(export_fn) else None) or {}
         attributes = {GEN_AI_SPAN_KIND: FiSpanKindValues.AGENT.value}
         if (group_id := trace_data.get("group_id")) is not None:
             attributes[SpanAttributes.SESSION_ID] = group_id
@@ -105,11 +108,33 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             trace: The trace that started.
         """
+        initial_input = self._trace_inputs.pop(trace.trace_id, None)
+        final_output = self._trace_outputs.pop(trace.trace_id, None)
+        trace_error = self._trace_errors.pop(trace.trace_id, None)
+        fallback_error = self._trace_fallback_errors.pop(trace.trace_id, None)
         if root_span := self._root_spans.pop(trace.trace_id, None):
-            root_span.set_attributes(self._trace_inputs.pop(trace.trace_id, {}))
-            root_span.set_attributes(self._trace_outputs.pop(trace.trace_id, {}))
-            root_span.set_status(Status(StatusCode.OK))
-            root_span.end()
+            try:
+                if isinstance(initial_input, dict):
+                    root_span.set_attributes(initial_input)
+                try:
+                    if isinstance(final_output, Response):
+                        root_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+                        root_span.set_attribute(OUTPUT_VALUE, _get_output_from_response(final_output))
+                        for k, v in _get_attributes_from_response(final_output, include_usage=False):
+                            root_span.set_attribute(k, v)
+                    elif isinstance(final_output, dict):
+                        root_span.set_attributes(final_output)
+                except Exception:
+                    logger.warning("Could not map OpenAI Agents trace attributes")
+                if trace_error is not None:
+                    root_status = trace_error
+                elif fallback_error is not None and not final_output:
+                    root_status = fallback_error
+                else:
+                    root_status = Status(StatusCode.OK)
+                root_span.set_status(root_status)
+            finally:
+                root_span.end()
         for key in list(self._reverse_handoffs_dict):
             if key.endswith(f":{trace.trace_id}"):
                 del self._reverse_handoffs_dict[key]
@@ -156,6 +181,30 @@ class FiTracingProcessor(TracingProcessor):
             detach(token)  # type: ignore[arg-type]
         if not (otel_span := self._otel_spans.pop(span.span_id, None)):
             return
+        try:
+            self._set_span_attributes(span, otel_span)
+        except Exception:
+            # Attribute conversion must not leak data or leave a recording span.
+            logger.warning("Failed to convert span attributes")
+        finally:
+            end_time: Optional[int] = None
+            try:
+                if span.ended_at:
+                    try:
+                        end_time = _as_utc_nano(datetime.fromisoformat(span.ended_at))
+                    except ValueError:
+                        pass
+                span_status = _get_span_status(span)
+                if span_status.status_code == StatusCode.ERROR:
+                    if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+                        self._trace_errors.setdefault(span.trace_id, span_status)
+                    else:
+                        self._trace_fallback_errors.setdefault(span.trace_id, span_status)
+                otel_span.set_status(status=span_status)
+            finally:
+                otel_span.end(end_time)
+
+    def _set_span_attributes(self, span: Span[Any], otel_span: OtelSpan) -> None:
         otel_span.update_name(_get_span_name(span))
         try:
             otel_span.set_attributes(self._span_inputs.pop(span.span_id, {}))
@@ -167,20 +216,13 @@ class FiTracingProcessor(TracingProcessor):
             logger.warning("Could not map OpenAI Agents span attributes")
         finally:
             self._parents.pop(span.span_id, None)
-            end_time: Optional[int] = None
-            if span.ended_at:
-                try:
-                    end_time = _as_utc_nano(datetime.fromisoformat(span.ended_at))
-                except ValueError:
-                    pass
-            otel_span.set_status(status=_get_span_status(span))
-            otel_span.end(end_time)
 
     def _set_end_attributes(self, span: Span[Any], otel_span: OtelSpan) -> None:
         data = span.span_data
         if isinstance(data, ResponseSpanData):
             inputs: dict[str, AttributeValue] = {}
             outputs: dict[str, AttributeValue] = {}
+            propagated_outputs: dict[str, AttributeValue] = {}
             if data.input is not None:
                 inputs[INPUT_VALUE] = (
                     data.input
@@ -191,18 +233,21 @@ class FiTracingProcessor(TracingProcessor):
                     inputs[INPUT_MIME_TYPE] = JSON
                     inputs.update(_get_attributes_from_input(data.input))
             if isinstance(response := data.response, Response):
+                self._trace_outputs[span.trace_id] = response
+                out_val = _get_output_from_response(response)
+                outputs[OUTPUT_MIME_TYPE] = JSON
+                outputs[OUTPUT_VALUE] = out_val
+                propagated_outputs[OUTPUT_MIME_TYPE] = JSON
+                propagated_outputs[OUTPUT_VALUE] = out_val
                 outputs.update(_get_attributes_from_response(response))
+                propagated_outputs.update(
+                    _get_attributes_from_response(response, include_usage=False)
+                )
                 # Instructions belong with the first input, not the last output.
                 for key in list(outputs):
                     if key.startswith(GEN_AI_INPUT_MESSAGES + "."):
                         inputs[key] = outputs.pop(key)
-                text = _get_text_from_response(response)
-                outputs[OUTPUT_VALUE] = (
-                    text if text is not None else response.model_dump_json()
-                )
-                outputs[OUTPUT_MIME_TYPE] = (
-                    FiMimeTypeValues.TEXT.value if text is not None else JSON
-                )
+                        propagated_outputs.pop(key, None)
             otel_span.set_attributes(inputs)
             otel_span.set_attributes(outputs)
             # Newer SDKs retain usage even when sensitive response data is disabled.
@@ -213,7 +258,9 @@ class FiTracingProcessor(TracingProcessor):
                     )
                 )
             )
-            self._propagate_model_io(span, inputs, outputs)
+            self._propagate_model_io(span, inputs, propagated_outputs)
+            if isinstance(data.response, Response):
+                self._trace_outputs[span.trace_id] = data.response
         elif isinstance(data, GenerationSpanData):
             attributes = dict(_get_attributes_from_generation_span_data(data))
             otel_span.set_attributes(attributes)
@@ -307,6 +354,17 @@ class FiTracingProcessor(TracingProcessor):
     def shutdown(self) -> None:
         """Drain exports without taking ownership of a shared OTel provider."""
         self.force_flush()
+        self._root_spans.clear()
+        self._otel_spans.clear()
+        self._tokens.clear()
+        self._trace_inputs.clear()
+        self._trace_outputs.clear()
+        self._trace_errors.clear()
+        self._trace_fallback_errors.clear()
+        self._parents.clear()
+        self._span_inputs.clear()
+        self._span_outputs.clear()
+        self._reverse_handoffs_dict.clear()
 
 
 def _as_utc_nano(dt: datetime) -> int:
@@ -686,6 +744,21 @@ def _get_attributes_from_message_content_list(
             assert_never(item["type"])
 
 
+def _get_output_from_response(response: Response) -> str:
+    """Keep echoed request fields out of output without mutating the SDK response."""
+    if text_output := _get_text_from_response(response):
+        return text_output
+    # Match the OpenAI instrumentor's response-owned allowlist. A denylist would
+    # let new SDK request-echo fields bypass directional input privacy settings.
+    return response.model_dump_json(
+        include={
+            "id", "object", "created_at", "model", "status", "output", "usage",
+            "incomplete_details",
+        },
+        exclude_none=True,
+    )
+
+
 def _get_text_from_response(response: Response) -> Optional[str]:
     """Extracts the concatenated text from a Response object."""
     texts = []
@@ -699,9 +772,13 @@ def _get_text_from_response(response: Response) -> Optional[str]:
     return " ".join(texts) if texts else None
 
 
-def _get_attributes_from_response(obj: Response) -> Iterator[tuple[str, AttributeValue]]:
+def _get_attributes_from_response(
+    obj: Response, *, include_usage: bool = True
+) -> Iterator[tuple[str, AttributeValue]]:
     yield from _get_attributes_from_tools(obj.tools)
-    yield from _get_attributes_from_usage(obj.usage)
+    # Wrapper spans copy response metadata, but only LLM requests contribute usage.
+    if include_usage:
+        yield from _get_attributes_from_usage(obj.usage)
     yield from _get_attributes_from_response_output(obj.output)
     if isinstance(obj.instructions, str):
         yield from _get_attributes_from_response_instruction(obj.instructions)
@@ -757,10 +834,10 @@ def _get_attributes_from_response_output(
             tool_call_idx += 1
         elif item.type == "custom_tool_call":
             prefix = f"{GEN_AI_OUTPUT_MESSAGES}.{msg_idx}."
-            yield f"{prefix}{MessageAttributes.MESSAGE_ROLE}", "assistant"
+            yield f"{prefix}{MESSAGE_ROLE}", "assistant"
             yield from _get_attributes_from_response_custom_tool_call(
                 item,
-                f"{prefix}{MessageAttributes.MESSAGE_TOOL_CALLS}.{tool_call_idx}.",
+                f"{prefix}{MESSAGE_TOOL_CALLS}.{tool_call_idx}.",
             )
             tool_call_idx += 1
         elif item.type == "file_search_call":
