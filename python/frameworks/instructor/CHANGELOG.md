@@ -1,3 +1,9 @@
+## [0.3.0] - 2026-12-13
+
+### Changed
+- Emitted instructor extraction wrapper spans with `fi.span.kind=CHAIN` (updated from `TOOL`) and `fi.usage.contribution="none"` so aggregate wrapper spans never double-count token or cost totals alongside child LLM spans.
+- Preserved content privacy flags and avoided serializing client instances during request tracing.
+
 
 
 ## [0.2.2] - 2026-11-12
