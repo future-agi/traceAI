@@ -1,11 +1,13 @@
+import dataclasses
 import json
 import logging
 import math
 import re
 import time
 import traceback
+from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from itertools import chain
 from threading import RLock
@@ -22,6 +24,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -29,7 +32,12 @@ from typing import (
 from uuid import UUID
 
 import wrapt  # type: ignore
-from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import (
+    REDACTED_VALUE,
+    TraceConfig,
+    get_attributes_from_context,
+    safe_json_dumps,
+)
 from fi_instrumentation.fi_types import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -43,7 +51,9 @@ from fi_instrumentation.fi_types import (
     ToolCallAttributes,
 )
 from fi_instrumentation.instrumentation._tracers import FITracer
-from langchain_core.messages import BaseMessage
+from langchain_core.documents import Document
+from pydantic import BaseModel as PydanticBaseModel
+from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.messages.human import HumanMessage
 from langchain_core.tracers import BaseTracer, LangChainTracer
 from langchain_core.tracers.schemas import Run
@@ -59,6 +69,13 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 _AUDIT_TIMING = False
+
+# Per-step attach slot used by BaseChatModel.stream / astream wrappers so the
+# LLM span started inline during on_chat_model_start becomes current for the
+# underlying SDK call and is detached before yielding to the consumer.
+_stream_attach_slot: ContextVar[Optional[List[Any]]] = ContextVar(
+    "traceai_langchain_stream_attach_slot", default=None
+)
 
 
 @wrapt.decorator  # type: ignore
@@ -107,6 +124,7 @@ class _DictWithLock(ObjectProxy, Generic[K, V]):  # type: ignore
 
 
 class FiTracer(BaseTracer):
+    run_inline = True
     __slots__ = ("_tracer", "_spans_by_run", "_context_by_run")
 
     def _extract_content(self, data: Any) -> Any:
@@ -193,6 +211,12 @@ class FiTracer(BaseTracer):
         self._errors_by_run: Dict[UUID, BaseException] = _DictWithLock[
             UUID, BaseException
         ]()
+        # Propagated child tool errors keyed by ancestor run_id as
+        # (tool_name, detail, from_output) so parent chain/agent spans reflect
+        # tool failures even when caught by ToolNode while respecting hide_outputs.
+        self._child_errors_by_run: Dict[
+            UUID, Tuple[Optional[str], Optional[str], bool]
+        ] = _DictWithLock[UUID, Tuple[Optional[str], Optional[str], bool]]()
 
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
@@ -235,6 +259,10 @@ class FiTracer(BaseTracer):
         with self._lock:
             self._spans_by_run[run.id] = span
 
+        slot = _stream_attach_slot.get()
+        if slot is not None and slot[0] == run.id and slot[1] is None:
+            slot[1] = context_api.attach(trace_api.set_span_in_context(span))
+
         # Send initial span data with input
         input_data = None
         if run.inputs:
@@ -251,21 +279,72 @@ class FiTracer(BaseTracer):
         #     output_data=None  # Output not available at start
         # )
 
+    def _propagate_child_error(
+        self,
+        run: Run,
+        tool_name: Optional[str],
+        detail: Optional[str],
+        *,
+        from_output: bool,
+    ) -> None:
+        visited: Set[UUID] = set()
+        parent_id = run.parent_run_id
+        with self._lock:
+            while parent_id is not None and parent_id not in visited:
+                visited.add(parent_id)
+                if (
+                    self._spans_by_run.get(parent_id) is not None
+                    and self._child_errors_by_run.get(parent_id) is None
+                ):
+                    self._child_errors_by_run[parent_id] = (
+                        tool_name,
+                        detail,
+                        from_output,
+                    )
+                parent_run = self.run_map.get(str(parent_id))
+                if parent_run is None:
+                    break
+                parent_id = parent_run.parent_run_id
+
     @audit_timing  # type: ignore
     def _end_trace(self, run: Run) -> None:
-        self.run_map.pop(str(run.id), None)
-        # Drain all per-run bookkeeping BEFORE any early return so nothing leaks if
-        # instrumentation is suppressed only at end time (started unsuppressed).
-        span = self._spans_by_run.pop(run.id, None)
-        captured_context = self._context_by_run.pop(run.id, {})
-        is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
-        error = self._errors_by_run.pop(run.id, None)
+        # Drain all per-run bookkeeping atomically under self._lock BEFORE any
+        # early return so concurrent child propagation cannot re-insert an entry
+        # after teardown and nothing leaks under suppression.
+        with self._lock:
+            self.run_map.pop(str(run.id), None)
+            span = self._spans_by_run.pop(run.id, None)
+            captured_context = self._context_by_run.pop(run.id, {})
+            is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
+            error = self._errors_by_run.pop(run.id, None)
+            child_error = self._child_errors_by_run.pop(run.id, None)
         if span is None:
             return
 
         # Skip the export/processing work while suppressed, but still end the span —
         # an already-started span must be closed or it leaks.
         if not context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None
+            run_type = (run.run_type or "").lower()
+            if not is_interrupt and run.error is None:
+                if run_type == "tool":
+                    tool_output_error = _extract_tool_error(run.outputs, is_tool=True)
+                elif run_type == "chain":
+                    tool_output_error = _extract_tool_error(
+                        run.outputs, inputs=run.inputs, is_tool=False
+                    )
+            if not is_interrupt:
+                if run_type == "tool" and run.error is not None:
+                    detail = _error_description(error, run.error)
+                    self._propagate_child_error(
+                        run, run.name, detail, from_output=False
+                    )
+                elif tool_output_error is not None:
+                    tool_name, detail = tool_output_error
+                    resolved_name = tool_name or (run.name if run_type == "tool" else None)
+                    self._propagate_child_error(
+                        run, resolved_name, detail, from_output=True
+                    )
             try:
                 _update_span(
                     span,
@@ -273,6 +352,8 @@ class FiTracer(BaseTracer):
                     captured_context,
                     is_interrupt=is_interrupt,
                     error=error,
+                    tool_output_error=tool_output_error,
+                    child_error=child_error,
                 )
 
                 # Send final span data with both input and output
@@ -497,6 +578,162 @@ def _error_description(
     return run_error.split(_TRACEBACK_MARKER, 1)[0].strip() or None
 
 
+_MAX_TOOL_ERROR_DEPTH = 8
+
+
+def _format_child_tool_error(
+    tool_name: Optional[str], detail: Optional[str]
+) -> str:
+    if tool_name and detail:
+        return f"Tool '{tool_name}' failed: {detail}"
+    if detail:
+        return detail
+    if tool_name:
+        return f"Tool '{tool_name}' failed"
+    return "Tool execution failed"
+
+
+def _extract_message_text(content: Any) -> Optional[str]:
+    if isinstance(content, str):
+        return content.strip() or None
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, Mapping):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        if parts:
+            return "\n".join(parts)
+    if content is None:
+        return None
+    text = _safe_json_dumps(content).strip()
+    return text or None
+
+
+def _hides_output_content(span: Span) -> bool:
+    config = getattr(span, "_self_config", None)
+    return isinstance(config, TraceConfig) and any(
+        getattr(config, name, False)
+        for name in ("hide_outputs", "hide_output_messages", "hide_output_text")
+    )
+
+
+def _match_error_tool_message(
+    obj: Any,
+) -> Optional[Tuple[Optional[str], Optional[str], Any, Any]]:
+    """Return (tool_name, error_text, msg_id, tool_call_id) if obj is an error ToolMessage."""
+    if isinstance(obj, ToolMessage):
+        if getattr(obj, "status", None) == "error":
+            name = getattr(obj, "name", None)
+            content = getattr(obj, "content", None)
+            text = _extract_message_text(content)
+            return (
+                name if isinstance(name, str) else None,
+                text,
+                getattr(obj, "id", None),
+                getattr(obj, "tool_call_id", None),
+            )
+        return None
+    if isinstance(obj, Mapping):
+        if obj.get("status") == "error" and obj.get("type", obj.get("role")) == "tool":
+            name = obj.get("name")
+            text = _extract_message_text(obj.get("content"))
+            return (
+                name if isinstance(name, str) else None,
+                text,
+                obj.get("id"),
+                obj.get("tool_call_id"),
+            )
+        id_parts = obj.get("id")
+        kwargs = obj.get("kwargs")
+        if (
+            isinstance(id_parts, list)
+            and id_parts
+            and str(id_parts[-1]).startswith("ToolMessage")
+            and isinstance(kwargs, Mapping)
+            and kwargs.get("status") == "error"
+        ):
+            name = kwargs.get("name")
+            text = _extract_message_text(kwargs.get("content"))
+            return (
+                name if isinstance(name, str) else None,
+                text,
+                kwargs.get("id"),
+                kwargs.get("tool_call_id"),
+            )
+    return None
+
+
+def _iter_error_tool_messages(
+    value: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
+) -> Iterator[Tuple[Optional[str], Optional[str], Any, Any]]:
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return
+    if _depth > _MAX_TOOL_ERROR_DEPTH:
+        return
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if obj_id in _seen:
+        return
+    _seen.add(obj_id)
+    try:
+        matched = _match_error_tool_message(value)
+        if matched is not None:
+            yield matched
+            return
+        if isinstance(value, BaseMessage):
+            return
+        if isinstance(value, Mapping):
+            for v in value.values():
+                yield from _iter_error_tool_messages(v, _depth + 1, _seen)
+            return
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                yield from _iter_error_tool_messages(item, _depth + 1, _seen)
+            return
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            for f in dataclasses.fields(value):
+                yield from _iter_error_tool_messages(
+                    getattr(value, f.name, None), _depth + 1, _seen
+                )
+            return
+        if isinstance(value, PydanticBaseModel):
+            fields = getattr(type(value), "model_fields", None)
+            if isinstance(fields, Mapping):
+                for name in fields:
+                    yield from _iter_error_tool_messages(
+                        getattr(value, name, None), _depth + 1, _seen
+                    )
+    finally:
+        _seen.discard(obj_id)
+
+
+def _extract_tool_error(
+    outputs: Any, *, inputs: Any = None, is_tool: bool = False
+) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    if not outputs:
+        return None
+    prior_exact: Set[Tuple[Any, Any, Any, Any]] = set()
+    prior_without_id: Set[Tuple[Any, Any, Any]] = set()
+    if not is_tool and inputs is not None:
+        for tool_name, error_text, msg_id, tool_call_id in _iter_error_tool_messages(inputs):
+            prior_exact.add((msg_id, tool_call_id, tool_name, error_text))
+            if msg_id is None:
+                prior_without_id.add((tool_call_id, tool_name, error_text))
+    for tool_name, error_text, msg_id, tool_call_id in _iter_error_tool_messages(outputs):
+        if not is_tool:
+            if (msg_id, tool_call_id, tool_name, error_text) in prior_exact:
+                continue
+            if (tool_call_id, tool_name, error_text) in prior_without_id:
+                continue
+        return tool_name, error_text
+    return None
+
+
 @audit_timing  # type: ignore
 def _update_span(
     span: Span,
@@ -504,15 +741,37 @@ def _update_span(
     captured_context: Dict[str, Any],
     is_interrupt: bool = False,
     error: Optional[BaseException] = None,
+    tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None,
+    child_error: Optional[Tuple[Optional[str], Optional[str], bool]] = None,
 ) -> None:
-    failed = run.error is not None and not is_interrupt
+    own_error = run.error is not None and not is_interrupt
+    output_failed = tool_output_error is not None and not is_interrupt
+    child_failed = child_error is not None and not is_interrupt
+    failed = own_error or output_failed or child_failed
     if not failed:
         span.set_status(trace_api.StatusCode.OK)
     else:
+        hide_output_detail = _hides_output_content(span)
+        if own_error:
+            description = _error_description(error, run.error)
+        elif output_failed and tool_output_error is not None:
+            tool_name, detail = tool_output_error
+            if hide_output_detail:
+                description = _format_child_tool_error(tool_name, None)
+            else:
+                description = detail or _format_child_tool_error(tool_name, None)
+        elif child_error is not None:
+            tool_name, detail, from_output = child_error
+            if from_output and hide_output_detail:
+                description = _format_child_tool_error(tool_name, None)
+            else:
+                description = _format_child_tool_error(tool_name, detail)
+        else:
+            description = None
         span.set_status(
             trace_api.Status(
                 trace_api.StatusCode.ERROR,
-                None if _legacy_hides_error_details(span) else _error_description(error, run.error),
+                None if _legacy_hides_error_details(span) else description,
             )
         )
     # Failed model outputs contain provider error bodies, headers and request
@@ -528,6 +787,12 @@ def _update_span(
     filtered_data, images, eval_input, query = _filter_images(
         run.inputs.get("messages", [])
     )
+    # Older supported cores do not mask the aggregate image attribute.
+    config = getattr(span, "_self_config", None)
+    if isinstance(config, TraceConfig) and (
+        config.hide_inputs or config.hide_input_images
+    ):
+        images = []
 
     if not filtered_data:
         if isinstance(run.inputs, dict):
@@ -540,12 +805,22 @@ def _update_span(
         else:
             filtered_data = None
 
+    # A chain whose output carries its request input (a pass-through, an assign) is not
+    # recorded as output.value while an input hide setting is on.
+    value_outputs = outputs
+    if run.run_type == "chain" and _hides_input_content(config) and _echoes_input(run.inputs, outputs):
+        value_outputs = None
+    # A prompt template's output is the formatted prompt: the request content itself.
+    if run.run_type == "prompt" and _hides_input_content(config):
+        value_outputs = None
+        outputs = None
+
     span.set_attributes(
         dict(
             _flatten(
                 chain(
                     _as_span_input(filtered_data),
-                    _as_output(_convert_io(outputs)),
+                    _as_output(_convert_io(value_outputs)),
                     _as_input_images(images),
                     _as_eval_input(eval_input),
                     _prompts(run.inputs),
@@ -560,12 +835,248 @@ def _update_span(
                     _retrieval_documents(run),
                     _metadata(run),
                     _session_id_from_thread_id(run, captured_context),
-                    _as_raw_input_output(run, outputs),
-                    _as_query(query),
+                    # Keep the full run input canonical, not the first message's query.
+                    _as_raw_input_output(run, value_outputs),
                 )
             )
         )
     )
+
+
+def _hides_input_content(config: Any) -> bool:
+    return isinstance(config, TraceConfig) and any(
+        getattr(config, name, False)
+        for name in ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
+    )
+
+
+_MIN_ECHO_LENGTH = 4
+_MAX_ECHO_DEPTH = 32
+_MAX_ECHO_NODES = 20000
+
+
+class _Undecidable(Exception):
+    """The comparison cannot be completed (too deep, too large, unreadable): the output is treated as an echo."""
+
+
+def _children(value: Any) -> Any:
+    """The parts of a non-scalar value as (key, part) pairs: mapping items, sequence items (no key), and the
+    fields of model-like objects. None when the value is not a container."""
+    if isinstance(value, Mapping):
+        return [(k if isinstance(k, str) else None, v) for k, v in value.items()]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [(None, v) for v in value]
+    for method in ("model_dump", "dict"):
+        dump = getattr(value, method, None)
+        if callable(dump):
+            try:
+                dumped = dump()
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(dumped, Mapping):
+                return [(k if isinstance(k, str) else None, v) for k, v in dumped.items()]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return [(f.name, getattr(value, f.name, None)) for f in dataclasses.fields(value)]
+    parts = [(name, getattr(value, name, None)) for name in ("page_content", "content", "metadata") if hasattr(value, name)]
+    if parts:
+        return parts
+    fields = getattr(value, "__dict__", None)
+    if isinstance(fields, Mapping) and fields:
+        return [(k if isinstance(k, str) else None, v) for k, v in fields.items()]
+    return None
+
+
+def _is_message_like(value: Any) -> bool:
+    """A LangChain message or document. Other objects, even with a ``content`` field, are read whole."""
+    return isinstance(value, (BaseMessage, Document))
+
+
+# Labels a content part carries whatever it says: its kind, ids, tool name, status and media/format labels.
+_PART_KEYS = ("type", "id", "name", "status", "call_id", "tool_use_id", "detail", "media_type", "mime_type",
+              "source_type", "format")
+# Keys of a part whose mapping value describes a media item (``image_url.detail``, ``source.media_type``).
+_PART_HOLDERS = ("image_url", "input_audio", "source", "file")
+
+
+def _part_leaves(part: Any, drop: tuple = _PART_KEYS) -> Any:
+    """A content part without its labels: ``drop`` (``_PART_KEYS`` for a message's own parts) at the part's top
+    level, ``_PART_KEYS`` at the top level of its media holders ``image_url``, ``input_audio``, ``source`` and
+    ``file``, and ``type`` and ``id`` of the content blocks in the part's or a holder's own ``content`` (a list of
+    blocks or a single block, each read as a part, recursively). Nothing else is dropped: any mapping reached
+    through another key, or nested in a holder, is user data and keeps every key (``json.file.name``,
+    ``meta.source.format``, ``json.content[].id``)."""
+    if not isinstance(part, Mapping):
+        return part
+    out = {}
+    for k, v in part.items():
+        if k in drop:
+            continue
+        if k in _PART_HOLDERS and isinstance(v, Mapping):
+            out[k] = {hk: _content_blocks(hv) if hk == "content" else hv for hk, hv in v.items() if hk not in _PART_KEYS}
+        elif k == "content":
+            out[k] = _content_blocks(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _content_blocks(content: Any) -> Any:
+    """The ``content`` of a part or holder: each nested content block (a list of them, or a single one) without its
+    ``type`` and ``id``, read as a part; any other value stays."""
+    if isinstance(content, (list, tuple)):
+        return [_part_leaves(item, ("type", "id")) for item in content]
+    if isinstance(content, Mapping):
+        return _part_leaves(content, ("type", "id"))
+    return content
+
+
+def _message_parts(value: Any) -> list:
+    """What an input message or document says: its ``content`` (a string, or every part of a content list but
+    the parts' ``type`` and ``id``), ``page_content``, and the argument values of its tool calls. Never its type,
+    id, name, example, metadata or other schema fields, which every message carries whatever its text is."""
+    parts: list = []
+    content = getattr(value, "content", None)
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, (list, tuple)):
+        parts.extend(_part_leaves(item) for item in content)
+    page_content = getattr(value, "page_content", None)
+    if isinstance(page_content, str):
+        parts.append(page_content)
+    for field in ("tool_calls", "invalid_tool_calls", "tool_call_chunks"):
+        calls = getattr(value, field, None)
+        if isinstance(calls, (list, tuple)):
+            for call in calls:
+                args = call.get("args") if isinstance(call, Mapping) else getattr(call, "args", None)
+                if isinstance(args, str):
+                    # Streamed or malformed calls carry their arguments as (possibly partial) JSON text.
+                    try:
+                        parts.append(json.loads(args))
+                    except ValueError:
+                        parts.append(args)
+                        parts.extend(re.findall(r'"((?:[^"\\]|\\.)*)(?:"|$)', args))
+                elif args is not None:
+                    parts.append(args)
+    return parts
+
+
+def _input_children(value: Any) -> Any:
+    """The parts of an input value the echo comparison looks for: those of a LangChain message or document are its
+    text-bearing fields only, anything else has all its parts (see ``_children``). None when not a container."""
+    if _is_message_like(value):
+        return [(None, part) for part in _message_parts(value)]
+    fields = getattr(type(value), "model_fields", None)
+    if isinstance(value, PydanticBaseModel) and isinstance(fields, Mapping):
+        # Read the fields themselves, so messages and documents inside keep the narrowing (model_dump makes dicts).
+        # Undeclared fields (``extra="allow"``) and computed fields are input too; a computed field that raises
+        # makes the comparison undecidable (an echo).
+        parts = [(n, getattr(value, n, None)) for n in fields]
+        extra = getattr(value, "model_extra", None)
+        if isinstance(extra, Mapping):
+            parts.extend((k if isinstance(k, str) else None, v) for k, v in extra.items())
+        computed = getattr(type(value), "model_computed_fields", None)
+        if isinstance(computed, Mapping):
+            parts.extend((n, getattr(value, n)) for n in computed)
+        return parts
+    return _children(value)
+
+
+def _string_leaves(value: Any, found: list, nodes: list, depth: int = 0, children_of: Callable[[Any], Any] = _children) -> None:
+    """Every string leaf of ``value`` (anything unreadable is a text leaf of its own). Every node visited counts
+    toward the budget, not only the leaves; running out of budget raises _Undecidable."""
+    nodes[0] += 1
+    if depth > _MAX_ECHO_DEPTH or nodes[0] > _MAX_ECHO_NODES:
+        raise _Undecidable
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    if isinstance(value, str):
+        found.append(value)
+        return
+    children = children_of(value)
+    if children is None:
+        found.append(str(value))
+        return
+    for _, child in children:
+        _string_leaves(child, found, nodes, depth + 1, children_of)
+
+
+def _same(value: Any, target: Any) -> bool:
+    """Equal and of comparable types; a boolean only equals a boolean."""
+    if isinstance(value, bool) or isinstance(target, bool):
+        comparable = type(value) is type(target)
+    else:
+        comparable = type(value) is type(target) or isinstance(value, type(target)) or isinstance(target, type(value))
+    return comparable and value == target
+
+
+def _contains_value(value: Any, target: Any, nodes: list, depth: int = 0) -> bool:
+    """True when ``value`` or any part of it (within the node and depth budget) equals ``target``."""
+    nodes[0] += 1
+    if depth > _MAX_ECHO_DEPTH or nodes[0] > _MAX_ECHO_NODES:
+        raise _Undecidable
+    if _same(value, target):
+        return True
+    children = _children(value)
+    if children is None:
+        return False
+    return any(_contains_value(child, target, nodes, depth + 1) for _, child in children)
+
+
+def _unwrap(value: Any) -> Any:
+    """Strip the single-key ``{"input": x}`` / ``{"output": x}`` wrappers LangChain puts around a non-mapping
+    value, and single-element tuples."""
+    for _ in range(_MAX_ECHO_DEPTH):
+        if isinstance(value, Mapping) and len(value) == 1 and next(iter(value)) in ("input", "output"):
+            value = next(iter(value.values()))
+        elif isinstance(value, tuple) and len(value) == 1:
+            value = value[0]
+        else:
+            return value
+    raise _Undecidable
+
+
+def _echoes_input(inputs: Any, outputs: Any) -> bool:
+    """True when the run's output repeats its input, judged by structure and by string content.
+
+    1. Identity: the output, or any part of it, equals the whole unwrapped input (any type, scalars included).
+    2. Pass-through / assign shape: the output is a mapping holding every top-level key of the input mapping
+       with an equal value.
+    3. String content: an input string of four characters or more (read from the text-bearing fields of input
+       LangChain messages and documents, from every part of anything else) occurs in any string of the output
+       (every field, messages and documents included) or in its JSON rendering, also in the JSON-escaped form.
+    4. Anything that cannot be decided (too deep, too large, unreadable, any error) counts as an echo.
+
+    The input's message type, id, name, metadata and other schema fields are not used as text to look for, a
+    boolean is never matched by an equal number, and nothing is matched by its field name: a node's new message is not an echo of the earlier messages in its state because
+    they share ``type: "ai"`` or ``finish_reason``.
+    """
+    if not inputs or not outputs:
+        return False
+    try:
+        # 1. identity, of the whole output or of any part of it
+        whole = _unwrap(inputs)
+        if _same(_unwrap(outputs), whole):
+            return True
+        empty = whole is None or (isinstance(whole, (str, bytes, Mapping, list, tuple, set, frozenset)) and len(whole) == 0)
+        if not empty and _contains_value(outputs, whole, [0]):
+            return True
+        # 2. pass-through / assign shape
+        if isinstance(inputs, Mapping) and isinstance(outputs, Mapping) and inputs:
+            if all(key in outputs and outputs[key] == value for key, value in inputs.items()):
+                return True
+        # 3. string content
+        in_strings: list = []
+        out_strings: list = []
+        _string_leaves(inputs, in_strings, [0], children_of=_input_children)
+        _string_leaves(outputs, out_strings, [0])
+        text = "\x00".join(out_strings)
+        rendered = _safe_json_dumps(outputs)
+        for leaf in in_strings:
+            if len(leaf) >= _MIN_ECHO_LENGTH and (leaf in text or leaf in rendered or safe_json_dumps(leaf)[1:-1] in rendered):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - when the comparison cannot be made, the output is not recorded
+        return True
 
 
 def _langchain_run_type_to_span_kind(run_type: str) -> FiSpanKindValues:
@@ -636,24 +1147,182 @@ def _as_eval_input(values: Iterable[str]) -> Iterator[Tuple[str, str]]:
     yield INPUT_VALUE, json.dumps(values)
 
 
+_MAX_JSON_DEPTH = 32
+
+_MESSAGE_TYPE_TO_ROLE = {
+    "human": "user",
+    "HumanMessageChunk": "user",
+    "ai": "assistant",
+    "AIMessageChunk": "assistant",
+    "system": "system",
+    "SystemMessageChunk": "system",
+    "tool": "tool",
+    "ToolMessageChunk": "tool",
+    "function": "function",
+    "FunctionMessageChunk": "function",
+}
+
+
+def _serialize_base_message(
+    msg: BaseMessage, depth: int, seen: Set[int]
+) -> Dict[str, Any]:
+    msg_type = getattr(msg, "type", None) or ""
+    if msg_type in ("chat", "ChatMessageChunk"):
+        role = getattr(msg, "role", None) or "chat"
+    else:
+        role = _MESSAGE_TYPE_TO_ROLE.get(
+            msg_type, msg_type or type(msg).__name__.lower()
+        )
+    result: Dict[str, Any] = {
+        "role": role,
+        "content": _to_jsonable(getattr(msg, "content", ""), depth + 1, seen),
+    }
+    for field in (
+        "name",
+        "id",
+        "tool_call_id",
+        "status",
+        "tool_calls",
+        "invalid_tool_calls",
+        "artifact",
+        "usage_metadata",
+        "additional_kwargs",
+        "response_metadata",
+    ):
+        val = getattr(msg, field, None)
+        if val is None:
+            continue
+        if isinstance(val, (dict, list)) and not val:
+            continue
+        result[field] = _to_jsonable(val, depth + 1, seen)
+    return result
+
+
+def _to_jsonable(
+    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
+) -> Any:
+    """Convert LangChain messages, documents, dataclasses, and Pydantic models into clean JSON values."""
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(obj)}>"
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, Enum):
+        return _to_jsonable(obj.value, _depth + 1, _seen)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, UUID):
+        return str(obj)
+    if _depth >= _MAX_JSON_DEPTH:
+        return str(obj)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(obj)
+    if obj_id in _seen:
+        return "<circular>"
+    _seen.add(obj_id)
+    try:
+        if isinstance(obj, BaseMessage):
+            return _serialize_base_message(obj, _depth, _seen)
+        if isinstance(obj, Document):
+            doc: Dict[str, Any] = {
+                "page_content": getattr(obj, "page_content", ""),
+                "metadata": _to_jsonable(getattr(obj, "metadata", {}), _depth + 1, _seen),
+            }
+            if (doc_id := getattr(obj, "id", None)) is not None:
+                doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen)
+            return doc
+        if isinstance(obj, Mapping):
+            return {
+                str(k): _to_jsonable(v, _depth + 1, _seen)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            return {
+                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
+                for f in dataclasses.fields(obj)
+            }
+        if isinstance(obj, PydanticBaseModel):
+            fields = getattr(type(obj), "model_fields", None)
+            if isinstance(fields, Mapping):
+                out: Dict[str, Any] = {}
+                for field_name, field_info in fields.items():
+                    if (
+                        getattr(field_info, "exclude", None) is True
+                        or getattr(field_info, "repr", None) is False
+                    ):
+                        continue
+                    out[field_name] = _to_jsonable(
+                        getattr(obj, field_name, None), _depth + 1, _seen
+                    )
+                extra = getattr(obj, "model_extra", None)
+                if isinstance(extra, Mapping):
+                    for ek, ev in extra.items():
+                        out[str(ek)] = _to_jsonable(ev, _depth + 1, _seen)
+                computed = getattr(type(obj), "model_computed_fields", None)
+                if isinstance(computed, Mapping):
+                    for ck, cinfo in computed.items():
+                        if getattr(cinfo, "repr", None) is False:
+                            continue
+                        try:
+                            out[ck] = _to_jsonable(getattr(obj, ck), _depth + 1, _seen)
+                        except Exception:
+                            pass
+                return out
+            for method_name in ("model_dump", "dict"):
+                dumper = getattr(obj, method_name, None)
+                if callable(dumper):
+                    try:
+                        return _to_jsonable(dumper(), _depth + 1, _seen)
+                    except Exception:
+                        continue
+        for method_name in ("model_dump", "to_dict", "dict"):
+            dumper = getattr(obj, method_name, None)
+            if callable(dumper) and type(obj).__module__ != "unittest.mock":
+                try:
+                    dumped = dumper()
+                except Exception:
+                    continue
+                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
+                    return _to_jsonable(dumped, _depth + 1, _seen)
+        return str(obj)
+    finally:
+        _seen.discard(obj_id)
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    return safe_json_dumps(_to_jsonable(obj))
+
+
 def _as_raw_input_output(
     run: Run, outputs: Optional[Mapping[str, Any]]
 ) -> Iterator[Tuple[str, Any]]:
     if raw_input := run.inputs:
-        if isinstance(raw_input, dict):
-            yield INPUT_VALUE, safe_json_dumps(raw_input)
+        if isinstance(raw_input, (Mapping, BaseMessage, PydanticBaseModel)) or (
+            dataclasses.is_dataclass(raw_input) and not isinstance(raw_input, type)
+        ):
+            yield INPUT_VALUE, safe_json_dumps(
+                _replace_image_blocks(_to_jsonable(raw_input))
+            )
         elif hasattr(raw_input, "__dict__"):
-            yield INPUT_VALUE, safe_json_dumps(raw_input.__dict__)
+            yield INPUT_VALUE, safe_json_dumps(
+                _replace_image_blocks(_to_jsonable(raw_input.__dict__))
+            )
     if raw_output := outputs:
-        if isinstance(raw_output, dict):
-            yield OUTPUT_VALUE, safe_json_dumps(raw_output)
+        if isinstance(raw_output, (Mapping, BaseMessage, PydanticBaseModel)) or (
+            dataclasses.is_dataclass(raw_output) and not isinstance(raw_output, type)
+        ):
+            yield OUTPUT_VALUE, _safe_json_dumps(raw_output)
         elif hasattr(raw_output, "__dict__"):
-            yield OUTPUT_VALUE, safe_json_dumps(raw_output.__dict__)
+            yield OUTPUT_VALUE, _safe_json_dumps(raw_output.__dict__)
 
 
 def _as_query(values: Iterable[str]) -> Iterator[Tuple[str, str]]:
     if values:
-        yield INPUT_VALUE, safe_json_dumps(values)
+        yield INPUT_VALUE, _safe_json_dumps(values)
 
 
 def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
@@ -664,7 +1333,7 @@ def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
         yield value
     else:
         obj = dict(_replace_nan(obj))
-        yield safe_json_dumps(obj)
+        yield _safe_json_dumps(obj)
         yield FiMimeTypeValues.JSON.value
 
 
@@ -798,10 +1467,23 @@ def _parse_message_data(
                     assert hasattr(obj, "get"), f"expected Mapping, found {type(obj)}"
                     for k, v in _get_attributes_from_message_content(obj):
                         yield f"{MESSAGE_CONTENTS}.{i}.{k}", v
-        if additional_kwargs := kwargs.get("additional_kwargs"):
-            assert hasattr(
-                additional_kwargs, "get"
-            ), f"expected Mapping, found {type(additional_kwargs)}"
+        additional_kwargs = kwargs.get("additional_kwargs") or {}
+        assert hasattr(
+            additional_kwargs, "get"
+        ), f"expected Mapping, found {type(additional_kwargs)}"
+        # LangChain's normalized calls are authoritative; providers may also
+        # include a redundant legacy representation in additional_kwargs.
+        if tool_calls := kwargs.get("tool_calls") or additional_kwargs.get("tool_calls"):
+            assert isinstance(
+                tool_calls, Iterable
+            ), f"expected Iterable, found {type(tool_calls)}"
+            message_tool_calls = []
+            for tool_call in tool_calls:
+                if message_tool_call := dict(_get_tool_call(tool_call)):
+                    message_tool_calls.append(message_tool_call)
+            if message_tool_calls:
+                yield MESSAGE_TOOL_CALLS, message_tool_calls
+        if additional_kwargs:
             if function_call := additional_kwargs.get("function_call"):
                 assert hasattr(
                     function_call, "get"
@@ -814,17 +1496,6 @@ def _parse_message_data(
                         arguments, str
                     ), f"expected str, found {type(arguments)}"
                     yield MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON, arguments
-            if tool_calls := additional_kwargs.get("tool_calls"):
-                assert isinstance(
-                    tool_calls, Iterable
-                ), f"expected Iterable, found {type(tool_calls)}"
-                message_tool_calls = []
-                for tool_call in tool_calls:
-                    if message_tool_call := dict(_get_tool_call(tool_call)):
-                        message_tool_calls.append(message_tool_call)
-                if message_tool_calls:
-                    yield MESSAGE_TOOL_CALLS, message_tool_calls
-
             # Add handling for tool_outputs
             if tool_outputs := additional_kwargs.get("tool_outputs"):
                 assert isinstance(
@@ -845,7 +1516,16 @@ def _get_tool_call(tool_call: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str
     if not tool_call:
         return
     assert hasattr(tool_call, "get"), f"expected Mapping, found {type(tool_call)}"
-    if function := tool_call.get("function"):
+    if "args" in tool_call:
+        arguments = tool_call["args"]
+        assert isinstance(arguments, Mapping), f"expected Mapping, found {type(arguments)}"
+        function = {
+            "name": tool_call.get("name"),
+            "arguments": safe_json_dumps(arguments),
+        }
+    else:
+        function = tool_call.get("function")
+    if function:
         assert hasattr(function, "get"), f"expected Mapping, found {type(function)}"
         if name := function.get("name"):
             assert isinstance(name, str), f"expected str, found {type(name)}"
@@ -853,6 +1533,9 @@ def _get_tool_call(tool_call: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str
         if arguments := function.get("arguments"):
             assert isinstance(arguments, str), f"expected str, found {type(arguments)}"
             yield TOOL_CALL_FUNCTION_ARGUMENTS_JSON, arguments
+    if id_ := tool_call.get("id"):
+        assert isinstance(id_, str), f"expected str, found {type(id_)}"
+        yield TOOL_CALL_ID, id_
 
 
 @stop_on_exception
@@ -900,7 +1583,7 @@ def _parse_prompt_template(
                 if (value := inputs.get(variable)) is not None:
                     template_variables[variable] = value
             if template_variables:
-                yield GEN_AI_PROMPT_TEMPLATE_VARIABLES, safe_json_dumps(template_variables)
+                yield GEN_AI_PROMPT_TEMPLATE_VARIABLES, _safe_json_dumps(template_variables)
 
 
 @stop_on_exception
@@ -915,7 +1598,7 @@ def _invocation_parameters(run: Run) -> Iterator[Tuple[str, str]]:
         assert isinstance(
             invocation_parameters, Mapping
         ), f"expected Mapping, found {type(invocation_parameters)}"
-        yield GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(invocation_parameters)
+        yield GEN_AI_REQUEST_PARAMETERS, _safe_json_dumps(invocation_parameters)
 
 
 @stop_on_exception
@@ -1113,7 +1796,7 @@ def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
         yield GEN_AI_CONVERSATION_ID, legacy_session_id
 
     # Also include the full metadata as JSON for completeness
-    yield METADATA, safe_json_dumps(metadata)
+    yield METADATA, _safe_json_dumps(metadata)
 
 
 @stop_on_exception
@@ -1152,7 +1835,7 @@ def _as_document(document: Any) -> Iterator[Tuple[str, Any]]:
         assert isinstance(
             metadata, Mapping
         ), f"expected Mapping, found {type(metadata)}"
-        yield DOCUMENT_METADATA, safe_json_dumps(metadata)
+        yield DOCUMENT_METADATA, _safe_json_dumps(metadata)
 
 
 def _as_utc_nano(dt: datetime) -> int:
@@ -1222,12 +1905,30 @@ def _get_attributes_from_message_content(
             yield f"{MESSAGE_CONTENT_AUDIO}", audio.get("data", "")
 
 
+def _get_image_url(image: Any) -> Optional[str]:
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if not isinstance(url, str) or not url:
+        return None
+    return REDACTED_VALUE if url.lower().startswith("data:") else url
+
+
 def _get_attributes_from_image(
-    image: Mapping[str, Any],
+    image: Any,
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    image = dict(image)
-    if url := image.pop("url"):
+    if url := _get_image_url(image):
         yield f"{IMAGE_URL}", url
+
+
+def _replace_image_blocks(value: Any) -> Any:
+    """Keep the conversation intact while replacing images with safe placeholders."""
+    if isinstance(value, dict):
+        if value.get("type") == "image_url":
+            if url := _get_image_url(value.get("image_url")):
+                return {"type": "text", "text": f"[Image: {url}]"}
+        return {key: _replace_image_blocks(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_image_blocks(item) for item in value]
+    return value
 
 
 def _filter_images(messages: Any) -> Tuple[Any, List[str], str, str]:
@@ -1264,7 +1965,7 @@ def _filter_images(messages: Any) -> Tuple[Any, List[str], str, str]:
                             if text:
                                 eval_input.append(str(text))
                         elif obj.get("type") == "image_url":
-                            image_url = obj.get("image_url", {}).get("url")
+                            image_url = _get_image_url(obj.get("image_url"))
                             if image_url:
                                 images.append(image_url)
                                 filtered_data.append(
@@ -1333,6 +2034,7 @@ GEN_AI_CONVERSATION_ID = SpanAttributes.GEN_AI_CONVERSATION_ID
 SESSION_ID = SpanAttributes.SESSION_ID
 TOOL_CALL_FUNCTION_ARGUMENTS_JSON = ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON
 TOOL_CALL_FUNCTION_NAME = ToolCallAttributes.TOOL_CALL_FUNCTION_NAME
+TOOL_CALL_ID = ToolCallAttributes.TOOL_CALL_ID
 GEN_AI_TOOL_DESCRIPTION = SpanAttributes.GEN_AI_TOOL_DESCRIPTION
 GEN_AI_TOOL_NAME = SpanAttributes.GEN_AI_TOOL_NAME
 TOOL_PARAMETERS = SpanAttributes.TOOL_PARAMETERS

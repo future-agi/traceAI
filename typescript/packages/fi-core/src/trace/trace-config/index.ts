@@ -19,6 +19,10 @@ export {
   FI_HIDE_OUTPUT_MESSAGES,
   FI_HIDE_OUTPUT_TEXT,
   FI_HIDE_ERROR_DETAILS,
+  FI_PII_REDACTION,
+  FI_SECRET_REDACTION,
+  DEFAULT_PII_REDACTION,
+  DEFAULT_SECRET_REDACTION,
   HIDE_ERROR_DETAILS_IMPLIED_BY,
   REDACTED_VALUE,
 } from "./constants";
@@ -39,6 +43,12 @@ export {
   stripStackTrace,
 } from "./errorDetails";
 export { FITracer } from "./FITracer";
+export { activeFIContext, runInFIContext } from "./activeContext";
 export { type FISpan } from "./FISpan";
-export { redactPiiInString } from "./piiRedaction";
+export {
+  redactPiiInString,
+  redactPiiInValue,
+  redactSecretsInString,
+  redactSecretsInValue,
+} from "./piiRedaction";
 export { maskAttributes } from "./maskingRules";
