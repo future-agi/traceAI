@@ -129,3 +129,8 @@ No table name is guessed from arbitrary SQL, and no metrics or logs exporter is 
 ## License
 
 Apache-2.0
+
+## Upgrade Notes
+
+- `vectorOnly: true` continues to trace only pgvector queries (skipping non-vector SQL without creating spans) using a unified vector query classifier.
+- Vector similarity queries emit `RETRIEVER` spans (`pgvector.vector_search`); non-vector queries emit `db.query` spans.

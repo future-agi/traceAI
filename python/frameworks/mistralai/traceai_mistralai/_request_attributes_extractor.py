@@ -5,6 +5,7 @@ from typing import Any, Iterable, Iterator, List, Mapping, Tuple
 
 from fi_instrumentation import safe_json_dumps
 from fi_instrumentation.fi_types import (
+    FiLLMProviderValues,
     ImageAttributes,
     MessageAttributes,
     MessageContentAttributes,
@@ -36,7 +37,17 @@ class _RequestAttributesExtractor:
     ) -> Iterator[Tuple[str, AttributeValue]]:
         if not isinstance(request_parameters, Mapping):
             return
+        yield from _get_model_attributes(request_parameters)
         yield from _get_attributes_from_chat_completion_create_param(request_parameters)
+
+
+def _get_model_attributes(
+    params: Mapping[str, Any],
+) -> Iterator[Tuple[str, AttributeValue]]:
+    # Attribution must survive HTTP errors and hidden invocation parameters.
+    yield SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.MISTRALAI.value
+    if isinstance(model := params.get("model"), str) and model:
+        yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
 
 
 def _get_attributes_from_chat_completion_create_param(
@@ -80,6 +91,8 @@ def _get_attributes_from_message_param(
 
     if name := message.get("name"):
         yield MessageAttributes.MESSAGE_NAME, name
+    if tool_call_id := message.get("tool_call_id"):
+        yield MessageAttributes.MESSAGE_TOOL_CALL_ID, tool_call_id
     if (function_call := message.get("function_call")) and hasattr(
         function_call, "get"
     ):
@@ -93,6 +106,12 @@ def _get_attributes_from_message_param(
     if (tool_calls := message.get("tool_calls")) and isinstance(tool_calls, Iterable):
         for index, tool_call in enumerate(tool_calls):
             tool_call = _message_dict(tool_call)
+            if tool_call_id := tool_call.get("id"):
+                yield (
+                    f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                    f"{ToolCallAttributes.TOOL_CALL_ID}",
+                    tool_call_id,
+                )
             function = _message_dict(tool_call.get("function")) if tool_call else None
             if function:
                 if name := function.get("name"):

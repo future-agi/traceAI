@@ -43,3 +43,16 @@ export function queryAttributes(text: string, values: unknown): { name: string; 
   }
   return { name: `pgvector ${operation}`, attributes };
 }
+
+// Unified pgvector query classifier used by both vectorOnly gating and span metadata.
+const PGVECTOR_OPERATOR = /<=>|<#>|<~>|<%>/;
+const PGVECTOR_TYPE = /::\s*(?:halfvec|sparsevec|vector)\b|\bCREATE\s+INDEX\b[^;]*\bUSING\s+(?:hnsw|ivfflat)\b/i;
+const SHARED_OPERATOR = /<->|<\+>/;
+const OTHER_DISTANCE = /\b(?:to_tsvector|to_tsquery|plainto_tsquery|phraseto_tsquery|websearch_to_tsquery|ST_[A-Za-z0-9_]+|similarity|word_similarity|strict_word_similarity|geography|geometry)\b|::\s*(?:tsvector|tsquery|geometry|geography|point|box|circle|lseg|path|polygon)\b/i;
+
+/** Returns true when SQL is a pgvector query (not full-text, PostGIS, or trigram distance). */
+export function isVectorOnlyQuery(text: unknown): boolean {
+  if (typeof text !== "string" || !text) return false;
+  if (PGVECTOR_OPERATOR.test(text) || PGVECTOR_TYPE.test(text)) return true;
+  return SHARED_OPERATOR.test(text) && !OTHER_DISTANCE.test(text);
+}

@@ -455,3 +455,68 @@ for (const [version, pg] of versions) {
     });
   });
 }
+
+
+describe("PgVector vector-only mode", () => {
+  let exporter: InMemorySpanExporter;
+  let provider: BasicTracerProvider;
+
+  beforeEach(() => {
+    exporter = new InMemorySpanExporter();
+    provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+  });
+
+  afterEach(async () => {
+    await provider.shutdown();
+  });
+
+  function makeInstrumentation(vectorOnly: boolean) {
+    const inst = new PgVectorInstrumentation({
+      instrumentationConfig: { vectorOnly },
+    });
+    inst.setTracerProvider(provider);
+    inst.enable();
+    return inst;
+  }
+
+  it("exposes vectorOnly getter matching config", () => {
+    expect(makeInstrumentation(true).vectorOnly).toBe(true);
+    expect(makeInstrumentation(false).vectorOnly).toBe(false);
+  });
+
+  it("skips non-vector SQL and non-pgvector distance queries when vectorOnly is true", async () => {
+    const inst = makeInstrumentation(true);
+    class FakeClient {
+      query(sql: string) {
+        return Promise.resolve({ rows: [], rowCount: 0, sql });
+      }
+    }
+    inst.manuallyInstrument({ Client: FakeClient });
+    const client = new FakeClient();
+
+    await client.query("SELECT id, name FROM users WHERE id = $1");
+    await client.query("SELECT ST_Distance(geom, $1) FROM places ORDER BY geom <-> $1");
+    await client.query("SELECT id FROM docs ORDER BY to_tsvector(body) <-> to_tsquery($1)");
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+    inst.disable();
+  });
+
+  it("traces pgvector operator, cast, and index queries when vectorOnly is true", async () => {
+    const inst = makeInstrumentation(true);
+    class FakeClient {
+      query(sql: string) {
+        return Promise.resolve({ rows: [{ id: 1 }], rowCount: 1, sql });
+      }
+    }
+    inst.manuallyInstrument({ Client: FakeClient });
+    const client = new FakeClient();
+
+    await client.query("SELECT id FROM items ORDER BY embedding <=> $1 LIMIT 5");
+    await client.query("SELECT id FROM items ORDER BY embedding <-> $1::vector LIMIT 5");
+    await client.query("CREATE INDEX idx_emb ON items USING hnsw (embedding vector_cosine_ops)");
+    expect(exporter.getFinishedSpans()).toHaveLength(3);
+    inst.disable();
+  });
+});

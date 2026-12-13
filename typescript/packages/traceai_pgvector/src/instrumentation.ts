@@ -6,7 +6,7 @@ import {
 } from "@opentelemetry/instrumentation";
 import { context, trace, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { FITracer, generateTraceConfig, TraceConfigOptions } from "@traceai/fi-core";
-import { queryAttributes } from "./queryAttributes";
+import { isVectorOnlyQuery, queryAttributes } from "./queryAttributes";
 
 const VERSION = "0.1.1"; // x-release-please-version
 
@@ -42,6 +42,8 @@ export interface PgVectorInstrumentationConfig extends InstrumentationConfig {
   captureQueryVectors?: boolean;
   /** @deprecated Vector contents are never captured. This option has no effect. */
   captureResultVectors?: boolean;
+  /** Trace only vector queries; every other query runs without a span. */
+  vectorOnly?: boolean;
 }
 
 export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrumentationConfig> {
@@ -64,6 +66,11 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
 
   public override setConfig(config: PgVectorInstrumentationConfig): void {
     super.setConfig(config);
+  }
+
+  /** True when only vector queries are traced. */
+  public get vectorOnly(): boolean {
+    return this.getConfig().vectorOnly === true;
   }
 
   protected init() {
@@ -149,6 +156,9 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
     }
 
     const text = typeof query === "string" ? query : typeof query?.text === "string" ? query.text : "";
+    if (this.vectorOnly && !isVectorOnlyQuery(text)) {
+      return original.apply(receiver, args);
+    }
     const values = Array.isArray(args[1]) ? args[1] : query?.values;
     const { name, attributes } = queryAttributes(text, values);
     const traceConfig = generateTraceConfig(this._traceConfig);
