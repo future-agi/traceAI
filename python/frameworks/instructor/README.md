@@ -62,3 +62,5 @@ See the [Instructor integration guide](https://docs.futureagi.com/docs/integrati
 ## Upgrade Notes
 
 - **Action:** Instructor request wrapper spans now emit `gen_ai.span.kind = "CHAIN"` (previously `TOOL`) with `fi.usage.contribution = "none"` so nested LLM spans remain the sole source of token/cost totals. Update any saved filters or alerts targeting Instructor wrapper spans from `TOOL` to `CHAIN`.
+- **Action:** Span names are now `instructor.create`, `instructor.create_with_completion`, `instructor.create_partial` and `instructor.create_iterable` instead of the wrapped function's module path (such as `instructor.client.create`), and `patch()` client construction no longer gets its own span. Update span-name filters, dashboards and alerts to the new names.
+- **Action:** This release requires `instructor>=1.10.0` (was `>=1.0.0`) and `fi-instrumentation-otel>=1.2.2` (was `>=1.0.0`). Upgrade both if your environment pins earlier versions.

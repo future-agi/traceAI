@@ -1,8 +1,12 @@
 ## [0.3.0] - 2026-12-13
 
 ### Changed
-- Emitted instructor extraction wrapper spans with `fi.span.kind=CHAIN` (updated from `TOOL`) and `fi.usage.contribution="none"` so aggregate wrapper spans never double-count token or cost totals alongside child LLM spans.
-- Preserved content privacy flags and avoided serializing client instances during request tracing.
+- Instructor extraction spans now use `gen_ai.span.kind = "CHAIN"` (previously `TOOL`) with `fi.usage.contribution = "none"`, so they never double-count token or cost totals alongside child LLM spans. Action: Update saved filters and alerts that select Instructor spans by `TOOL` to use `CHAIN`.
+- Span names are now `instructor.create`, `instructor.create_with_completion`, `instructor.create_partial` and `instructor.create_iterable`. They were previously derived from the wrapped function's module path (`{module}.{function}`, such as `instructor.client.create`), and `patch()` client construction no longer gets its own span. Action: Update span-name filters, dashboards and alerts to the new names.
+- traceai-instructor now requires instructor 1.10.0 or later (was 1.0.0) and fi-instrumentation-otel 1.2.2 or later (was 1.0.0). Action: Upgrade both packages if your environment pins earlier versions.
+
+### Fixed
+- Content privacy flags are respected for messages, parsed output and exception details, and SDK client instances are no longer serialized during request tracing.
 
 
 
