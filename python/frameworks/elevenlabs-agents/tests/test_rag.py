@@ -27,7 +27,7 @@ class RagAPI:
         self.info = {
             "chunks": [{"document_id": "doc_test", "chunk_id": "chunk_test", "vector_distance": 0.12}],
             "embedding_model": MODEL,
-            "retrieval_query": "usd eur rate zqx-th8231-privacy-marker-7f3a",
+            "retrieval_query": "usd eur rate zqx-privacy-marker-7f3a",
         }
         self.conversation = {
             "agent_id": "agent_test", "conversation_id": self.conversation_id,
