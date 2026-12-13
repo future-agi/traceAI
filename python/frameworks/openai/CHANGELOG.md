@@ -1,3 +1,13 @@
+## [0.1.16] - 2026-11-19
+
+### Changed
+- Labels MiniMax hosts (`api.minimax.io`, `api.minimax.chat`) as provider `minimax` and advertises `_supports_minimax_provider`, which the MiniMax integration checks before deferring.
+
+## [0.1.15] - 2026-11-12
+
+### Fixed
+- When input hiding is off, chat spans record the conversation's roles, tool calls and content parts as input messages, and the span's input text combines the messages' text. Cached input and reasoning token counts are recorded for regular and streamed calls when the response includes them.
+
 ## [0.1.14] - 2026-11-10
 ### Added
 - Add Azure client deployment, API version and endpoint host/explicit port span metadata through the existing OpenAI instrumentor, without recording full URLs or credentials (#154).

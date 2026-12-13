@@ -12,6 +12,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from fi_instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
@@ -226,6 +227,10 @@ def create_pre_tool_use_hook(tracer: trace_api.Tracer) -> Callable:
 
             # Set span attributes
             span.set_attribute(ClaudeAgentAttributes.SPAN_KIND, span_kind_attr.value)
+            span.set_attribute(
+                ClaudeAgentAttributes.GEN_AI_SPAN_KIND,
+                "AGENT" if span_kind_attr == ClaudeAgentSpanKind.SUBAGENT else "TOOL",
+            )
             span.set_attribute(ClaudeAgentAttributes.GEN_AI_TOOL_NAME, tool_name)
             span.set_attribute(ClaudeAgentAttributes.TOOL_USE_ID, tool_use_id)
             span.set_attribute(
@@ -277,8 +282,8 @@ def create_pre_tool_use_hook(tracer: trace_api.Tracer) -> Callable:
             span.add_event(
                 "tool_start",
                 {
-                    "tool_name": tool_name,
-                    "tool_use_id": tool_use_id,
+                    ClaudeAgentAttributes.EVENT_TOOL_NAME: tool_name,
+                    ClaudeAgentAttributes.EVENT_TOOL_USE_ID: tool_use_id,
                 },
             )
 
@@ -364,11 +369,18 @@ def end_deferred_tool_spans(deferrals: Optional[ToolDeferrals]) -> None:
         _end_deferred(entry)
 
 
-def create_post_tool_use_hook(tracer: trace_api.Tracer, deferrals: Optional[ToolDeferrals] = None) -> Callable:
+def create_post_tool_use_hook(
+    tracer: trace_api.Tracer,
+    config: TraceConfig | None = None,
+    deferrals: Optional[ToolDeferrals] = None,
+) -> Callable:
     """Create a PostToolUse hook for completing tool traces.
 
     Args:
         tracer: OpenTelemetry tracer instance
+        config: TraceConfig applied to a failing tool's status text, by the
+            rule for its error message key. Without one, the status text is
+            the tool's output.
         deferrals: the client's deferral tables when tool-result media capture is on: while
             its receive_response() conversation is live, the completed span stays recording
             until its tool result is captured (it keeps the hook's end time)
@@ -441,7 +453,12 @@ def create_post_tool_use_hook(tracer: trace_api.Tracer, deferrals: Optional[Tool
                     ClaudeAgentAttributes.TOOL_ERROR_MESSAGE,
                     error_message[:500] if error_message else "",
                 )
-                span.set_status(Status(StatusCode.ERROR, error_message))
+                status_text = error_message
+                if config is not None:
+                    status_text = config.mask(
+                        ClaudeAgentAttributes.TOOL_ERROR_MESSAGE, error_message
+                    )
+                span.set_status(Status(StatusCode.ERROR, status_text))
             else:
                 span.set_status(Status(StatusCode.OK))
 
@@ -449,10 +466,10 @@ def create_post_tool_use_hook(tracer: trace_api.Tracer, deferrals: Optional[Tool
             span.add_event(
                 "tool_complete",
                 {
-                    "tool_name": tool_name,
-                    "tool_use_id": tool_use_id,
-                    "duration_ms": duration_ms,
-                    "is_error": is_error,
+                    ClaudeAgentAttributes.EVENT_TOOL_NAME: tool_name,
+                    ClaudeAgentAttributes.EVENT_TOOL_USE_ID: tool_use_id,
+                    ClaudeAgentAttributes.EVENT_DURATION_MS: duration_ms,
+                    ClaudeAgentAttributes.EVENT_IS_ERROR: is_error,
                 },
             )
 

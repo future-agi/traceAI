@@ -1,5 +1,4 @@
 import {
-    context as apiContext,
     Attributes,
     Context,
     SpanOptions,
@@ -14,10 +13,12 @@ import {
     TraceConfigOptions,
   } from "./types";
   import { FISpan } from "./FISpan";
+  import { startingFITracer, startingStandalone } from "../../runtime-metadata";
+  import { activeFIContext, runInFIContext } from "./activeContext";
   import { generateTraceConfig } from "./traceConfig";
   import { getAttributesFromContext, getSession } from "../contextAttributes";
   import { type PrivacyHints, rememberSessionIdentity } from "../../privacy-runtime";
-  import { privacyFilter, rememberAuthoredRedactions, rememberProjectedAttributeDrops } from "../../export-privacy";
+  import { privacyFilter, rememberAuthoredRedactions, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
   import { projectAttributes, tracerAttributeLimit } from "../../attribute-projection";
   
   /**
@@ -47,7 +48,8 @@ import {
     }
   
     opts = opts ?? {};
-    ctx = ctx ?? apiContext.active();
+    // An explicit context, the root context included, always wins.
+    ctx = ctx ?? activeFIContext();
   
     return { opts, ctx, fn };
   }
@@ -150,24 +152,24 @@ import {
         return;
       }
       const { opts, ctx, fn } = formattedArgs;
-      const { attributes } = opts ?? {};
       const contextAttributes = getAttributesFromContext(ctx);
       const fiSpan = this.startFISpan(
         this.tracer,
         name,
         opts,
-        { ...contextAttributes, ...attributes },
+        contextAttributes,
         ctx,
         getSession(ctx)?.sessionId,
       );
       // Auto application writes use the native handle; only the instrumentor's
       // explicit callback handle applies FI write-time policy. Standalone keeps
       // its existing active-wrapper contract.
-      return apiContext.with(
+      // The span is active for fn and the work it starts, through the API's
+      // context.with and fi-core's private store, so spans nest without an
+      // application context manager; the caller's context is back after fn.
+      return runInFIContext(
         trace.setSpan(ctx, fiSpan.getContextSpan()),
-        fn,
-        undefined,
-        fiSpan,
+        () => fn(fiSpan),
       ) as ReturnType<F>;
     }
 
@@ -181,7 +183,17 @@ import {
         // The global tracer can be a real one, so its span gets the masked attributes too.
         tracer = trace.getTracer("fi-noop-tracer-internal");
       }
-      return this.startFISpan(tracer, name, options, options?.attributes, context);
+      // Parent selection only: startSpan never makes its span active.
+      const ctx = context ?? activeFIContext();
+      const contextAttributes = getAttributesFromContext(ctx);
+      return this.startFISpan(
+        tracer,
+        name,
+        options,
+        contextAttributes,
+        ctx,
+        getSession(ctx)?.sessionId,
+      );
     }
 
     /**
@@ -195,10 +207,22 @@ import {
       tracer: Tracer,
       name: string,
       options: SpanOptions | undefined,
-      attributes: Attributes | undefined,
+      contextAttributes: Attributes,
       context: Context | undefined,
       sessionId?: string,
     ): FISpan {
+      const attributes: Attributes = { ...contextAttributes, ...options?.attributes };
+      if (
+        options?.attributes &&
+        Object.prototype.hasOwnProperty.call(options.attributes, "session.id") &&
+        !Object.prototype.hasOwnProperty.call(options.attributes, "gen_ai.conversation.id")
+      ) {
+        if (options.attributes["session.id"] === undefined) {
+          delete attributes["gen_ai.conversation.id"];
+        } else if (typeof options.attributes["session.id"] === "string") {
+          attributes["gen_ai.conversation.id"] = options.attributes["session.id"];
+        }
+      }
       // Exact-secret/media/hide sanitization precedes SDK count/value limits.
       // Otherwise truncation can turn a known credential into an unknown prefix.
       let startAttributes: Attributes | undefined;
@@ -223,13 +247,19 @@ import {
         try { return { ...link, attributes: privacyFilter(this.config).admissionAttributes(link.attributes) }; }
         catch { return { ...link, attributes: {} }; }
       });
-      const span = tracer.startSpan(
-        name,
-        links != null
-          ? { ...options, attributes: startAttributes === undefined ? undefined : projected.attributes, links }
-          : { ...options, attributes: startAttributes === undefined ? undefined : projected.attributes },
-        context,
+      const spanOptions = links != null
+        ? { ...options, attributes: startAttributes === undefined ? undefined : projected.attributes, links }
+        : { ...options, attributes: startAttributes === undefined ? undefined : projected.attributes };
+      // The caller's own Context object reaches the sampler and processors.
+      // A standalone start is signalled synchronously, never through Context.
+      const span = startingFITracer(() =>
+        this.autoDestination
+          ? tracer.startSpan(name, spanOptions, context)
+          : startingStandalone(() => tracer.startSpan(name, spanOptions, context)),
       );
+      // Only spans made here export session and user grouping keys as set.
+      try { rememberFITracerSpan(span.spanContext()); }
+      catch { /* Without the mark the span keeps the stricter credential name rule. */ }
       // Auto only: bind the NUMBER of start values FI withheld or changed to the
       // export lineage. Nothing is written to, or replayed from, native storage.
       if (this.autoDestination) {

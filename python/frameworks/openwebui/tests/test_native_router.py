@@ -105,6 +105,12 @@ def native_router(host, model_server):
         "ERROR_MESSAGES": SimpleNamespace(
             SERVER_CONNECTION_ERROR="synthetic connection error"
         ),
+        # Open WebUI 0.13/0.14 openai router helpers
+        "set_audit_model": lambda model_id: None,
+        "get_tether_model": AsyncMock(return_value=None),
+        "publish_model_provider_request_failed": AsyncMock(),
+        "_clean_proxy_headers": lambda headers: headers,
+        "RelayClient": None,
     }
 
     def exchange(method, url, data, headers):

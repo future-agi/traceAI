@@ -23,7 +23,14 @@ from ._chat_input import ChatInput, mask_chat_input
 from ._errors import is_error_detail_key
 from ._image_cap import _normalize_image_cap, cap_base64_images
 from .logging import logger
-from .pii_redaction import key_carries_free_text, redact_pii_in_value
+from .pii_redaction import (
+    key_carries_free_text,
+    redact_pii_in_value,
+    redact_secrets_in_value,
+)
+
+
+_SUPPRESSION_TOKENS: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
 
 
 class suppress_tracing:
@@ -37,11 +44,11 @@ class suppress_tracing:
     """
 
     def __init__(self) -> None:
-        self._tokens: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
+        pass
 
     def __enter__(self) -> "suppress_tracing":
         token = attach(set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
-        self._tokens.set((*self._tokens.get(), token))
+        _SUPPRESSION_TOKENS.set((*_SUPPRESSION_TOKENS.get(), token))
         return self
 
     async def __aenter__(self) -> "suppress_tracing":
@@ -53,8 +60,10 @@ class suppress_tracing:
         exc_value: Optional[BaseException],
         traceback: Optional[TracebackType],
     ) -> None:
-        tokens = self._tokens.get()
-        self._tokens.set(tokens[:-1])
+        tokens = _SUPPRESSION_TOKENS.get()
+        if not tokens:
+            return
+        _SUPPRESSION_TOKENS.set(tokens[:-1])
         detach(tokens[-1])
 
     async def __aexit__(
@@ -87,6 +96,8 @@ FI_BASE64_IMAGE_MAX_LENGTH = "FI_BASE64_IMAGE_MAX_LENGTH"
 # Limits characters of a base64 encoding of an image
 FI_PII_REDACTION = "FI_PII_REDACTION"
 # Enables regex-based PII redaction on attribute values
+FI_SECRET_REDACTION = "FI_SECRET_REDACTION"
+# Enables default-on redaction of API keys, tokens, private keys, and Bearer credentials
 FI_HIDE_ERROR_DETAILS = "FI_HIDE_ERROR_DETAILS"
 # Hides error messages, stacktraces and the ERROR status description.
 # Unset: on when any input/output hide flag is on.
@@ -101,6 +112,8 @@ _HIDDEN_WITH_INPUTS = frozenset(
         SpanAttributes.GEN_AI_PROMPT_TEMPLATE_VARIABLES,
     }
 )
+# Raw request and response objects: recorded only while no hide setting is on.
+_RAW_PAYLOAD_KEYS = (SpanAttributes.RAW_INPUT, SpanAttributes.RAW_OUTPUT)
 # Known serialized and flattened content fields, including their descendants.
 # Keep identifiers such as model names and token counts available.
 _INPUT_CONTENT_PREFIXES = (
@@ -179,6 +192,7 @@ DEFAULT_HIDE_OUTPUT_TEXT = False
 DEFAULT_HIDE_EMBEDDING_VECTORS = False
 DEFAULT_BASE64_IMAGE_MAX_LENGTH = 0
 DEFAULT_PII_REDACTION = False
+DEFAULT_SECRET_REDACTION = True
 DEFAULT_HIDE_ERROR_DETAILS = None
 # None means "derive from the content hide flags", see _CONTENT_HIDE_FLAGS.
 
@@ -192,6 +206,31 @@ _CONTENT_HIDE_FLAGS = (
     "hide_input_text",
     "hide_output_text",
 )
+
+_SWITCH_ON = ("true", "1", "yes", "on")
+_SWITCH_OFF = ("false", "0", "no", "off")
+_warned_switches: set = set()
+
+
+def _parse_switch(raw: str, env_var: str, default: Any) -> Any:
+    """Reads a privacy switch. A switch someone set must never silently do nothing:
+    true, 1, yes and on turn it on, false, 0, no and off turn it off (any case,
+    surrounding spaces ignored), and an empty value counts as unset. Any other value
+    turns it on, with one warning per variable that never repeats the value."""
+    normalized = raw.strip().lower()
+    if normalized == "":
+        return default
+    if normalized in _SWITCH_ON:
+        return True
+    if normalized in _SWITCH_OFF:
+        return False
+    if env_var not in _warned_switches:
+        _warned_switches.add(env_var)
+        logger.warning(
+            f"{env_var} is not one of true, 1, yes, on, false, 0, no or off; "
+            "treating it as on, so the content it controls is hidden."
+        )
+    return True
 
 
 @dataclass(frozen=True)
@@ -325,6 +364,14 @@ class TraceConfig:
     FI_HIDE_ERROR_DETAILS, else None ("derive from the content hide flags"). It
     stays unresolved so that ``dataclasses.replace()`` derives it again from
     the new flags. Read the ``hide_error_details`` property instead."""
+    secret_redaction: Optional[bool] = field(
+        default=None,
+        metadata={
+            "env_var": FI_SECRET_REDACTION,
+            "default_value": DEFAULT_SECRET_REDACTION,
+        },
+    )
+    """Enables credential/API-key/Bearer-token redaction by default on attribute values."""
 
     def __init__(
         self,
@@ -341,6 +388,7 @@ class TraceConfig:
         pii_redaction: Optional[bool] = None,
         hide_error_details: Optional[bool] = None,
         *,
+        secret_redaction: Optional[bool] = None,
         _hide_error_details: Optional[bool] = None,
     ) -> None:
         # Written by hand because the public argument ``hide_error_details``
@@ -389,6 +437,17 @@ class TraceConfig:
         private_input = self.hide_inputs or self.hide_input_messages or self.hide_input_text
         private_output = self.hide_outputs or self.hide_output_messages or self.hide_output_text
         if self.hide_error_details and is_error_detail_key(key):
+            return None
+        elif _has_content_prefix(key, _RAW_PAYLOAD_KEYS) and (
+            private_input
+            or private_output
+            or self.hide_input_images
+            or self.hide_embedding_vectors
+            or self.hide_llm_invocation_parameters
+        ):
+            # A raw request or response object can carry content of either side
+            # (a response echoing the prompt, a request holding the history), so
+            # it is not recorded while any hide setting is on.
             return None
         elif (
             self.hide_llm_invocation_parameters
@@ -507,10 +566,10 @@ class TraceConfig:
         capped = cap_base64_images(
             value, self.base64_image_max_length, REDACTED_VALUE, image_key=image_key
         )
-        if self.pii_redaction and (
-            attribute_key is None or key_carries_free_text(attribute_key)
-        ):
+        if self.pii_redaction and (attribute_key is None or key_carries_free_text(attribute_key)):
             return redact_pii_in_value(capped)
+        if self.secret_redaction:
+            return redact_secrets_in_value(capped)
         return capped
 
     def _parse_value(
@@ -531,20 +590,16 @@ class TraceConfig:
             env_value = os.getenv(env_var)
             if env_value is None:
                 object.__setattr__(self, field_name, default_value)
+            elif expected_type is bool:
+                object.__setattr__(self, field_name, _parse_switch(env_value, env_var, default_value))
             else:
                 try:
-                    env_value = self._cast_value(env_value, expected_type)
-                    object.__setattr__(self, field_name, env_value)
+                    object.__setattr__(self, field_name, self._cast_value(env_value, expected_type))
                 except Exception:
-                    fallback = (
-                        default_value
-                        if default_value is not None
-                        else "derived from the other hide flags"
-                    )
+                    # Names the variable, never the value: it may hold anything.
                     logger.warning(
-                        f"Could not parse '{env_value}' to {type_name} "
-                        f"for the environment variable '{env_var}'. "
-                        f"Using default value instead: {fallback}."
+                        f"Could not read the environment variable '{env_var}' as {type_name}. "
+                        f"Using default value instead: {default_value}."
                     )
                     object.__setattr__(self, field_name, default_value)
         else:

@@ -1,0 +1,72 @@
+name: Privacy spec
+
+# The shared privacy catalog (privacy.json) and its fixtures (privacy-fixtures.json) are generated
+# by spec/auto-instrumentation/generate_privacy_fixtures.py, and every SDK ships byte copies of
+# them (sync.py). This checks both read-only. When either is stale it also uploads the regenerated
+# files as a patch, so a change made where the generator cannot run applies exactly what the
+# generator writes at that commit.
+
+on:
+  pull_request:
+    paths:
+      - 'spec/auto-instrumentation/**'
+      - '**/privacy.json'
+      - '**/privacy-fixtures.json'
+      - '.github/workflows/privacy-spec.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'spec/auto-instrumentation/**'
+      - '**/privacy.json'
+      - '**/privacy-fixtures.json'
+      - '.github/workflows/privacy-spec.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || format('{0}-{1}', github.sha, github.run_id) }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
+jobs:
+  check:
+    name: Privacy catalog and fixtures are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generated privacy catalog and fixtures match the generator
+        id: generated
+        run: python3 -I spec/auto-instrumentation/generate_privacy_fixtures.py --check
+      - name: Every shipped copy is byte-identical to the spec
+        id: copies
+        if: ${{ !cancelled() }}
+        run: python3 -I spec/auto-instrumentation/sync.py
+      - name: Write the regenerated files as a patch
+        id: patch
+        if: ${{ failure() && (steps.generated.outcome == 'failure' || steps.copies.outcome == 'failure') }}
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -I spec/auto-instrumentation/generate_privacy_fixtures.py
+          python3 -I spec/auto-instrumentation/sync.py --write
+          git add --intent-to-add --all
+          git diff --binary > "$RUNNER_TEMP/privacy-spec.patch"
+          test -s "$RUNNER_TEMP/privacy-spec.patch"
+          echo "$HEAD_SHA" > "$RUNNER_TEMP/privacy-spec.sha"
+          echo "::notice::Privacy spec files are stale at $HEAD_SHA. Artifact privacy-spec-patch holds the regenerated files; apply with: git apply privacy-spec.patch"
+      - name: Upload the regenerated files patch
+        if: ${{ failure() && steps.patch.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: privacy-spec-patch
+          path: |
+            ${{ runner.temp }}/privacy-spec.patch
+            ${{ runner.temp }}/privacy-spec.sha
+          if-no-files-found: error

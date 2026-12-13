@@ -3,15 +3,26 @@
 Main instrumentor class that provides OpenTelemetry tracing for Pydantic AI.
 """
 
+import functools
+import inspect
 import logging
 import sys
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _installed_version
 from typing import Any, Collection, Optional
 
 from fi_instrumentation import FITracer, TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
-from ._agent_wrapper import wrap_agent_run, wrap_legacy_usage_incr
+from ._agent_wrapper import (
+    _OperationUsage,
+    _record_output_value,
+    _record_usage,
+    _run_attributes,
+    wrap_agent_run,
+    wrap_legacy_usage_incr,
+)
 from ._attributes import PydanticAIAttributes, PydanticAISpanKind
 from ._privacy import _PydanticTraceConfig
 from ._execution_wrappers import wrap_model_request, wrap_tool_call
@@ -20,6 +31,8 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 _instruments = ("pydantic-ai >= 0.0.1",)
+# A slim-only install has no pydantic-ai distribution.
+_slim_instruments = ("pydantic-ai-slim >= 0.0.6a1",)
 
 
 class PydanticAIInstrumentor(BaseInstrumentor):
@@ -69,8 +82,12 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         self._use_builtin: bool = False
 
     def instrumentation_dependencies(self) -> Collection[str]:
-        """Return the instrumentation dependencies."""
-        return _instruments
+        """Name pydantic-ai-slim when it is installed, else today's pydantic-ai line."""
+        try:
+            _installed_version("pydantic-ai-slim")
+        except PackageNotFoundError:
+            return _instruments
+        return _slim_instruments
 
     def _instrument(self, **kwargs: Any) -> None:
         """Instrument Pydantic AI.
@@ -255,45 +272,14 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         import functools
         import inspect
         import time
-        import uuid
         from contextlib import asynccontextmanager
-
-        from ._agent_wrapper import (
-            extract_model_info,
-            safe_serialize,
-        )
 
         tracer = self._tracer
 
         @functools.wraps(original_method)
         @asynccontextmanager
         async def wrapper(self, *args, **kwargs):
-            from ._attributes import PydanticAIAttributes, PydanticAISpanKind
-
-            run_id = str(uuid.uuid4())
-
-            # Extract prompt
-            prompt = ""
-            if args:
-                prompt = safe_serialize(args[0])
-            elif "user_prompt" in kwargs:
-                prompt = safe_serialize(kwargs["user_prompt"])
-
-            # Get model info
-            model_info = extract_model_info(self)
-
-            attributes = {
-                PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.STREAM.value,
-                PydanticAIAttributes.RUN_ID: run_id,
-                PydanticAIAttributes.RUN_METHOD: "run_stream",
-                PydanticAIAttributes.RUN_PROMPT: prompt,
-            }
-
-            if model_info.get("model_name"):
-                attributes[PydanticAIAttributes.MODEL_NAME] = model_info["model_name"]
-            if model_info.get("model_provider"):
-                attributes[PydanticAIAttributes.MODEL_PROVIDER] = model_info["model_provider"]
-
+            attributes = _stream_attributes(self, args, kwargs)
             start_time = time.time()
 
             # Keep the span current through entry, consumption, and cleanup.
@@ -312,12 +298,13 @@ class PydanticAIInstrumentor(BaseInstrumentor):
                     if inspect.isawaitable(manager):
                         manager = await manager
                     async with manager as stream:
-                        traced_stream = _TracedStream(stream)
+                        traced_stream = _TracedStream(stream, kwargs.get("usage"))
                         yield traced_stream
                 except BaseException as e:
                     # Cancellation must also close the span without changing
                     # the exception delivered by the native context manager.
                     span.set_attribute(PydanticAIAttributes.IS_ERROR, True)
+                    span.set_attribute(PydanticAIAttributes.ERROR_TYPE, type(e).__name__)
                     span.set_attribute(PydanticAIAttributes.ERROR_MESSAGE, str(e))
                     span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(e)))
                     span.record_exception(e)
@@ -332,6 +319,8 @@ class PydanticAIInstrumentor(BaseInstrumentor):
                         PydanticAIAttributes.STREAM_CHUNK_COUNT,
                         traced_stream._chunk_count if traced_stream is not None else 0,
                     )
+                    if traced_stream is not None:
+                        traced_stream._record_result(span)
 
         if not inspect.iscoroutinefunction(original_method):
             return wrapper
@@ -340,20 +329,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         # Native factories above never become coroutines.
         @functools.wraps(original_method)
         async def coroutine_wrapper(self, *args, **kwargs):
-            prompt = safe_serialize(args[0]) if args else safe_serialize(
-                kwargs.get("user_prompt", "")
-            )
-            attributes = {
-                PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.STREAM.value,
-                PydanticAIAttributes.RUN_ID: str(uuid.uuid4()),
-                PydanticAIAttributes.RUN_METHOD: "run_stream",
-                PydanticAIAttributes.RUN_PROMPT: prompt,
-            }
-            model_info = extract_model_info(self)
-            if model_info.get("model_name"):
-                attributes[PydanticAIAttributes.MODEL_NAME] = model_info["model_name"]
-            if model_info.get("model_provider"):
-                attributes[PydanticAIAttributes.MODEL_PROVIDER] = model_info["model_provider"]
+            attributes = _stream_attributes(self, args, kwargs)
             start_time = time.time()
             span = tracer.start_span(
                 "pydantic_ai.agent.run_stream",
@@ -362,7 +338,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
             )
             try:
                 stream = await original_method(self, *args, **kwargs)
-                return _AwaitableTracedStream(stream, span, start_time)
+                return _AwaitableTracedStream(stream, span, start_time, kwargs.get("usage"))
             except BaseException as error:
                 _AwaitableTracedStream(None, span, start_time)._finish(error)
                 raise
@@ -403,12 +379,59 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         return self._is_instrumented
 
 
+def _stream_attributes(agent, args, kwargs):
+    """Start a streamed run with the attributes a run of the same agent has."""
+    attributes = _run_attributes(agent, args, kwargs, "run_stream")
+    # The framework's own kind for streamed runs is unchanged.
+    attributes[PydanticAIAttributes.SPAN_KIND] = PydanticAISpanKind.STREAM.value
+    if not isinstance(getattr(agent, "instructions", None), str):
+        # Current SDKs expose instructions as a decorator method; its text is
+        # the agent's repr (including its model), not the instructions.
+        attributes.pop(PydanticAIAttributes.AGENT_INSTRUCTIONS, None)
+    return attributes
+
+
+# Result methods that hand the run's final output to the caller. They are only
+# observed: consuming or re-validating a stream here would repeat validators and
+# message-history updates, so a stream the caller never finishes has no output.
+_OUTPUT_STREAMS = ("stream_output", "stream_text", "stream")
+_OUTPUT_GETTERS = ("get_output", "get_data")
+_NO_OUTPUT = object()
+
+
+def _is_complete(stream):
+    try:
+        return getattr(stream, "is_complete", None) is True
+    except Exception:
+        return False
+
+
+def _stream_usage(stream, budget):
+    # The same run-local counters a run records, read from the finished result.
+    try:
+        return _OperationUsage(budget).extract(stream)
+    except Exception:
+        # Usage is observation only; never fail the application's stream.
+        return None
+
+
+def _settled_output(stream, default):
+    # Recent SDKs settle a finished stream into the result run() would return,
+    # from the output they already validated; nothing is consumed again.
+    try:
+        return stream.result.output
+    except Exception:
+        return default
+
+
 class _TracedStream:
     """Proxy the entered result; its original manager owns stream cleanup."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, budget=None):
         self._stream = stream
+        self._budget = budget
         self._chunk_count = 0
+        self._final_output = _NO_OUTPUT
 
     def __aiter__(self):
         return self
@@ -420,14 +443,74 @@ class _TracedStream:
 
     # Forward other attributes to underlying stream
     def __getattr__(self, name):
-        return getattr(self._stream, name)
+        value = getattr(self._stream, name)
+        if callable(value) and name in _OUTPUT_STREAMS:
+            return self._observe_stream(value)
+        if callable(value) and name in _OUTPUT_GETTERS:
+            return self._observe_getter(value)
+        return value
+
+    def _observe_stream(self, method):
+        @functools.wraps(method)
+        def observed(*args, **kwargs):
+            items = method(*args, **kwargs)
+            if not hasattr(items, "__aiter__"):
+                return items
+            return self._observe_items(items, bool(kwargs.get("delta")))
+
+        return observed
+
+    async def _observe_items(self, items, delta):
+        # A real async generator, so callers that close generators explicitly
+        # still close the native one.
+        parts = []
+        try:
+            async for item in items:
+                if delta:
+                    parts.append(item)
+                else:
+                    parts = [item]
+                yield item
+        finally:
+            aclose = getattr(items, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        if delta:
+            self._final_output = "".join(str(part) for part in parts)
+        elif parts:
+            self._final_output = parts[-1]
+
+    def _observe_getter(self, method):
+        @functools.wraps(method)
+        def observed(*args, **kwargs):
+            output = method(*args, **kwargs)
+            if not inspect.isawaitable(output):
+                self._final_output = output
+                return output
+            return self._await_output(output)
+
+        return observed
+
+    async def _await_output(self, awaitable):
+        output = await awaitable
+        self._final_output = output
+        return output
+
+    def _record_result(self, span):
+        output = self._final_output
+        if _is_complete(self._stream):
+            # Only a finished stream has the run's usage and final output.
+            _record_usage(span, _stream_usage(self._stream, self._budget))
+            output = _settled_output(self._stream, output)
+        if output is not _NO_OUTPUT:
+            _record_output_value(span, output)
 
 
 class _AwaitableTracedStream(_TracedStream):
     """Manage cleanup for coroutine factories without changing native streams."""
 
-    def __init__(self, stream, span, start_time):
-        super().__init__(stream)
+    def __init__(self, stream, span, start_time, budget=None):
+        super().__init__(stream, budget)
         self._context_manager = stream
         self._span = span
         self._start_time = start_time
@@ -462,12 +545,14 @@ class _AwaitableTracedStream(_TracedStream):
         self._span.set_attribute(PydanticAIAttributes.STREAM_CHUNK_COUNT, self._chunk_count)
         if error is not None:
             self._span.set_attribute(PydanticAIAttributes.IS_ERROR, True)
+            self._span.set_attribute(PydanticAIAttributes.ERROR_TYPE, type(error).__name__)
             self._span.set_attribute(PydanticAIAttributes.ERROR_MESSAGE, str(error))
             self._span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(error)))
             self._span.record_exception(error)
         else:
             self._span.set_attribute(PydanticAIAttributes.IS_ERROR, False)
             self._span.set_status(trace_api.Status(trace_api.StatusCode.OK))
+        self._record_result(self._span)
         self._span.end()
 
 

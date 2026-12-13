@@ -49,6 +49,28 @@ test("R-D-LOGPROB-REGISTERED: registered token values stay private while ordinar
   expect(clean.choices[0].logprobs.content[1].token).toBe("Hello.");
 });
 
+test("a registered escaped spelling masks the token and its byte alias at export", () => {
+  const secret = "FABLE/123", spelling = String.raw`FABLE\/123`;
+  registerSecret(secret);
+  const { clean } = emit(response([choice("A safe answer.", [spelling, "Hello."])]));
+  const [hidden, visible] = clean.choices[0].logprobs.content;
+  expect(hidden.token).toBe("<redacted>");
+  expect(hidden.bytes).toBe("<redacted>");
+  expect(hidden.top_logprobs[0].token).toBe("<redacted>");
+  expect(visible.token).toBe("Hello.");
+  expect(visible.bytes).toEqual(entry("Hello.").bytes);
+});
+
+test("the final span name uses its export secret snapshot", () => {
+  registerSecret("FABLE/123");
+  const source = span({});
+  source.name = String.raw`pre \"FABLE\/123\" post`;
+  const filter = privacyFilter();
+  const first = filter.span(source);
+  expect(first.name).toBe(String.raw`pre \"<redacted>\" post`);
+  expect(filter.span(first).name).toBe(first.name);
+});
+
 test("R-D-LOGPROB-SHAPE: credential-shaped token values are masked without registration", () => {
   visible();
   const shaped = "sk-" + "Q".repeat(24); // Constructed fixture, not a real key.

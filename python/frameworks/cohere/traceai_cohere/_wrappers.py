@@ -20,7 +20,7 @@ from traceai_cohere._response_attributes_extractor import (
     _EmbedResponseAttributesExtractor,
     _RerankResponseAttributesExtractor,
 )
-from traceai_cohere._utils import _finish_tracing, _to_dict
+from traceai_cohere._utils import _finish_tracing, _input_hidden, _response_dict, _response_side, _to_dict
 from traceai_cohere._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class _ChatWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -121,7 +121,7 @@ class _ChatWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -142,7 +142,7 @@ class _AsyncChatWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,
@@ -175,7 +175,7 @@ class _AsyncChatWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -196,7 +196,7 @@ class _ChatStreamWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _ChatRequestAttributesExtractor()
-        self._response_extractor = _ChatResponseAttributesExtractor()
+        self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -268,6 +268,8 @@ class _ChatStreamWrapper(_WithTracer):
             else:
                 try:
                     final_response["text"] = "".join(content_parts)
+                    if _input_hidden(self._tracer):
+                        final_response = _response_side(final_response)
                     span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, safe_json_dumps(raw_chunks[-5:]))  # Last 5 chunks
                     span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, "".join(content_parts))
 
@@ -360,11 +362,10 @@ class _AsyncChatStreamWrapper(_ChatStreamWrapper):
         else:
             try:
                 final_response["text"] = "".join(content_parts)
-                # Legacy provider-specific tool fields do not pass through
-                # the core's canonical output-message masking rules.
-                if (self._config.hide_outputs or self._config.hide_output_messages
-                        or self._config.hide_output_text):
-                    final_response.pop("tool_calls", None)
+                if _input_hidden(self._tracer):
+                    final_response = _response_side(final_response)
+                # Provider-specific tool call fields are filtered by the
+                # response extractor under the output hide settings.
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -421,7 +422,7 @@ class _EmbedWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -475,7 +476,7 @@ class _AsyncEmbedWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -496,7 +497,7 @@ class _RerankWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor()
+        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -529,7 +530,7 @@ class _RerankWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -550,7 +551,7 @@ class _AsyncRerankWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor()
+        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,
@@ -583,7 +584,7 @@ class _AsyncRerankWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _to_dict(response)
+                response_dict = _response_dict(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,

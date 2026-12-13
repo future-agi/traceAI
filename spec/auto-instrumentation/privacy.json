@@ -1,16 +1,16 @@
 {
-  "version": 3,
+  "version": 4,
   "scalar_metrics": {
     "version": 6,
     "canonical_decimal": {
-      "ruling": "LANE-CALL-NIKM4-5A-I1-DIGIT-STRING-COUNTS-r2 with I1-R10B A-DIGIT-CONFINED",
+      "ruling": "A declared canonical-decimal counter keeps a full decimal count string with a safe-integer value, unless the string has base64 shape.",
       "regex": "^(0|[1-9][0-9]{0,15})$",
       "max_chars": 16,
       "base64_min_chars": 4,
       "keys": ["gen_ai.audio.bytes"],
       "scope": "Only declared canonical-decimal counters consult this rule. gen_ai.audio.bytes keeps full canonical decimal strings with a safe-integer numeric value unless they have base64 shape at or above base64_min_chars. elevenlabs.audio.bytes never grants a string role. The four-character shape threshold is not a special case for one count. Preserve accepted string types; no signs, leading zeros, fractions, exponents, whitespace or final newline. Other G4 core/detail keys retain their original scalar roles, including arbitrary strings and literal undefined. This rule does not change Q8b NON_CONTENT types."
     },
-    "ruling": "TRACEAI-I1-G3-G4-POLICY-SCOPE-RULING-r1-FISEC G4",
+    "ruling": "Only exact declared usage and metric keys get a scalar metric role, and media, credential and secret signals always take precedence over it.",
     "scope": "Closed exact complete keys in the declared usage/metrics containers only. Case, punctuation, prefixes, suffixes and array indices are not aliases. A nested object path must equal the complete key. gen_ai.audio and elevenlabs.audio are metric containers only for their listed bytes counters, not for arbitrary audio members. Their nonnegative_safe_integer value_type grants a role to finite nonnegative safe-integer numbers; only gen_ai.audio.bytes additionally accepts strings under canonical_decimal. gen_ai.usage.cache_read_tokens.audio also accepts only nonnegative safe-integer numbers, never strings. All other inputs on these typed counters retain the role-free media policy. Other declared metrics keep their original number/boolean/string roles without decimal validation.",
     "precedence": "Scalar role only removes structural media classification caused by the metric spelling. Explicit media/type hints on any ancestor, inherited media/audio, established media payload ancestry, credential ancestry and known numeric/string secrets take precedence. On the two typed byte counters only, base64-shaped strings at or above canonical_decimal.base64_min_chars cannot obtain a role, even when numerically safe. Magic bytes, data URIs and other independent value checks still apply. A counter leaf under established media payload ancestry cannot use the usage metadata boundary to escape omission. Private payload-role ancestry survives parsed, stringified and diagnostic JSON handoffs; resetting a JSON root never grants a metric role. Metric-looking descendants reached through this retained payload origin remain payload, including numeric/bool scalars and numeric/bool arrays; ordinary metadata text boundaries are unchanged.",
     "arrays": "Arrays never receive the scalar metric role. Nonempty numeric/bool media payload arrays are omitted; existing string/object array walking and empty-array behavior remain unchanged.",
@@ -72,7 +72,8 @@
     "source_ownership": {
       "version": 1,
       "registered_matches": "Match original text before independent owners or syntax rewrites. Preserve minimum eight characters, longest-first matching and replacement-sentinel segments. A crossing match consumes the affected complete JSON/string owner and overlapping prose bytes; never restore bare-media scanning over reconstructed URL/JSON syntax.",
-      "json_reuse": "Never reuse raw duplicate members merely because surviving parsed values compare equal. Nonnumeric discarded values force sanitized rendering. Retained numeric/sentinel duplicates require every original numeric occurrence to pass its full path, MIME, payload and source-lexeme policy; fixed sentinels are checked for registered substrings. Preserve unrelated original numeric lexemes in every structural edit. Raw escaped registered strings are redacted at their source owner, not by injecting unescaped markers into JSON."
+      "json_reuse": "Never reuse raw duplicate members merely because surviving parsed values compare equal. Nonnumeric discarded values force sanitized rendering. Retained numeric/sentinel duplicates require every original numeric occurrence to pass its full path, MIME, payload and source-lexeme policy; fixed sentinels are checked for registered substrings. Preserve unrelated original numeric lexemes in every structural edit. Raw escaped registered strings are redacted at their source owner, not by injecting unescaped markers into JSON.",
+      "escaped_spellings": "Exact registered secrets and the URL catalog's userinfo and sensitive query value edits are also recognized through one layer of JSON string escapes in every exported text value and text key, for recognition only. Read once, left to right: a backslash and one of quote, backslash, slash, b, f, n, r or t is one character; a backslash, a lowercase u and four ASCII hexadecimal digits of either case is one code unit, and an escaped high surrogate immediately followed by an escaped low surrogate is one character. A decoded character is never read again as part of an escape. A backslash that starts no complete escape (any other next character, a u without four hexadecimal digits, or the end of the text) is a boundary on its own, and the next character is read as ordinary text; a complete u escape of a surrogate that is not half of an adjacent high/low pair is a boundary of its six characters. Boundaries keep their spelling (no U+FFFD), and no secret match holds a boundary, the placeholder or an omission marker. Secrets: the same effective snapshot and eight-character minimum, exact match, no case folding or normalization; overlapping coverage coalesces. URLs: tokens of the existing grammar on the decoded view (HTTP(S), or a relative / or ? reference at a text boundary) whose source holds an escape; the userinfo edit owns user:password only, and a sensitive query value edit owns the value only (the placeholder for a credential or signed name, the omission marker for a media value, the placeholder from a credential pair after a second ? to the end of the value), with one percent-read and no recursive decoding; a URL edit stops before an omission marker. No credential-name, value-shape or media heuristic runs on decoded prose. Each decoded character maps to its half-open source interval; an edit owns the source from the start of its first character to the end of its last, and everything else keeps its original spelling (an escaped scheme stays escaped). On a final exported string these edits and the escaped-separator sweep's edits are computed on the same base, merged by position (overlapping edits become one placeholder) and written once; inside a parsed JSON document each logical string (leaf or key) is read on its own before the document is serialized again, and the container's own escapes are not decoded. The read is forward-only and charged to max_text_chars, and every decoded query name passes the name path budget; exhaustion makes the whole exported value the placeholder. A second export is byte-identical."
     },
     "patterns": [
       {
@@ -131,6 +132,17 @@
         "example": "Set-Cookie"
       }
     ],
+    "vocabulary": {
+      "words": [
+        "pwd",
+        "pass",
+        "passphrase",
+        "passwd",
+        "passcode",
+        "pin"
+      ],
+      "match": "Besides the patterns, a name is a credential name when one of these words is the whole name or one of its segments, at every site: query, fragment and URL path pairs, JSON and map keys, attribute keys and the credential pair rule. A segment is a maximal run of Unicode letters and decimal digits (categories Lu, Ll, Lt, Lm, Lo and Nd); every other character delimits it (for example '-', '_', '.', '/', '[', ']', ':', '?', '=', '&', ';', ',', '%' and space), and so does the change from a lowercase letter to an uppercase one (dbPass, db.pwd, user-pin, X-Pin). Words compare in lowercase. As for the patterns, the rule is tested per path component and then on the whole name, and an excluded component is not tested. Over-redaction (a name such as pin) fails closed."
+    },
     "exclusions": [
       {
         "id": "tokens",
@@ -391,7 +403,6 @@
     ],
     "missed_name_sources": [
       {
-        "review": "round4-final-node-r4.txt",
         "names": [
           "x-goog-api-key",
           "anthropic-api-key",
@@ -399,7 +410,6 @@
         ]
       },
       {
-        "review": "round4-final-csharp-r4.txt",
         "names": [
           "authorization_token",
           "client_secret",
@@ -407,32 +417,27 @@
         ]
       },
       {
-        "review": "round4-final-node-genkit.txt",
         "names": [
           "apiKey",
           "X-Amz-Signature"
         ]
       },
       {
-        "review": "round4-final-node-mastra.txt",
         "names": [
           "api_key"
         ]
       },
       {
-        "review": "round4-final-py-agentscope.txt",
         "names": [
           "Authorization"
         ]
       },
       {
-        "review": "round4-final-python-r4.txt",
         "names": [
           "Authorization"
         ]
       },
       {
-        "review": "round4-final-launcher.txt",
         "names": [
           "api_key",
           "secret_key",
@@ -440,14 +445,12 @@
         ]
       },
       {
-        "review": "round5-final-go-s5.txt",
         "names": [
           "client_secret",
           "Proxy-Authorization"
         ]
       },
       {
-        "review": "round5-final-java-s5.txt",
         "names": [
           "X-Auth-Token",
           "passwd",
@@ -455,14 +458,12 @@
         ]
       },
       {
-        "review": "round5-final-genkit-s5.txt",
         "names": [
           "x-vault-token",
           "database_password"
         ]
       },
       {
-        "review": "round5-final-python-s5.txt",
         "names": [
           "X-Session-Id",
           "auth_token",
@@ -470,7 +471,6 @@
         ]
       },
       {
-        "review": "round5-final-csharp-s5.txt",
         "names": [
           "key",
           "passwd",
@@ -480,7 +480,6 @@
         ]
       },
       {
-        "review": "round5-final-ruby-s5.txt",
         "names": [
           "x-access-token",
           "private-token",
@@ -495,7 +494,7 @@
     "value_shapes": [
       {
         "id": "provider-api-key",
-        "regex": "\\bsk-[A-Za-z0-9_-]{20,}\\b",
+        "regex": "\\bsk-[A-Za-z0-9_-]{20,}",
         "flags": "",
         "reason": "Bare long provider-key shape; applies to values, never an exemption."
       },
@@ -507,7 +506,7 @@
       },
       {
         "id": "jwt",
-        "regex": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
+        "regex": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}",
         "flags": "",
         "reason": "Three-segment JWT-shaped credential value."
       },

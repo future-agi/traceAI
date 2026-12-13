@@ -67,7 +67,7 @@ test("camel/snake aliases, credential redaction, content and error switches", ()
       },
       config,
     ).input,
-    '{"secret":"[REDACTED]"}',
+    '{"secret":"<redacted>"}',
   );
   assert.equal(
     normalizeHook(

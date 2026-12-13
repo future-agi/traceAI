@@ -1,0 +1,242 @@
+"""Regression tests for OME-1697: query() tracing and gen_ai.span.kind mapping."""
+
+from __future__ import annotations
+
+import sys
+import types
+from dataclasses import dataclass, field
+from typing import Any, Dict, List
+
+import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from traceai_claude_agent_sdk._attributes import ClaudeAgentAttributes
+from traceai_claude_agent_sdk._hooks import (
+    clear_active_tool_spans,
+    clear_parent_span,
+    create_post_tool_use_hook,
+    create_pre_tool_use_hook,
+)
+from traceai_claude_agent_sdk._instrumentor import ClaudeAgentInstrumentor
+
+
+@dataclass
+class TextBlock:
+    text: str
+
+
+@dataclass
+class AssistantMessage:
+    content: List[Any]
+    model: str = "claude-sonnet-4-5"
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 12
+    output_tokens: int = 8
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+
+@dataclass
+class ResultMessage:
+    usage: Usage = field(default_factory=Usage)
+    total_cost_usd: float = 0.001
+    duration_ms: int = 100
+    duration_api_ms: int = 80
+    session_id: str = "sess-1"
+    num_turns: int = 1
+    is_error: bool = False
+
+
+@dataclass
+class HookMatcher:
+    matcher: Any = None
+    hooks: List[Any] = field(default_factory=list)
+
+
+@dataclass
+class FakeOptions:
+    model: str = "claude-sonnet-4-5"
+    hooks: Dict[str, List[Any]] = field(default_factory=dict)
+    allowed_tools: List[str] = field(default_factory=lambda: ["Read"])
+
+
+@pytest.mark.asyncio
+async def test_query_entry_point_is_traced_and_sets_gen_ai_span_kind(monkeypatch):
+    """OME-1697: claude_agent_sdk.query() emits AGENT conversation and LLM turn spans with gen_ai.span.kind."""
+    fake_mod = types.ModuleType("claude_agent_sdk")
+
+    class FakeClient:
+        def __init__(self, options=None):
+            self.options = options
+
+        async def query(self, prompt):
+            self._p = prompt
+
+        async def receive_response(self):
+            yield AssistantMessage(content=[TextBlock("hello")])
+            yield ResultMessage()
+
+    async def fake_query(prompt, options=None):
+        yield AssistantMessage(content=[TextBlock(f"echo: {prompt}")])
+        yield ResultMessage()
+
+    fake_mod.ClaudeSDKClient = FakeClient
+    fake_mod.query = fake_query
+    fake_mod.HookMatcher = HookMatcher
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake_mod)
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    # Reset singleton for clean test isolation
+    ClaudeAgentInstrumentor._instance = None
+    ClaudeAgentInstrumentor._is_instrumented = False
+    instrumentor = ClaudeAgentInstrumentor()
+
+    instrumentor.instrument(tracer_provider=provider, skip_dep_check=True)
+    try:
+        opts = FakeOptions()
+        received = [msg async for msg in fake_mod.query(prompt="hi", options=opts)]
+        assert len(received) == 2
+        assert "PreToolUse" in opts.hooks and len(opts.hooks["PreToolUse"]) == 1
+
+        spans = exporter.get_finished_spans()
+        by_name = {s.name: s for s in spans}
+        assert "claude_agent.conversation" in by_name
+        assert "claude_agent.assistant_turn" in by_name
+
+        conv = by_name["claude_agent.conversation"]
+        turn = by_name["claude_agent.assistant_turn"]
+        assert conv.attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "AGENT"
+        assert conv.attributes[ClaudeAgentAttributes.SPAN_KIND] == "conversation"
+        assert turn.attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "LLM"
+        assert turn.attributes[ClaudeAgentAttributes.SPAN_KIND] == "assistant_turn"
+        assert turn.parent.span_id == conv.context.span_id
+    finally:
+        instrumentor.uninstrument()
+        assert fake_mod.query is fake_query
+        assert fake_mod.ClaudeSDKClient is FakeClient
+        ClaudeAgentInstrumentor._instance = None
+        ClaudeAgentInstrumentor._is_instrumented = False
+
+
+@pytest.mark.asyncio
+async def test_tool_and_subagent_hooks_set_gen_ai_span_kind():
+    """OME-1697: Tool hooks set gen_ai.span.kind=TOOL and subagent launches set AGENT."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test-hooks")
+
+    clear_parent_span()
+    clear_active_tool_spans()
+    pre = create_pre_tool_use_hook(tracer)
+    post = create_post_tool_use_hook(tracer)
+
+    await pre({"tool_name": "Read", "tool_input": {"file_path": "/tmp/a"}}, "tu-1", None)
+    await post({"tool_name": "Read", "tool_response": "ok"}, "tu-1", None)
+
+    await pre({"tool_name": "Task", "tool_input": {"subagent_type": "explore", "prompt": "check"}}, "tu-2", None)
+    await post({"tool_name": "Task", "tool_response": "done"}, "tu-2", None)
+
+    spans = {s.name: s for s in exporter.get_finished_spans()}
+    assert spans["tool.Read"].attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "TOOL"
+    assert spans["tool.Task"].attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "AGENT"
+
+
+@pytest.mark.asyncio
+async def test_claude_sdk_client_sets_gen_ai_span_kind(monkeypatch):
+    """ClaudeSDKClient conversation and assistant_turn spans carry gen_ai.span.kind."""
+    fake_mod = types.ModuleType("claude_agent_sdk")
+
+    class FakeClient:
+        def __init__(self, options=None):
+            self.options = options
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def query(self, prompt):
+            self._p = prompt
+
+        async def receive_response(self):
+            yield AssistantMessage(content=[TextBlock(f"reply: {self._p}")])
+            yield ResultMessage()
+
+    async def fake_query(prompt, options=None):
+        yield AssistantMessage(content=[TextBlock(prompt)])
+        yield ResultMessage()
+
+    fake_mod.ClaudeSDKClient = FakeClient
+    fake_mod.query = fake_query
+    fake_mod.HookMatcher = HookMatcher
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake_mod)
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    ClaudeAgentInstrumentor._instance = None
+    ClaudeAgentInstrumentor._is_instrumented = False
+    instrumentor = ClaudeAgentInstrumentor()
+
+    instrumentor.instrument(tracer_provider=provider, skip_dep_check=True)
+    try:
+        async with fake_mod.ClaudeSDKClient(options=FakeOptions()) as client:
+            await client.query("hello client")
+            received = [msg async for msg in client.receive_response()]
+        assert len(received) == 2
+
+        spans = exporter.get_finished_spans()
+        by_name = {s.name: s for s in spans}
+        assert "claude_agent.conversation" in by_name
+        assert "claude_agent.assistant_turn" in by_name
+        conv = by_name["claude_agent.conversation"]
+        turn = by_name["claude_agent.assistant_turn"]
+        assert conv.attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "AGENT"
+        assert turn.attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "LLM"
+    finally:
+        instrumentor.uninstrument()
+        ClaudeAgentInstrumentor._instance = None
+        ClaudeAgentInstrumentor._is_instrumented = False
+
+
+def test_repeated_query_calls_do_not_duplicate_tracing_hooks():
+    """Reusing one options object across multiple query() calls must inject tracing hooks once."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from traceai_claude_agent_sdk._client_wrapper import inject_tracing_hooks
+
+    class _FakeHookMatcher:
+        def __init__(self, matcher=None, hooks=None):
+            self.matcher = matcher
+            self.hooks = hooks or []
+
+    fake_sdk = SimpleNamespace(HookMatcher=_FakeHookMatcher)
+    import sys
+
+    prev = sys.modules.get("claude_agent_sdk")
+    sys.modules["claude_agent_sdk"] = fake_sdk  # type: ignore[assignment]
+    try:
+        opts = SimpleNamespace(hooks={"PreToolUse": [_FakeHookMatcher(hooks=[lambda *a: None])]})
+        tracer = MagicMock()
+        for _ in range(3):
+            inject_tracing_hooks(opts, tracer)
+        assert len(opts.hooks["PreToolUse"]) == 2  # 1 tracing hook + 1 user hook
+        assert len(opts.hooks["PostToolUse"]) == 1
+        assert len(opts.hooks["SubagentStart"]) == 1
+    finally:
+        if prev is None:
+            sys.modules.pop("claude_agent_sdk", None)
+        else:
+            sys.modules["claude_agent_sdk"] = prev
