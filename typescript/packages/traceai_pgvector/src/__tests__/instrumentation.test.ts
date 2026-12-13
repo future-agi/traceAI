@@ -523,4 +523,77 @@ describe("PgVector vector-only mode", () => {
     expect(exporter.getFinishedSpans()).toHaveLength(3);
     inst.disable();
   });
+
+  function vectorOnlyClient() {
+    const inst = makeInstrumentation(true);
+    // A traced query returns a new Promise that ends the span; a skipped one
+    // returns the driver's own Promise.
+    class FakeClient {
+      last?: Promise<unknown>;
+      query(_sql: unknown, _values?: unknown) {
+        this.last = Promise.resolve({ rows: [], rowCount: 0 });
+        return this.last;
+      }
+    }
+    inst.manuallyInstrument({ Client: FakeClient });
+    return { inst, client: new FakeClient() };
+  }
+
+  it("runs ordinary queries without a span and returns the driver's own result", async () => {
+    const { inst, client } = vectorOnlyClient();
+    for (const text of ["SELECT * FROM users WHERE email = $1", "INSERT INTO orders (total) VALUES ($1)", "UPDATE carts SET items = $1"]) {
+      const returned = client.query(text, ["value"]);
+      expect(returned).toBe(client.last);
+      await returned;
+    }
+    const returned = client.query({ text: "DELETE FROM sessions" });
+    expect(returned).toBe(client.last);
+    await returned;
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+    inst.disable();
+  });
+
+  it.each([
+    "SELECT id FROM docs WHERE to_tsvector('english', body) @@ plainto_tsquery($1)",
+    "SELECT id FROM docs WHERE array_to_tsvector(tags) @@ to_tsquery($1)",
+    "SELECT id FROM docs WHERE body_tsv @@ $1::tsquery AND body_tsv = $2::tsvector",
+    "SELECT name FROM places ORDER BY geom <-> ST_SetSRID(ST_MakePoint($1, $2), 4326) LIMIT 5",
+    "SELECT name FROM places ORDER BY geom <#> $1::geometry LIMIT 5",
+    "SELECT name FROM users ORDER BY name <-> 'jon' LIMIT 3",
+    "SELECT name, similarity(name, $1) FROM users ORDER BY name <-> $1 LIMIT 3",
+    // pg_trgm word-distance and PostGIS box-distance operators.
+    "SELECT name FROM users ORDER BY name <<-> $1 LIMIT 3",
+    "SELECT name FROM users ORDER BY name <->> $1 LIMIT 3",
+    "SELECT name FROM users ORDER BY name <<<-> $1 LIMIT 3",
+    "SELECT name FROM users ORDER BY name <->>> $1 LIMIT 3",
+    "SELECT name FROM places ORDER BY geom <<->> $1 LIMIT 5",
+    "SELECT name FROM places ORDER BY geom <<#>> $1 LIMIT 5",
+    // Typed geometric literals as the other operand.
+    "SELECT id FROM shops ORDER BY location <-> point '(1,2)' LIMIT 5",
+    "SELECT id FROM zones ORDER BY area <-> circle '<(0,0),1>' LIMIT 5",
+    "SELECT name FROM places ORDER BY geom <-> geometry 'SRID=4326;POINT(1 2)' LIMIT 5",
+    // Operators that appear only inside literals or comments.
+    "SELECT '<=>' AS operator /* <-> */ FROM documents",
+  ])("runs full-text, PostGIS and trigram queries without a span: %s", async (text) => {
+    const { inst, client } = vectorOnlyClient();
+    const returned = client.query(text, ["value"]);
+    expect(returned).toBe(client.last);
+    await returned;
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+    inst.disable();
+  });
+
+  it.each([
+    "SELECT id FROM items ORDER BY embedding <=> $1 LIMIT 5",
+    "INSERT INTO items (embedding) VALUES ($1::vector)",
+    "INSERT INTO items (embedding) VALUES (vector($1))",
+    "SELECT id FROM items ORDER BY embedding <-> $1 LIMIT 5",
+    "SELECT id FROM items ORDER BY embedding <#> '[0.1,0.2]' LIMIT 5",
+    "SELECT id FROM items ORDER BY embedding::halfvec(2) <+> $1::halfvec(2) LIMIT 5",
+  ])("traces pgvector queries, untyped parameters and vector literals: %s", async (text) => {
+    const { inst, client } = vectorOnlyClient();
+    await client.query(text, ["[0.1,0.2]"]);
+    expect(exporter.getFinishedSpans()).toHaveLength(1);
+    inst.disable();
+  });
 });

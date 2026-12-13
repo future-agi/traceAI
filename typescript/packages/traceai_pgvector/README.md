@@ -90,10 +90,32 @@ new PgVectorInstrumentation({
 | `captureQueries` | Includes SQL text, truncated after 1,000 characters; defaults to `false`. |
 | `captureStatements` | Deprecated alias for `captureQueries`. An explicit `captureQueries` value takes precedence. |
 | `captureParameters`, `captureQueryVectors`, `captureResultVectors` | Deprecated, ignored settings. Raw parameters, vectors, and row contents are never exported by this package. |
+| `vectorOnly` | Traces only queries that look like vector queries (see [Vector-only mode](#vector-only-mode)); every other query runs without a span. Defaults to `false`. `@traceai/auto` turns this on when it enables pgvector. |
 
 `traceConfig.hideInputs` and `hideInputText` suppress SQL even when `captureQueries` is enabled. Use `hideErrorDetails` to suppress exception text and stacks; it is also enabled by default when `hideInputs` or `hideOutputs` is true. These are the real fi-core options, not `maskInputs` or `maskOutputs`. Corresponding fi-core environment settings, including `FI_HIDE_INPUTS` and `FI_HIDE_ERROR_DETAILS`, also apply.
 
 SQL and database error messages can contain sensitive data. Leave statement capture off unless you need it, and enable error-detail hiding for applications that process private content.
+
+### Vector-only mode
+
+With `vectorOnly: true`, the query text decides. Comments and quoted identifiers are ignored, and operators inside string literals do not count. A query is traced when it has:
+
+- a pgvector-only distance operator: `<=>`, `<+>`, `<~>` or `<%>`;
+- a cast to `vector`, `halfvec` or `sparsevec`, or one of those names followed by `(`, as in `$1::vector` or `vector(3)`;
+- a `CREATE INDEX ... USING hnsw` or `USING ivfflat` statement; or
+- the `<->` or `<#>` operator on its own, unless the same query also has one of these:
+  - a function call whose name starts with `ST_`, as PostGIS functions do;
+  - a cast to `geometry`, `geography`, `box2d`, `box3d`, `box`, `point`, `polygon` or `circle`;
+  - one of those type names and a quoted literal right after the operator, such as `<-> point '(1,2)'`;
+  - a `similarity`, `word_similarity` or `strict_word_similarity` call;
+  - a full-text search function such as `to_tsvector(...)` or `plainto_tsquery(...)`, or a cast to `tsvector` or `tsquery`;
+  - a quoted literal right after the operator that does not start with `[`, such as `<-> 'jon'` (a vector literal such as `'[0.1,0.2]'` still counts).
+
+`<->` and `<#>` inside a longer operator do not count: the trigram word-distance operators `<<->`, `<->>`, `<<<->` and `<->>>`, and the PostGIS box-distance operators `<<->>` and `<<#>>`.
+
+A `<->` or `<#>` query whose other operand is an untyped parameter, such as `ORDER BY embedding <-> $1`, is traced, because the query text cannot tell it from vector search. That includes trigram and PostGIS nearest-neighbour queries written that way, such as `ORDER BY name <-> $1` on a text column. Every other query runs without a span.
+
+The same rules decide span metadata when `vectorOnly` is off: a `SELECT` or `WITH` query with a distance operator that counts becomes a `pgvector vectorSearch` span.
 
 ## Span behavior
 
@@ -101,13 +123,13 @@ SQL and database error messages can contain sensitive data. Leave statement capt
 - Promise and callback queries end on completion, not on submission. Callback returns, callback context, synchronous errors, and result/error objects retain the driver's behavior.
 - `pg.Query` and EventEmitter-style Submittables end on their callback, `end`, or `error`. Custom Submittables that are immutable or have neither a callback nor an emitter pass through without a span.
 - This package does not instrument connection setup or pool acquisition. A pool acquisition failure is not a query execution.
-- Ordinary SQL has database attributes but no `fi.span.kind=VECTOR_DB`. Vector detection is heuristic: it recognizes distance operators and explicit vector types, not your database schema. Inserts without a vector cast may therefore remain ordinary database spans.
+- Every traced query has `fi.span.kind=VECTOR_DB`. Only a `SELECT` or `WITH` query with a pgvector distance operator gets vector search metadata. Vector detection is heuristic: it recognizes distance operators and explicit vector types, not your database schema (see [Vector-only mode](#vector-only-mode)).
 
 | Attribute | Meaning |
 | --- | --- |
 | `db.system` | `postgresql` |
 | `db.operation.name` | `query`, `insert`, `update`, `delete`, or `vectorSearch` |
-| `fi.span.kind` | `VECTOR_DB` only when vector syntax is detected |
+| `fi.span.kind` | `VECTOR_DB` on every traced query |
 | `db.operation.type` | `vector_search` when a distance operator is detected |
 | `db.vector.distance_metric` | `l2`, `inner_product`, `cosine`, `l1`, `hamming`, or `jaccard` |
 | `db.vector.query.dimensions` | Dimensions of a dense numeric vector parameter directly following a distance operator, including `pgvector.toSql()` strings |
@@ -126,11 +148,19 @@ No table name is guessed from arbitrary SQL, and no metrics or logs exporter is 
 
 **No vector dimensions:** use `pgvector.toSql()` for a dense vector parameter immediately following the distance operator. SQL expressions, column-to-column comparisons, and sparse/bit vectors do not expose dense query dimensions.
 
+## Upgrade notes
+
+Upgrading from 0.1.x changes the span shape:
+
+- Span names are `pgvector vectorSearch` for a `SELECT` or `WITH` query with a pgvector distance operator, and `pgvector insert`, `pgvector update`, `pgvector delete` or `pgvector query` for everything else, named after the SQL command.
+- A statement that is not a `SELECT` or `WITH` query is no longer named `pgvector vectorSearch`. For example, an `INSERT` with a `::vector` cast is now `pgvector insert`, with no `db.operation.type=vector_search`.
+- A `<->` or `<#>` query that is PostGIS, trigram or full-text distance (see [Vector-only mode](#vector-only-mode)) is now `pgvector query`, not `pgvector vectorSearch`.
+- `fi.span.kind=VECTOR_DB` is still set on every traced query.
+- `db.collection.name` is no longer set: no table name is guessed from SQL.
+- `db.vector.distance_metric` now also reports `l1`, `hamming` and `jaccard`. `db.vector.query.top_k` now reads a bound `LIMIT` parameter, and `db.vector.query.dimensions` reads only the parameter right after the distance operator.
+- `Pool.query` no longer produces a second span for the same query.
+- `vectorOnly: true` keeps tracing only pgvector queries. Operators inside string literals and comments no longer count.
+
 ## License
 
 Apache-2.0
-
-## Upgrade Notes
-
-- `vectorOnly: true` traces only pgvector queries (skipping non-vector SQL without creating spans) using the same unified classifier that populates vector query metadata.
-- All traced `pg` queries preserve `fi.span.kind=VECTOR_DB` for backward compatibility with existing filters and alerts. Vector similarity queries (`SELECT`/`WITH` with a pgvector distance operator) emit `pgvector vectorSearch` spans with `db.operation.type=vector_search` and `db.vector.distance_metric`; `INSERT`/`UPDATE`/`DELETE` emit `pgvector insert`/`pgvector update`/`pgvector delete`; other SQL emits `pgvector query`.

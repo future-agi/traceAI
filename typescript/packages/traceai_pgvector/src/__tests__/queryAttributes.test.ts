@@ -1,4 +1,4 @@
-import { queryAttributes } from "../queryAttributes";
+import { isVectorOnlyQuery, queryAttributes } from "../queryAttributes";
 
 describe("vector query metadata", () => {
   test.each([
@@ -50,5 +50,24 @@ describe("vector query metadata", () => {
     expect(attributes["db.vector.query.top_k"]).toBeUndefined();
     expect(attributes["db.vector.query.dimensions"]).toBeUndefined();
     expect(JSON.stringify(attributes)).not.toContain("private");
+  });
+
+  test.each([
+    ["SELECT '<=>'", false],
+    ["SELECT 1 /* <-> */", false],
+    ["SELECT name FROM users ORDER BY name <<-> $1", false],
+    ["SELECT name FROM places ORDER BY geom <<#>> $1", false],
+    ["SELECT name FROM places ORDER BY geom <#> $1::geometry", false],
+    ["SELECT name FROM users ORDER BY name <-> 'jon'", false],
+    ["SELECT id FROM shops ORDER BY location <-> point '(1,2)'", false],
+    ["SELECT id FROM docs ORDER BY embedding <=> $1", true],
+    ["SELECT id FROM docs ORDER BY embedding <-> $1", true],
+    ["SELECT id FROM docs ORDER BY embedding <#> '[0.1,0.2]'", true],
+    ["SELECT id FROM docs ORDER BY embedding <+> $1::halfvec(2)", true],
+  ])("vectorOnly gate and vector search metadata agree: %s", (sql, vector) => {
+    const { name, attributes } = queryAttributes(sql, []);
+    expect(isVectorOnlyQuery(sql)).toBe(vector);
+    expect(attributes["db.operation.type"] === "vector_search").toBe(vector);
+    expect(name).toBe(vector ? "pgvector vectorSearch" : "pgvector query");
   });
 });
