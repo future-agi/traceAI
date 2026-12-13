@@ -1,5 +1,6 @@
 import logging
 from abc import ABC
+from collections.abc import Iterable
 from contextlib import contextmanager
 from itertools import chain
 from typing import (
@@ -15,6 +16,8 @@ from typing import (
 )
 
 import opentelemetry.context as context_api
+from anthropic import AsyncStream, Stream
+from anthropic._response import BaseAPIResponse
 from anthropic.types import Message, MessageTokensCount, TextBlock, ToolUseBlock
 from fi_instrumentation import get_attributes_from_context, safe_json_dumps
 from fi_instrumentation.fi_types import (
@@ -33,6 +36,7 @@ from fi_instrumentation.fi_types import (
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
 from traceai_anthropic._native import _NativeTracing
+from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
 from traceai_anthropic._utils import _finish_request_error
 from traceai_anthropic._with_span import _WithSpan
@@ -42,6 +46,15 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+_RAW_RESPONSE_TYPES = (BaseAPIResponse,)
+try:
+    from anthropic._legacy_response import LegacyAPIResponse
+except ImportError:
+    # SDK 2.x removed the legacy raw response in favor of APIResponse.
+    pass
+else:
+    _RAW_RESPONSE_TYPES += (LegacyAPIResponse,)
 
 
 class _WithTracer(ABC):
@@ -250,6 +263,16 @@ class _AsyncCompletionsWrapper(_WithTracer):
                 return response
 
 
+def _snapshot_messages(kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Share a reusable message sequence between telemetry and the SDK."""
+    messages = kwargs.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple)):
+        # An iterable may share a single iterator without implementing __next__.
+        # Copy kwargs, not the message values, and retain ordinary sequences as-is.
+        return {**kwargs, "messages": list(messages)}
+    return kwargs
+
+
 class _MessagesWrapper(_BaseWrapper):
     """
     Wrapper for the pipeline processing
@@ -267,6 +290,7 @@ class _MessagesWrapper(_BaseWrapper):
             return wrapped(*args, **kwargs)
         wrapped = self._without_native_span(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_input_messages = dict(arguments).pop("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -301,46 +325,11 @@ class _MessagesWrapper(_BaseWrapper):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-                streaming = kwargs.get("stream", False)
-                if not streaming:
-                    span.set_attributes(dict(_get_raw_output(response)))
-
-                # Get output content
-                output_content = None
-                if hasattr(response, "content"):
-                    if isinstance(response.content, list):
-                        for block in response.content:
-                            if hasattr(block, "text"):
-                                output_content = block.text
-                                break
-                            elif isinstance(block, dict) and "text" in block:
-                                output_content = block["text"]
-                                break
-
-                # Add I/O to span attributes instead of sending separately
-                self._add_io_to_span_attributes(span=span, output_data=output_content)
-
             except BaseException as exception:
                 _finish_request_error(span, exception)
                 raise
+            return _observe_message_response(response, span)
 
-            streaming = kwargs.get("stream", False)
-            if streaming:
-                return _MessagesStream(response, span)
-            else:
-                span.set_status(trace_api.StatusCode.OK)
-                span.set_attributes(
-                    dict(
-                        chain(
-                            _get_llm_model_name_from_response(response),
-                            _get_output_messages(response),
-                            _get_llm_token_counts(response.usage),
-                            _get_outputs(response),
-                        )
-                    )
-                )
-                span.finish_tracing()
-                return response
 
 
 class _AsyncMessagesWrapper(_WithTracer):
@@ -360,6 +349,7 @@ class _AsyncMessagesWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
         wrapped = self._without_native_span_async(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_prompt = dict(arguments).pop("system", None)
         llm_input_messages = dict(arguments).pop("messages", None)
@@ -394,27 +384,36 @@ class _AsyncMessagesWrapper(_WithTracer):
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-                span.set_attributes(dict(_get_raw_output(response)))
             except BaseException as exception:
                 _finish_request_error(span, exception)
                 raise
-            streaming = kwargs.get("stream", False)
-            if streaming:
-                return _MessagesStream(response, span)
-            else:
-                span.set_status(trace_api.StatusCode.OK)
-                span.set_attributes(
-                    dict(
-                        chain(
-                            _get_llm_model_name_from_response(response),
-                            _get_output_messages(response),
-                            _get_llm_token_counts(response.usage),
-                            _get_async_outputs(response),
-                        )
-                    )
-                )
-                span.finish_tracing()
-                return response
+            return _observe_message_response(response, span, is_async=True)
+
+
+def _observe_message_response(response: Any, span: _WithSpan, *, is_async: bool = False) -> Any:
+    if isinstance(response, _RAW_RESPONSE_TYPES):
+        return _RawResponse(response, span, lambda parsed: _observe_message_response(parsed, span, is_async=is_async))
+    if isinstance(response, (Stream, AsyncStream)):
+        return _MessagesStream(response, span)
+    if span.is_finished:
+        return response
+    # A successful provider response must remain successful even if telemetry
+    # extraction fails. Keep usage independent of output serialization/privacy.
+    try:
+        for extract in (
+            lambda: _get_llm_token_counts(getattr(response, "usage", None)),
+            lambda: _get_llm_model_name_from_response(response),
+            lambda: _get_output_messages(response),
+            lambda: _get_async_outputs(response) if is_async else _get_outputs(response),
+        ):
+            try:
+                span.set_attributes(dict(extract()))
+            except Exception:
+                pass
+    finally:
+        span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
+    return response
+
 
 
 class _MessagesCountTokensWrapper(_BaseWrapper):
@@ -433,6 +432,7 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
             return wrapped(*args, **kwargs)
         wrapped = self._without_native_span(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_input_messages = arguments.get("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -642,9 +642,18 @@ def _get_llm_system() -> Iterator[Tuple[str, Any]]:
 
 
 def _get_llm_token_counts(usage: "Usage") -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens
+    if usage is None:
+        return
+    cache_write = getattr(usage, "cache_creation_input_tokens", None)
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    input_tokens = usage.input_tokens + (cache_write or 0) + (cache_read or 0)
+    yield GEN_AI_USAGE_INPUT_TOKENS, input_tokens
     yield GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens
-    yield GEN_AI_USAGE_TOTAL_TOKENS, usage.input_tokens + usage.output_tokens
+    yield GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + usage.output_tokens
+    if cache_write is not None:
+        yield SpanAttributes.GEN_AI_USAGE_CACHE_WRITE_TOKENS, cache_write
+    if cache_read is not None:
+        yield SpanAttributes.GEN_AI_USAGE_CACHE_READ_TOKENS, cache_read
 
 
 def _get_llm_model_name_from_input(
@@ -784,6 +793,10 @@ def _get_output_messages(response: Any) -> Any:
     for block in response.content:
         yield f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_ROLE}", response.role
         if isinstance(block, ToolUseBlock):
+            yield (
+                f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_ID}",
+                block.id,
+            )
             yield (
                 f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_NAME}",
                 block.name,

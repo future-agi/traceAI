@@ -58,3 +58,7 @@ Open the **Instructor** project in Future AGI. Each extraction is a `CHAIN` span
 The SDK's own return values and exceptions are preserved. Use Instructor 1.10 or later for partial streaming with this package's required Pydantic version. Eager SDK results remain eager.
 
 See the [Instructor integration guide](https://docs.futureagi.com/docs/integrations/traceai/instructor) for setup details.
+
+## Upgrade Notes
+
+- **Action:** Instructor request wrapper spans now emit `gen_ai.span.kind = "CHAIN"` (previously `TOOL`) with `fi.usage.contribution = "none"` so nested LLM spans remain the sole source of token/cost totals. Update any saved filters or alerts targeting Instructor wrapper spans from `TOOL` to `CHAIN`.

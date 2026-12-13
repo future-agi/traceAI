@@ -54,7 +54,7 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
         try:
             from fi.evals import Protect
         except ImportError:
-            logger.warning("ai-evaluation is not installed, please install it to trace protect")
+            logger.warning("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
             Protect = None
         from fi_instrumentation.instrumentation._tracers import FITracer
         from traceai_langchain._tracer import FiTracer as LangChainFiTracer
@@ -70,6 +70,7 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
             name="BaseCallbackManager.__init__",
             wrapper=_BaseCallbackManagerInit(self._tracer),
         )
+        self._protect_class = Protect
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
@@ -83,6 +84,10 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
     def _uninstrument(self, **kwargs: Any) -> None:
         langchain_core.callbacks.BaseCallbackManager.__init__ = self._original_callback_manager_init  # type: ignore
         self._original_callback_manager_init = None  # type: ignore
+        if self._protect_class is not None:
+            self._protect_class.protect = self._original_protect
+        self._original_protect = None
+        self._protect_class = None
         self._tracer = None
         self.fi_tracer = None
 

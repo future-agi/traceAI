@@ -49,6 +49,7 @@ class _Request:
     def __init__(self, tracer, name, kwargs, hooks_class, config):
         self.span = tracer.start_span(name, attributes={
             SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.CHAIN.value,
+            "fi.usage.contribution": "none",
         })
         self.hooks_class = hooks_class
         self.hide_input_images = config.hide_input_images

@@ -578,13 +578,24 @@ describe("patching", () => {
     expect(byName(exporter.getFinishedSpans(), "codex.turn")).toHaveLength(2);
   });
 
-  it("wrapCodex() keeps no reference per thread it starts", async () => {
+  it("wrapCodex() keeps client cleanup count constant as threads are started", async () => {
     const { provider } = memoryProvider();
     const mod = fakeModule();
     const instrumentation = new CodexSDKInstrumentation({ tracerProvider: provider });
     const codex = instrumentation.wrapCodex(new mod.Codex([]));
-    for (let i = 0; i < 5000; i += 1) codex.startThread();
-    expect((instrumentation as unknown as { undo: unknown[] }).undo).toHaveLength(2);
+    const { undo, clientUndo } = instrumentation as unknown as { undo: unknown[]; clientUndo: Set<unknown> };
+    expect(clientUndo.size).toBe(1);
+    expect(undo).toHaveLength(0);
+    try {
+      for (let i = 0; i < 5000; i += 1) codex.startThread();
+      expect(clientUndo.size).toBe(1);
+      expect(undo).toHaveLength(0);
+    } finally {
+      instrumentation.unpatch();
+      await provider.shutdown();
+    }
+    expect(clientUndo.size).toBe(0);
+    expect(undo).toHaveLength(0);
   });
 
   it("a wrapThread() thread passes events through untraced after unpatch()", async () => {
@@ -653,7 +664,9 @@ describe("context", () => {
       const turn = one(spans, "codex.turn");
       expect(turn.attributes["session.id"]).toBe("app-session");
       expect(turn.attributes["codex.thread.id"]).toBe(THREAD_ID);
-      expect(spans.filter((s) => s !== turn).every((s) => s.attributes["session.id"] === undefined)).toBe(true);
+      const children = spans.filter((s) => s !== turn);
+      expect(children.length).toBeGreaterThan(0);
+      for (const child of children) expect(child.attributes["session.id"]).toBe("app-session");
     } finally {
       context.disable();
     }

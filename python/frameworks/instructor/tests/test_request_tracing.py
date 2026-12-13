@@ -370,3 +370,28 @@ def test_declared_floor_supports_partial_and_installs_provider_dependencies():
     requirement = Requirement("instructor" + metadata["tool"]["poetry"]["dependencies"]["instructor"])
     assert any(spec.operator == ">=" and Version(spec.version) >= Version("1.10.0")
                for spec in requirement.specifier)
+
+
+def test_instructor_chain_span_sets_usage_contribution_none():
+    from traceai_instructor._wrappers import _Request
+    from fi_instrumentation import TraceConfig
+
+    recorded = {}
+
+    class _DummySpan:
+        def set_attribute(self, k, v):
+            recorded[k] = v
+
+    class _DummyTracer:
+        def start_span(self, name, attributes=None):
+            if attributes:
+                recorded.update(attributes)
+            return _DummySpan()
+
+    class _DummyHooks:
+        def on(self, *args, **kwargs):
+            pass
+
+    _Request(_DummyTracer(), "instructor.create", {}, _DummyHooks, TraceConfig())
+    assert recorded.get("gen_ai.span.kind") == "CHAIN"
+    assert recorded.get("fi.usage.contribution") == "none"
