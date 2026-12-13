@@ -251,7 +251,8 @@ test('OTLP wire contains Together metadata but no hidden request, response, vect
     for (const span of spans) assert.ok(span.attributes.some(a => a.key === S.LLM_PROVIDER && a.value.stringValue === 'together'));
     assert.ok(spans.some(s => s.status.code === 2));
     const parameters = spans[0].attributes.find(a => a.key === S.LLM_INVOCATION_PARAMETERS);
-    assert.equal(JSON.parse(parameters.value.stringValue).temperature, 0.25);
+    // fi-core redacts the whole invocation-parameters attribute on export under hideInputs.
+    assert.equal(parameters.value.stringValue, '__REDACTED__');
   } finally {
     await wireProvider.shutdown(); server.close(); await once(server, 'close');
   }
