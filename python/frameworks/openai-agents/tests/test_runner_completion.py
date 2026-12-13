@@ -104,6 +104,18 @@ def test_runner_generation_completion(
         assert output["content"] == "hello back"
     assert all(s.end_time is not None for s in spans)
     assert all(s.context.trace_id == root.context.trace_id for s in spans)
+    # Canonical usage is exported once: summing gen_ai.usage.* over the whole
+    # trace equals the model-call usage, even on SDKs with task/turn spans.
+    usage_keys = {
+        key for s in spans for key in s.attributes if key.startswith("gen_ai.usage.")
+    }
+    assert {"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"} <= usage_keys
+    for key in usage_keys:
+        trace_total = sum(s.attributes.get(key, 0) for s in spans)
+        model_total = sum(s.attributes.get(key, 0) for s in models)
+        assert trace_total == model_total, key
+    assert sum(s.attributes.get("gen_ai.usage.input_tokens", 0) for s in spans) == 3
+    assert sum(s.attributes.get("gen_ai.usage.output_tokens", 0) for s in spans) == 2
 
 
 def test_runner_error_finishes_model_span(

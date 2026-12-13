@@ -56,7 +56,7 @@ Call `provider.force_flush()` after a short script or before terminating your ap
 
 - Trace `group_id` becomes `session.id`; trace and supported span metadata are stored as JSON `metadata`.
 - Workflow and enclosing spans retain the first available model input and the last completed model output, for both Responses and Chat Completions paths, including streaming.
-- Model spans retain token usage, including explicit zeros. SDK task and turn spans include their final usage when the installed SDK supplies those span types.
+- Model spans retain token usage (`gen_ai.usage.*`), including explicit zeros. That usage is recorded once, on the model request span. SDK task and turn spans, when the installed SDK supplies them, carry their final usage as `openai.agents.usage.*` with `fi.usage.contribution=none`, so summing `gen_ai.usage.*` across a trace does not count tokens twice.
 - Guardrails expose their final `guardrail.triggered` outcome; handoffs retain source and destination agents.
 - Audio spans include available text, model settings and format/timing fields. Binary or base64 audio is not exported.
 

@@ -37,8 +37,8 @@ def test_task_and_turn_wrapper_spans_mark_usage_contribution_none():
         proc.on_span_start(fake_span)
         proc.on_span_end(fake_span)
 
-    spans = {s.attributes.get("openai.agents.turn", "task"): s for s in exporter.get_finished_spans()}
     assert len(exporter.get_finished_spans()) == 2
     for sp in exporter.get_finished_spans():
         assert sp.attributes.get("fi.usage.contribution") == "none"
-        assert sp.attributes.get("gen_ai.usage.total_tokens") == 15
+        assert sp.attributes.get("openai.agents.usage.total_tokens") == 15
+        assert not [key for key in sp.attributes if key.startswith("gen_ai.usage.")]

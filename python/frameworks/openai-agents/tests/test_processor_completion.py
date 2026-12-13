@@ -90,9 +90,12 @@ def test_task_turn_final_usage_and_metadata(instrument, in_memory_span_exporter,
             }
             span.span_data.metadata = {"phase": "complete"}
     data = attributes(in_memory_span_exporter, "run" if kind == "task" else "turn")
-    assert data["gen_ai.usage.input_tokens"] == 0
-    assert data["gen_ai.usage.output_tokens"] == 3
-    assert data["gen_ai.usage.total_tokens"] == 3
+    # Wrapper usage is namespaced: canonical usage lives on request spans only.
+    assert data["openai.agents.usage.input_tokens"] == 0
+    assert data["openai.agents.usage.output_tokens"] == 3
+    assert data["openai.agents.usage.total_tokens"] == 3
+    assert data["fi.usage.contribution"] == "none"
+    assert not [key for key in data if key.startswith("gen_ai.usage.")]
     assert json.loads(data["metadata"]) == {"phase": "complete"}
     if kind == "turn":
         assert data["openai.agents.turn"] == 2

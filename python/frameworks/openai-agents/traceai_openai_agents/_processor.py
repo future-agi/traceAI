@@ -310,14 +310,16 @@ class FiTracingProcessor(TracingProcessor):
 
         elif data.type in ("task", "turn"):
             # Feature detection keeps the declared 0.2.6 SDK floor working.
-            usage_attrs = dict(
-                _get_attributes_from_chat_completions_usage(
+            # Task/turn usage aggregates the request spans below it. Canonical
+            # gen_ai.usage.* stays on request spans only, so readers that sum
+            # every span in a trace do not count these tokens twice.
+            usage_attrs = {
+                _WRAPPER_USAGE_PREFIX + key.removeprefix(_CANONICAL_USAGE_PREFIX): value
+                for key, value in _get_attributes_from_chat_completions_usage(
                     getattr(data, "usage", None)
                 )
-            )
+            }
             if usage_attrs:
-                # Aggregate usage stamped on wrapper task/turn CHAIN spans must not
-                # double-count per-trace usage alongside descendant LLM spans.
                 usage_attrs["fi.usage.contribution"] = "none"
                 otel_span.set_attributes(usage_attrs)
             if data.type == "turn":
@@ -672,6 +674,10 @@ def _get_attributes_from_chat_completions_tool_call_dict(
         if arguments := function.get("arguments"):
             if arguments != "{}":
                 yield f"{prefix}{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}", arguments
+
+
+_CANONICAL_USAGE_PREFIX = "gen_ai.usage."
+_WRAPPER_USAGE_PREFIX = "openai.agents.usage."
 
 
 def _get_attributes_from_chat_completions_usage(
