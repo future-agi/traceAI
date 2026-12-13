@@ -58,7 +58,9 @@ public class TracedMilvusClient {
 
     public InsertResp insert(InsertReq request) {
         return trace("Insert", "insert", FISpanKind.VECTOR_DB, request.getCollectionName(),
-                span -> count(span, SemanticConventions.DB_VECTOR_UPSERT_COUNT, request.getData()),
+                span -> {
+                    if (request.getData() != null) span.setAttribute(SemanticConventions.DB_VECTOR_UPSERT_COUNT, (long) request.getData().size());
+                },
                 () -> client.insert(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.inserted_count", response.getInsertCnt());
                 });
@@ -66,7 +68,9 @@ public class TracedMilvusClient {
 
     public UpsertResp upsert(UpsertReq request) {
         return trace("Upsert", "upsert", FISpanKind.VECTOR_DB, request.getCollectionName(),
-                span -> count(span, SemanticConventions.DB_VECTOR_UPSERT_COUNT, request.getData()),
+                span -> {
+                    if (request.getData() != null) span.setAttribute(SemanticConventions.DB_VECTOR_UPSERT_COUNT, (long) request.getData().size());
+                },
                 () -> client.upsert(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.upserted_count", response.getUpsertCnt());
                 });
@@ -75,7 +79,7 @@ public class TracedMilvusClient {
     public DeleteResp delete(DeleteReq request) {
         return trace("Delete", "delete", FISpanKind.VECTOR_DB, request.getCollectionName(), span -> {
                     filter(span, request.getFilter());
-                    count(span, SemanticConventions.DB_VECTOR_DELETE_COUNT, request.getIds());
+                    if (request.getIds() != null) span.setAttribute(SemanticConventions.DB_VECTOR_DELETE_COUNT, (long) request.getIds().size());
                 }, () -> client.delete(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.deleted_count", response.getDeleteCnt());
                 });
@@ -83,7 +87,9 @@ public class TracedMilvusClient {
 
     public GetResp get(GetReq request) {
         return trace("Get", "get", FISpanKind.VECTOR_DB, request.getCollectionName(),
-                span -> count(span, "milvus.requested_ids_count", request.getIds()),
+                span -> {
+                    if (request.getIds() != null) span.setAttribute("milvus.requested_ids_count", (long) request.getIds().size());
+                },
                 () -> client.get(request), this::getOutput);
     }
 
@@ -116,7 +122,9 @@ public class TracedMilvusClient {
     /** Native async get. Requires an SDK exposing getAsync. */
     public CompletableFuture<GetResp> getAsync(GetReq request) {
         return traceAsync("Get", "get", FISpanKind.VECTOR_DB, request.getCollectionName(),
-                span -> count(span, "milvus.requested_ids_count", request.getIds()),
+                span -> {
+                    if (request.getIds() != null) span.setAttribute("milvus.requested_ids_count", (long) request.getIds().size());
+                },
                 () -> invokeAsync("getAsync", GetReq.class, request), this::getOutput);
     }
 
@@ -240,7 +248,7 @@ public class TracedMilvusClient {
     private void searchInput(Span span, SearchReq request) {
         span.setAttribute(SemanticConventions.RETRIEVER_TOP_K, (long) request.getTopK());
         List<?> data = request.getData();
-        count(span, "milvus.query_vectors_count", data);
+        if (data != null) span.setAttribute("milvus.query_vectors_count", (long) data.size());
         if (data != null && !data.isEmpty() && data.get(0) instanceof List) {
             span.setAttribute(SemanticConventions.EMBEDDING_DIMENSIONS, (long) ((List<?>) data.get(0)).size());
         }
@@ -249,7 +257,9 @@ public class TracedMilvusClient {
 
     private void hybridInput(Span span, HybridSearchReq request) {
         span.setAttribute(SemanticConventions.RETRIEVER_TOP_K, (long) request.getTopK());
-        count(span, "milvus.search_requests_count", request.getSearchRequests());
+        if (request.getSearchRequests() != null) {
+            span.setAttribute("milvus.search_requests_count", (long) request.getSearchRequests().size());
+        }
     }
 
     private void queryInput(Span span, QueryReq request) {
@@ -278,14 +288,14 @@ public class TracedMilvusClient {
     }
 
     private void queryOutput(Span span, QueryResp response) {
-        if (response != null) count(span, SemanticConventions.DB_VECTOR_RESULTS_COUNT, response.getQueryResults());
+        if (response != null && response.getQueryResults() != null) {
+            span.setAttribute(SemanticConventions.DB_VECTOR_RESULTS_COUNT, (long) response.getQueryResults().size());
+        }
     }
 
     private void getOutput(Span span, GetResp response) {
-        if (response != null) count(span, "milvus.retrieved_count", response.getGetResults());
-    }
-
-    private void count(Span span, String key, List<?> values) {
-        if (values != null) span.setAttribute(key, (long) values.size());
+        if (response != null && response.getGetResults() != null) {
+            span.setAttribute("milvus.retrieved_count", (long) response.getGetResults().size());
+        }
     }
 }

@@ -50,7 +50,7 @@ jobs:
             env "JAVA_HOME=$JAVA_HOME" "PATH=$PATH" \
             mvn -o -B -ntp -Dmaven.repo.local="$HOME/.m2/repository" \
             -pl traceai-java-milvus -am -Dmilvus.version=${{ matrix.sdk }} \
-            -Dtest=TracedMilvusClientTest,MilvusOtlpTest -Dsurefire.failIfNoSpecifiedTests=false test
+            -Dtest=TracedMilvusClientTest,MilvusOtlpTest,ContentCensusTest -Dsurefire.failIfNoSpecifiedTests=false test
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
