@@ -34,6 +34,17 @@ def _as_list(value: Any) -> Optional[List[str]]:
     return [str(item).strip().lower().replace("-", "_") for item in items if str(item).strip()]
 
 
+def _source_rank(source: Optional[str]) -> int:
+    """Precedence of a setting's source, as resolve() orders them: argument, environment, file, default."""
+    if source == "argument":
+        return 3
+    if source and source.startswith("env "):
+        return 2
+    if source and source.startswith("file "):
+        return 1
+    return 0
+
+
 def _privacy_keys(trace_config: Any) -> List[str]:
     """The TraceConfig settings (hide_inputs, ...), by their config-file names."""
     try:
@@ -66,8 +77,16 @@ class AutoConfig:
 
     @property
     def collector_base_url(self) -> Optional[str]:
-        """Trace collector base URL: FI_TRACES_URL (traces_url) takes precedence over FI_BASE_URL (base_url)."""
-        return self.traces_url or self.base_url
+        """Trace collector base URL: traces_url, unless base_url comes from a higher-precedence source.
+
+        traces_url wins over base_url from the same source (FI_TRACES_URL over FI_BASE_URL), but an
+        explicit ``init(base_url=...)`` argument wins over FI_TRACES_URL from the environment.
+        """
+        if not self.traces_url:
+            return self.base_url
+        if self.base_url and _source_rank(self.sources.get("base_url")) > _source_rank(self.sources.get("traces_url")):
+            return self.base_url
+        return self.traces_url
 
     @property
     def has_credentials(self) -> bool:
