@@ -752,7 +752,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
   const output = result + value.slice(end);
   if (!secretIn(value, secrets)) return [output, spans];
   const found = occurrenceRuns(value, secrets, edits);
-  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false, secrets)), value.length);
+  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false)), value.length);
 }
 /** Whether any known secret occurs in the text. */
 function secretIn(value: string, secrets: readonly string[]): boolean {
@@ -2098,7 +2098,8 @@ function beforeEdits(edits: readonly Edit[], p: number, end: boolean): number {
  * starts inside a shape's run (it holds the run's tail, or a part between its ends). Elsewhere the reads are the same either way.
  * `output`, `spans` and `edits` are the catalog's (catalogText or framedUrl); `found` holds the occurrences by start; `whole` marks a whole
  * URL value, whose pair rule skips the spans the catalog replaced. Each pass reads the text once (the shapes, then the pair rule). */
-function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean, secrets: readonly string[]): OccurrenceRun[] {
+let forcedSecrets: readonly string[] = [];
+function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
   if (!found.length) return [];
   // Whether a cut occurrence overlaps [from, to): one that starts before `to` and reaches past `from`.
   const cuts = found.filter(run => run.cut), starts = cuts.map(run => run.start);
@@ -2154,8 +2155,8 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   });
   if (pairs) {
     const escapedOverlaps: [number, number][] = [];
-    if (output.includes("\\")) {
-      const list = prepareSecrets(secrets);
+    if (output.includes("\\") && forcedSecrets.length) {
+      const list = prepareSecrets(forcedSecrets);
       if (list.length) {
         const view = escapedView(output);
         for (const secret of list) {
@@ -2175,8 +2176,6 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
       if (cutIn(name, to) || crosses(name, from, to)) {
-        // If an escaped spelling of a registered secret overlaps this pair, defer to the escaped-spelling pass
-        // so the pair rule does not consume part of the escaped secret before it is matched.
         const hitsEscaped = escapedOverlaps.some(([es, ee]) => es < to && ee > name);
         if (!hitsEscaped) add(from, to);
       }
@@ -2184,9 +2183,9 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   }
   return result.sort((a, b) => a.start - b.start);
 }
-function forcedRuns(value: string, output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean, secrets: readonly string[]): OccurrenceRun[] {
+function forcedRuns(value: string, output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
   if (!forcing) return [];
-  const forced = plainRuns(output, spans, edits, found, pairs, whole, secrets);
+  const forced = plainRuns(output, spans, edits, found, pairs, whole);
   forcedCount += forced.length;
   return forced;
 }
@@ -2195,13 +2194,15 @@ const byStart = (found: readonly OccurrenceRun[], forced: readonly OccurrenceRun
 /** A whole URL value at a framed site: the catalog pass records its spans, joined with the registered secrets it cuts (spanUnion);
  * known secrets and value shapes move them; the pair rule then reads the URL text and skips only the spans still recorded. */
 function wholeUrlText(value: string, secrets: readonly string[], incomplete: boolean): string {
+  forcedSecrets = secrets;
   const [url, spans, edits] = framedUrl(value, incomplete);
   const found = secretIn(value, secrets) ? occurrenceRuns(value, secrets, edits) : [];
-  const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true, secrets)), value.length), secrets);
+  const [clean, moved] = credentialRuns(...spanUnion(url, edits, spans, byStart(found, forcedRuns(value, url, spans, edits, found, true, true)), value.length), secrets);
   return credentialPairs(clean, moved, undefined, moved);
 }
 /** A map key goes through the export rules of a string value at a framed site that need no context. */
 function mapKey(name: string, secrets: readonly string[], incomplete = false): string {
+  forcedSecrets = secrets;
   const media = mediaReplacement(name, "", noHints, true);
   if (media !== undefined) return media;
   // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
@@ -4355,6 +4356,7 @@ export function scrubText(value: string, secrets: readonly string[] = [], depth 
   return baseText(value, secrets, depth, newBudget());
 }
 function baseText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget): string {
+  forcedSecrets = secrets;
   charge(budget, depth, value.length);
   return pathBudgeted(() => {
     const opening = jsonTextStart(value);
@@ -4375,6 +4377,7 @@ export function scrubAttribute(value: string, secrets: readonly string[] = [], i
   return pathBudgeted(() => attributeText(value, secrets, incompleteURLs));
 }
 function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget()): string {
+  forcedSecrets = secrets;
   if (value.length > catalog.limits.max_text_chars) throw new Error("Privacy text budget");
   if (wholeSecret(value, secrets)) return replacement;
   // Preserve S1's JSON-scalar handling as well as S6's object/array walker. SDKs
@@ -4740,6 +4743,7 @@ export function scrubProviderResponse(value: unknown, secrets: readonly string[]
   return pathBudgeted(() => providerResponse(value, secrets, format, textPolicy, incomplete));
 }
 function providerResponse(value: unknown, secrets: readonly string[], format: LogprobFormat, textPolicy: (value: string) => unknown, incomplete: boolean): any {
+  forcedSecrets = secrets;
   const budget = newBudget();
   const policy: ResponsePolicy = { tokenParents: incomplete ? new WeakSet<object>() : responseTokens(value, format, budget), maskedChoices: new WeakSet(), maskedText: new WeakMap(), textPolicy };
   const rule = catalog.logprob_tokens.formats.find(rule => rule.format === format);
