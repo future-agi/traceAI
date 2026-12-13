@@ -54,6 +54,7 @@
 - The one to four character runs of the registered secrets, which decide whether a JSON string's quote goes with its placeholder, are read once per list of secrets while the list holds the same secrets.
 - A text that is not one JSON document is exported, as the reference exports it, near the depth limit and with thousands of credential pairs: JSON found in it that would reach past the depth limit is left as the reads of the whole text leave it, a text that is one JSON document only once its registered secrets are replaced is read as text there, and the pairs read after an object a secret crosses are charged to a budget of their own.
 - Where several registered secrets in a text fall in one JSON string and a later one takes the opening or closing quote of that string with characters beside it that are part of a known secret, the string is replaced with its quotes by the bare placeholder, as for the first secret in the string.
+- The npm package ships without the test files under src/.
 
 ## [1.4.2] - 2026-11-20
 

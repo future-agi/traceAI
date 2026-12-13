@@ -125,6 +125,8 @@ export class FITracingProcessor implements TracingProcessor {
   private _otelSpans: Map<string, Span> = new Map();
   private _traceInputs: Map<string, unknown> = new Map();
   private _traceOutputs: Map<string, unknown> = new Map();
+  private _traceErrors: Map<string, string> = new Map();
+  private _traceFallbackErrors: Map<string, string> = new Map();
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private readonly _traceMetadataKeys: readonly string[];
   private _shutdown = false;
@@ -182,12 +184,21 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    rootSpan.setStatus({ code: SpanStatusCode.OK });
+    const traceError = this._traceErrors.get(agentTrace.traceId);
+    const fallbackError = this._traceFallbackErrors.get(agentTrace.traceId);
+    const rootError = traceError ?? (!output ? fallbackError : undefined);
+    if (rootError !== undefined) {
+      rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
+    } else {
+      rootSpan.setStatus({ code: SpanStatusCode.OK });
+    }
     rootSpan.end();
 
     this._rootSpans.delete(agentTrace.traceId);
     this._traceInputs.delete(agentTrace.traceId);
     this._traceOutputs.delete(agentTrace.traceId);
+    this._traceErrors.delete(agentTrace.traceId);
+    this._traceFallbackErrors.delete(agentTrace.traceId);
     this._handoffs.delete(agentTrace.traceId);
   }
 
@@ -277,6 +288,14 @@ export class FITracingProcessor implements TracingProcessor {
             : `${message}: ${typeof data === "string" ? data : safeJsonStringify(data)}`,
       });
       span.setStatus({ code: SpanStatusCode.ERROR, message });
+      const spanType = agentSpan.spanData.type;
+      if (spanType === "agent" || spanType === "generation" || spanType === "response") {
+        if (!this._traceErrors.has(agentSpan.traceId)) {
+          this._traceErrors.set(agentSpan.traceId, message);
+        }
+      } else if (!this._traceFallbackErrors.has(agentSpan.traceId)) {
+        this._traceFallbackErrors.set(agentSpan.traceId, message);
+      }
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -416,6 +435,8 @@ export class FITracingProcessor implements TracingProcessor {
     this._otelSpans.clear();
     this._traceInputs.clear();
     this._traceOutputs.clear();
+    this._traceErrors.clear();
+    this._traceFallbackErrors.clear();
     this._handoffs.clear();
   }
 }

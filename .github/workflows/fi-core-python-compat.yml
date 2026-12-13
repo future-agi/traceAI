@@ -84,7 +84,7 @@ jobs:
             "$py" -m pip check
             "$py" -I -c 'from fi_instrumentation import register; from importlib.metadata import version; print(version("fi-instrumentation-otel"))'
             if [[ "$extra" == *evaluation* ]]; then
-              "$py" -I -c 'import fi.evals; from importlib.metadata import version; print(version("ai-evaluation"), version("futureagi"))'
+              "$py" -I -c 'import fi; from importlib.metadata import distributions, version; assert "ai-evaluation" not in {d.metadata["Name"].lower() for d in distributions()}; print(version("futureagi"))'
             else
               "$py" -I -c 'from importlib.metadata import distributions; assert not {"ai-evaluation", "futureagi", "litellm", "fastuuid"}.intersection(d.metadata["Name"].lower() for d in distributions())'
             fi

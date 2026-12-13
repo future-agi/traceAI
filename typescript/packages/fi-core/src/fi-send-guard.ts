@@ -310,16 +310,20 @@ function retryAfterMillis(value: string | null): number | undefined {
  * send reports a failed export and logs the value-free refusal. When the installed exporter does not have the layout this relies on,
  * construction is refused.
  */
-export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, allowInsecureHttp?: unknown, httpsProxy?: unknown): void {
+export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, allowInsecureHttp?: unknown, httpsProxy?: unknown, written?: string): void {
   const transport = (exporter as any)?._delegate?._transport?._transport;
   const parameters = transport?._parameters;
   if (!transport || typeof transport.send !== "function" || !parameters || typeof parameters.headers !== "function" || typeof parameters.url !== "string") return unguardable(intended);
+  let writtenHref: string | undefined;
+  if (written) { try { writtenHref = new URL(written).href; } catch { writtenHref = undefined; } }
   transport.send = async (data: Uint8Array, timeoutMillis: number) => {
     try {
-      const outcome = guardSend({ transport: "http", target: parameters.url, entries: headerEntries(parameters.headers()), intended, allowInsecureHttp });
+      const resolvedHeaders = await parameters.headers();
+      const target = written && writtenHref === parameters.url ? written : parameters.url;
+      const outcome = guardSend({ transport: "http", target, entries: headerEntries(resolvedHeaders), intended, allowInsecureHttp });
       const dispatcher = dispatcherFor(parameters.url, outcome.tls, httpsProxy, outcome.keys);
       const url = new URL(parameters.url); url.search = ""; url.hash = ""; url.username = ""; url.password = ""; // the exporter never sent userinfo, and fetch refuses a URL that has it
-      const headers: Record<string, string> = { ...parameters.headers() };
+      const headers: Record<string, string> = { ...resolvedHeaders };
       const body = parameters.compression === "gzip" ? gzipSync(data) : data;
       if (parameters.compression === "gzip") headers["Content-Encoding"] = "gzip";
       const response = await ownFetch(url.href, { method: "POST", headers, body, dispatcher, redirect: "manual", signal: AbortSignal.timeout(timeoutMillis) });

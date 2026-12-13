@@ -2,7 +2,7 @@ import { Attributes, AttributeValue } from "@opentelemetry/api";
 import { REDACTED_VALUE } from "./constants";
 import { SemanticConventions, SemanticAttributePrefixes, RetrievalAttributePostfixes } from "@traceai/fi-semantic-conventions";
 import { MaskingRule, MaskingRuleArgs, TraceConfig } from "./types";
-import { redactPiiInValue } from "./piiRedaction";
+import { keyCarriesFreeText, redactPiiInValue, redactSecretsInValue } from "./piiRedaction";
 import { isErrorDetailAttribute } from "./errorDetails";
 import { redactMessages } from "./messageRedaction";
 import { capBase64Images } from "./imageCap";
@@ -248,19 +248,31 @@ export function mask({
     return value;
   }
   // Applied to retained text even when a content rule matched
-  return redactValue(config, value);
+  return redactValue(config, value, key);
 }
 
 /**
  * The value-level redaction every exported value gets, whatever its key: the base64 image cap
  * (`base64ImageMaxLength`, see {@link capBase64Images}), then PII redaction when `piiRedaction`
- * is on. The cap runs first so PII redaction never rewrites part of an oversized image. {@link mask}
- * applies it to span and link attributes; `FISpan` applies it to event attributes, the
- * recorded exception and the ERROR status description.
+ * is on (exempting correlation identifier keys to match Python) or credential redaction when
+ * `secretRedaction` is on (applies to all keys).
  */
-export function redactValue(config: TraceConfig, value: AttributeValue): AttributeValue {
+export function redactValue(
+  config: TraceConfig,
+  value: AttributeValue,
+  attributeKey?: string,
+): AttributeValue {
   const capped = capBase64Images(value, config.base64ImageMaxLength);
-  return config.piiRedaction ? redactPiiInValue(capped) : capped;
+  if (
+    config.piiRedaction &&
+    (attributeKey === undefined || keyCarriesFreeText(attributeKey))
+  ) {
+    return redactPiiInValue(capped);
+  }
+  if (config.secretRedaction ?? true) {
+    return redactSecretsInValue(capped);
+  }
+  return capped;
 }
 
 /**

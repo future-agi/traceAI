@@ -11,7 +11,8 @@
 // Email's at-sign is checked separately below. False positives only trigger the
 // retained scans; fixed-size alternatives keep this admission pass linear.
 // ---------------------------------------------------------------------------
-const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod)[-_]/;
+const SECRET_QUICK_CHECK = /(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
+const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -94,29 +95,157 @@ function redactEmailAddresses(text: string): string {
 // ---------------------------------------------------------------------------
 // Remaining PII patterns — email is handled first, then this order is preserved.
 // ---------------------------------------------------------------------------
-const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
+const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   {
-    regex: /\b\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/g,
-    replacement: "<SSN>",
-  },
-  {
-    regex: /\b(?:\d[ \-]*?){13,19}\b/g,
-    replacement: "<CREDIT_CARD>",
-  },
-  {
-    regex: /\b(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}\b/g,
+    regex:
+      /-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----|(?:(?<!\w)|(?<=\\[ntr]))(?:(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,256}|sk-or-v\d+-[A-Za-z0-9_-]{16,256}|sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{20,256}|gh[pousr]_[A-Za-z0-9]{36,256}|github_pat_[A-Za-z0-9_]{20,256}|xox[abprs]-[A-Za-z0-9-]{10,256}|AIza[0-9A-Za-z_-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048})(?:\b|$|(?=[\\'"\s,}\].)]))/g,
     replacement: "<API_KEY>",
   },
   {
     regex:
-      /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
+      /(?:(?<!\w)|(?<=\\[ntr]))[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16,2048}(?:\b|$|(?=[\\'"\s,}\].)]))/g,
+    replacement: "Bearer <API_KEY>",
+  },
+];
+
+// Credentials/API keys run BEFORE SSN/credit-card/IP/phone so multi-segment
+// tokens with numeric runs (e.g. Slack xoxb-...) redact cleanly as <API_KEY>.
+const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
+  ...SECRET_PATTERNS,
+  {
+    regex: /(?:(?<!\w)|(?<=\\[ntr]))\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/g,
+    replacement: "<SSN>",
+  },
+  {
+    regex:
+      /(?:(?<!\w)|(?<=\\[ntr]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)|(?<=\\[ntr]))(?:\d[ \-]*?){13,19}\b/g,
+    replacement: "<CREDIT_CARD>",
+  },
+  {
+    regex:
+      /(?:(?<!\w)|(?<=\\[ntr]))(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
     replacement: "<IP_ADDRESS>",
   },
   {
-    regex: /(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/g,
+    regex:
+      /(?:(?<!\w)|(?<=\\[ntr]))(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/g,
     replacement: "<PHONE_NUMBER>",
   },
 ];
+
+// Correlation identifier keys exempt from PII-only redaction (matches Python
+// pii_redaction.key_carries_free_text). Credential/secret redaction still applies.
+const PII_STRUCTURED_PREFIXES = [
+  "session.id",
+  "user.id",
+  "gen_ai.conversation.id",
+  "conversation.id",
+] as const;
+
+export function keyCarriesFreeText(key: string): boolean {
+  return !PII_STRUCTURED_PREFIXES.some(
+    (prefix) => key === prefix || key.startsWith(`${prefix}.`),
+  );
+}
+
+function luhnOk(digits: string): boolean {
+  let total = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let digit = digits.charCodeAt(digits.length - 1 - i) - 48;
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    total += digit;
+  }
+  return total % 10 === 0;
+}
+
+function redactCreditCards(text: string, regex: RegExp): string {
+  regex.lastIndex = 0;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text)) !== null) {
+    const match = m[0];
+    const start = m.index;
+    const end = start + match.length;
+    const digits = match.replace(/[^0-9]/g, "");
+    if (digits.length >= 13 && digits.length <= 19 && luhnOk(digits)) {
+      parts.push(text.slice(copiedUntil, start), "<CREDIT_CARD>");
+      copiedUntil = end;
+      continue;
+    }
+    const fourByFour = /^(\d{4}(?:[ \-]\d{4}){3})([ \-]\d{1,3})$/.exec(match);
+    if (fourByFour && luhnOk(fourByFour[1].replace(/[^0-9]/g, ""))) {
+      parts.push(text.slice(copiedUntil, start), "<CREDIT_CARD>", fourByFour[2]);
+      copiedUntil = end;
+      continue;
+    }
+    // Advance to the next digit group inside this failed match so a preceding short digit run
+    // (e.g. "2026-12-09 4111111111111111" or "12 4111 1111 1111 1111") never masks a following card.
+    let nextStart = end;
+    for (let i = 1; i < match.length; i++) {
+      if (match[i] >= "0" && match[i] <= "9" && (match[i - 1] === " " || match[i - 1] === "-")) {
+        nextStart = start + i;
+        break;
+      }
+    }
+    regex.lastIndex = nextStart > start ? nextStart : start + 1;
+  }
+  if (copiedUntil === 0) return text;
+  parts.push(text.slice(copiedUntil));
+  return parts.join("");
+}
+
+/**
+ * Scan `text` for credential/token patterns only and replace each match.
+ */
+export function redactSecretsInString(text: string): string {
+  if (!text || !SECRET_QUICK_CHECK.test(text)) {
+    return text;
+  }
+  let result = text;
+  for (const { regex, replacement } of SECRET_PATTERNS) {
+    regex.lastIndex = 0;
+    result = result.replace(regex, replacement);
+  }
+  return result;
+}
+
+/**
+ * Apply credential/token redaction to `value` recursively.
+ */
+export function redactSecretsInValue<T>(value: T, seen?: Set<object>): T {
+  if (typeof value === "string") {
+    return redactSecretsInString(value) as T;
+  }
+  if (Array.isArray(value)) {
+    const visited = seen ?? new Set<object>();
+    if (visited.has(value)) return value;
+    visited.add(value);
+    try {
+      return value.map((item) => redactSecretsInValue(item, visited)) as T;
+    } finally {
+      visited.delete(value);
+    }
+  }
+  if (isPlainObject(value)) {
+    const visited = seen ?? new Set<object>();
+    if (visited.has(value)) return value;
+    visited.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[redactSecretsInString(k)] = redactSecretsInValue(v, visited);
+      }
+      return out as T;
+    } finally {
+      visited.delete(value);
+    }
+  }
+  return value;
+}
 
 /**
  * Scan `text` for PII patterns and replace each match with its entity token.
@@ -128,27 +257,51 @@ export function redactPiiInString(text: string): string {
   let result = redactEmailAddresses(text);
   for (const { regex, replacement } of PII_PATTERNS) {
     regex.lastIndex = 0;
-    result = result.replace(regex, replacement);
+    if (replacement === "<CREDIT_CARD>") {
+      result = redactCreditCards(result, regex);
+    } else {
+      result = result.replace(regex, replacement);
+    }
   }
   return result;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 /**
- * Apply PII redaction to `value`.
- *
- * Handles:
- * - `string` — scanned directly.
- * - `string[]` — each element scanned.
- * - Anything else — returned as-is.
+ * Apply PII redaction to `value` recursively.
  */
-export function redactPiiInValue<T>(value: T): T {
+export function redactPiiInValue<T>(value: T, seen?: Set<object>): T {
   if (typeof value === "string") {
     return redactPiiInString(value) as T;
   }
   if (Array.isArray(value)) {
-    return value.map((item) =>
-      typeof item === "string" ? redactPiiInString(item) : item,
-    ) as T;
+    const visited = seen ?? new Set<object>();
+    if (visited.has(value)) return value;
+    visited.add(value);
+    try {
+      return value.map((item) => redactPiiInValue(item, visited)) as T;
+    } finally {
+      visited.delete(value);
+    }
+  }
+  if (isPlainObject(value)) {
+    const visited = seen ?? new Set<object>();
+    if (visited.has(value)) return value;
+    visited.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[redactPiiInString(k)] = redactPiiInValue(v, visited);
+      }
+      return out as T;
+    } finally {
+      visited.delete(value);
+    }
   }
   return value;
 }

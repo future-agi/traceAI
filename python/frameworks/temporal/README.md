@@ -4,7 +4,7 @@ Send Temporal's native workflow and activity spans to Future AGI, with model and
 
 ## Install
 
-Use Python 3.10–3.13 and Temporal Python SDK 1.34 or 1.35.
+Use Python 3.10–3.13 and Temporal Python SDK 1.34–1.38.
 
 ```bash
 pip install "traceAI-temporal==0.1.1"

@@ -75,7 +75,11 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
 
     expect(startSpan).toHaveBeenCalledTimes(1);
     expect(startSpan).toHaveBeenCalledWith("child", {
-      attributes: { "session.id": "session-demo", "user.id": "user-demo" },
+      attributes: {
+        "session.id": "session-demo",
+        "gen_ai.conversation.id": "session-demo",
+        "user.id": "user-demo",
+      },
     }, ctx);
     expect(trace.getSpan(startSpan.mock.calls[0][2]!)).toBe(parent);
     expect(isSessionIdentity(span.spanContext(), "session-demo")).toBe(true);
@@ -90,7 +94,11 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
       span.end();
     });
     expect(startSpan).toHaveBeenCalledWith("control", {
-      attributes: { "session.id": "session-demo", "user.id": "user-demo" },
+      attributes: {
+        "session.id": "session-demo",
+        "gen_ai.conversation.id": "session-demo",
+        "user.id": "user-demo",
+      },
     }, ctx);
   });
 
@@ -113,7 +121,11 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
 
     expect(startSpan).toHaveBeenCalledWith("override", {
       ...options,
-      attributes: { "context.only": true, ...attributes },
+      attributes: {
+        "context.only": true,
+        "gen_ai.conversation.id": "session-override",
+        ...attributes,
+      },
     }, ctx);
     expect(getAttributesFromContext(ctx)).toEqual(before);
     expect(options.attributes).toBe(attributes);
@@ -155,6 +167,7 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     expect(startSpan).toHaveBeenCalledWith("private", {
       attributes: {
         "session.id": "<EMAIL_ADDRESS>",
+        "gen_ai.conversation.id": "<EMAIL_ADDRESS>",
         "user.id": "<EMAIL_ADDRESS>",
         "input.value": REDACTED_VALUE,
       },

@@ -5,8 +5,8 @@ import { generateTraceConfig, parseSwitch } from "./trace/trace-config/traceConf
 import { REDACTED_VALUE } from "./trace/trace-config/constants";
 import { stripStackTrace } from "./trace/trace-config/errorDetails";
 import { maskAttributes, redactValue } from "./trace/trace-config/maskingRules";
-import { capBase64Images } from "./trace/trace-config/imageCap";
-import { redactPiiInString } from "./trace/trace-config/piiRedaction";
+import { capBase64Images, OVERSIZED_REDACTED_MARKER } from "./trace/trace-config/imageCap";
+import { redactPiiInString, redactSecretsInString } from "./trace/trace-config/piiRedaction";
 import { redactEmbeddingValues, redactRequestMetadata } from "./trace/trace-config/structuredRedaction";
 import type { TraceConfigOptions } from "./trace/trace-config/types";
 import { DROPPED_CONTENT_COUNT, isProjectionMetadata, isSamplingRatio, PROJECTION_METADATA, SAMPLING_RATIO } from "./attribute-projection";
@@ -24,9 +24,27 @@ export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credential
 // attributes copied by an FI instrumentor, retain ordinary credential policy.
 const HOST_TRUNCATED = "<unknown: host-truncated>";
 const HOST_DATA_UNKNOWN = "traceai.capture.host_data_unknown";
-// The image cap's whole-value fallback marker (module-private WHOLE_MARKER in
-// trace-config/imageCap.ts). It starts with "[" but is not JSON text.
+// The image cap's whole-value fallback markers (trace-config/imageCap.ts).
+// They start with "[" but are not JSON text.
 const IMAGE_CAP_WHOLE_MARKER = "[image-redacted]";
+const isImageCapWholeMarker = (value: string): boolean =>
+  value === IMAGE_CAP_WHOLE_MARKER || value === OVERSIZED_REDACTED_MARKER;
+// Native spans stamped with FI context attributes (session.id, gen_ai.conversation.id,
+// user.id, etc.) by SpanProcessorRegistry.onStart keep those specific FI-authored
+// grouping keys exempt from the credential-name rule (while still applying value-level
+// secret/media rules) without relaxing forwarded third-party application spans.
+const contextStampedGrouping = new WeakMap<object, Map<string, unknown>>();
+export function rememberContextGroupingAttributes(span: object, stamped: Readonly<Record<string, unknown>>): void {
+  let map = contextStampedGrouping.get(span);
+  for (const [key, val] of Object.entries(stamped)) {
+    if (!GROUPING_KEYS.has(key)) continue;
+    if (!map) {
+      map = new Map<string, unknown>();
+      contextStampedGrouping.set(span, map);
+    }
+    map.set(key, val);
+  }
+}
 const isJsonText = (text: string): boolean => { try { JSON.parse(text); return true; } catch { return false; } };
 // Closed keys AND types. No free-form text field is a non-content exemption.
 const NON_CONTENT = {
@@ -178,7 +196,7 @@ function withheldMarker(key: string): string { return key === "session.id" ? "<r
 // tracer, such as forwarded application spans, keep the credential name rule for
 // these keys. On every span, discovery reads their values without their names,
 // so an id never becomes a registered credential.
-const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
+const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "gen_ai.conversation.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
 // Integrations that also record a session id under their own attribute name (the
 // current session id, or a resumed or forked-from one) get the same name-only exemption. Exact
 // keys only: other session-named attributes, such as session tokens and
@@ -603,6 +621,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   const explicitErrors = options.hideErrorDetails !== undefined
     || parseSwitch(process.env.FI_HIDE_ERROR_DETAILS ?? "", "FI_HIDE_ERROR_DETAILS") !== undefined;
   const tc = generateTraceConfig({ ...resolved, ...(invocation && !explicitErrors ? { hideErrorDetails: true } : {}) });
+  const tcForPreScrub = tc.piiRedaction ? tc : { ...tc, secretRedaction: false };
   const hideInput = tc.hideInputs || tc.hideInputMessages || tc.hideInputText;
   const hideOutput = tc.hideOutputs || tc.hideOutputMessages || tc.hideOutputText;
   let spanBudget: { remaining: number; nodes: number; unknown: boolean } | undefined;
@@ -610,7 +629,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // span() turns the grouping-key name exemption off for spans not made by an FI
   // tracer. Discovery reads grouping values without their names on every span.
   let identityExemption = true;
-  const groupingKey = (key: string): boolean => identityExemption && identityKey(key);
+  let activeContextStamped: Map<string, unknown> | undefined;
+  const groupingKey = (key: string, val?: unknown): boolean =>
+    (identityExemption && identityKey(key)) ||
+    (activeContextStamped !== undefined && activeContextStamped.has(key) && activeContextStamped.get(key) === val);
   const attributes = (attrs: unknown, requestSecrets?: readonly string[], operation?: unknown, capsuleDepth = 0, admission = false, incomplete = false, valueLimit = Infinity, unattestedCopy = false, spanType?: unknown, responseContext?: object, outputResponseContext?: object, withholdContent = false, authoredHints?: PrivacyHints): Attributes => {
     if (capsuleDepth > 16) throw new Error("Privacy capsule budget");
     const secrets = requestSecrets ?? snapshot();
@@ -620,8 +642,11 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const string = (value: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
       // Names and non-structural scalar surfaces enter the same value policy.
-      const redacted = redactValue(tc, value) as string;
-      return vectorPolicy(redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy));
+      const redacted = redactValue(tcForPreScrub, value) as string;
+      const scrubbed = redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy);
+      const secretClean = !tc.piiRedaction && (tc.secretRedaction ?? true) && scrubbed !== REDACTED_VALUE
+        ? redactSecretsInString(scrubbed) : scrubbed;
+      return vectorPolicy(secretClean);
     };
     if (!admission && withholdContent) {
       const withheld: Attributes = Object.create(null);
@@ -676,7 +701,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const lostContext = incomplete && !admitted;
       const ambiguousBase64 = !NON_CONTENT_KEYS.has(key) && (truncated || !runtimeMatch && !isProjectionMetadata(key.replace(/(?:\.\d+)+$/, "")));
       const mediaValue = (v: unknown) => mediaReplacement(v, key, hints, true, false, false, lostContext, ambiguousBase64);
-      const grouping = groupingKey(key);
+      const grouping = groupingKey(key, item);
       if (!admission && !grouping && isCredentialName(key)) return credentialAttributeSentinel;
       if (tc.hideEmbeddingVectors && /(?:^|\.)(?:embedding|embeddings|vector|vectors)(?:\.|$)/i.test(key) && !/(?:count|dimension|text)/i.test(key)) return REDACTED_VALUE;
       if (typeof item === "number" || typeof item === "boolean") {
@@ -693,7 +718,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
       if (typeof item === "string") {
         if ((budget.remaining -= item.length) < 0) throw new Error("Privacy text budget");
-        const redactedItem = redactValue(tc, item) as string;
+        const redactedItem = redactValue(tcForPreScrub, item) as string;
         if (secrets.includes(redactedItem)) return "<redacted>";
         // Scrub the complete value once, with its original sibling/loss context.
         // Running scrubAttribute over the result used to repeat every JSON, URL,
@@ -708,6 +733,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
         // A shortened mapped URL still needs the conservative query policy.
         if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
+        if (!tc.piiRedaction && (tc.secretRedaction ?? true) && clean !== REDACTED_VALUE) clean = redactSecretsInString(clean);
         return vectorPolicy(clean);
       }
       if (Array.isArray(item) && !types.isProxy(item)) {
@@ -819,23 +845,23 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // (for example above its scan limit). Withhold only this attribute, with a
           // fixed value-free marker, never partial content. Any other parse failure,
           // and any body that was not JSON, keeps the whole-span refusal.
-          if ((capped !== IMAGE_CAP_WHOLE_MARKER && capped !== REDACTED_VALUE) || !isJsonText(item)) throw error;
+          if ((!isImageCapWholeMarker(capped) && capped !== REDACTED_VALUE) || !isJsonText(item)) throw error;
           clean[name] = REDACTED_VALUE;
           continue;
         }
         const textPolicy = (text: string) => maskAttributes({ config: tc, attributes: { "output.value": text } })["output.value"];
         let sanitized = JSON.stringify(scrubProviderResponse(payload, secrets, binding.format, textPolicy, incomplete));
         // Preserve S1's opaque-JSON vector rule without re-entering generic token-name masking.
-        if (tc.hideEmbeddingVectors && /\\*"(?:embedding|embeddings|vector|vectors)\\*"\s*:/i.test(sanitized)) sanitized = REDACTED_VALUE;
+        if (tc.hideEmbeddingVectors && /"(?:embedding|embeddings|vector|vectors)\\*"\s*:/i.test(sanitized)) sanitized = REDACTED_VALUE;
         const masked = maskAttributes({ config: tc, attributes: { [name]: sanitized } })[name];
         clean[name] = masked;
         // Rebind after optional PII/hide policy, never after an arbitrary host rewrite.
         // The cap's bare whole-value marker also starts with "[" but is no provider
         // body: like REDACTED_VALUE, it is never rebound or remembered.
-        if (admission && typeof masked === "string" && /^[\[{]/.test(masked) && masked !== IMAGE_CAP_WHOLE_MARKER) binding.value = masked;
+        if (admission && typeof masked === "string" && /^[\[{]/.test(masked) && !isImageCapWholeMarker(masked)) binding.value = masked;
         // A second FI export boundary must re-check values without destroying safe
         // tokens. Carry origin only from this matched binding to its detached copy.
-        if (outputResponseContext && typeof masked === "string" && /^[\[{]/.test(masked) && masked !== IMAGE_CAP_WHOLE_MARKER) {
+        if (outputResponseContext && typeof masked === "string" && /^[\[{]/.test(masked) && !isImageCapWholeMarker(masked)) {
           rememberProviderResponse(outputResponseContext, { [name]: masked }, binding.format);
         }
       } else {
@@ -1040,9 +1066,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
     },
     span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
-      const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
+      const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption, previousContextStamped = activeContextStamped;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
+      activeContextStamped = span && typeof span === "object" ? contextStampedGrouping.get(span) : undefined;
       const scanBudget = inspectionBudget();
       activeInspection = scanBudget; spanScanBudget = scanBudget;
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
@@ -1196,6 +1223,11 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         }
         // The same secrets array as projection (no second registry read) and the span's remaining allowance.
         const emitted = emitSpan(result, secrets, spanBudget);
+        if (activeContextStamped && activeContextStamped.size > 0) {
+          const carried: Record<string, unknown> = {};
+          for (const [k, v] of activeContextStamped) carried[k] = v;
+          rememberContextGroupingAttributes(emitted, carried);
+        }
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {
@@ -1208,7 +1240,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           bindLineage(cell, identity); bindLineage(cell, result);
         } catch { /* Registry failure cannot expose a partial view. */ }
         return result;
-      } finally { spanBudget = previousBudget; spanScanBudget = previousScanBudget; activeInspection = previousInspection; identityExemption = previousExemption; }
+      } finally { spanBudget = previousBudget; spanScanBudget = previousScanBudget; activeInspection = previousInspection; identityExemption = previousExemption; activeContextStamped = previousContextStamped; }
     },
   };
 }

@@ -12,11 +12,35 @@ from typing import Any, Optional
 # Quick-check: a single regex that matches if the string *might* contain PII.
 # If it doesn't match and there is no @, skip all PII passes entirely.
 # ---------------------------------------------------------------------------
+_SECRET_QUICK_CHECK = re.compile(
+    r"(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]"  # Stripe / OpenAI / Anthropic key prefix
+    r"|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}"  # Prefixed sk-* keys (OpenRouter sk-or-v1-*, etc.)
+    r"|sk-[A-Za-z0-9]{20}"  # OpenAI legacy key
+    r"|gh[pousr]_[A-Za-z0-9]{20}"  # GitHub classic token
+    r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
+    r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
+    r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
+    r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
+    r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
+    r"|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----"  # PEM private key (bounded)
+)
+
 _QUICK_CHECK = re.compile(
-    r"\b\d{3}[\-\.\s]?\d{2}[\-\.\s]?\d{4}\b"  # SSN-like
-    r"|\b(?:\d[ \-]*?){13,19}\b"  # credit-card-like
-    r"|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"  # IPv4
-    r"|(?:sk|pk)[-_](?:live|test|prod)[-_]"  # API key prefix
+    r"\d{3}[\-\.\s]?\d{2}[\-\.\s]?\d{4}\b"  # SSN-like (including after JSON \n/\t/\r)
+    r"|(?:\d[ \-]*?){13,19}\b"  # credit-card-like
+    r"|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"  # IPv4
+    r"|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]"  # Stripe / OpenAI / Anthropic key prefix
+    r"|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}"  # Prefixed sk-* keys (OpenRouter sk-or-v1-*, etc.)
+    r"|sk-[A-Za-z0-9]{20}"  # OpenAI legacy key
+    r"|gh[pousr]_[A-Za-z0-9]{20}"  # GitHub classic token
+    r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
+    r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
+    r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
+    r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
+    r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
+    r"|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----"  # PEM private key (bounded)
     r"|\(?\+?\d{1,4}\)?[\s\-\.]?\(?\d"  # phone-like
 )
 
@@ -107,8 +131,10 @@ def _redact_email_addresses(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Remaining PII patterns — order matters (more specific first).
 # ---------------------------------------------------------------------------
+_JSON_ESCAPE_BOUNDARY = r"(?:(?<!\w)|(?<=\\[ntr]))"
+
 _SSN_RE = re.compile(
-    r"\b\d{3}[\-\.\s]\d{2}[\-\.\s]\d{4}\b"
+    _JSON_ESCAPE_BOUNDARY + r"\d{3}[\-\.\s]\d{2}[\-\.\s]\d{4}\b"
 )
 
 # This regex identifies candidates, not confirmed cards. Keep card validation
@@ -116,8 +142,8 @@ _SSN_RE = re.compile(
 _CREDIT_CARD_RE = re.compile(
     # Prefer a complete 17-19 digit card over its first four groups. The
     # generic candidate otherwise stops at the word boundary after digit 16.
-    r"\b\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b"
-    r"|\b(?:\d[ \-]*?){13,19}\b"
+    _JSON_ESCAPE_BOUNDARY + r"\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b"
+    r"|" + _JSON_ESCAPE_BOUNDARY + r"(?:\d[ \-]*?){13,19}\b"
 )
 
 # Do not match the last ten/eleven digits of a longer identifier. A negative
@@ -126,23 +152,44 @@ _CREDIT_CARD_RE = re.compile(
 # A JSON escape before the number (backslash followed by n, t or r) also starts a
 # match, so a phone after a newline in serialized metadata or messages is found.
 _PHONE_RE = re.compile(
-    r"(?:(?<!\w)|(?<=\\[ntr]))"
+    _JSON_ESCAPE_BOUNDARY +
     r"(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}\b"
 )
 
 _IP_RE = re.compile(
-    r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
+    _JSON_ESCAPE_BOUNDARY + r"(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
 )
 
 _API_KEY_RE = re.compile(
-    r"\b(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}\b"
+    r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----"
+    r"|" + _JSON_ESCAPE_BOUNDARY + r"(?:"
+    r"(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,256}"
+    r"|sk-or-v\d+-[A-Za-z0-9_-]{16,256}"
+    r"|sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,256}"
+    r"|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{20,256}"
+    r"|sk-[A-Za-z0-9]{20,256}"
+    r"|gh[pousr]_[A-Za-z0-9]{36,256}"
+    r"|github_pat_[A-Za-z0-9_]{20,256}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,256}"
+    r"|AIza[0-9A-Za-z_-]{35}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}"
+    r")(?:\b|$|(?=[\\\"\'\s,}\].)]))",
 )
 
-# After email: most specific → least specific to avoid partial overlaps.
+_BEARER_TOKEN_RE = re.compile(
+    _JSON_ESCAPE_BOUNDARY
+    + r"[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16,2048}"
+    + r"(?:\b|$|(?=[\\\"\'\s,}\].)]))"
+)
+
+# After email: credentials/API keys run BEFORE SSN/credit-card/IP/phone so
+# multi-segment tokens with long numeric runs (e.g. Slack xoxb-...) are
+# redacted cleanly as <API_KEY> rather than partially matched as cards/phones.
 _PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (_API_KEY_RE, "<API_KEY>"),
     (_SSN_RE, "<SSN>"),
     (_CREDIT_CARD_RE, "<CREDIT_CARD>"),
-    (_API_KEY_RE, "<API_KEY>"),
     (_IP_RE, "<IP_ADDRESS>"),
     (_PHONE_RE, "<PHONE_NUMBER>"),
 ]
@@ -230,6 +277,63 @@ def key_carries_free_text(key: str) -> bool:
     )
 
 
+def _redact_api_keys(text: str) -> str:
+    """Replace API keys, private keys, tokens, and opaque Bearer credentials."""
+    text = _API_KEY_RE.sub("<API_KEY>", text)
+    return _BEARER_TOKEN_RE.sub("Bearer <API_KEY>", text)
+
+
+def redact_secrets_in_string(text: str) -> str:
+    """Scan *text* for credential/token patterns only and replace each match."""
+    if not text or not _SECRET_QUICK_CHECK.search(text):
+        return text
+    return _redact_api_keys(text)
+
+
+def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
+    """Apply credential/token redaction to *value* recursively."""
+    if isinstance(value, str):
+        return redact_secrets_in_string(value)
+    if isinstance(value, (bytes, bytearray)):
+        decoded = bytes(value).decode("utf-8", errors="replace")
+        redacted = redact_secrets_in_string(decoded)
+        return redacted.encode("utf-8") if redacted != decoded else value
+    if isinstance(value, (list, tuple)):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return value
+        _seen.add(obj_id)
+        try:
+            items = [redact_secrets_in_value(item, _seen) for item in value]
+        finally:
+            _seen.discard(obj_id)
+        if all(a is b for a, b in zip(items, value)):
+            return value
+        return tuple(items) if isinstance(value, tuple) else items
+    if isinstance(value, dict):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return value
+        _seen.add(obj_id)
+        try:
+            changed = False
+            out = {}
+            for k, v in value.items():
+                nk = redact_secrets_in_string(k) if isinstance(k, str) else k
+                nv = redact_secrets_in_value(v, _seen)
+                if nk is not k or nv is not v:
+                    changed = True
+                out[nk] = nv
+        finally:
+            _seen.discard(obj_id)
+        return out if changed else value
+    return value
+
+
 def redact_pii_in_string(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
     if not text or ("@" not in text and not _QUICK_CHECK.search(text)):
@@ -239,24 +343,60 @@ def redact_pii_in_string(text: str) -> str:
     for pattern, replacement in _PII_PATTERNS:
         if pattern is _CREDIT_CARD_RE:
             text = _redact_credit_cards(text)
+        elif pattern is _API_KEY_RE:
+            text = _redact_api_keys(text)
         else:
             text = pattern.sub(replacement, text)
     return text
 
 
-def redact_pii_in_value(value: Any) -> Any:
-    """Apply PII redaction to *value*.
+def redact_pii_in_value(value: Any, _seen: Optional[set] = None) -> Any:
+    """Apply PII redaction to *value* recursively.
 
     Handles:
     - ``str`` — scanned directly.
-    - ``list`` / ``tuple`` of ``str`` — each element scanned, container preserved.
+    - ``bytes`` / ``bytearray`` — decoded with ``errors="replace"`` and scanned.
+    - ``list`` / ``tuple`` — each element recursively scanned, container preserved.
+    - ``dict`` / ``Mapping`` — each value (and string key if needed) recursively scanned.
     - Anything else — returned as-is.
     """
     if isinstance(value, str):
         return redact_pii_in_string(value)
+    if isinstance(value, (bytes, bytearray)):
+        decoded = bytes(value).decode("utf-8", errors="replace")
+        redacted = redact_pii_in_string(decoded)
+        return redacted.encode("utf-8") if redacted != decoded else value
     if isinstance(value, (list, tuple)):
-        items = [redact_pii_in_string(item) if isinstance(item, str) else item for item in value]
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return value
+        _seen.add(obj_id)
+        try:
+            items = [redact_pii_in_value(item, _seen) for item in value]
+        finally:
+            _seen.discard(obj_id)
         if all(a is b for a, b in zip(items, value)):
             return value
         return tuple(items) if isinstance(value, tuple) else items
+    if isinstance(value, dict):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return value
+        _seen.add(obj_id)
+        try:
+            changed = False
+            out = {}
+            for k, v in value.items():
+                nk = redact_pii_in_string(k) if isinstance(k, str) else k
+                nv = redact_pii_in_value(v, _seen)
+                if nk is not k or nv is not v:
+                    changed = True
+                out[nk] = nv
+        finally:
+            _seen.discard(obj_id)
+        return out if changed else value
     return value

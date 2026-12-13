@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "fi-instrumentation-otel"
-version = "1.5.2"
+version = "1.5.3"
 description = "OpenTelemetry tracing for AI applications: tracer setup, span helpers, exporters, and semantic conventions for Future AGI."
 authors = ["Future AGI <no-reply@futureagi.com>"]
 readme = "README.md"
@@ -61,13 +61,12 @@ typing-extensions = "^4.9.0"
 pydantic = "^2.9.2"
 wrapt = "^1.15.0"
 jsonschema = "^4.21.1"
-futureagi = {version = ">=0.6.0", optional = true}
-ai-evaluation = {version = ">=0.1.0", optional = true}
+futureagi = {version = ">=0.8.0", optional = true}
 opentelemetry-exporter-otlp-proto-grpc = {version = ">=1.29.0,<1.46", optional = true}
 
 [tool.poetry.extras]
 grpc = ["opentelemetry-exporter-otlp-proto-grpc"]
-evaluation = ["futureagi", "ai-evaluation"]
+evaluation = ["futureagi"]
 
 [tool.poetry.scripts]
 fi-instrument = "fi_instrumentation.auto._cli:main"
