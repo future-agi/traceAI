@@ -35,7 +35,8 @@ of the same `fi/` files, even when their dependencies resolve successfully.
 
 ## Quickstart
 
-Supports Python 3.10–3.15.
+This OpenAI example supports Python 3.10–3.15. Most other framework instrumentors support
+Python 3.10–3.13; check each package's `requires-python`.
 
 ```bash
 pip install fi-instrumentation-otel traceai-openai

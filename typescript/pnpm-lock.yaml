@@ -1810,7 +1810,7 @@ importers:
         version: 0.3.26(@langchain/core@0.3.56(openai@4.98.0(ws@8.22.1)(zod@3.25.76)))(axios@1.20.0)(cheerio@1.2.0)(handlebars@4.7.8)(openai@4.98.0(ws@8.22.1)(zod@3.25.76))(ws@8.22.1)
       langchainV0.1:
         specifier: npm:langchain@^0.1.0
-        version: langchain@0.1.37(7ccda9b10e3b7433e20efedc67aa1ba1)
+        version: langchain@0.1.37(239912532e1f121622009c5c72374929)
       langchainV0.2:
         specifier: npm:langchain@^0.2.0
         version: langchain@0.2.20(@aws-sdk/client-s3@3.808.0)(@aws-sdk/client-sagemaker-runtime@3.1127.0)(@aws-sdk/credential-provider-node@3.972.94)(@notionhq/client@2.3.0)(@pinecone-database/pinecone@4.1.0)(axios@1.20.0)(cheerio@1.2.0)(chromadb@1.10.5(cohere-ai@8.3.0(@aws-crypto/sha256-js@5.2.0)(@aws-sdk/credential-providers@3.1057.0)(@smithy/protocol-http@3.3.0)(@smithy/signature-v4@5.7.5))(ollama@0.5.18)(openai@4.98.0(ws@8.22.1)(zod@3.25.76)))(fast-xml-parser@5.11.2)(handlebars@4.7.8)(html-to-text@9.0.5)(ignore@5.3.2)(mammoth@1.13.0)(mongodb@7.8.0(@aws-sdk/credential-providers@3.1057.0)(socks@2.8.10))(openai@4.98.0(ws@8.22.1)(zod@3.25.76))(redis@4.7.1)(ws@8.22.1)
@@ -2516,6 +2516,15 @@ importers:
         specifier: workspace:^
         version: link:../fi-semantic-conventions
     devDependencies:
+      '@opentelemetry/context-async-hooks':
+        specifier: ^2.7.1
+        version: 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/exporter-trace-otlp-http':
+        specifier: ^0.202.0
+        version: 0.202.0(@opentelemetry/api@1.9.0)
+      '@opentelemetry/sdk-trace-base':
+        specifier: ^2.7.1
+        version: 2.12.1(@opentelemetry/api@1.9.0)
       '@types/jest':
         specifier: ^29.5.12
         version: 29.5.14
@@ -2526,8 +2535,11 @@ importers:
         specifier: ^29.7.0
         version: 29.7.0(@types/node@20.19.30)(ts-node@10.9.2(@types/node@20.19.30)(typescript@5.8.3))
       pg:
-        specifier: ^8.11.0
-        version: 8.17.2
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg-floor:
+        specifier: npm:pg@8.0.0
+        version: pg@8.0.0
       pgvector:
         specifier: ^0.1.8
         version: 0.1.8
@@ -2745,7 +2757,7 @@ importers:
         version: 3.1.0(zod@3.25.76)
       portkey-floor:
         specifier: npm:portkey-ai@1.0.0
-        version: portkey-ai@1.0.0(6e2001536f2532912dbd22ab3c8d31cb)
+        version: portkey-ai@1.0.0(baef240025b9b6482b20002192782df2)
       portkey-v1:
         specifier: npm:portkey-ai@1.10.4
         version: portkey-ai@1.10.4(zod@3.25.76)
@@ -10264,6 +10276,10 @@ packages:
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
 
+  buffer-writer@2.0.0:
+    resolution: {integrity: sha512-a7ZpuTZU1TRtnwyCNW3I5dc0wWNC3VR9S++Ewyk2HHZdrO3CQJqSpd+95Us590V6AL7JqUAH2IwZ/398PmNFgw==}
+    engines: {node: '>=4'}
+
   buffer@5.7.1:
     resolution: {integrity: sha512-EHcyIPBQ4BSGlvjB16k5KgAJ27CIsHY/2JBmCRReo48y9rQ3MaUzWX3KVlBa4U7MyX02HdVj0K7C3WaB3ju7FQ==}
 
@@ -14311,6 +14327,9 @@ packages:
   package-json-from-dist@1.0.1:
     resolution: {integrity: sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==}
 
+  packet-reader@1.0.0:
+    resolution: {integrity: sha512-HAKu/fG3HpHFO0AA8WE8q2g+gBJaZ9MG7fcKk+IJPLTGAD6Psw4443l+9DGRbOIh3/aXr7Phy0TjilYivJo5XQ==}
+
   pacote@21.5.1:
     resolution: {integrity: sha512-KvcJ9iy3crysCsgqc4+PknH/w6jkrp8JN36mpZBPwNaDRwTfMZD37YzRazNstiZUOhuF5pno9f78n9mEJBavwg==}
     engines: {node: ^20.17.0 || >=22.9.0}
@@ -14433,30 +14452,48 @@ packages:
   pend@1.2.0:
     resolution: {integrity: sha512-F3asv42UuXchdzt+xXqfW1OGlVBe+mxa2mqI0pg5yAHZPvFmY3Y6drSf/GQ1A86WgWEN9Kzh/WrgKa6iGcHXLg==}
 
-  pg-cloudflare@1.3.0:
-    resolution: {integrity: sha512-6lswVVSztmHiRtD6I8hw4qP/nDm1EJbKMRhf3HCYaqud7frGysPv7FYJ5noZQdhQtN2xJnimfMtvQq21pdbzyQ==}
+  pg-cloudflare@1.4.1:
+    resolution: {integrity: sha512-6PQbsFWZcp9EmJEwy5cGQ2La+AMWpP46lgbb8X+U/XsHIUweYDNCpeuKck5RxL2MdVFi7krbbEi5nX4Zh7JhrQ==}
 
-  pg-connection-string@2.10.1:
-    resolution: {integrity: sha512-iNzslsoeSH2/gmDDKiyMqF64DATUCWj3YJ0wP14kqcsf2TUklwimd+66yYojKwZCA7h2yRNLGug71hCBA2a4sw==}
+  pg-connection-string@0.1.3:
+    resolution: {integrity: sha512-i0NV/CrSkFTaiOQs9AGy3tq0dkSjtTd4d7DfsjeDVZAA4aIHInwfFEmriNYGGJUfZ5x6IAC/QddoUpUJjQAi0w==}
+
+  pg-connection-string@2.14.1:
+    resolution: {integrity: sha512-qR3kGNPBLpCNtz0evbKA0Y/MRFXwSSdT+pTJvYp/bXTcReZbvX1kzF0IyTc1QnxqF7AZbOeBhNL8R5mYQZV/MA==}
 
   pg-int8@1.0.1:
     resolution: {integrity: sha512-WCtabS6t3c8SkpDBUlb1kjOs7l66xsGdKpIPZsg4wR+B3+u9UAum2odSsF9tnvxg80h4ZxLWMy4pRjOsFIqQpw==}
     engines: {node: '>=4.0.0'}
+
+  pg-packet-stream@1.1.0:
+    resolution: {integrity: sha512-kRBH0tDIW/8lfnnOyTwKD23ygJ/kexQVXZs7gEyBljw4FYqimZFxnMMx50ndZ8In77QgfGuItS5LLclC2TtjYg==}
 
   pg-pool@3.11.0:
     resolution: {integrity: sha512-MJYfvHwtGp870aeusDh+hg9apvOe2zmpZJpyt+BMtzUWlVqbhFmMK6bOBXLBUPd7iRtIF9fZplDc7KrPN3PN7w==}
     peerDependencies:
       pg: '>=8.0'
 
+  pg-pool@3.14.0:
+    resolution: {integrity: sha512-gKtPkFdQPU3DksooVLi9LsjZxrsBUZIpa+7aVx+LV5pNh0KzP4Zleud2po+ConrxbuXGBJ6Hfer6hdgpIBpBaw==}
+    peerDependencies:
+      pg: '>=8.0'
+
   pg-protocol@1.11.0:
     resolution: {integrity: sha512-pfsxk2M9M3BuGgDOfuy37VNRRX3jmKgMjcvAcWqNDpZSf4cUmv8HSOl5ViRQFsfARFn0KuUQTgLxVMbNq5NW3g==}
+
+  pg-protocol@1.16.1:
+    resolution: {integrity: sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==}
 
   pg-types@2.2.0:
     resolution: {integrity: sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==}
     engines: {node: '>=4'}
 
-  pg@8.17.2:
-    resolution: {integrity: sha512-vjbKdiBJRqzcYw1fNU5KuHyYvdJ1qpcQg1CeBrHFqV1pWgHeVR6j/+kX0E1AAXfyuLUGY1ICrN2ELKA/z2HWzw==}
+  pg@8.0.0:
+    resolution: {integrity: sha512-jinx9Xcmkeh7Y7gatu2EJiXr37mcDeF0G5X14MjqPMwYjoZMk7PMMSTTXQQl03GRp2IICxo/zyybqfv2RNgXsg==}
+    engines: {node: '>= 8.0.0'}
+
+  pg@8.23.1:
+    resolution: {integrity: sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==}
     engines: {node: '>= 16.0.0'}
     peerDependencies:
       pg-native: '>=3.0.1'
@@ -15032,6 +15069,10 @@ packages:
 
   selderee@0.11.0:
     resolution: {integrity: sha512-5TF+l7p4+OsnP8BCCvSyZiSPc4x4//p5uPwK8TCnVPJYRmU2aYKMpOXvw8zM5a5JvuuCGN1jmsMwuU2W02ukfA==}
+
+  semver@4.3.2:
+    resolution: {integrity: sha512-VyFUffiBx8hABJ9HYSTXLRwyZtdDHMzMtFmID1aiNAD2BZppBmJm0Hqw3p2jkgxP9BNt1pQ9RnC49P0EcXf6cA==}
+    hasBin: true
 
   semver@5.7.3:
     resolution: {integrity: sha512-kM18BPOqTi0+TB68703/GJRpAML5Me+IDQsR1J26YB3EFKKNEyHIVZuWDX7+WKQB3tHwDwgk24BfhdpWUbytvQ==}
@@ -20696,7 +20737,7 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@langchain/community@0.0.57(9641f303a8b430c8a3f511540ae85214)':
+  '@langchain/community@0.0.57(e567cb52c4c7d2e9eeabf96fa5b8979f)':
     dependencies:
       '@langchain/core': 0.1.63(openai@4.98.0(ws@8.22.1)(zod@3.25.76))
       '@langchain/openai': 0.0.34(ws@8.22.1)
@@ -20728,7 +20769,7 @@ snapshots:
       jsonwebtoken: 9.0.3
       lodash: 4.18.1
       mongodb: 7.8.0(@aws-sdk/credential-providers@3.1057.0)(socks@2.8.10)
-      pg: 8.17.2
+      pg: 8.23.1
       portkey-ai: 0.1.16
       redis: 4.7.1
       ws: 8.22.1
@@ -22066,6 +22107,10 @@ snapshots:
       '@opentelemetry/api': 1.9.0
 
   '@opentelemetry/context-async-hooks@2.0.1(@opentelemetry/api@1.9.0)':
+    dependencies:
+      '@opentelemetry/api': 1.9.0
+
+  '@opentelemetry/context-async-hooks@2.12.1(@opentelemetry/api@1.9.0)':
     dependencies:
       '@opentelemetry/api': 1.9.0
 
@@ -23570,6 +23615,14 @@ snapshots:
       '@opentelemetry/resources': 2.1.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/semantic-conventions': 1.44.0
 
+  '@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.0)':
+    dependencies:
+      '@opentelemetry/api': 1.9.0
+      '@opentelemetry/core': 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/resources': 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/sdk-trace': 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/semantic-conventions': 1.44.0
+
   '@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1)':
     dependencies:
       '@opentelemetry/api': 1.9.1
@@ -23667,6 +23720,13 @@ snapshots:
       '@opentelemetry/core': 1.30.1(@opentelemetry/api@1.9.0)
       '@opentelemetry/sdk-trace-base': 1.30.1(@opentelemetry/api@1.9.0)
       '@opentelemetry/semantic-conventions': 1.28.0
+
+  '@opentelemetry/sdk-trace@2.12.1(@opentelemetry/api@1.9.0)':
+    dependencies:
+      '@opentelemetry/api': 1.9.0
+      '@opentelemetry/core': 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/resources': 2.12.1(@opentelemetry/api@1.9.0)
+      '@opentelemetry/semantic-conventions': 1.44.0
 
   '@opentelemetry/sdk-trace@2.12.1(@opentelemetry/api@1.9.1)':
     dependencies:
@@ -26649,6 +26709,8 @@ snapshots:
   buffer-equal-constant-time@1.0.1: {}
 
   buffer-from@1.1.2: {}
+
+  buffer-writer@2.0.0: {}
 
   buffer@5.7.1:
     dependencies:
@@ -29755,7 +29817,7 @@ snapshots:
 
   kuler@2.0.0: {}
 
-  langchain@0.0.201(b16d62b2511730cf747aa855b0f1d0e6):
+  langchain@0.0.201(6c0563c73d54cc43ae01bae5746facce):
     dependencies:
       '@anthropic-ai/sdk': 0.9.1
       '@langchain/core': 0.0.11
@@ -29799,17 +29861,17 @@ snapshots:
       ignore: 5.3.2
       lodash: 4.18.1
       mammoth: 1.13.0
-      pg: 8.17.2
+      pg: 8.23.1
       portkey-ai: 3.1.0(zod@3.25.76)
       redis: 4.7.1
       ws: 8.22.0
     transitivePeerDependencies:
       - encoding
 
-  langchain@0.1.37(7ccda9b10e3b7433e20efedc67aa1ba1):
+  langchain@0.1.37(239912532e1f121622009c5c72374929):
     dependencies:
       '@anthropic-ai/sdk': 0.9.1
-      '@langchain/community': 0.0.57(9641f303a8b430c8a3f511540ae85214)
+      '@langchain/community': 0.0.57(e567cb52c4c7d2e9eeabf96fa5b8979f)
       '@langchain/core': 0.1.63(openai@4.98.0(ws@8.22.1)(zod@3.25.76))
       '@langchain/openai': 0.0.34(ws@8.22.1)
       '@langchain/textsplitters': 0.0.3(openai@4.98.0(ws@8.22.1)(zod@3.25.76))
@@ -30101,7 +30163,7 @@ snapshots:
       openai: 4.104.0(ws@8.22.0)(zod@3.25.76)
       papaparse: 5.7.0
       pdf-parse: 1.1.4
-      pg: 8.17.2
+      pg: 8.23.1
       pgvector: 0.1.8
       portkey-ai: 0.1.16
       rake-modified: 1.0.8
@@ -31496,6 +31558,8 @@ snapshots:
 
   package-json-from-dist@1.0.1: {}
 
+  packet-reader@1.0.0: {}
+
   pacote@21.5.1:
     dependencies:
       '@gar/promise-retry': 1.0.3
@@ -31619,18 +31683,29 @@ snapshots:
 
   pend@1.2.0: {}
 
-  pg-cloudflare@1.3.0:
+  pg-cloudflare@1.4.1:
     optional: true
 
-  pg-connection-string@2.10.1: {}
+  pg-connection-string@0.1.3: {}
+
+  pg-connection-string@2.14.1: {}
 
   pg-int8@1.0.1: {}
 
-  pg-pool@3.11.0(pg@8.17.2):
-    dependencies:
-      pg: 8.17.2
+  pg-packet-stream@1.1.0: {}
 
-  pg-protocol@1.11.0: {}
+  pg-pool@3.11.0(pg@8.23.1):
+    dependencies:
+      pg: 8.23.1
+
+  pg-pool@3.14.0(pg@8.23.1):
+    dependencies:
+      pg: 8.23.1
+
+  pg-protocol@1.11.0:
+    optional: true
+
+  pg-protocol@1.16.1: {}
 
   pg-types@2.2.0:
     dependencies:
@@ -31640,15 +31715,26 @@ snapshots:
       postgres-date: 1.0.7
       postgres-interval: 1.2.0
 
-  pg@8.17.2:
+  pg@8.0.0:
     dependencies:
-      pg-connection-string: 2.10.1
-      pg-pool: 3.11.0(pg@8.17.2)
-      pg-protocol: 1.11.0
+      buffer-writer: 2.0.0
+      packet-reader: 1.0.0
+      pg-connection-string: 0.1.3
+      pg-packet-stream: 1.1.0
+      pg-pool: 3.11.0(pg@8.23.1)
+      pg-types: 2.2.0
+      pgpass: 1.0.5
+      semver: 4.3.2
+
+  pg@8.23.1:
+    dependencies:
+      pg-connection-string: 2.14.1
+      pg-pool: 3.14.0(pg@8.23.1)
+      pg-protocol: 1.16.1
       pg-types: 2.2.0
       pgpass: 1.0.5
     optionalDependencies:
-      pg-cloudflare: 1.3.0
+      pg-cloudflare: 1.4.1
 
   pgpass@1.0.5:
     dependencies:
@@ -31726,11 +31812,11 @@ snapshots:
     dependencies:
       agentkeepalive: 4.6.0
 
-  portkey-ai@1.0.0(6e2001536f2532912dbd22ab3c8d31cb):
+  portkey-ai@1.0.0(baef240025b9b6482b20002192782df2):
     dependencies:
       agentkeepalive: 4.6.0
       dotenv: 16.5.0
-      langchain: 0.0.201(b16d62b2511730cf747aa855b0f1d0e6)
+      langchain: 0.0.201(6c0563c73d54cc43ae01bae5746facce)
       llamaindex: 0.0.37(@aws-sdk/credential-providers@3.1057.0)(socks@2.8.10)(ws@8.22.0)(zod@3.25.76)
     transitivePeerDependencies:
       - '@aws-crypto/sha256-js'
@@ -32462,6 +32548,8 @@ snapshots:
   selderee@0.11.0:
     dependencies:
       parseley: 0.12.1
+
+  semver@4.3.2: {}
 
   semver@5.7.3: {}
 

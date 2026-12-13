@@ -30,8 +30,13 @@ def _attachment_manager(kwargs: Any) -> Any:
 
 
 class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
-    """
-    An instrumentor for openai-agents
+    """Bridge the official OpenAI Agents tracing processor to OpenTelemetry.
+
+    ``instrument(tracer_provider=..., config=TraceConfig(...))`` uses the
+    supplied provider for span creation and flushing. By default it replaces
+    all SDK trace processors, including OpenAI's exporter. Set
+    ``exclusive_processor=False`` to keep existing export destinations.
+    The application retains ownership of the provider's shutdown lifecycle.
     """
 
     def instrumentation_dependencies(self) -> Collection[str]:
@@ -57,6 +62,7 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
         # ``attachment_manager``). Nothing is captured unless an enabled manager is supplied.
         processor = FiTracingProcessor(
             cast(Tracer, tracer),
+            tracer_provider=tracer_provider,
             attachments=_attachment_manager(kwargs),
             trace_config=config,
             attachment_capture=kwargs.get("attachment_capture"),

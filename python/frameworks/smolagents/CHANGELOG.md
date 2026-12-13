@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixed
+- Streaming model calls (`generate_stream`) now record an LLM span with the assembled output, tool calls and token usage; raw stream input and output stay off spans under the granular hide settings.
+
 ## [0.1.8] - 2026-11-19
 
 ### Changed
