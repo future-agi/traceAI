@@ -656,7 +656,8 @@ function getChatInputMessagesAttributes(request: TogetherChatCompletionRequest):
 
 /**
  * With hideInputs, keep numeric and boolean sampling settings but drop anything that can carry
- * request content (stop strings, tools, response schemas, metadata).
+ * request content (stop strings, tools, response schemas, metadata). fi-core then redacts the whole
+ * attribute to "__REDACTED__" on export, so no parameter survives under hideInputs.
  */
 function getInvocationParameters(parameters: Record<string, unknown>, hideInputs?: boolean): string {
   if (!hideInputs) return JSON.stringify(parameters);

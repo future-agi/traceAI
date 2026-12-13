@@ -61,7 +61,7 @@ jobs:
         # Synthetic fetch only; the contract refuses every non-loopback socket.
         run: |
           node typescript/packages/traceai_together/contract/real-sdk.cjs
-          for version in 0.6.0 1.0.0; do
+          for version in 0.6.0 1.0.0 1.4.0; do
             sdk="$RUNNER_TEMP/together-ai-$version"
             npm install --prefix "$sdk" --ignore-scripts --no-audit --no-fund "together-ai@$version"
             node typescript/packages/traceai_together/contract/real-sdk.cjs "$sdk/node_modules/together-ai"

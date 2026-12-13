@@ -110,7 +110,7 @@ const instrumentation = new TogetherInstrumentation({
     enabled: true, // Enable/disable instrumentation
   },
   traceConfig: {
-    hideInputs: false,  // Hide prompts, messages, tools, embedding text and non-numeric parameters
+    hideInputs: false,  // Hide prompts, messages, tools, embedding text and invocation parameters
     hideOutputs: false, // Hide output content in traces
   },
 });
