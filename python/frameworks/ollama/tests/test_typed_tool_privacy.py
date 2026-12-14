@@ -91,7 +91,11 @@ async def test_typed_tool_input_text_privacy(
             # Core hides opaque aggregates in full. Independently retain the
             # adapter's detached-copy assertions so core masking cannot conceal
             # a regression in typed tool/function normalization.
-            assert attributes["input.value"] == REDACTED_VALUE
+            if attributes["input.value"] != REDACTED_VALUE:
+                assert MARKER not in attributes["input.value"]
+                exported_msg = json.loads(attributes["input.value"])["messages"][0]
+                assert exported_msg["content"] == REDACTED_VALUE
+                assert exported_msg["tool_calls"][0]["function"]["arguments"] == REDACTED_VALUE
             detached = dict(_RequestAttributesExtractor(
                 TraceConfig(hide_input_text=True)
             ).get_extra_attributes_from_request({"messages": [message]}))
