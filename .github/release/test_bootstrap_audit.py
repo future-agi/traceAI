@@ -138,7 +138,7 @@ class BootstrapTests(unittest.TestCase):
     def test_committed_audit_covers_bootstrap_snapshot_and_all_bumps(self):
         # No history dependency: Actions checks out only the latest commit.
         audit = json.loads(bootstrap_audit.AUDIT.read_text())
-        self.assertEqual(len({p["manifest"] for p in audit["packages"]}), 115)
+        self.assertEqual(len({p["manifest"] for p in audit["packages"]}), 114)
         self.assertEqual(bootstrap_audit.check(bootstrap_audit.REPO_ROOT, audit), [])
         self.assertTrue(any(p["name"] == "traceAI-openai" and p["status"] == "patch_required" for p in audit["packages"]))
 

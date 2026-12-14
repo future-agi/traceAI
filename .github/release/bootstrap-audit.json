@@ -6,7 +6,7 @@
     "python": {
       "excluded": 2,
       "unpublished_current_version": 25,
-      "unchanged_since_upload": 6,
+      "unchanged_since_upload": 5,
       "patch_required": 35
     },
     "typescript": {
@@ -131,18 +131,6 @@
           "subject": "Merge pull request #136 from future-agi/version/bump-framework-versions"
         }
       ]
-    },
-    {
-      "ecosystem": "python",
-      "name": "traceai-beeai",
-      "version": "0.1.0",
-      "manifest": "python/frameworks/beeai/pyproject.toml",
-      "dir": "python/frameworks/beeai",
-      "release_path": "python/frameworks/beeai",
-      "registry_url": "https://pypi.org/pypi/traceai-beeai/json",
-      "uploaded_at": "2026-03-10T13:50:28.296746Z",
-      "status": "unchanged_since_upload",
-      "commits": []
     },
     {
       "ecosystem": "python",
