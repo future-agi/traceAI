@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "traceAI-openwebui"
-version = "0.1.0"
+version = "0.2.0"
 description = "Trace real Open WebUI model calls with a maintained Pipe Function"
 readme = "README.md"
 license = "Apache-2.0"
 authors = [{name = "Future AGI", email = "no-reply@futureagi.com"}]
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.15"
 dependencies = [
   "opentelemetry-sdk>=1.27,<2",
   "opentelemetry-exporter-otlp-proto-http>=1.27,<2",
