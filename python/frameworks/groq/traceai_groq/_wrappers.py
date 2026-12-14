@@ -5,21 +5,24 @@ from enum import Enum
 from inspect import Signature, signature
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
 
+import groq
 import opentelemetry.context as context_api
-from fi_instrumentation import get_attributes_from_context
+from fi_instrumentation import TraceConfig, get_attributes_from_context
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     FiSpanKindValues,
     MessageAttributes,
     SpanAttributes,
 )
-from groq import NOT_GIVEN
-from wrapt import ObjectProxy
+from groq import NOT_GIVEN, APIResponse, AsyncAPIResponse
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
+
+from traceai_groq._raw_response import _AsyncRawResponse, _RawResponse
 from traceai_groq._request_attributes_extractor import _RequestAttributesExtractor
 from traceai_groq._response_attributes_extractor import _ResponseAttributesExtractor
+from traceai_groq._stream import _AsyncStream, _Stream, _StreamState
 from traceai_groq._utils import _finish_tracing
 from traceai_groq._with_span import _WithSpan
 
@@ -93,174 +96,20 @@ def _parse_args(
 ) -> Dict[str, Any]:
     bound_signature = signature.bind(*args, **kwargs)
     bound_signature.apply_defaults()
+    omit_type = getattr(groq, "Omit", None)
     # Binding must not serialize opaque clients or transport/auth configuration.
     # The extractor projects safe telemetry; the SDK still receives the original
     # args and kwargs unchanged.
     return {
         key: value
         for key, value in bound_signature.arguments.items()
-        if value is not None and value is not NOT_GIVEN
-        # This is a telemetry-only view. Never drain caller-owned messages.
-        and not (key == "messages" and isinstance(value, Iterator))
+        if value is not None
+        and value is not NOT_GIVEN
+        and not isinstance(value, type(NOT_GIVEN))
+        and not (omit_type is not None and isinstance(value, omit_type))
+        # This is a telemetry-only view. Never drain caller-owned iterators.
+        and not (key in ("messages", "tools") and isinstance(value, Iterator))
     }
-
-
-class _Stream(ObjectProxy):
-    """Keep SDK lifecycle APIs while owning one invocation's tracing state."""
-
-    def __init__(self, response, span, extractor, request_parameters):
-        super().__init__(response)
-        self._self_span = span
-        self._self_extractor = extractor
-        self._self_request_parameters = request_parameters
-        self._self_chunks = []
-        self._self_iterator = None
-        self._self_finished = False
-
-    def __del__(self):
-        # Finalize abandoned tracing without reading or driving the transport.
-        # The SDK still owns its explicit (possibly asynchronous) close API.
-        try:
-            self._finish()
-        except Exception:
-            pass
-
-    def _finish(self, error=None, complete=False):
-        if self._self_finished:
-            return
-        self._self_finished = True
-        span = self._self_span
-        try:
-            if error is not None:
-                span.record_exception(error)
-                span.finish_tracing(status=trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(error).__name__}: {error}",
-                ))
-            elif complete:
-                _finish_tracing(
-                    status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                    with_span=span,
-                    attributes=self._self_extractor.get_attributes(
-                        response=self._self_chunks, is_streaming=True,
-                    ),
-                    extra_attributes=self._self_extractor.get_extra_attributes(
-                        response=self._self_chunks,
-                        request_parameters=self._self_request_parameters,
-                        is_streaming=True,
-                    ),
-                )
-            else:
-                # Early close is not a completed response. Do not invent output
-                # or an OK status for a stream the application did not exhaust.
-                span.finish_tracing()
-        except Exception:
-            logger.exception("Failed to finalize streaming response")
-            span.finish_tracing()
-        finally:
-            self._self_chunks.clear()
-
-
-class _SyncStream(_Stream):
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        try:
-            if self._self_iterator is None:
-                self._self_iterator = iter(self.__wrapped__)
-            item = next(self._self_iterator)
-        except StopIteration:
-            self._finish(complete=True)
-            raise
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        if not self._self_finished:
-            self._self_chunks.append(item)
-        return item
-
-    def close(self):
-        try:
-            if close := getattr(self.__wrapped__, "close", None):
-                return close()
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        finally:
-            self._finish()
-
-    def __enter__(self):
-        try:
-            self.__wrapped__.__enter__()
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        return self
-
-    def __exit__(self, exc_type, exc, traceback):
-        try:
-            return self.__wrapped__.__exit__(exc_type, exc, traceback)
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        finally:
-            # An exception in the consumer's context body is not an SDK error.
-            self._finish()
-
-
-class _AsyncStream(_Stream):
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        try:
-            if self._self_iterator is None:
-                self._self_iterator = self.__wrapped__.__aiter__()
-            item = await self._self_iterator.__anext__()
-        except StopAsyncIteration:
-            self._finish(complete=True)
-            raise
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        if not self._self_finished:
-            self._self_chunks.append(item)
-        return item
-
-    async def close(self):
-        try:
-            close = getattr(self.__wrapped__, "close", None)
-            if close is None:
-                close = getattr(self.__wrapped__, "aclose", None)
-            if close is not None:
-                return await close()
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        finally:
-            self._finish()
-
-    async def aclose(self):
-        return await self.close()
-
-    async def __aenter__(self):
-        try:
-            await self.__wrapped__.__aenter__()
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        return self
-
-    async def __aexit__(self, exc_type, exc, traceback):
-        try:
-            return await self.__wrapped__.__aexit__(exc_type, exc, traceback)
-        except BaseException as error:
-            self._finish(error=error)
-            raise
-        finally:
-            # An exception in the consumer's context body is not an SDK error.
-            self._finish()
 
 
 class _CompletionsWrapper(_WithTracer):
@@ -269,10 +118,10 @@ class _CompletionsWrapper(_WithTracer):
     Captures all calls to the pipeline
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, config: TraceConfig | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _RequestAttributesExtractor()
-        self._response_extractor = _ResponseAttributesExtractor()
+        self._request_extractor = _RequestAttributesExtractor(config)
+        self._response_extractor = _ResponseAttributesExtractor(config)
 
     def __call__(
         self,
@@ -300,7 +149,7 @@ class _CompletionsWrapper(_WithTracer):
             try:
                 response = wrapped(*args, **kwargs)
                 streaming = request_parameters.get("stream", False)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -309,9 +158,15 @@ class _CompletionsWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if isinstance(response, APIResponse):
+                return _RawResponse(
+                    response,
+                    _StreamState(span, self._response_extractor, request_parameters),
+                )
             if streaming and isinstance(response, Iterable):
-                return _SyncStream(
-                    response, span, self._response_extractor, request_parameters,
+                return _Stream(
+                    response,
+                    _StreamState(span, self._response_extractor, request_parameters),
                 )
             else:
                 # Non-streaming response
@@ -342,10 +197,10 @@ class _AsyncCompletionsWrapper(_WithTracer):
     Captures all asynchronous calls to the pipeline
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, config: TraceConfig | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _RequestAttributesExtractor()
-        self._response_extractor = _ResponseAttributesExtractor()
+        self._request_extractor = _RequestAttributesExtractor(config)
+        self._response_extractor = _ResponseAttributesExtractor(config)
 
     async def __call__(
         self,
@@ -373,7 +228,7 @@ class _AsyncCompletionsWrapper(_WithTracer):
             try:
                 response = await wrapped(*args, **kwargs)
                 streaming = request_parameters.get("stream", False)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -382,9 +237,15 @@ class _AsyncCompletionsWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if isinstance(response, AsyncAPIResponse):
+                return _AsyncRawResponse(
+                    response,
+                    _StreamState(span, self._response_extractor, request_parameters),
+                )
             if streaming and hasattr(response, "__aiter__"):
                 return _AsyncStream(
-                    response, span, self._response_extractor, request_parameters,
+                    response,
+                    _StreamState(span, self._response_extractor, request_parameters),
                 )
             else:
                 # Non-streaming response

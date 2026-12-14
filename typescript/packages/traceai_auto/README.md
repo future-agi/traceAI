@@ -135,6 +135,7 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 | `openai` | `openai` | `@traceai/openai` (included) | Import hook |
 | `openai-agents` | `@openai/agents` | `@traceai/openai-agents` | Import hook |
 | `openrouter` | `@openrouter/sdk` | `@traceai/openrouter` | Manual |
+| `openrouter-agent` | `@openrouter/agent` | `@traceai/openrouter-agent` | Manual |
 | `pgvector` | `pg`, `pgvector` | `@traceai/pgvector` | Import hook |
 | `pi-coding-agent` | `@mariozechner/pi-coding-agent` | `@traceai/pi-coding-agent` | Manual |
 | `pinecone` | `@pinecone-database/pinecone` | `@traceai/pinecone` | Import hook |

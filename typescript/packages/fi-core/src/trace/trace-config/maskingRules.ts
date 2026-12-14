@@ -221,6 +221,12 @@ const maskingRules: MaskingRule[] = [
       key === SemanticConventions.LLM_OUTPUT_MESSAGES,
     action: () => undefined,
   },
+  {
+    // Vector-query filters are opaque input payloads, not operational metadata.
+    condition: ({ config, key }) =>
+      (config.hideInputs || config.hideInputText) && key === "db.vector.query.filter",
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
   maskInputContentRule,
   maskOutputTextRule,
   maskEmbeddingVectorsRule,
