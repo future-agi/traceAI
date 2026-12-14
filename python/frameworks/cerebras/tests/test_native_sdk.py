@@ -3,7 +3,10 @@
 import json
 from importlib.util import find_spec
 
-import httpx
+try:
+    import httpx2 as httpx
+except ImportError:
+    import httpx
 import pytest
 from cerebras.cloud.sdk import AsyncCerebras, Cerebras
 from fi_instrumentation import TraceConfig
