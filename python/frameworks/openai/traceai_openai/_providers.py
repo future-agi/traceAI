@@ -24,6 +24,7 @@ _HOSTS = {
     "api.mistral.ai": FiLLMProviderValues.MISTRALAI.value,
     "api.novita.ai": "novita",
     "api.deepseek.com": FiLLMProviderValues.DEEPSEEK.value,
+    "api.cerebras.ai": "cerebras",
     "api.minimax.cn": "minimax",
     "api.minimaxi.com": "minimax",
     "api.cerebras.ai": "cerebras",
