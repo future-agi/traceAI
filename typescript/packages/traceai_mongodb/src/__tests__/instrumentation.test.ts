@@ -1,172 +1,120 @@
-import { describe, it, expect, jest, beforeEach, afterEach } from "@jest/globals";
+import { EventEmitter } from "node:events";
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { MongoDBInstrumentation, isPatched } from "../instrumentation";
 
-type MockFn = jest.Mock<any>;
+// Lifecycle-only stand-in. Cursor, command, error and vector behavior is tested
+// against real drivers in ../instrumentation.test.ts, not mocked collections.
+describe("MongoDB instrumentation lifecycle", () => {
+  let instrumentation: MongoDBInstrumentation;
 
-const createMockSpan = () => ({
-  setStatus: jest.fn(),
-  setAttribute: jest.fn(),
-  recordException: jest.fn(),
-  setAttributes: jest.fn(),
-  addEvent: jest.fn(),
-  end: jest.fn(),
-  isRecording: jest.fn().mockReturnValue(true),
+  beforeEach(() => { instrumentation = new MongoDBInstrumentation(); });
+  afterEach(() => { instrumentation.disable(); });
+
+  test("retains its public name and starts enabled", () => {
+    expect(instrumentation.instrumentationName).toBe("@traceai/mongodb");
+    expect(instrumentation.isEnabled()).toBe(true);
+    expect(isPatched()).toBe(false);
+  });
+
+  test("preserves connect promise identity, receiver and rejection", async () => {
+    const failure = new Error("synthetic connect failure");
+    const promise = Promise.reject(failure);
+    class Client extends EventEmitter {
+      monitorCommands = false;
+      connect(): Promise<never> { return promise; }
+    }
+    const original = jest.fn(function (this: Client) {
+      expect(this).toBe(client);
+      return promise;
+    });
+    Client.prototype.connect = original;
+    const client = new Client();
+    instrumentation.manuallyInstrument({ MongoClient: Client });
+    const result = client.connect();
+    expect(result).toBe(promise);
+    await expect(result).rejects.toBe(failure);
+    expect(client.listenerCount("commandStarted")).toBe(0);
+    expect(client.monitorCommands).toBe(false);
+    instrumentation.disable();
+    expect(Client.prototype.connect).toBe(original);
+    expect(isPatched()).toBe(false);
+  });
+
+  test("a telemetry failure does not change connect behavior", async () => {
+    const result = Promise.resolve("connected");
+    class Client {
+      get monitorCommands(): boolean { throw new Error("bad telemetry accessor"); }
+      connect() { return result; }
+    }
+    instrumentation.manuallyInstrument({ MongoClient: Client });
+    expect(new Client().connect()).toBe(result);
+    await expect(result).resolves.toBe("connected");
+  });
 });
 
-const mockSpan = createMockSpan();
-jest.mock("@traceai/fi-core", () => ({
-  FITracer: jest.fn().mockImplementation(() => ({
-    startSpan: jest.fn().mockReturnValue(mockSpan),
-  })),
-  TraceConfigOptions: {},
-}));
+describe("MongoDB vector-only mode", () => {
+  // Command events as the driver emits them on a client created with monitorCommands.
+  class Client extends EventEmitter { monitorCommands = true; }
+  function run(client: Client, requestId: number, commandName: string, command: Record<string, unknown>) {
+    client.emit("commandStarted", { requestId, commandName, databaseName: "app", command });
+    client.emit("commandSucceeded", { requestId, commandName, reply: { ok: 1 } });
+  }
 
-jest.mock("@traceai/fi-semantic-conventions", () => ({
-  SemanticConventions: {
-    DB_SYSTEM: "db.system",
-    DB_OPERATION: "db.operation",
-    DB_COLLECTION_NAME: "db.collection.name",
-  },
-}));
-
-jest.mock("@opentelemetry/api", () => ({
-  context: {
-    active: jest.fn().mockReturnValue({}),
-    with: jest.fn((_ctx: any, fn: () => any) => fn()),
-  },
-  trace: {
-    setSpan: jest.fn().mockReturnValue({}),
-    getTracer: jest.fn().mockReturnValue({
-      startSpan: jest.fn(),
-      startActiveSpan: jest.fn(),
-    }),
-  },
-  metrics: {
-    getMeter: jest.fn().mockReturnValue({
-      createCounter: jest.fn().mockReturnValue({ add: jest.fn() }),
-      createHistogram: jest.fn().mockReturnValue({ record: jest.fn() }),
-      createUpDownCounter: jest.fn().mockReturnValue({ add: jest.fn() }),
-    }),
-  },
-  diag: {
-    createComponentLogger: jest.fn().mockReturnValue({
-      debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
-    }),
-  },
-  SpanKind: { CLIENT: 2 },
-  SpanStatusCode: { OK: 1, ERROR: 2 },
-}));
-
-let MongoDBInstrumentation: any;
-let isPatched: any;
-
-describe("MongoDB Instrumentation", () => {
-  let instrumentation: any;
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.resetModules();
-    const mod = require("../instrumentation");
-    MongoDBInstrumentation = mod.MongoDBInstrumentation;
-    isPatched = mod.isPatched;
-    instrumentation = new MongoDBInstrumentation({
-      instrumentationConfig: { enabled: true },
-    });
-    instrumentation.enable();
+  test("traces only aggregate commands with a vector search stage", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    const instrumentation = new MongoDBInstrumentation({ instrumentationConfig: { vectorOnly: true } });
+    instrumentation.setTracerProvider(provider);
+    try {
+      expect((instrumentation as any).vectorOnly).toBe(true);
+      const client = new Client();
+      instrumentation.instrumentClient(client as any);
+      run(client, 1, "find", { find: "users", filter: { email: "person@example.com" } });
+      run(client, 2, "insert", { insert: "orders", documents: [{ total: 1 }] });
+      run(client, 3, "aggregate", { aggregate: "users", pipeline: [{ $match: { active: true } }] });
+      run(client, 4, "aggregate", { aggregate: "docs", pipeline: [{ $vectorSearch: { index: "vectors", path: "embedding", queryVector: [0.1, 0.2], numCandidates: 10, limit: 2 } }] });
+      const spans = exporter.getFinishedSpans();
+      expect(spans.map((span) => span.name)).toEqual(["mongodb aggregate"]);
+      expect(spans[0].attributes["db.operation.type"]).toBe("vector_search");
+    } finally {
+      instrumentation.disable();
+      await provider.shutdown();
+    }
   });
 
-  afterEach(() => {
-    instrumentation?.disable();
+  test("traces vector search stages inside a $unionWith pipeline and the $search vectorSearch operator", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    const instrumentation = new MongoDBInstrumentation({ instrumentationConfig: { vectorOnly: true } });
+    instrumentation.setTracerProvider(provider);
+    try {
+      const client = new Client();
+      instrumentation.instrumentClient(client as any);
+      const vector = { index: "vectors", path: "embedding", queryVector: [0.1, 0.2], numCandidates: 10, limit: 2 };
+      run(client, 1, "aggregate", { aggregate: "docs", pipeline: [{ $match: { active: true } }, { $unionWith: { coll: "archive", pipeline: [{ $vectorSearch: vector }] } }] });
+      run(client, 2, "aggregate", { aggregate: "docs", pipeline: [{ $search: { index: "search", vectorSearch: { path: "embedding", queryVector: [0.1, 0.2], limit: 2 } } }] });
+      run(client, 3, "aggregate", { aggregate: "docs", pipeline: [{ $unionWith: { coll: "archive", pipeline: [{ $match: { active: true } }] } }] });
+      expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual(["mongodb aggregate", "mongodb aggregate"]);
+    } finally {
+      instrumentation.disable();
+      await provider.shutdown();
+    }
   });
 
-  describe("Initialization", () => {
-    it("should create instrumentation instance", () => {
-      expect(instrumentation).toBeInstanceOf(MongoDBInstrumentation);
-    });
-
-    it("should initialize with default config", () => {
-      const inst = new MongoDBInstrumentation();
-      expect(inst).toBeInstanceOf(MongoDBInstrumentation);
-    });
-
-    it("should have correct instrumentation name", () => {
-      expect(instrumentation.instrumentationName).toBe("@traceai/mongodb");
-    });
-  });
-
-  describe("Patching", () => {
-    it("should report not patched initially", () => {
-      expect(isPatched()).toBe(false);
-    });
-
-    it("should patch Collection methods", () => {
-      const mockModule = {
-        Collection: {
-          prototype: {
-            aggregate: jest.fn(),
-            find: jest.fn(),
-            insertOne: jest.fn(),
-          },
-        },
-      };
-      instrumentation.manuallyInstrument(mockModule);
-      expect(isPatched()).toBe(true);
-    });
-  });
-
-  describe("Aggregate Operation", () => {
-    it("should create span for aggregate operation", async () => {
-      const mockCollection = {
-        collectionName: "test_collection",
-        aggregate: (jest.fn() as MockFn).mockResolvedValue({ insertedCount: 1 }),
-      };
-      const mockModule = {
-        Collection: { prototype: { aggregate: mockCollection.aggregate } },
-      };
-      instrumentation.manuallyInstrument(mockModule);
-
-      await mockModule.Collection.prototype.aggregate.call(mockCollection, []);
-
-      expect(mockSpan.setStatus).toHaveBeenCalledWith({ code: 1 });
-      expect(mockSpan.end).toHaveBeenCalled();
-    });
-  });
-
-  describe("Vector Search Detection", () => {
-    it("should detect $vectorSearch in aggregation pipeline", async () => {
-      const mockCollection = {
-        collectionName: "test_collection",
-        aggregate: (jest.fn() as MockFn).mockResolvedValue({ docs: [] }),
-      };
-      const mockModule = {
-        Collection: { prototype: { aggregate: mockCollection.aggregate } },
-      };
-      instrumentation.manuallyInstrument(mockModule);
-
-      await mockModule.Collection.prototype.aggregate.call(mockCollection, [
-        { $vectorSearch: { queryVector: [0.1, 0.2], limit: 10 } },
-      ]);
-
-      expect(mockSpan.end).toHaveBeenCalled();
-    });
-  });
-
-  describe("Error Handling", () => {
-    it("should record exception on error", async () => {
-      const error = new Error("Aggregate failed");
-      const mockCollection = {
-        aggregate: (jest.fn() as MockFn).mockRejectedValue(error),
-      };
-      const mockModule = {
-        Collection: { prototype: { aggregate: mockCollection.aggregate } },
-      };
-      instrumentation.manuallyInstrument(mockModule);
-
-      await expect(
-        mockModule.Collection.prototype.aggregate.call(mockCollection, [])
-      ).rejects.toThrow("Aggregate failed");
-
-      expect(mockSpan.recordException).toHaveBeenCalledWith(error);
-      expect(mockSpan.end).toHaveBeenCalled();
-    });
+  test("traces every application command when the option is off", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    const instrumentation = new MongoDBInstrumentation();
+    instrumentation.setTracerProvider(provider);
+    try {
+      const client = new Client();
+      instrumentation.instrumentClient(client as any);
+      run(client, 1, "find", { find: "users", filter: {} });
+      run(client, 2, "aggregate", { aggregate: "users", pipeline: [{ $match: { active: true } }] });
+      expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual(["mongodb find", "mongodb aggregate"]);
+    } finally {
+      instrumentation.disable();
+      await provider.shutdown();
+    }
   });
 });

@@ -323,3 +323,13 @@ class TestSubagentNesting:
             ("post", {"tool_name": "Task"}, "t1"),
         ])
         assert parents["r1"] == "t1"
+
+
+class TestSubagentNestingThroughFITracer(TestSubagentNesting):
+    """The same nesting cases, with spans started through FITracer."""
+
+    def _tracer(self):
+        from fi_instrumentation import FITracer, TraceConfig
+
+        tracer, exporter = super()._tracer()
+        return FITracer(tracer, config=TraceConfig()), exporter
