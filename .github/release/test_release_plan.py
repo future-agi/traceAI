@@ -84,6 +84,29 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(by["@traceai/openai"]["declared"], {"src/mcp/patch.ts": "0.1.0", "src/version.ts": "0.1.13"})
         self.assertEqual(release_plan.consistency_problems([by["@traceai/openai"]]), ["typescript/packages/traceai_openai/src/mcp/patch.ts: VERSION is 0.1.0 but package.json says 0.1.13"])
 
+    def test_java_consumer_pinned_to_the_reactor_version(self):
+        # A consumer outside the reactor that pins the SDK resolves the last published JAR if it drifts.
+        write(self.repo.root / "java/pom.xml", '<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>com.futureagi</groupId>'
+              '<artifactId>traceai-java-parent</artifactId><version>1.0.1</version></project>\n')
+        consumer = self.repo.root / "java/compatibility/spring-ai/pom.xml"
+        write(consumer, '<project><version>1.0.0</version>\n  <traceai.version>1.0.0</traceai.version><!-- x-release-please-version -->\n</project>\n')
+        write(self.repo.root / "release-please-config.json", json.dumps({"packages": {"java": {"release-type": "maven", "extra-files": [
+            {"type": "generic", "path": "compatibility/spring-ai/pom.xml"}]}}}))
+        write(self.repo.root / ".release-please-manifest.json", json.dumps({"java": "1.0.1"}))
+        java = release_plan.other_packages(self.repo.root)[:1]
+        self.assertEqual(java[0]["declared"], {"compatibility/spring-ai/pom.xml": "1.0.0"})
+        self.assertEqual(release_plan.consistency_problems(java), [
+            "java/compatibility/spring-ai/pom.xml: the marked traceAI version is 1.0.0 but java/pom.xml says 1.0.1"])
+        self.assertEqual(release_plan.coverage_problems(self.repo.root, java), [])
+        write(consumer, '<project><version>1.0.1</version>\n  <traceai.version>1.0.1</traceai.version><!-- x-release-please-version -->\n</project>\n')
+        java = release_plan.other_packages(self.repo.root)[:1]
+        self.assertEqual(release_plan.consistency_problems(java), [])
+        # The extra-file path is relative to the package directory, as release-please resolves it.
+        write(self.repo.root / "release-please-config.json", json.dumps({"packages": {"java": {"release-type": "maven", "extra-files": [
+            {"type": "generic", "path": "java/compatibility/spring-ai/pom.xml"}]}}}))
+        self.assertEqual(release_plan.coverage_problems(self.repo.root, java), [
+            "java/compatibility/spring-ai/pom.xml: missing release-please extra-file"])
+
     def test_npm_runtime_version_needs_marker_and_extra_file(self):
         pkg = self.repo.root / "typescript/packages/traceai_openai"
         write(pkg / "src/version.ts", 'export const VERSION = "0.1.13";\n')
@@ -106,21 +129,56 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p["skipped"], [{"name": "traceai", "reason": "the PyPI name belongs to another publisher"}])
         self.assertNotIn("declared", p["python"][0])
 
+    def test_an_ecosystem_scoped_skip_holds_that_registry_only(self):
+        nuget = {"ecosystem": "nuget", "name": "fi-instrumentation-otel", "version": "1.0.1", "dir": "csharp/src/FIInstrumentation",
+                 "project": "csharp/src/FIInstrumentation/FIInstrumentation.csproj", "tag": "nuget-fi-instrumentation-otel-v1.0.1",
+                 "core": False, "changelog": "csharp/src/FIInstrumentation/CHANGELOG.md"}
+        cfg = {"skip": {"nuget:fi-instrumentation-otel": "waits for its own review"}}
+        p = release_plan.plan(self.packages + [nuget], cfg, offline=True)
+        self.assertIn("fi-instrumentation-otel", [e["name"] for e in p["python"]])
+        self.assertEqual(p["nuget"], [])
+        self.assertEqual(p["skipped"], [{"name": "fi-instrumentation-otel", "reason": "waits for its own review"}])
+        self.assertEqual(release_plan.skip_reason({"skip-me": "x"}, {"ecosystem": "ruby", "name": "skip-me"}), "x")
+        self.assertIsNone(release_plan.skip_reason({"ruby:other": "x"}, {"ecosystem": "nuget", "name": "other"}))
+
+    def test_a_selected_name_publishes_to_one_ecosystem_only(self):
+        nuget = {"ecosystem": "nuget", "name": "fi-instrumentation-otel", "version": "1.0.1", "dir": "csharp/src/FIInstrumentation",
+                 "project": "csharp/src/FIInstrumentation/FIInstrumentation.csproj", "tag": "nuget-fi-instrumentation-otel-v1.0.1",
+                 "core": False, "changelog": "csharp/src/FIInstrumentation/CHANGELOG.md"}
+        packages = self.packages + [nuget]
+        # A plain name that exists on PyPI and NuGet is refused instead of selecting both registries.
+        with self.assertRaisesRegex(ValueError, "nuget:fi-instrumentation-otel"):
+            release_plan.plan(packages, {"skip": {}}, offline=True, only={"fi-instrumentation-otel"})
+        self.assertEqual(release_plan.selection_problems(packages, {"fi-instrumentation-otel"}),
+                         ["--only fi-instrumentation-otel matches packages in nuget, python; select one with "
+                          "nuget:fi-instrumentation-otel or python:fi-instrumentation-otel"])
+        p = release_plan.plan(packages, {"skip": {}}, offline=True, only={"nuget:fi-instrumentation-otel"})
+        self.assertEqual(([e["name"] for e in p["python"]], [e["tag"] for e in p["nuget"]]),
+                         ([], ["nuget-fi-instrumentation-otel-v1.0.1"]))
+        p = release_plan.plan(packages, {"skip": {}}, offline=True, only={"python:fi-instrumentation-otel", "traceAI-openai"})
+        self.assertEqual(([e["name"] for e in p["python"]], p["nuget"]), (["fi-instrumentation-otel", "traceAI-openai"], []))
+        # The tag names the build artifact and the GitHub release, so two ecosystems cannot share one.
+        clash = {**nuget, "tag": "fi-instrumentation-otel-v1.1.0"}
+        self.assertEqual(release_plan.consistency_problems(self.packages + [clash]),
+                         ["csharp/src/FIInstrumentation: tag fi-instrumentation-otel-v1.1.0 is also used by python"])
+
     def test_plan_skips_published_versions(self):
         have = {"traceAI-openai": {"0.1.9", "0.1.10"}, "fi-instrumentation-otel": {"1.0.0"}, "@traceai/openai": None}
-        with patch.object(release_plan, 'published_versions', side_effect=lambda p: have.get(p["name"], set())):
+        with patch.object(release_plan, 'published_versions', side_effect=lambda p, **kw: have.get(p["name"], set())):
             p = release_plan.plan(self.packages, {"skip": {}}, only={"traceAI-openai", "fi-instrumentation-otel", "@traceai/openai"})
         self.assertEqual([e["name"] for e in p["python"]], ["fi-instrumentation-otel"])
         self.assertEqual([(e["name"], e["first_release"]) for e in p["typescript"]], [("@traceai/openai", True)])
         self.assertEqual(p["skipped"], [{"name": "traceAI-openai", "reason": "0.1.10 is already published"}])
 
-    def test_bootstrap_token_only_for_listed_projects_never_published(self):
+    def test_bootstrap_token_for_listed_projects_including_after_their_first_release(self):
+        # A project the token created has no trusted publisher until someone adds one, so its
+        # next upload must still use the token; only removing it from the list switches it over.
         have = {"traceai-agno": None, "traceAI-openai": None, "fi-instrumentation-otel": {"1.0.0"}}
         cfg = {"skip": {}, "pypi_bootstrap_token": ["traceai-agno", "fi-instrumentation-otel"]}
-        with patch.object(release_plan, 'published_versions', side_effect=lambda p: have.get(p["name"], set())):
+        with patch.object(release_plan, 'published_versions', side_effect=lambda p, **kw: have.get(p["name"], set())):
             p = release_plan.plan(self.packages, cfg, only={"traceai-agno", "traceAI-openai", "fi-instrumentation-otel"})
         self.assertEqual({e["name"]: e["pypi_bootstrap"] for e in p["python"]},
-                         {"fi-instrumentation-otel": False, "traceai-agno": True, "traceAI-openai": False})
+                         {"fi-instrumentation-otel": True, "traceai-agno": True, "traceAI-openai": False})
 
     def test_check_mode_exit_codes(self):
         self.assertEqual(release_plan.main(["--check", "--root", str(self.repo.root)]), 0)
