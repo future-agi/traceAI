@@ -31,11 +31,12 @@ def detached_output(flag, response, request, endpoint=None):
         "generate": getattr(ollama, "GenerateResponse", None),
     }.get(endpoint)
     if model_cls is not None and isinstance(response, dict):
-        payload = (
+        validated = (
             model_cls.model_validate(response)
             if hasattr(model_cls, "model_validate")
             else model_cls(**response)
         )
+        payload = validated.model_dump() if hasattr(validated, "model_dump") else validated
     else:
         payload = response
     return dict(_ResponseAttributesExtractor(
