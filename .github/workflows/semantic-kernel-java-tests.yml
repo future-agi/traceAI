@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   semantic-kernel:
     name: Semantic Kernel ${{ matrix.semantic-kernel }}
@@ -43,7 +47,7 @@ jobs:
         run: >-
           mvn -B -ntp -pl traceai-java-semantic-kernel -am test
           -Dsemantic-kernel.version=${{ matrix.semantic-kernel }}
-          -Dtest=ReactiveLifecycleTest,NativeTelemetryTest,NativeRetryTest,OtlpWireTest
+          -Dtest=ReactiveLifecycleTest,NativeTelemetryTest,NativeRetryTest,OtlpWireTest,KernelArgumentsTest,KernelOutputTest
           -Dsurefire.failIfNoSpecifiedTests=false
           -Djava.net.preferIPv4Stack=true
       - name: Repeat offline with network namespace limited to loopback
@@ -52,7 +56,7 @@ jobs:
             ip link set lo up
             exec mvn -o -B -ntp -Dmaven.repo.local="$1" -pl traceai-java-semantic-kernel -am test \
               -Dsemantic-kernel.version="$2" \
-              -Dtest=ReactiveLifecycleTest,NativeTelemetryTest,NativeRetryTest,OtlpWireTest \
+              -Dtest=ReactiveLifecycleTest,NativeTelemetryTest,NativeRetryTest,OtlpWireTest,KernelArgumentsTest,KernelOutputTest \
               -Dsurefire.failIfNoSpecifiedTests=false -Djava.net.preferIPv4Stack=true
           ' sh "$HOME/.m2/repository" '${{ matrix.semantic-kernel }}'
       - uses: actions/upload-artifact@v4
@@ -60,6 +64,7 @@ jobs:
         with:
           name: semantic-kernel-${{ matrix.semantic-kernel }}-reports
           path: java/traceai-java-semantic-kernel/target/surefire-reports/
+          retention-days: 1
 
   legacy-binary:
     name: Semantic Kernel binary consumers (1.3, 1.4, 1.5)
