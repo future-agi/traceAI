@@ -1,5 +1,20 @@
 
 
+## [Unreleased]
+
+### Changed
+- traceai-litellm now requires fi-instrumentation-otel 1.2.2 or later and installs tenacity, which LiteLLM's retry helpers import. Action: Upgrade fi-instrumentation-otel if your environment pins an earlier version. For `litellm.responses`, install `traceAI-litellm[responses]`.
+- `input.value` on completion spans is now an object, `{"model": ..., "messages": [...]}`, instead of a bare list of messages. Images in it are `gen_ai.input.images` references; tool calls and tool results are kept.
+
+### Added
+- `litellm.text_completion`, `litellm.atext_completion`, `litellm.responses` and `litellm.aresponses` calls are traced, streaming included.
+
+### Fixed
+- Completions with `n` > 1 record every choice and its finish reason; embedding batches record each input next to its vector.
+- Input image hiding and the base64 image cap apply to every copy of an image, including tool-call conversations, and generated Responses images are never copied into `output.value`.
+- A traced stream is still an instance of LiteLLM's stream type, so `litellm.interactions.create(stream=True)` and other callers that check the type keep streaming. Stream spans end once on exhaustion, close, error, cancellation, a final Responses event, or when an unread stream is discarded.
+- Uninstrumenting restores `Protect.protect`.
+
 ## [0.1.12] - 2026-11-12
 
 ### Changed

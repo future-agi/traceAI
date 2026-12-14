@@ -7,7 +7,6 @@ local LiteLLM package on PYTHONPATH and LITELLM_LOCAL_MODEL_COST_MAP=True.
 import asyncio
 import copy
 import json
-from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -44,11 +43,11 @@ def memory_tracer(clean_env):
 
 
 def _wrapper_harness(instrumentation, tracer, functions):
-    harness = SimpleNamespace(_tracer=tracer, original_litellm_funcs=functions)
-    if hasattr(instrumentation.LiteLLMInstrumentor, "_get_call_arguments"):
-        harness._get_call_arguments = MethodType(
-            instrumentation.LiteLLMInstrumentor._get_call_arguments, harness
-        )
+    # A real instrumentor without global LiteLLM patches; object.__new__ skips
+    # BaseInstrumentor's process-wide singleton.
+    harness = object.__new__(instrumentation.LiteLLMInstrumentor)
+    harness._tracer = tracer
+    harness.original_litellm_funcs = functions
     return harness
 
 
@@ -154,7 +153,8 @@ def test_completion_provider_credentials_not_exported(
     }
     assert attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
     if with_messages:
-        assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == kwargs["messages"]
+        # input.value is the structured chat input: {"model": ..., "messages": [...]}.
+        assert json.loads(attributes[SpanAttributes.INPUT_VALUE])["messages"] == kwargs["messages"]
 
 
 @pytest.mark.parametrize("with_messages", [True, False], ids=["messages", "no-messages"])
@@ -196,6 +196,24 @@ def test_nested_options_and_clients_are_not_serialized(
             "type": "json_object",
             "options": {"api_key": _FAKE_CREDENTIAL},
         },
+        # Structured generation controls must not render objects either.
+        "stream_options": {"include_usage": client},
+        "logit_bias": {"50256": client},
+        "reasoning": {"effort": client},
+        "text": {"format": {"type": "text", "client": client}},
+        "tool_choice": client,
+        "functions": [{"name": "lookup", "parameters": {"client": client}}],
+        "function_call": {"name": "lookup", "arguments": client},
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": client,
+                    "parameters": {"type": "object", "default": client},
+                },
+            }
+        ],
         "seed": 7,
     })
     tracer, exporter = memory_tracer
@@ -211,7 +229,11 @@ def test_nested_options_and_clients_are_not_serialized(
     assert client.render_count == 0
     attributes = exporter.get_finished_spans()[0].attributes
     _assert_no_credentials(attributes.values())
-    assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"seed": 7}
+    assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {
+        "seed": 7,
+        # The tool keeps its name; fields holding objects are dropped.
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+    }
 
 
 def test_safe_inference_parameters_remain_visible(instrumentation):
