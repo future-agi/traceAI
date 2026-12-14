@@ -115,7 +115,7 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
             budget.Value(value);
             if(value is string text) value=redact(text);
             WirePrivacy.CarryNativeShape(walked,value);
-            result[key]=value;
+            result[key]=result.ContainsKey(key)?WirePrivacy.Redacted:value;
         }
         return result;
     }
@@ -289,7 +289,7 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
                     }
                     catch { value=ClosedValue(value); }
                     WirePrivacy.CarryNativeShape(walked,value);
-                    retained[key]=value;
+                    retained[key]=retained.ContainsKey(key)?WirePrivacy.Redacted:value;
                 }
                 foreach(var tag in retained) copy.SetTag(tag.Key,tag.Value);
                 Project(original,copy);

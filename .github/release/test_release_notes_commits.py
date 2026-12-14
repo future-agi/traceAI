@@ -70,36 +70,70 @@ class NotesTests(unittest.TestCase):
 
 
 class ReleaseCommitsTests(unittest.TestCase):
-    def _gh(self, pages):
+    def _gh(self, compare_pages, path_pages=None, status='ahead', total_commits=None):
+        import json as _json
+        path_pages = path_pages or []
+        if total_commits is None:
+            total_commits = sum(len(p) for p in compare_pages)
+
         def gh(*args):
             target = args[0] if args[0] != '--paginate' else args[1]
             if '/git/matching-refs/tags/' in target:
                 return 'refs/tags/a-v1.0.0\nrefs/tags/a-v1.1.0\nrefs/tags/a-v1.2.0\n'
-            if target.endswith('/commits/a-v1.1.0'):
-                return '2026-12-01T00:00:00Z\n'
-            page = int(target.rsplit('page=', 1)[1])
-            return pages[page - 1] if page <= len(pages) else ''
+            if '/compare/' in target:
+                page = int(target.rsplit('page=', 1)[1])
+                commits = compare_pages[page - 1] if page <= len(compare_pages) else []
+                return _json.dumps({'status': status, 'total_commits': total_commits, 'commits': commits})
+            if '/commits?' in target:
+                page = int(target.rsplit('page=', 1)[1])
+                return path_pages[page - 1] if page <= len(path_pages) else ''
+            raise AssertionError(f'unexpected gh api target: {target}')
         return gh
 
-    def test_stops_at_the_previous_tag_date(self):
-        page = ('2026-12-03T00:00:00Z\tfeat: newest\n'
-                '2026-12-02T00:00:00Z\tfix: older\n'
-                '2026-12-01T00:00:00Z\tchore: the previous release\n'
-                '2026-11-30T00:00:00Z\tfeat: before it\n')
-        with patch.object(github_release, '_gh_api', side_effect=self._gh([page])) as gh:
+    def test_includes_commit_dated_before_previous_tag_but_merged_after(self):
+        # Previous tag a-v1.1.0 is at 2026-12-01T00:00:00Z; commit c1 was committed earlier
+        # (2026-11-28) on a branch and merged after a-v1.1.0, so compare includes it.
+        compare = [[
+            ['c1', '2026-11-28T00:00:00Z', 'fix: committed before tag, merged after'],
+            ['c2', '2026-12-03T00:00:00Z', 'feat: newest'],
+        ]]
+        path_page = 'c2\nc0-outside-range\nc1\n'
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare, [path_page])) as gh:
             since, commits = github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, 'python/frameworks/a')
         self.assertEqual(since, 'a-v1.1.0')
-        self.assertEqual(commits, ['feat: newest', 'fix: older'])
+        self.assertEqual(commits, ['feat: newest', 'fix: committed before tag, merged after'])
+        self.assertIn('/compare/a-v1.1.0...', gh.call_args_list[1].args[0])
         self.assertIn('&path=python/frameworks/a', gh.call_args_list[2].args[0])
+        self.assertIn('&since=2026-11-27T23:59:59Z', gh.call_args_list[2].args[0])
 
-    def test_pages_exhausted_before_the_previous_tag_gives_nothing(self):
-        page = '2026-12-03T00:00:00Z\tfeat: x\n' * 3
-        with patch.object(github_release, '_gh_api', side_effect=self._gh([page] * github_release.COMMIT_PAGES)):
+    def test_pathless_uses_compare_range_newest_first(self):
+        compare = [[
+            ['c1', '2026-11-25T00:00:00Z', 'fix: older branch commit'],
+            ['c2', '2026-12-03T00:00:00Z', 'feat: newest'],
+        ]]
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare)) as gh:
+            since, commits = github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None)
+        self.assertEqual((since, commits), ('a-v1.1.0', ['feat: newest', 'fix: older branch commit']))
+        self.assertEqual(gh.call_count, 2)
+
+    def test_truncated_compare_gives_nothing(self):
+        compare = [[['c1', '2026-12-03T00:00:00Z', 'feat: x']]]
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare, total_commits=300)):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
 
-    def test_end_of_history_returns_what_was_read(self):
-        with patch.object(github_release, '_gh_api', side_effect=self._gh(['2026-12-03T00:00:00Z\tfeat: x\n'])):
-            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), ('a-v1.1.0', ['feat: x']))
+    def test_diverged_or_behind_compare_gives_nothing(self):
+        with patch.object(github_release, '_gh_api', side_effect=self._gh([[]], status='diverged', total_commits=1)):
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
+
+    def test_identical_compare_returns_empty_list(self):
+        with patch.object(github_release, '_gh_api', side_effect=self._gh([[]], status='identical', total_commits=0)):
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, 'python/frameworks/a'), ('a-v1.1.0', []))
+
+    def test_path_pages_exhausted_gives_nothing(self):
+        compare = [[['c1', '2026-12-03T00:00:00Z', 'feat: x']]]
+        full_page = '\n'.join(f'sha{i}' for i in range(100)) + '\n'
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare, [full_page] * github_release.COMMIT_PAGES)):
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, 'python/frameworks/a'), (None, None))
 
 
 class MainTests(unittest.TestCase):
