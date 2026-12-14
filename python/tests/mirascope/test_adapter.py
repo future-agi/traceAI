@@ -329,7 +329,7 @@ def test_real_native_functions_sessions_events_and_errors(native, capture):
         assert task_span.attributes["output.value"] == "PRIVATE_INPUT-result"
 
 
-def test_actual_otlp_http_headers_path_and_flush(native):
+def test_actual_otlp_http_headers_path_and_flush(native, monkeypatch):
     received = []
 
     class Receiver(BaseHTTPRequestHandler):
@@ -346,9 +346,9 @@ def test_actual_otlp_http_headers_path_and_flush(native):
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        monkeypatch.setenv("FI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
         handle = configure(
             project_name="wire-project",
-            endpoint=f"http://127.0.0.1:{server.server_port}/tracer/v1/traces",
         )
         with native.span("request", private="PRIVATE_PAYLOAD"):
             pass
