@@ -34,7 +34,7 @@ writeFileSync(resolve(directory, 'package.json'), JSON.stringify({
     '@opentelemetry/resources': sdk,
     '@opentelemetry/exporter-trace-otlp-http': exporter,
     '@opentelemetry/exporter-trace-otlp-grpc': exporter,
-    ...(floor ? { '@tanstack/openai-base': '0.14.0' } : {}),
+    '@tanstack/openai-base': floor ? '0.14.0' : '1.0.0',
   },
 }, null, 2));
 // Resolve the subpath by package name, exactly as an ESM application does.

@@ -2,6 +2,7 @@ import {
   AttributeValue, Context, Span, SpanOptions, SpanStatusCode, Tracer, diag,
 } from "@opentelemetry/api";
 import { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import { rememberFITracerSpan } from "./export-privacy";
 import { ProjectType } from "./fi_types";
 import { register, RegisterOptions } from "./otel";
 import { spanWithAttributes } from "./spanTransform";
@@ -112,6 +113,13 @@ export function tanStackOtelOptions(
   const usageOnIterations = new WeakSet<TanStackSpanInfo["ctx"]>();
 
   const wrap = (span: Span): Span => {
+    // Mark TanStack integration spans as FI-authored so opt-in grouping keys
+    // (e.g. session.id) remain exempt from the credential-name rule while still
+    // applying value-level secret, credential-shape, and media redaction rules.
+    try {
+      const ctx = typeof span.spanContext === "function" ? span.spanContext() : undefined;
+      if (ctx && typeof ctx === "object") rememberFITracerSpan(ctx);
+    } catch { /* Without the mark the span keeps the stricter credential name rule. */ }
     let lastType: string | undefined;
     const noteUsage = (key: string, value: unknown): void => {
       if (promoted(key) && typeof value === "number" && Number.isFinite(value)) usageSpans.add(proxy);
