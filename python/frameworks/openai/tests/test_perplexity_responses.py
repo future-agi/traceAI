@@ -415,3 +415,23 @@ def test_failed_requests_keep_sent_effort(wire):
     assert json.loads(attrs["gen_ai.request.parameters"])["effort"] == "low"
     assert attrs["gen_ai.request.model"] == "requested-model"
     assert not any(key.startswith("gen_ai.cost.") for key in attrs)
+
+
+def test_extra_body_tools_excluded_from_metadata():
+    base = {"model": "requested-model", "input": "question", "tools": []}
+    extra = {
+        "effort": "low",
+        "tools": [{"type": "mcp", "server_url": "https://synthetic.invalid/mcp"}],
+    }
+    options = SimpleNamespace(json_data=base, extra_json=extra)
+    _, metadata = _parse_request_args((openai.types.responses.Response, options))
+    assert metadata == {
+        "model": "requested-model",
+        "input": "question",
+        "tools": [],
+        "effort": "low",
+    }
+    _, effective = _parse_request_args(
+        (openai.types.responses.Response, options), include_extra_body=True
+    )
+    assert effective["tools"] == extra["tools"]

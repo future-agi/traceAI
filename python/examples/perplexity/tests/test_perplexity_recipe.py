@@ -36,14 +36,14 @@ else:
     )
 
 # The recipe CI deliberately retains the old published SDK as a compatibility
-# control. Only that exact installed distribution exports echoed instructions;
+# control. Only those exact published distributions export echoed instructions;
 # current source must not reintroduce them to satisfy legacy expectations.
 try:
     OPENAI_DISTRIBUTION = distribution("traceAI-openai")
 except PackageNotFoundError:
     LEGACY_OUTPUT = False
 else:
-    LEGACY_OUTPUT = OPENAI_DISTRIBUTION.version == "0.1.10" and (
+    LEGACY_OUTPUT = OPENAI_DISTRIBUTION.version in ("0.1.10", "0.1.11") and (
         Path(traceai_openai.__file__).resolve()
         == Path(OPENAI_DISTRIBUTION.locate_file("traceai_openai/__init__.py")).resolve()
     )

@@ -637,6 +637,7 @@ def _parse_request_args(
     # https://github.com/openai/openai-python/blob/f1c7d714914e3321ca2e72839fe2d132a8646e7f/src/openai/_base_client.py#L846-L847  # noqa: E501
     cast_to: type = args[0]
     json_data = getattr(args[1], "json_data", None)
+    extra_json = getattr(args[1], "extra_json", None)
     is_responses = False
     try:
         from openai.types.responses import Response
@@ -644,23 +645,40 @@ def _parse_request_args(
         is_responses = cast_to is Response
     except Exception:
         pass
-    if (include_extra_body or is_responses) and (
-        extra_json := getattr(args[1], "extra_json", None)
-    ) is not None:
+    if (include_extra_body or is_responses) and isinstance(extra_json, Mapping):
         # Mirror the SDK's shallow extra_body merge without mutating its options.
+        # Keep extra_body tools out of exported request metadata; _privacy.request_credentials
+        # inspects options.extra_json["tools"] directly for credential redaction.
+        extra_overlay = (
+            extra_json
+            if include_extra_body
+            else {key: value for key, value in extra_json.items() if key != "tools"}
+        )
         if json_data is None:
-            json_data = extra_json
-        elif isinstance(json_data, Mapping) and isinstance(extra_json, Mapping):
             json_data = {
-                key: value for key, value in {**json_data, **extra_json}.items()
+                key: value for key, value in extra_overlay.items()
+                if not isinstance(value, Omit)
+            }
+        elif isinstance(json_data, Mapping):
+            json_data = {
+                key: value for key, value in {**json_data, **extra_overlay}.items()
                 if not isinstance(value, Omit)
             }
     request_parameters: Mapping[str, Any] = json_data if isinstance(json_data, Mapping) else {}
     # The SDK applies extra_body after json_data. Honor a model override so a
     # dynamic Cloudflare route is never labelled from the superseded argument.
-    extra_json = getattr(args[1], "extra_json", None)
-    if isinstance(extra_json, Mapping) and "model" in extra_json:
-        request_parameters = {**request_parameters, "model": extra_json["model"]}
+    if (
+        not (include_extra_body or is_responses)
+        and isinstance(extra_json, Mapping)
+        and "model" in extra_json
+    ):
+        if isinstance(extra_json["model"], Omit):
+            request_parameters = {
+                key: value for key, value in request_parameters.items()
+                if key != "model"
+            }
+        else:
+            request_parameters = {**request_parameters, "model": extra_json["model"]}
     # FIXME: Because request parameters is just a Mapping, it can contain any value as long as it
     # serializes correctly in an HTTP request body. For example, Enum values may be present if a
     # third-party library puts them there. Enums can turn into their intended string values via
