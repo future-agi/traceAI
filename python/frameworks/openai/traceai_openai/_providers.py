@@ -26,6 +26,7 @@ _HOSTS = {
     "api.deepseek.com": FiLLMProviderValues.DEEPSEEK.value,
     "api.minimax.cn": "minimax",
     "api.minimaxi.com": "minimax",
+    "api.cerebras.ai": "cerebras",
     "api.x.ai": FiLLMProviderValues.XAI.value,
     "api.z.ai": "zai",
     "api.minimax.io": "minimax",
