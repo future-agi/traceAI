@@ -392,6 +392,15 @@
     "modules": []
   },
   {
+    "name": "openrouter-agent",
+    "package": "@traceai/openrouter-agent",
+    "targets": [
+      "@openrouter/agent"
+    ],
+    "manual": "Requires passing createTraceHooks() to the OpenRouter Agent; no import hooks are installed.",
+    "modules": []
+  },
+  {
     "name": "pgvector",
     "package": "@traceai/pgvector",
     "targets": [
