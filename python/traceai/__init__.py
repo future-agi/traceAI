@@ -341,7 +341,17 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
         with _init_lock:
             if instrumentor_module in _instrumented:
                 return True
-            instrumentor_class = getattr(module, _ENTRY_POINTS[instrumentor_module])
+            entry_name = _ENTRY_POINTS.get(instrumentor_module)
+            instrumentor_class = getattr(module, entry_name, None) if entry_name else None
+            if instrumentor_class is None:
+                for attr_name in dir(module):
+                    if attr_name.endswith("Instrumentor") and attr_name != "BaseInstrumentor":
+                        instrumentor_class = getattr(module, attr_name)
+                        break
+            if instrumentor_class is None:
+                if verbose:
+                    print(f"Warning: Could not find Instrumentor class in {instrumentor_module}")
+                return False
             instrumentor = instrumentor_class()
             provider = _tracer_provider
             kwargs = dict(tracer_provider=provider, config=getattr(provider, "trace_config", None))
