@@ -35,6 +35,23 @@ const patchedInstrumentations = new Set<HuggingFaceInstrumentation>();
 const CLIENT_CONSTRUCTORS = new Set([
   "InferenceClient", "HfInference", "InferenceClientEndpoint", "HfInferenceEndpoint",
 ]);
+const PATCHABLE_METHODS = [
+  "textGeneration",
+  "textGenerationStream",
+  "chatCompletion",
+  "chatCompletionStream",
+  "featureExtraction",
+  "summarization",
+  "translation",
+  "questionAnswering",
+] as const;
+
+type PrototypePatch = {
+  proto: Record<string, unknown>;
+  key: string;
+  descriptor: PropertyDescriptor;
+  replacement: unknown;
+};
 
 /** Whether an enabled instrumentor has wrapped a module or client. */
 export function isPatched() {
@@ -147,12 +164,14 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
   private readonly clients = new WeakMap<object, object>();
   private hasWrappedClients = false;
   private readonly constructors = new WeakMap<object, object>();
+  private readonly prototypeOriginals = new WeakMap<Function, Function>();
   private readonly moduleSources = new WeakMap<Record<string, unknown>, Record<string, unknown>>();
   private readonly modules = new Map<Record<string, unknown>, {
     source: Record<string, unknown>;
     wrapped: Record<string, unknown>;
     originals: Map<string, PropertyDescriptor>;
     replacements: Map<string, unknown>;
+    prototypePatches: PrototypePatch[];
   }>();
 
   constructor({
@@ -243,15 +262,16 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         const receiver = own ? target : isSubclassMember(key) ? wrapped : client;
         const original = own ? Reflect.get(target, key, target) : Reflect.get(client, key, receiver);
         if (typeof original !== "function" || key === "constructor") return original;
+        const unwrapped = instrumentation.prototypeOriginals.get(original) ?? original;
         const cached = methods.get(key);
-        if (cached && cached.original === original) return cached.wrapped;
-        const bound = original.bind(receiver);
+        if (cached && cached.original === unwrapped) return cached.wrapped;
+        const bound = unwrapped.bind(receiver);
         const factory = typeof key === "string"
           ? instrumentation.getWrapperForMethod(key, instrumentation) : null;
         const method = key === "endpoint"
           ? (...args: unknown[]) => instrumentation.instrumentClient(bound(...args))
           : factory ? factory(bound) : bound;
-        methods.set(key, { original, wrapped: method });
+        methods.set(key, { original: unwrapped, wrapped: method });
         return method;
       },
       set(_target, key, value, receiver) {
@@ -304,12 +324,19 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
     const wrapped: Record<string, unknown> = Object.create(Object.getPrototypeOf(module));
     const originals = new Map<string, PropertyDescriptor>();
     const replacements = new Map<string, unknown>();
+    const prototypePatches: PrototypePatch[] = [];
     for (const key of Object.getOwnPropertyNames(module)) {
       const original = module[key];
       const factory = this.getWrapperForMethod(key, this);
-      const value = typeof original !== "function" ? original
-        : CLIENT_CONSTRUCTORS.has(key) ? this.wrapConstructor(original)
-        : factory ? factory(original.bind(module)) : original;
+      let value: unknown = original;
+      if (typeof original === "function") {
+        if (CLIENT_CONSTRUCTORS.has(key)) {
+          value = this.wrapConstructor(original);
+          this.patchPrototype(original, prototypePatches);
+        } else if (factory) {
+          value = factory(original.bind(module));
+        }
+      }
       Object.defineProperty(wrapped, key, { value, enumerable: true, configurable: true, writable: true });
       if (value === original) continue;
       replacements.set(key, value);
@@ -328,9 +355,9 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         diag.debug(`${MODULE_NAME}: could not replace export ${key}; using the returned wrapper`, error);
       }
     }
-    if (replacements.size === 0) return module;
+    if (replacements.size === 0 && prototypePatches.length === 0) return module;
     Object.defineProperty(wrapped, "fiPatched", { get: () => this.isEnabled(), configurable: true });
-    const record = { source: module, wrapped, originals, replacements };
+    const record = { source: module, wrapped, originals, replacements, prototypePatches };
     this.modules.set(module, record);
     this.modules.set(wrapped, record);
     this.moduleSources.set(wrapped, module);
@@ -339,6 +366,36 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
       diag.debug(`${MODULE_NAME}: use the module returned by manuallyInstrument() for read-only exports`);
     }
     return wrapped;
+  }
+
+  private patchPrototype(ctor: Function, prototypePatches: PrototypePatch[]) {
+    const proto = (ctor as { prototype?: Record<string, unknown> }).prototype;
+    if (!proto || typeof proto !== "object") return;
+    for (const method of PATCHABLE_METHODS) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, method);
+      if (!descriptor || typeof descriptor.value !== "function") continue;
+      if (this.prototypeOriginals.has(descriptor.value)) continue;
+      const factory = this.getWrapperForMethod(method, this);
+      if (!factory) continue;
+      const wrappedMethod = factory(descriptor.value);
+      try {
+        if (descriptor.configurable) {
+          Object.defineProperty(proto, method, {
+            value: wrappedMethod,
+            enumerable: descriptor.enumerable,
+            configurable: true,
+            writable: true,
+          });
+          this.prototypeOriginals.set(wrappedMethod, descriptor.value);
+          prototypePatches.push({ proto, key: method, descriptor, replacement: wrappedMethod });
+        } else if (descriptor.writable && Reflect.set(proto, method, wrappedMethod)) {
+          this.prototypeOriginals.set(wrappedMethod, descriptor.value);
+          prototypePatches.push({ proto, key: method, descriptor, replacement: wrappedMethod });
+        }
+      } catch (error) {
+        diag.debug(`${MODULE_NAME}: could not patch prototype method ${method}`, error);
+      }
+    }
   }
 
   private getWrapperForMethod(method: string, instrumentation: HuggingFaceInstrumentation) {
@@ -878,6 +935,15 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
     for (const [key, descriptor] of record.originals) {
       if (record.source[key] === record.replacements.get(key)) {
         Object.defineProperty(record.source, key, descriptor);
+      }
+    }
+    for (const patch of record.prototypePatches) {
+      if (patch.proto[patch.key] === patch.replacement) {
+        if (patch.descriptor.configurable) {
+          Object.defineProperty(patch.proto, patch.key, patch.descriptor);
+        } else if (patch.descriptor.writable) {
+          Reflect.set(patch.proto, patch.key, patch.descriptor.value);
+        }
       }
     }
     this.modules.delete(record.source);
