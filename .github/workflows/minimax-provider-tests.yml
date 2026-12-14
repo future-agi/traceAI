@@ -59,7 +59,7 @@ jobs:
           if [ "$CORE_MODE" = source ]; then
             /tmp/minimax-test-venv/bin/pip install -e python
           else
-            /tmp/minimax-test-venv/bin/pip install 'fi-instrumentation-otel==1.2.2'
+            /tmp/minimax-test-venv/bin/pip install 'fi-instrumentation-otel==1.5.2'
           fi
       - name: Run with only loopback networking
         run: |
