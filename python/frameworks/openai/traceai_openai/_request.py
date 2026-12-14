@@ -201,7 +201,8 @@ class _WithOpenAI(ABC):
         request_parameters: Mapping[str, Any],
     ) -> Iterator[Tuple[str, AttributeValue]]:
         yield SpanAttributes.GEN_AI_SPAN_KIND, self._get_span_kind(cast_to=cast_to)
-        if self._response_attributes_extractor.is_transcription_type(cast_to):
+        extractor = getattr(self, "_response_attributes_extractor", None)
+        if extractor is not None and extractor.is_transcription_type(cast_to):
             yield SpanAttributes.GEN_AI_OPERATION_NAME, "transcription"
         # Record the requested model up front so streamed and failed calls carry it;
         # a successful non-streamed response overwrites it with the served model.
@@ -234,7 +235,8 @@ class _WithOpenAI(ABC):
     ) -> Iterator[Tuple[str, AttributeValue]]:
         # Secondary attributes should be added after input and output to ensure
         # that input and output are not dropped if there are too many attributes.
-        if self._response_attributes_extractor.is_transcription_type(cast_to):
+        extractor = getattr(self, "_response_attributes_extractor", None)
+        if extractor is not None and extractor.is_transcription_type(cast_to):
             # The prompt is already input.value. Older fi-core releases do not
             # mask invocation parameters with hide_inputs, so do not duplicate it.
             request_parameters = {
