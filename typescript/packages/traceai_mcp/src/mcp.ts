@@ -108,6 +108,8 @@ function isRequest(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && typeof value.method === "string" && "id" in value;
 }
 
+const MIN_PRUNE_AT = 64;
+
 /** Propagates request context; does not create execution spans or capture content. */
 export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfig> {
   // Lazily initialized: InstrumentationBase can apply module hooks during super().
@@ -116,6 +118,11 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
   // the live targets through weak references.
   private patches?: WeakMap<object, Map<string, SharedPatch>>;
   private patchRefs?: Set<WeakRef<object>>;
+  // patchRefs size that triggers the next sweep of collected targets. Server
+  // patches are kept until disable(), so per-request servers would otherwise
+  // leave one dead WeakRef each; sweeping at a doubling threshold keeps the set
+  // proportional to the live targets at amortized O(1) cost per new target.
+  private pruneAt?: number;
   private targetRefs?: WeakMap<object, WeakRef<object>>;
   private moduleTargets?: Map<object, Set<ModuleName>>;
 
@@ -430,6 +437,9 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
       const ref = new WeakRef(target);
       this.patchRefs ??= new Set();
       this.targetRefs ??= new WeakMap();
+      if (this.patchRefs.size >= (this.pruneAt ?? MIN_PRUNE_AT)) {
+        this.pruneDeadRefs();
+      }
       this.patchRefs.add(ref);
       this.targetRefs.set(target, ref);
     }
@@ -442,6 +452,13 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
     }
     shared.owners.add(this);
     methods.set(key, shared);
+  }
+
+  private pruneDeadRefs(): void {
+    for (const ref of this.patchRefs ?? []) {
+      if (!ref.deref()) this.patchRefs?.delete(ref);
+    }
+    this.pruneAt = Math.max(MIN_PRUNE_AT, (this.patchRefs?.size ?? 0) * 2);
   }
 
   private markModule(target: object, name: ModuleName): void {
