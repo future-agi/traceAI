@@ -83,14 +83,14 @@ class OpenAIInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_request = openai.OpenAI.request
         self._original_async_request = openai.AsyncOpenAI.request
         wrap_function_wrapper(
-            module=_MODULE,
-            name="OpenAI.request",
-            wrapper=_Request(tracer=tracer, openai=openai, config=config, attachments=attachments),
+            _MODULE,
+            "OpenAI.request",
+            _Request(tracer=tracer, openai=openai, config=config, attachments=attachments),
         )
         wrap_function_wrapper(
-            module=_MODULE,
-            name="AsyncOpenAI.request",
-            wrapper=_AsyncRequest(
+            _MODULE,
+            "AsyncOpenAI.request",
+            _AsyncRequest(
                 tracer=tracer, openai=openai, config=config, attachments=attachments
             ),
         )
@@ -98,16 +98,16 @@ class OpenAIInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_async_process_response = openai.AsyncOpenAI._process_response
         for client in ("OpenAI", "AsyncOpenAI"):
             wrap_function_wrapper(
-                module=_MODULE,
-                name=f"{client}._process_response",
-                wrapper=capture_response_credentials,
+                _MODULE,
+                f"{client}._process_response",
+                capture_response_credentials,
             )
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer),
             )
         else:
             self._original_protect = None

@@ -101,9 +101,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         if Completions is not None:
             self._original_completions_create = Completions.create
             wrap_function_wrapper(
-                module="anthropic.resources.completions",
-                name="Completions.create",
-                wrapper=_CompletionsWrapper(tracer=self._tracer, config=config),
+                "anthropic.resources.completions",
+                "Completions.create",
+                _CompletionsWrapper(tracer=self._tracer, config=config),
             )
         else:
             self._original_completions_create = None
@@ -111,18 +111,18 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         if AsyncCompletions is not None:
             self._original_async_completions_create = AsyncCompletions.create
             wrap_function_wrapper(
-                module="anthropic.resources.completions",
-                name="AsyncCompletions.create",
-                wrapper=_AsyncCompletionsWrapper(tracer=self._tracer, config=config),
+                "anthropic.resources.completions",
+                "AsyncCompletions.create",
+                _AsyncCompletionsWrapper(tracer=self._tracer, config=config),
             )
         else:
             self._original_async_completions_create = None
 
         self._original_messages_create = Messages.create
         wrap_function_wrapper(
-            module="anthropic.resources.messages",
-            name="Messages.create",
-            wrapper=_MessagesWrapper(
+            "anthropic.resources.messages",
+            "Messages.create",
+            _MessagesWrapper(
                 tracer=self._tracer,
                 native_tracing=native_tracing,
                 attachments=attachments,
@@ -132,9 +132,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
 
         self._original_async_messages_create = AsyncMessages.create
         wrap_function_wrapper(
-            module="anthropic.resources.messages",
-            name="AsyncMessages.create",
-            wrapper=_AsyncMessagesWrapper(
+            "anthropic.resources.messages",
+            "AsyncMessages.create",
+            _AsyncMessagesWrapper(
                 tracer=self._tracer,
                 native_tracing=native_tracing,
                 attachments=attachments,
@@ -153,9 +153,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         if BetaMessages is not None:
             self._original_beta_messages_create = BetaMessages.create
             wrap_function_wrapper(
-                module="anthropic.resources.beta.messages",
-                name="Messages.create",
-                wrapper=_MessagesWrapper(
+                "anthropic.resources.beta.messages",
+                "Messages.create",
+                _MessagesWrapper(
                     tracer=self._tracer,
                     native_tracing=native_tracing,
                     attachments=attachments,
@@ -165,9 +165,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             if hasattr(BetaMessages, "count_tokens"):
                 self._original_beta_messages_count_tokens = BetaMessages.count_tokens
                 wrap_function_wrapper(
-                    module="anthropic.resources.beta.messages",
-                    name="Messages.count_tokens",
-                    wrapper=_MessagesCountTokensWrapper(tracer=self._tracer, native_tracing=native_tracing, config=config),
+                    "anthropic.resources.beta.messages",
+                    "Messages.count_tokens",
+                    _MessagesCountTokensWrapper(tracer=self._tracer, native_tracing=native_tracing, config=config),
                 )
             else:
                 self._original_beta_messages_count_tokens = None
@@ -178,9 +178,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         if AsyncBetaMessages is not None:
             self._original_async_beta_messages_create = AsyncBetaMessages.create
             wrap_function_wrapper(
-                module="anthropic.resources.beta.messages",
-                name="AsyncMessages.create",
-                wrapper=_AsyncMessagesWrapper(
+                "anthropic.resources.beta.messages",
+                "AsyncMessages.create",
+                _AsyncMessagesWrapper(
                     tracer=self._tracer,
                     native_tracing=native_tracing,
                     attachments=attachments,
@@ -192,9 +192,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
 
         self._original_messages_count_tokens = Messages.count_tokens
         wrap_function_wrapper(
-            module="anthropic.resources.messages",
-            name="Messages.count_tokens",
-            wrapper=_MessagesCountTokensWrapper(
+            "anthropic.resources.messages",
+            "Messages.count_tokens",
+            _MessagesCountTokensWrapper(
                 tracer=self._tracer, native_tracing=native_tracing, config=config
             ),
         )
@@ -202,9 +202,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None
