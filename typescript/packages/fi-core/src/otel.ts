@@ -10,6 +10,7 @@ import {
   SpanStatusCode,
 } from "@opentelemetry/api";
 import { ProjectType, EvalTag, prepareEvalTags } from "./fi_types";
+import { SpanTransform, TransformingSpanExporter } from "./spanTransform";
 import { ExportResult, ExportResultCode } from "@opentelemetry/core";
 import {
   ReadableSpan,
@@ -532,6 +533,8 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
 
 // --- TracerProvider ---
 export interface FITracerProviderOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** Default false selects SimpleSpanProcessor; true selects BatchSpanProcessor. */
   batch?: boolean;
   resource?: Resource;
@@ -595,7 +598,8 @@ class FITracerProvider extends BasicTracerProvider {
     let defaultProcessor: DefaultBatchSpanProcessor | DefaultSimpleSpanProcessor | undefined;
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
-      const exporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
         : new DefaultSimpleSpanProcessor(exporter);
@@ -725,6 +729,8 @@ class BatchSpanProcessor extends OTelBatchSpanProcessor {
 }
 
 export interface RegisterOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** See `createSpanExporter`: plaintext to a self-hosted collector that is not a Future AGI host. */
   allowInsecureHttp?: boolean;
   /**
@@ -870,6 +876,7 @@ if (!projectName) {
     resourceAttributes: options.resourceAttributes,
     allowInsecureHttp: options.allowInsecureHttp,
     httpsProxy: options.httpsProxy,
+    spanTransform: options.spanTransform,
   });
 
   if (setGlobalTracerProvider) {
