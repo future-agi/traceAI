@@ -4,7 +4,7 @@
 
     <groupId>com.futureagi</groupId>
     <artifactId>traceai-java-parent</artifactId>
-    <version>1.0.1</version>
+    <version>1.4.1</version>
     <packaging>pom</packaging>
 
     <name>TraceAI Java SDK</name>
@@ -39,6 +39,10 @@
 
         <!-- Core -->
         <module>traceai-java-core</module>
+        <module>traceai-java-annotations</module>
+
+        <!-- Zero-code agent -->
+        <module>traceai-javaagent</module>
 
         <!-- LLM Providers -->
         <module>traceai-java-openai</module>
@@ -46,6 +50,7 @@
         <module>traceai-java-anthropic</module>
         <module>traceai-java-cohere</module>
         <module>traceai-java-google-genai</module>
+        <module>traceai-java-google-adk</module>
         <module>traceai-java-ollama</module>
         <module>traceai-java-bedrock</module>
         <module>traceai-java-vertexai</module>
@@ -60,6 +65,7 @@
         <module>traceai-java-mongodb</module>
         <module>traceai-java-redis</module>
         <module>traceai-java-azure-search</module>
+        <module>traceai-java-azure-search-v12</module>
         <module>traceai-java-pgvector</module>
         <module>traceai-java-elasticsearch</module>
 
@@ -97,6 +103,7 @@
         <!-- Additional LLM SDK versions -->
         <cohere-java.version>1.9.3</cohere-java.version>
         <google-genai.version>1.1.0</google-genai.version>
+        <google-adk.version>1.15.0</google-adk.version>
         <ollama4j.version>1.0.79</ollama4j.version>
         <watsonx-ai.version>0.12.0</watsonx-ai.version>
 
@@ -109,6 +116,7 @@
         <mongodb.version>5.2.0</mongodb.version>
         <jedis.version>5.1.0</jedis.version>
         <azure-search.version>11.6.2</azure-search.version>
+        <azure-search-v12.version>12.0.3</azure-search-v12.version>
     </properties>
 
     <dependencyManagement>
