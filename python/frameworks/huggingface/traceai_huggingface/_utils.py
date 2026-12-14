@@ -34,9 +34,16 @@ _CHOICE_FIELDS = ("index", "finish_reason")
 _MESSAGE_FIELDS = ("role", "content", "tool_calls", "tool_call_id", "name")
 
 
+def _hides_input(config: Any) -> bool:
+    """Whether any input hide setting is on (the same predicate on every path)."""
+    return bool(
+        config is not None
+        and (config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images)
+    )
+
+
 def _input_hidden(tracer: Any) -> bool:
-    config = getattr(tracer, "_self_config", None)
-    return bool(config is not None and (config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images))
+    return _hides_input(getattr(tracer, "_self_config", None))
 
 
 def _hides_tool_definitions(config: Any) -> bool:
@@ -80,7 +87,12 @@ def _pick(obj: Any, names: Tuple[str, ...]) -> Dict[str, Any]:
 
 def _response_view(response: Any, tracer: Any) -> Any:
     """The response for the extractors; under any input hide setting, only its response-side fields."""
-    if response is None or isinstance(response, (str, bytes)) or not _input_hidden(tracer):
+    return _config_response_view(response, getattr(tracer, "_self_config", None))
+
+
+def _config_response_view(response: Any, config: Any) -> Any:
+    """``_response_view`` for a ``TraceConfig`` (the stream path holds the config, not the tracer)."""
+    if response is None or isinstance(response, (str, bytes)) or not _hides_input(config):
         return response
     if not isinstance(response, Mapping) and not hasattr(response, "__dict__"):
         return response

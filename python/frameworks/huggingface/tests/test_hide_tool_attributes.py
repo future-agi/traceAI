@@ -44,6 +44,12 @@ TOOLS = [
 ]
 TOOL_CHOICE = {"type": "function", "function": {"name": TOOL_CHOICE_NAME}}
 
+# The floor CI job runs huggingface-hub 0.20.0, which has no chat_completion.
+pytestmark = pytest.mark.skipif(
+    not hasattr(__import__("huggingface_hub").InferenceClient, "chat_completion"),
+    reason="chat_completion was not present in huggingface-hub 0.20.0",
+)
+
 ALL_MODES = ["sync", "sync_stream", "async", "async_stream"]
 # The async chat wrapper records no response content for a stream (it ends the span when the
 # stream is returned), so response tool calls can only be present on these three paths.
