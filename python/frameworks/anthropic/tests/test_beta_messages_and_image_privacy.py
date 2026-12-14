@@ -104,3 +104,25 @@ def test_get_image_inputs_respects_hide_input_images_and_max_length():
     capped = dict(_get_image_inputs([raw_b64, small_b64], config=TraceConfig(base64_image_max_length=16)))
     imgs = json.loads(capped[SpanAttributes.INPUT_IMAGES])
     assert imgs == [REDACTED_VALUE, small_b64]
+
+
+def test_content_attributes_respects_hide_input_images_and_max_length():
+    from traceai_anthropic._wrappers import _content_attributes
+
+    args = {
+        "model": "claude-sonnet-4-6",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A" * 64}},
+                    {"type": "text", "text": "hi"},
+                ],
+            }
+        ],
+    }
+    hidden = _content_attributes(args, config=TraceConfig(hide_input_images=True))
+    assert SpanAttributes.INPUT_IMAGES not in hidden
+
+    capped = _content_attributes(args, config=TraceConfig(base64_image_max_length=16))
+    assert json.loads(capped[SpanAttributes.INPUT_IMAGES]) == [REDACTED_VALUE]

@@ -50,6 +50,9 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         "_original_messages_create",
         "_original_messages_count_tokens",
         "_original_async_messages_create",
+        "_original_beta_messages_create",
+        "_original_beta_messages_count_tokens",
+        "_original_async_beta_messages_create",
         "_original_protect",
         "_native_tracing",
         "_instruments",
@@ -100,7 +103,7 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             wrap_function_wrapper(
                 module="anthropic.resources.completions",
                 name="Completions.create",
-                wrapper=_CompletionsWrapper(tracer=self._tracer),
+                wrapper=_CompletionsWrapper(tracer=self._tracer, config=config),
             )
         else:
             self._original_completions_create = None
@@ -110,7 +113,7 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             wrap_function_wrapper(
                 module="anthropic.resources.completions",
                 name="AsyncCompletions.create",
-                wrapper=_AsyncCompletionsWrapper(tracer=self._tracer),
+                wrapper=_AsyncCompletionsWrapper(tracer=self._tracer, config=config),
             )
         else:
             self._original_async_completions_create = None
@@ -164,7 +167,7 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
                 wrap_function_wrapper(
                     module="anthropic.resources.beta.messages",
                     name="Messages.count_tokens",
-                    wrapper=_MessagesCountTokensWrapper(tracer=self._tracer),
+                    wrapper=_MessagesCountTokensWrapper(tracer=self._tracer, native_tracing=native_tracing, config=config),
                 )
             else:
                 self._original_beta_messages_count_tokens = None
@@ -192,7 +195,7 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             module="anthropic.resources.messages",
             name="Messages.count_tokens",
             wrapper=_MessagesCountTokensWrapper(
-                tracer=self._tracer, native_tracing=native_tracing
+                tracer=self._tracer, native_tracing=native_tracing, config=config
             ),
         )
 

@@ -136,7 +136,7 @@ class _WithTracer(ABC):
             except Exception:
                 logger.debug("Attachment capture unavailable", exc_info=True)
             try:
-                span.set_attributes(_content_attributes(telemetry))
+                span.set_attributes(_content_attributes(telemetry, config=self._config))
             except Exception:
                 logger.warning("Failed to set input attributes")
             yield span
@@ -565,7 +565,7 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
             return response
 
 
-def _content_attributes(arguments: Mapping[str, Any]) -> Dict[str, Any]:
+def _content_attributes(arguments: Mapping[str, Any], config: Optional[TraceConfig] = None) -> Dict[str, Any]:
     """The Messages content attributes, in the same order the non-attachment path sets them."""
     llm_input_messages = dict(arguments).pop("messages", None)
     llm_prompt = dict(arguments).pop("system", None)
@@ -578,7 +578,7 @@ def _content_attributes(arguments: Mapping[str, Any]) -> Dict[str, Any]:
             _get_llm_invocation_parameters(invocation_parameters),
             _get_llm_tools(invocation_parameters),
             _get_inputs(extracted_data["filtered_messages"]),
-            _get_image_inputs(extracted_data["input_images"]),
+            _get_image_inputs(extracted_data["input_images"], config=config),
             _get_eval_input(extracted_data["eval_input"]),
             _get_raw_input(arguments),
             _get_query(extracted_data["query"]),

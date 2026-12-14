@@ -389,12 +389,12 @@ def _get_prediction_service_request(args: Iterable[Any]) -> Optional[proto.Messa
 
 
 @singledispatch
-def _update_span(obj: Any, span: Span) -> None: ...
+def _update_span(obj: Any, span: Span, config: Optional[TraceConfig] = None) -> None: ...
 
 
 @_update_span.register(v1.GenerateContentRequest)
 @_update_span.register(v1beta1.GenerateContentRequest)
-def _(req: GenerateContentRequest, span: Span) -> None:
+def _(req: GenerateContentRequest, span: Span, config: Optional[TraceConfig] = None) -> None:
     span.set_attribute(GEN_AI_REQUEST_MODEL, req.model)
     span.set_attribute(
         GEN_AI_REQUEST_PARAMETERS,
@@ -410,18 +410,18 @@ def _(req: GenerateContentRequest, span: Span) -> None:
     if (system_instruction := req.system_instruction).parts:
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system"):
+        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system", config=config):
             span.set_attribute(k, v)
     for content in cast(Iterable[Content], req.contents):
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(content, prefix):
+        for k, v in _parse_content(content, prefix, config=config):
             span.set_attribute(k, v)
 
 
 @_update_span.register(v1.GenerateContentResponse)
 @_update_span.register(v1beta1.GenerateContentResponse)
-def _(resp: GenerateContentResponse, span: Span) -> None:
+def _(resp: GenerateContentResponse, span: Span, config: Optional[TraceConfig] = None) -> None:
     for k, v in _parse_usage_metadata(resp.usage_metadata):
         span.set_attribute(k, v)
     for candidate in cast(Iterable[Candidate], resp.candidates):
@@ -513,6 +513,7 @@ def _parse_content(
     content: Content,
     prefix: str = "",
     role_override: Optional[str] = None,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -542,7 +543,7 @@ def _parse_content(
                 f"{prefix}{MESSAGE_CONTENT}",
                 safe_json_dumps(function_response.get("response") or {}),
             )
-    yield from _parse_parts(parts, prefix)
+    yield from _parse_parts(parts, prefix, config=config)
     yield from _parse_tool_calls(parts, prefix)
 
 
@@ -581,6 +582,7 @@ def _parse_tool_calls(
 def _parse_parts(
     parts: Iterable[Part],
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -595,7 +597,7 @@ def _parse_parts(
     """
     for j, part in enumerate(parts):
         inner_prefix = f"{prefix}{MESSAGE_CONTENTS}.{j}."
-        for k, v in _parse_part(part, inner_prefix):
+        for k, v in _parse_part(part, inner_prefix, config=config):
             yield k, v
 
 
