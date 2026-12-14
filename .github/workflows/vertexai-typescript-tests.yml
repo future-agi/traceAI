@@ -40,6 +40,8 @@ jobs:
           policy="$GITHUB_WORKSPACE/typescript/packages/traceai_vertexai/test/network.sb"
           sandbox-exec -f "$policy" pnpm --dir typescript --filter '@traceai/fi-instrumentation-vertexai...' run build
           sandbox-exec -f "$policy" pnpm --dir typescript --filter @traceai/fi-instrumentation-vertexai test --runInBand
+          sandbox-exec -f "$policy" pnpm --dir typescript/packages/fi-semantic-conventions pack --out "$RUNNER_TEMP/fi-semantic-conventions.tgz"
+          sandbox-exec -f "$policy" pnpm --dir typescript/packages/fi-core pack --out "$RUNNER_TEMP/fi-core.tgz"
           sandbox-exec -f "$policy" pnpm --dir typescript/packages/traceai_vertexai pack --pack-destination "$RUNNER_TEMP/tarballs"
           sandbox-exec -f "$policy" python3 -I .github/release/release_plan.py --check
       - name: Install packed adapter with registry dependencies and real SDK
@@ -48,7 +50,7 @@ jobs:
         run: |
           tarball=$(find "$RUNNER_TEMP/tarballs" -name '*.tgz' -type f)
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --no-audit --no-fund \
-            "$tarball" "@google-cloud/vertexai@$VERTEX_SDK"
+            "$tarball" "$RUNNER_TEMP/fi-core.tgz" "$RUNNER_TEMP/fi-semantic-conventions.tgz" "@google-cloud/vertexai@$VERTEX_SDK"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
