@@ -26,6 +26,7 @@ from typing import (
 import proto
 import wrapt
 from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     FiLLMProviderValues,
@@ -146,7 +147,7 @@ class _Wrapper:
                     if extracted.get("filtered_messages"):
                         span.set_attribute(INPUT_MIME_TYPE, JSON)
                         span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
-                    if images := extracted.get("input_images"):
+                    if images := _filter_input_images(extracted.get("input_images"), self._config):
                         span.set_attribute(INPUT_IMAGES, safe_json_dumps(images))
                     # Older cores do not mask the opaque value for all input flags.
                     if not (
@@ -167,7 +168,7 @@ class _Wrapper:
             if isinstance(request, (v1.PredictRequest, v1beta1.PredictRequest)):
                 _update_predict_request(request, span, self._config)
             else:
-                _update_span(request, span)
+                _update_span(request, span, self._config)
         except BaseException:
             pass
         try:
@@ -598,10 +599,33 @@ def _parse_parts(
             yield k, v
 
 
+def _filter_input_images(
+    images: Optional[List[Any]],
+    config: Optional[TraceConfig],
+) -> Optional[List[Any]]:
+    if not images:
+        return None
+    if config is not None and (
+        config.hide_inputs or config.hide_input_messages or config.hide_input_images
+    ):
+        return None
+    max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+    if max_len is None:
+        return images
+    out = []
+    for img in images:
+        if isinstance(img, str) and img.startswith("data:image") and len(img) > max_len:
+            out.append(REDACTED_VALUE)
+        else:
+            out.append(img)
+    return out
+
+
 @stop_on_exception
 def _parse_part(
     part: Part,
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -619,14 +643,23 @@ def _parse_part(
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", part.text
     elif part.inline_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield (
-            f"{prefix}{MESSAGE_CONTENT_IMAGE}",
-            f"data:{part.inline_data.mime_type};"
-            f"base64,{base64.b64encode(part.inline_data.data).decode()}",
-        )
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            data_uri = (
+                f"data:{part.inline_data.mime_type};"
+                f"base64,{base64.b64encode(part.inline_data.data).decode()}"
+            )
+            max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+            if max_len is not None and len(data_uri) > max_len:
+                data_uri = REDACTED_VALUE
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", data_uri
     elif part.file_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
     elif part.file_data.mime_type.startswith("audio"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "audio"
         yield f"{prefix}{MESSAGE_CONTENT_AUDIO}", part.file_data.file_uri

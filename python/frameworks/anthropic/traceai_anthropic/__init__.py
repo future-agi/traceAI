@@ -139,6 +139,54 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             ),
         )
 
+        try:
+            from anthropic.resources.beta.messages import (
+                AsyncMessages as AsyncBetaMessages,
+                Messages as BetaMessages,
+            )
+        except ImportError:
+            BetaMessages = AsyncBetaMessages = None
+
+        if BetaMessages is not None:
+            self._original_beta_messages_create = BetaMessages.create
+            wrap_function_wrapper(
+                module="anthropic.resources.beta.messages",
+                name="Messages.create",
+                wrapper=_MessagesWrapper(
+                    tracer=self._tracer,
+                    native_tracing=native_tracing,
+                    attachments=attachments,
+                    config=config,
+                ),
+            )
+            if hasattr(BetaMessages, "count_tokens"):
+                self._original_beta_messages_count_tokens = BetaMessages.count_tokens
+                wrap_function_wrapper(
+                    module="anthropic.resources.beta.messages",
+                    name="Messages.count_tokens",
+                    wrapper=_MessagesCountTokensWrapper(tracer=self._tracer),
+                )
+            else:
+                self._original_beta_messages_count_tokens = None
+        else:
+            self._original_beta_messages_create = None
+            self._original_beta_messages_count_tokens = None
+
+        if AsyncBetaMessages is not None:
+            self._original_async_beta_messages_create = AsyncBetaMessages.create
+            wrap_function_wrapper(
+                module="anthropic.resources.beta.messages",
+                name="AsyncMessages.create",
+                wrapper=_AsyncMessagesWrapper(
+                    tracer=self._tracer,
+                    native_tracing=native_tracing,
+                    attachments=attachments,
+                    config=config,
+                ),
+            )
+        else:
+            self._original_async_beta_messages_create = None
+
         self._original_messages_count_tokens = Messages.count_tokens
         wrap_function_wrapper(
             module="anthropic.resources.messages",
@@ -185,6 +233,19 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             Messages.count_tokens = self._original_messages_count_tokens  # type: ignore[method-assign]
         if self._original_async_messages_create is not None:
             AsyncMessages.create = self._original_async_messages_create  # type: ignore[method-assign]
+        try:
+            from anthropic.resources.beta.messages import (
+                AsyncMessages as AsyncBetaMessages,
+                Messages as BetaMessages,
+            )
+        except ImportError:
+            BetaMessages = AsyncBetaMessages = None
+        if BetaMessages is not None and getattr(self, "_original_beta_messages_create", None) is not None:
+            BetaMessages.create = self._original_beta_messages_create  # type: ignore[method-assign]
+        if BetaMessages is not None and getattr(self, "_original_beta_messages_count_tokens", None) is not None:
+            BetaMessages.count_tokens = self._original_beta_messages_count_tokens  # type: ignore[method-assign]
+        if AsyncBetaMessages is not None and getattr(self, "_original_async_beta_messages_create", None) is not None:
+            AsyncBetaMessages.create = self._original_async_beta_messages_create  # type: ignore[method-assign]
 
         if self._original_protect is not None:
             Protect.protect = self._original_protect
