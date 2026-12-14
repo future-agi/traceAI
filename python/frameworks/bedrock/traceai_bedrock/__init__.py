@@ -158,10 +158,12 @@ def _client_creation_wrapper(
             client._unwrapped_retrieve_and_generate = client.retrieve_and_generate
             client.retrieve_and_generate = _retrieve_and_generate_wrapper(tracer)(client)
 
-            client._unwrapped_retrieve_and_generate_stream = client.retrieve_and_generate_stream
-            client.retrieve_and_generate_stream = _RetrieveAndGenerateStream(tracer)(
-                client.retrieve_and_generate_stream
-            )
+            # Feature-detect RetrieveAndGenerateStream so older botocore service models remain supported.
+            if hasattr(client, "retrieve_and_generate_stream"):
+                client._unwrapped_retrieve_and_generate_stream = client.retrieve_and_generate_stream
+                client.retrieve_and_generate_stream = _RetrieveAndGenerateStream(tracer)(
+                    client.retrieve_and_generate_stream
+                )
 
         if bound_arguments.arguments.get("service_name") == "bedrock-runtime":
             client = cast(InstrumentedClient, client)
