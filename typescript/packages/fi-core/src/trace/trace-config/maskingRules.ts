@@ -1,88 +1,27 @@
 import { Attributes, AttributeValue } from "@opentelemetry/api";
 import { REDACTED_VALUE } from "./constants";
-import { SemanticConventions } from "@traceai/fi-semantic-conventions";
+import { SemanticConventions, SemanticAttributePrefixes, RetrievalAttributePostfixes } from "@traceai/fi-semantic-conventions";
 import { MaskingRule, MaskingRuleArgs, TraceConfig } from "./types";
-import { redactPiiInValue } from "./piiRedaction";
+import { keyCarriesFreeText, redactPiiInValue, redactSecretsInValue } from "./piiRedaction";
 import { isErrorDetailAttribute } from "./errorDetails";
+import { redactMessages } from "./messageRedaction";
+import { capBase64Images } from "./imageCap";
 
-/**
- * Redacts content within a JSON blob of messages.
- * Parses the JSON string, replaces all "content" fields with REDACTED_VALUE,
- * and returns the modified JSON string.
- */
-function redactContentInJsonBlob(value: AttributeValue): AttributeValue | undefined {
-  if (typeof value !== "string") return value;
-  try {
-    const messages = JSON.parse(value);
-    if (!Array.isArray(messages)) return REDACTED_VALUE;
-    const redacted = messages.map((msg: Record<string, unknown>) => {
-      const copy = { ...msg };
-      if (copy.content !== undefined) {
-        copy.content = REDACTED_VALUE;
-      }
-      return copy;
-    });
-    return JSON.stringify(redacted);
-  } catch {
-    return REDACTED_VALUE;
-  }
-}
-
-/**
- * Redacts images within a JSON blob of messages.
- * Removes image_url fields from content arrays within messages.
- */
-function redactImagesInJsonBlob(value: AttributeValue): AttributeValue | undefined {
-  if (typeof value !== "string") return value;
-  try {
-    const messages = JSON.parse(value);
-    if (!Array.isArray(messages)) return value;
-    const redacted = messages.map((msg: Record<string, unknown>) => {
-      const copy = { ...msg };
-      if (Array.isArray(copy.content)) {
-        copy.content = (copy.content as Record<string, unknown>[]).filter(
-          (part) => part.type !== "image_url" && part.type !== "input_image" && part.type !== "image"
-        );
-      }
-      return copy;
-    });
-    return JSON.stringify(redacted);
-  } catch {
-    return value;
-  }
-}
-
-/**
- * Masks input text in LLM input messages (JSON blob format).
- * Redacts "content" fields within the gen_ai.input.messages JSON blob.
- */
-const maskInputTextRule: MaskingRule = {
+// Apply text and image settings together: the masking rule list stops at its
+// first match, so independent rules would let image hiding bypass text hiding.
+const maskInputContentRule: MaskingRule = {
   condition: ({ config, key }) =>
-    config.hideInputText &&
+    (config.hideInputText || config.hideInputImages) &&
     key === SemanticConventions.LLM_INPUT_MESSAGES,
-  action: ({ value }: MaskingRuleArgs) => value != null ? redactContentInJsonBlob(value) : undefined,
+  action: ({ config, value }) => value != null
+    ? redactMessages({ value, hideText: config.hideInputText, hideImages: config.hideInputImages }) : undefined,
 };
 
-/**
- * Masks output text in LLM output messages (JSON blob format).
- * Redacts "content" fields within the gen_ai.output.messages JSON blob.
- */
 const maskOutputTextRule: MaskingRule = {
   condition: ({ config, key }) =>
-    config.hideOutputText &&
-    key === SemanticConventions.LLM_OUTPUT_MESSAGES,
-  action: ({ value }: MaskingRuleArgs) => value != null ? redactContentInJsonBlob(value) : undefined,
-};
-
-/**
- * Masks input images in LLM input messages (JSON blob format).
- * Removes image content parts from the gen_ai.input.messages JSON blob.
- */
-const maskInputImagesRule: MaskingRule = {
-  condition: ({ config, key }) =>
-    config.hideInputImages &&
-    key === SemanticConventions.LLM_INPUT_MESSAGES,
-  action: ({ value }: MaskingRuleArgs) => value != null ? redactImagesInJsonBlob(value) : undefined,
+    config.hideOutputText && key === SemanticConventions.LLM_OUTPUT_MESSAGES,
+  action: ({ value }) => value != null
+    ? redactMessages({ value, hideText: true, hideImages: false }) : undefined,
 };
 
 /**
@@ -101,7 +40,110 @@ const maskEmbeddingVectorsRule: MaskingRule = {
  * With JSON blob format, messages are stored as a single JSON string under gen_ai.input.messages / gen_ai.output.messages.
  * The rules now parse and modify the JSON blob content.
  */
+const retrievalDocuments = `${SemanticAttributePrefixes.retrieval}.${RetrievalAttributePostfixes.documents}`;
+
+/**
+ * Content keys masked as a whole, by prefix (the key itself or anything below `prefix.`), so that
+ * this SDK masks exactly what Python's `TraceConfig.mask` masks
+ * (python/fi_instrumentation/instrumentation/config.py: `_INPUT_CONTENT_PREFIXES`,
+ * `_OUTPUT_CONTENT_PREFIXES`, `_MIXED_CONTENT_PREFIXES`). Names, ids, counts, model and usage keys
+ * are not content and are not listed. The `alias` entries are older names that TypeScript packages
+ * write for a field Python spells differently (`SemanticConventions.TOOL_PARAMETERS` is
+ * `tool.parameters`, Python's `gen_ai.tool.parameters`).
+ *
+ * | list   | Python key                                  | here                                   |
+ * | ------ | ------------------------------------------- | -------------------------------------- |
+ * | input  | gen_ai.system_instructions, gen_ai.request.parameters, gen_ai.request.stop_sequences, gen_ai.tool.definitions, gen_ai.tool.call.arguments, gen_ai.input.images, tool.json_schema, ... | listed below; before this list only llm.tools / llm.invocation_parameters (exact keys), prompt template, input.value and message keys were masked |
+ * | input  | gen_ai.tool.parameters                      | listed, plus alias tool.parameters     |
+ * | input  | gen_ai.tool.description                     | listed, plus alias tool.description    |
+ * | output | gen_ai.tool.call.result, retrieval, reranker output documents, image / guardrail / evaluation / computer-use results | listed below |
+ * | either | voice and audio transcripts / urls, computer-use screenshot and current url, gen_ai.tool.call | listed below |
+ */
+const INPUT_CONTENT_PREFIXES: readonly string[] = [
+  "gen_ai.system_instructions",
+  "gen_ai.request.parameters",
+  "gen_ai.request.stop_sequences",
+  "gen_ai.agent.description",
+  "gen_ai.image.prompt",
+  "gen_ai.image.negative_prompt",
+  "gen_ai.input.images",
+  "gen_ai.prompts",
+  "gen_ai.tool.definitions",
+  "gen_ai.tool.description",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.parameters",
+  "tool_call.function.arguments",
+  "message.function_call_arguments_json",
+  "gen_ai.computer_use.text",
+  "gen_ai.computer_use.element_selector",
+  "tool.json_schema",
+  "gen_ai.retrieval.query",
+  "gen_ai.reranker.query",
+  "gen_ai.reranker.input_documents",
+  "reranker.query",
+  "reranker.input_documents",
+  // aliases
+  "tool.parameters",
+  "tool.description",
+];
+const OUTPUT_CONTENT_PREFIXES: readonly string[] = [
+  "gen_ai.tool.call.result",
+  "gen_ai.image.revised_prompt",
+  "gen_ai.image.output_urls",
+  "gen_ai.guardrail.modified_output",
+  "gen_ai.evaluation.explanation",
+  "gen_ai.computer_use.result",
+  "retrieval.documents",
+  "gen_ai.retrieval.documents",
+  "gen_ai.reranker.output_documents",
+  "reranker.output_documents",
+];
+// Public fields that do not encode a direction and may hold either side.
+const MIXED_CONTENT_PREFIXES: readonly string[] = [
+  "gen_ai.voice.transcript",
+  "gen_ai.voice.recording.url",
+  "gen_ai.voice.recording.stereo_url",
+  "gen_ai.voice.recording.customer_url",
+  "gen_ai.voice.recording.assistant_url",
+  "gen_ai.audio.url",
+  // gen_ai.audio.transcript is deliberately not listed: the auto-instrumentation wire layer knows
+  // whether a transcript is the input (tts) or the output (stt) and masks it by direction, which
+  // is stricter than Python's either-flag rule (traceai_auto test/e2e.test.ts, "audio transcript
+  // respects its content side").
+  "gen_ai.computer_use.screenshot",
+  "gen_ai.computer_use.current_url",
+];
+
+function hasContentPrefix(key: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}.`));
+}
+
+function anyHideSettingOn(config: TraceConfig): boolean {
+  return Boolean(
+    config.hideInputs || config.hideOutputs ||
+    config.hideInputMessages || config.hideOutputMessages ||
+    config.hideInputText || config.hideOutputText ||
+    config.hideInputImages || config.hideEmbeddingVectors
+  );
+}
+
 const maskingRules: MaskingRule[] = [
+  {
+    // The raw request and response objects are not recorded while any hide setting is on: a response
+    // object can carry the request and a request can carry the response, so neither is kept.
+    condition: ({ config, key }) =>
+      anyHideSettingOn(config) &&
+      (key === SemanticConventions.RAW_INPUT || key === SemanticConventions.RAW_OUTPUT),
+    action: () => undefined,
+  },
+  {
+    // Retrieved documents are outputs too, including metadata that can duplicate
+    // private content. Cover both opaque payloads and flattened document fields.
+    condition: ({ config, key }) =>
+      (config.hideOutputs || config.hideOutputText) &&
+      (key === retrievalDocuments || key.startsWith(`${retrievalDocuments}.`)),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
   {
     // Error text (exception messages, stack traces, provider error bodies) can quote the content
     condition: ({ config, key }) =>
@@ -109,20 +151,46 @@ const maskingRules: MaskingRule[] = [
     action: () => undefined,
   },
   {
+    // The aggregate tool call can hold both arguments and results: hide it if either side is private.
     condition: ({ config, key }) =>
-      config.hideInputs && key === SemanticConventions.INPUT_VALUE,
+      (config.hideInputs || config.hideOutputs) && key === SemanticConventions.GEN_AI_TOOL_CALL,
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
-    // The raw request body (e.g. the full OpenAI request, messages included), like input.value
     condition: ({ config, key }) =>
-      config.hideInputs && key === SemanticConventions.RAW_INPUT,
+      (config.hideInputs || config.hideOutputs) && hasContentPrefix(key, MIXED_CONTENT_PREFIXES),
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
-    // The values filled into a prompt template are the template's inputs
+    condition: ({ config, key }) => config.hideInputs && hasContentPrefix(key, INPUT_CONTENT_PREFIXES),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
+    condition: ({ config, key }) => config.hideOutputs && hasContentPrefix(key, OUTPUT_CONTENT_PREFIXES),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
+    // Opaque inputs include tool schemas (descriptions, enums, defaults) and
+    // their copies in invocation parameters. Do not parse provider-specific
+    // JSON: separately recorded model/token metadata remains available.
     condition: ({ config, key }) =>
-      config.hideInputs && key === SemanticConventions.PROMPT_TEMPLATE_VARIABLES,
+      (config.hideInputs || config.hideInputText || config.hideInputImages || config.hideInputMessages) &&
+      (key === SemanticConventions.INPUT_VALUE ||
+        key === SemanticConventions.LLM_TOOLS || key === SemanticConventions.LLM_INVOCATION_PARAMETERS),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
+    condition: ({ config, key }) =>
+      (config.hideInputs || config.hideInputText) &&
+      key.startsWith(`${SemanticConventions.EMBEDDING_EMBEDDINGS}.`) &&
+      key.endsWith(`.${SemanticConventions.EMBEDDING_TEXT}`),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
+    // Prompt templates and substitution values are opaque input payloads, including images.
+    condition: ({ config, key }) =>
+      (config.hideInputs || config.hideInputText || config.hideInputImages || config.hideInputMessages) &&
+      (key === SemanticConventions.PROMPT_TEMPLATE_VARIABLES || key === SemanticConventions.PROMPT_TEMPLATE_TEMPLATE),
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
@@ -132,13 +200,8 @@ const maskingRules: MaskingRule[] = [
   },
   {
     condition: ({ config, key }) =>
-      config.hideOutputs && key === SemanticConventions.OUTPUT_VALUE,
-    action: () => REDACTED_VALUE as AttributeValue,
-  },
-  {
-    // The raw response body, like output.value
-    condition: ({ config, key }) =>
-      config.hideOutputs && key === SemanticConventions.RAW_OUTPUT,
+      (config.hideOutputs || config.hideOutputText || config.hideOutputMessages || config.hideEmbeddingVectors) &&
+      (key === SemanticConventions.OUTPUT_VALUE || key === SemanticConventions.LLM_FUNCTION_CALL),
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
@@ -158,8 +221,7 @@ const maskingRules: MaskingRule[] = [
       key === SemanticConventions.LLM_OUTPUT_MESSAGES,
     action: () => undefined,
   },
-  maskInputImagesRule,
-  maskInputTextRule,
+  maskInputContentRule,
   maskOutputTextRule,
   maskEmbeddingVectorsRule,
 ];
@@ -178,14 +240,39 @@ export function mask({
 }: MaskingRuleArgs): AttributeValue | undefined {
   for (const rule of maskingRules) {
     if (rule.condition({ config, key, value })) {
-      return rule.action({ config, key, value });
+      value = rule.action({ config, key, value });
+      break;
     }
   }
-  // No key-based rule matched — apply PII redaction if enabled
-  if (config.piiRedaction && value != null) {
-    return redactPiiInValue(value);
+  if (value == null) {
+    return value;
   }
-  return value;
+  // Applied to retained text even when a content rule matched
+  return redactValue(config, value, key);
+}
+
+/**
+ * The value-level redaction every exported value gets, whatever its key: the base64 image cap
+ * (`base64ImageMaxLength`, see {@link capBase64Images}), then PII redaction when `piiRedaction`
+ * is on (exempting correlation identifier keys to match Python) or credential redaction when
+ * `secretRedaction` is on (applies to all keys).
+ */
+export function redactValue(
+  config: TraceConfig,
+  value: AttributeValue,
+  attributeKey?: string,
+): AttributeValue {
+  const capped = capBase64Images(value, config.base64ImageMaxLength);
+  if (
+    config.piiRedaction &&
+    (attributeKey === undefined || keyCarriesFreeText(attributeKey))
+  ) {
+    return redactPiiInValue(capped);
+  }
+  if (config.secretRedaction ?? true) {
+    return redactSecretsInValue(capped);
+  }
+  return capped;
 }
 
 /**

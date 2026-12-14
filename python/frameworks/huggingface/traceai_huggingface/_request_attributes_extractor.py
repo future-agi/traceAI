@@ -1,7 +1,7 @@
 import logging
-from typing import Any, Dict, Iterator, Mapping, Tuple
+from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
-from fi_instrumentation import safe_json_dumps
+from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import (
     FiMimeTypeValues,
     FiSpanKindValues,
@@ -9,6 +9,8 @@ from fi_instrumentation.fi_types import (
     SpanAttributes,
 )
 from opentelemetry.util.types import AttributeValue
+
+from traceai_huggingface._utils import _hides_tool_definitions
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -74,6 +76,9 @@ class _TextGenerationRequestAttributesExtractor:
 class _ChatCompletionRequestAttributesExtractor:
     """Extract span attributes from HuggingFace chat_completion request."""
 
+    def __init__(self, config: Optional[TraceConfig] = None) -> None:
+        self._config = config if isinstance(config, TraceConfig) else TraceConfig()
+
     def get_attributes_from_request(
         self, request_parameters: Mapping[str, Any]
     ) -> Iterator[Tuple[str, AttributeValue]]:
@@ -121,14 +126,17 @@ class _ChatCompletionRequestAttributesExtractor:
                 content = getattr(last_msg, "content", "")
             yield SpanAttributes.INPUT_VALUE, str(content)
 
-        # Tools
+        # Tools. The core mask does not know these provider keys, so the
+        # definitions and the tool choice are guarded here; the count is kept.
+        hide_tool_definitions = _hides_tool_definitions(self._config)
         if "tools" in request_parameters:
             tools = request_parameters.get("tools", [])
             yield "huggingface.tools_count", len(tools)
-            yield "huggingface.tools", safe_json_dumps(tools)
+            if not hide_tool_definitions:
+                yield "huggingface.tools", safe_json_dumps(tools)
 
         # Tool choice
-        if "tool_choice" in request_parameters:
+        if "tool_choice" in request_parameters and not hide_tool_definitions:
             yield "huggingface.tool_choice", str(request_parameters.get("tool_choice", ""))
 
     def _extract_invocation_parameters(
