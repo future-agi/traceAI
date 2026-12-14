@@ -3,7 +3,7 @@
 import asyncio
 from copy import deepcopy
 import json
-from types import MethodType, SimpleNamespace
+
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -48,6 +48,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 def test_completion_preserves_canonical_conversation(monkeypatch, function_name, messages):
     # Avoid LiteLLM's remote cost-map lookup when importing the real wrappers.
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    from fi_instrumentation import FITracer, TraceConfig
     from fi_instrumentation.fi_types import SpanAttributes
     from traceai_litellm import LiteLLMInstrumentor
 
@@ -58,14 +59,10 @@ def test_completion_preserves_canonical_conversation(monkeypatch, function_name,
     is_async = function_name.startswith("a")
     original = (AsyncMock if is_async else Mock)(return_value=response)
     # Exercise the exact wrapper without installing global instrumentation.
-    instrumentor = SimpleNamespace(
-        _tracer=provider.get_tracer(__name__),
-        original_litellm_funcs={function_name: original},
-    )
-    if hasattr(LiteLLMInstrumentor, "_get_call_arguments"):
-        instrumentor._get_call_arguments = MethodType(
-            LiteLLMInstrumentor._get_call_arguments, instrumentor
-        )
+    # object.__new__ skips BaseInstrumentor's process-wide singleton.
+    instrumentor = object.__new__(LiteLLMInstrumentor)
+    instrumentor._tracer = FITracer(provider.get_tracer(__name__), config=TraceConfig())
+    instrumentor.original_litellm_funcs = {function_name: original}
     original_messages = deepcopy(messages)
     kwargs = {"model": "gpt-4o-mini", "messages": messages}
 
@@ -83,8 +80,10 @@ def test_completion_preserves_canonical_conversation(monkeypatch, function_name,
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
         # Assert the final exported value, not an earlier set_attribute call.
-        assert spans[0].attributes[SpanAttributes.INPUT_VALUE] == json.dumps(
-            original_messages
-        )
+        # input.value is the structured chat input: {"model": ..., "messages": [...]}.
+        assert json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE]) == {
+            "model": "gpt-4o-mini",
+            "messages": original_messages,
+        }
     finally:
         provider.shutdown()
