@@ -38,12 +38,14 @@ class CorePythonMetadataTests(unittest.TestCase):
         self.assertRegex(self.poetry["dependencies"]["python"], r",<3\.16$")
 
     def test_evaluation_stays_optional_without_runtime_omission(self):
-        for name in ("futureagi", "ai-evaluation"):
+        for name in ("futureagi",):
             dependency = self.poetry["dependencies"][name]
             self.assertTrue(dependency["optional"])
             self.assertNotIn("python", dependency)
             self.assertNotIn("markers", dependency)
             self.assertIn(name, self.poetry["extras"]["evaluation"])
+        self.assertNotIn("ai-evaluation", self.poetry["dependencies"])
+        self.assertNotIn("ai-evaluation", self.poetry["extras"]["evaluation"])
 
     def test_classifiers_match_the_declared_range(self):
         minors = sorted(

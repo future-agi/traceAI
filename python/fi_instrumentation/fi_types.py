@@ -4,11 +4,15 @@ from typing import Any, Dict, List, Type
 
 from fi_instrumentation.settings import (
     get_custom_eval_template,
-    get_env_collector_endpoint,
+    get_env_traces_endpoint,
 )
 import logging
 logger = logging.getLogger(__name__)
 
+
+
+SKILL_LOAD_SPAN_NAME = "skill.load"
+CONTEXT_LOAD_SPAN_NAME = "context.load"
 
 
 class SpanAttributes:
@@ -21,6 +25,42 @@ class SpanAttributes:
     # =============================================================================
     # OTEL GenAI Core Attributes (gen_ai.*)
     # =============================================================================
+
+    # Verified runtime loads. Scalar fi.skill.* keys belong only on skill.load
+    # spans; fetched, linked and loaded are distinct facts, not proof of model use.
+    FI_SKILL_ID = "fi.skill.id"
+    FI_SKILL_NAME = "fi.skill.name"
+    FI_SKILL_VERSION_ID = "fi.skill.version_id"
+    FI_SKILL_VERSION = "fi.skill.version"
+    FI_SKILL_DIGEST = "fi.skill.digest"
+    FI_SKILL_REQUESTED_LABEL = "fi.skill.requested_label"
+    FI_SKILL_REQUESTED_VERSION = "fi.skill.requested_version"
+    FI_SKILL_LOAD_VIA = "fi.skill.load.via"
+    FI_SKILL_LOAD_EVIDENCE = "fi.skill.load.evidence"
+    FI_SKILL_LOAD_CACHED = "fi.skill.load.cached"
+    FI_SKILL_LOAD_ROOT_FILE = "fi.skill.load.root_file"
+    FI_SKILL_FILES = "fi.skill.files"
+    FI_SKILL_BYTES = "fi.skill.bytes"
+    FI_SKILL_VIA_CONTEXT_VERSION_ID = "fi.skill.via_context.version_id"
+
+    # Spans started after loading: parallel, first-load-order lists, capped at 32.
+    FI_SKILLS_VERSION_IDS = "fi.skills.version_ids"
+    FI_SKILLS_IDS = "fi.skills.ids"
+    FI_SKILLS_REFS = "fi.skills.refs"
+    FI_SKILLS_COUNT = "fi.skills.count"
+    FI_SKILLS_TRUNCATED = "fi.skills.truncated"
+
+    # One agent context per scope. Linked versions are available, not loaded,
+    # and the linked list belongs only on context.load.
+    FI_CONTEXT_ID = "fi.context.id"
+    FI_CONTEXT_VERSION_ID = "fi.context.version_id"
+    FI_CONTEXT_DIGEST = "fi.context.digest"
+    FI_CONTEXT_NAME = "fi.context.name"
+    FI_CONTEXT_VERSION = "fi.context.version"
+    FI_CONTEXT_REQUESTED_LABEL = "fi.context.requested_label"
+    FI_CONTEXT_BINDING_ID = "fi.context.binding_id"
+    FI_CONTEXT_SESSION_ID = "fi.context.session_id"
+    FI_CONTEXT_LINKED_SKILL_VERSION_IDS = "fi.context.linked_skill_version_ids"
 
     # Coding-agent usage and provenance (fi.agent.* is metadata, not an aggregation gate).
     TOOL_CALL_ID = "tool_call.id"
@@ -993,7 +1033,7 @@ class ToolAttributes:
 
 class Endpoints(Enum):
     FUTURE_AGI = (
-        f"{get_env_collector_endpoint()}/tracer/v1/traces"
+        f"{get_env_traces_endpoint()}/tracer/v1/traces"
     )
 
 
@@ -1794,12 +1834,13 @@ class EvalTag:
     def to_dict(self) -> Dict[str, Any]:
         """Convert EvalTag to dictionary format for API responses"""
 
-        if isinstance(self.model, str):
+        # Custom evaluations may use their template's model without an override.
+        if self.model is None or isinstance(self.model, str):
             model_name = self.model
         elif isinstance(self.model, ModelChoices):
             model_name = self.model.value
         else:
-            raise ValueError(f"Model must be a string or ModelChoices, got {type(self.model)}")
+            raise ValueError(f"Model must be None, a string or ModelChoices, got {type(self.model)}")
 
         return {
             "type": self.type.value,

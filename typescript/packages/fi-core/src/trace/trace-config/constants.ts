@@ -25,6 +25,8 @@ export const FI_BASE64_IMAGE_MAX_LENGTH =
   "FI_BASE64_IMAGE_MAX_LENGTH";
 /** Enables regex-based PII redaction on attribute values */
 export const FI_PII_REDACTION = "FI_PII_REDACTION";
+/** Enables default-on redaction of API keys, tokens, private keys, and Bearer credentials */
+export const FI_SECRET_REDACTION = "FI_SECRET_REDACTION";
 /**
  * Hides error details (status description, exception message / stacktrace, error.message).
  * Tri-state: "true" / "false" win; unset derives it from the content-hiding flags.
@@ -44,6 +46,7 @@ export const DEFAULT_HIDE_OUTPUT_TEXT = false;
 export const DEFAULT_HIDE_EMBEDDING_VECTORS = false;
 export const DEFAULT_BASE64_IMAGE_MAX_LENGTH = 0;
 export const DEFAULT_PII_REDACTION = false;
+export const DEFAULT_SECRET_REDACTION = true;
 
 /**
  * The content-hiding flags that turn `hideErrorDetails` on when it is not set explicitly.
@@ -118,6 +121,11 @@ export const traceConfigMetadata: Readonly<
     envKey: FI_PII_REDACTION,
     type: "boolean",
   },
+  secretRedaction: {
+    default: DEFAULT_SECRET_REDACTION,
+    envKey: FI_SECRET_REDACTION,
+    type: "boolean",
+  },
   hideErrorDetails: {
     default: undefined,
     envKey: FI_HIDE_ERROR_DETAILS,
@@ -136,6 +144,7 @@ export const DefaultTraceConfig: TraceConfig = {
   hideEmbeddingVectors: DEFAULT_HIDE_EMBEDDING_VECTORS,
   base64ImageMaxLength: DEFAULT_BASE64_IMAGE_MAX_LENGTH,
   piiRedaction: DEFAULT_PII_REDACTION,
+  secretRedaction: DEFAULT_SECRET_REDACTION,
   // Derived: every content-hiding flag is off by default, so error details are kept.
   hideErrorDetails: false,
 };

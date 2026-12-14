@@ -44,6 +44,30 @@ It runs on the HTTP clients each runtime uses for AI calls:
 1. A wire span is **not** created when the active span at request time was created by the
    library layer, meaning its `gen_ai.span.kind` is one of `LLM`, `EMBEDDING`, `RERANKER`,
    `GUARDRAIL`. The dedicated instrumentor already records that call with richer data.
+   In Node without an application context manager, the active span is the
+   one in the agent's private context. The agent scopes SDK calls through
+   the instrumentation's `_wrap` method or a per-instance call-scope hook
+   under `Symbol.for('traceai.auto.integration-call.v1')`. Groq, Mistral
+   and Portkey keep their own patching and use that hook. The agent
+   defines it only on the instrumentation instance it builds, never on a
+   global, prototype or module export; without the hook, those
+   integrations run as before. Inside either scope, the active span is
+   the model span the integration started in that call; after the call
+   returns, and beside it, it is not. With the hook, Groq, Mistral and
+   Portkey requests are not also recorded as wire spans. Portkey's
+   Responses API delegates to the `openai` package. When the agent's
+   OpenAI integration is also on and the app has no context manager, it
+   starts its own span too: two nested AI spans and no wire span. This
+   is a limitation, not a lost call.
+   BeeAI and the OpenAI Agents SDK start spans in the SDK's own event
+   handlers or trace processor, so the agent cannot tie the SDK's request
+   to its span without guessing. The Vercel AI SDK 7 and Genkit are turned
+   on through their own enable entry, outside the agent's call scopes.
+   ElevenLabs patches namespace getters without the agent's scope and
+   starts its span outside a call cell; its `context.with` does nothing
+   without an application context manager. These five integrations can
+   therefore record their own request twice, as their span and as a wire
+   span. Neither the call nor a request beside it is dropped.
 2. A wire span is not created when OpenTelemetry instrumentation is suppressed in the
    current context (Python `_SUPPRESS_INSTRUMENTATION_KEY`, JS `suppressTracing`, and so on).
    Exporters run suppressed, so the SDK never traces its own export traffic.
@@ -332,8 +356,8 @@ Every SDK runs every case in `privacy-fixtures.json`. Recognition gaps are fixed
 a catalog rule applied inconsistently at different sites is an SDK bug.
 
 The initial vocabulary is the union of the six SDKs' privacy implementations and missed names
-reported in the round-4/5 verdicts. `credentials.sources`, `seed_names`, and
-`missed_name_sources` retain the provenance. All seed and missed names have generated cases.
+reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retain the provenance;
+`missed_name_sources` groups the missed names by review. All seed and missed names have generated cases.
 
 1. **Credential patterns and exclusions.** ASCII-lowercase names and fold `-`, `_`, and `.`.
    Match the catalog's `contains` patterns (`token`, `secret`, `key`, `auth`, `password`,
@@ -362,7 +386,7 @@ reported in the round-4/5 verdicts. `credentials.sources`, `seed_names`, and
    `session_token`, `token_secret`, `api_token_latency_key` and `auth_token` remain private.
    Credential ancestors/descendants still win; timing names are not blanket subtree exemptions.
 
-   `credentials.contextual_exclusions` remains empty. RL 2299t's reviewed exception
+   `credentials.contextual_exclusions` remains empty. The reviewed name-only exception
    is instead the closed, versioned `logprob_tokens` list and an explicit parsed
    provider-response entry point, not a name/path heuristic available to every
    JSON payload. In that context, **logprob tokens are checked against registered secrets and credential shapes, not key-name rules**.
@@ -503,8 +527,8 @@ reported in the round-4/5 verdicts. `credentials.sources`, `seed_names`, and
 
 ### S1 boundary and S5 known secrets
 
-All agent-exported spans, including forwarded application/library spans, pass through a
-single sanitizer immediately before serialization on a detached snapshot. Apply catalog
+All agent-exported spans, including web request spans and any application spans the user
+opts to forward, pass through a single sanitizer immediately before serialization on a detached snapshot. Apply catalog
 recognition and hide flags to attributes/arrays, status, events, links, resource, scope and
 tracestate, not just wire content. Never invoke unknown-object stringifiers/getters; bound
 work and fail closed on errors, retaining identity/timing and dropping content. Other
@@ -517,6 +541,224 @@ least eight characters (LRU), seeded with FI keys and credential-like environmen
 initialization. Every exported string replaces registered values longest first. Integrations
 register extra credentials through the core API, never per-trace credential inheritance.
 Name-based redaction itself has no eight-character minimum.
+
+### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
+
+A credential is not safe to export because `/` was written `\/`, and a public string must not
+change merely because it holds a backslash. Every runtime therefore recognizes **exact registered
+secrets**, and runs the **URL catalog's userinfo and sensitive query value edits**, over **one layer
+of JSON string escapes** in every exported text value and text key. The decode is for
+recognition only; it never rewrites the output. The examples below are runtime text, not JSON
+source notation; `R` is `<redacted>`. The reference is `escaped_view`,
+`Reference.escaped_edits`, `Reference.escaped_url_edits` and `Reference.export_text` in
+`generate_privacy_fixtures.py`.
+
+1. **Decoder (one forward read).** A backslash and one of `"` `\` `/` `b` `f` `n` `r` `t` is one
+   decoded character (two source characters). A backslash, a lowercase `u` and four ASCII
+   hexadecimal digits of either case is one code unit (six source characters). An escaped high
+   surrogate immediately followed by an escaped low surrogate is **one** character (twelve source
+   characters). After an escape the read continues after it: a decoded character is never read
+   again as part of an escape, so `\\u0041` is a backslash followed by `u0041`, never `A`, and
+   `\\/` is a backslash followed by `/`.
+2. **Boundaries.** They keep their spelling (no U+FFFD), and no secret match may hold one:
+   - A backslash that starts no complete escape is a boundary **on its own**. That covers an
+     invalid escape (`\q`), a truncated one (`\u12`, a `u` without four hexadecimal digits) and a
+     final backslash. The next character is read as ordinary text, so in `x\u12F\u0041BLE\/123y`
+     the secret `FABLE/123` starts at the `F`.
+   - A complete `\u` escape of a surrogate that is not half of an adjacent high/low pair (a high
+     surrogate not immediately followed by an escaped low one, or a lone low surrogate) is a
+     boundary of **its six characters**. The read resumes after them, so in `x\uD83D\u0046ABLE\/123y`
+     the `\u0046` after the unpaired `\uD83D` decodes to `F`.
+   - The placeholder and every omission marker are boundaries of their characters. A secret is
+     never matched across `<redacted>`.
+   - A boundary stays in the decoded view as its source characters. A URL token, which never
+     holds a backslash, therefore stops at a boundary too.
+3. **Secrets.** Use the same effective export snapshot and filter as the raw match: at least eight
+   characters, not the placeholder, no case folding and no Unicode normalization. Every
+   occurrence that holds no boundary is kept. Their union is marked by position, and overlapping
+   coverage coalesces into one run. A multi-pattern matcher compiled once from the snapshot
+   that keeps the longest match ending at each position gives the same union.
+4. **URLs.** Tokens of the existing URL grammar are read on the decoded view: HTTP(S), or a
+   relative `/` or `?` reference at a text boundary of the view. Only tokens whose source holds at
+   least one escape are read; a token with no escape was already read by the catalog on the same
+   spelling. Enclosing single quotes stay outside the token, as in prose. The catalog supplies
+   **edits, not its rendered URL**:
+   - The userinfo edit owns `user:password` only, not the scheme or `@`.
+   - A sensitive query value edit owns the value only, not its name, `=`, the next pair or the
+     fragment. A credential or signed name gives `<redacted>` and a media value its omission
+     marker. A credential pair after a second `?` in the value gives `<redacted>` from that
+     pair's value to the end of the value.
+   - An empty value is no edit. Names and values get the catalog's one percent-read, and nested
+     URLs are not decoded. Path pairs, fragment pairs and data URIs inside a value are not part
+     of this read.
+   - A URL edit that would reach an omission marker stops before it and writes nothing when it
+     starts at one.
+5. **No heuristics on decoded prose.** No credential-name, value-shape or standalone media
+   rule runs on the decoded view.
+6. **Source mapping.** Each decoded character maps to its half-open source interval. A run `[i, j)`
+   of the view owns the source from the start of character `i` to the end of character `j - 1`.
+   Everything outside an edit keeps its original spelling. In particular, replacing userinfo
+   keeps `https:\/\/` as `https:\/\/`.
+7. **Placement and the escaped-separator sweep.** Raw matching and the escaped-separator sweep
+   keep their existing inputs.
+   - **Final exported strings and keys** (not JSON documents): the escaped-spelling edits and
+     the sweep's writes are both computed on the **same final base** (the text every other step
+     wrote). They are merged by position, and overlapping edits become one edit over their union,
+     `<redacted>` unless both write the same text. Touching edits stay apart. The result is
+     written once.
+   - **Parsed JSON documents:** each logical string (a leaf or a key) is read on its own, for
+     its remaining literal escapes, before the document is serialized again. The container's
+     own escapes are structure, not data, and are never decoded. The sweep then reads the
+     final document as before.
+   - Keys are edited before the collision check, so two keys that become one keep one entry
+     whose value is `<redacted>`.
+8. **Work and budgets.** The read is forward-only (escape reading and URL framing; no suffix parse
+   per quote, slash or failed scheme). It is linear in the text for a fixed registry. A text with
+   no backslash is not read.
+   - Otherwise the read is charged to `limits.max_text_chars` (the text's length), and every
+     decoded query name passes the name path budget (`limits.max_depth`).
+   - Exhaustion fails closed: the whole exported value becomes `<redacted>`. There is no retry
+     to a fixed point.
+   - A second export with the same snapshot is byte-identical.
+
+**Joined edits.** An escaped spelling that a raw replacement overlaps is replaced whole. Before the
+raw steps of a text value or key (not a whole URL value, not a JSON document), three sets are read
+on that same original text: the escaped occurrences of registered secrets (matches on the decoded
+view, with the decoder, boundaries and secret filter above, whose source holds at least one escape;
+overlapping ones coalesce), the runs the raw secret pass replaces (longest first, never across a
+placeholder or an earlier run), and the URL catalog's userinfo and sensitive query value edits of
+each URL token that an escaped occurrence overlaps. They merge by position as edits do in rule 7
+(overlap joins, touching stays apart). Each merged group that holds an escaped occurrence and a raw
+replacement is written as **one** `<redacted>` over its union, and the raw steps then run on the
+result; every other text reaches them unchanged. So with `ABCDEFGHIJ` and `J0123456` registered,
+`ABCDEFGHIJ0123456 x` exports `R x`, while an escaped occurrence that only touches a raw hit
+stays its own `R` (`ABCDEFGHIJKLMNOP z` with `ABCDEFGH` and `IJKLMNOP` exports `RR z`). The
+read happens only when the text holds a backslash and the snapshot holds a secret of eight
+characters or more; it is then charged once to `limits.max_text_chars` (the text's length), on
+top of the existing charges, and exhaustion fails closed as above. The reference is
+`Reference.joined_edits`, `secret_runs` and `raw_secret_runs`; the cases are
+`escaped-spelling-joined-…` (`covers: ["escaped-spellings", "escaped-spellings-joined"]`).
+
+**Overlap union.** The same text value (not a JSON document's escapes; a whole URL value
+included) satisfies three invariants:
+
+- **I1, coverage.** No character of any registered-secret occurrence in the text as the step
+  receives it survives in the export: every occurrence at every position, overlapping and
+  self-overlapping ones included, raw and (through joined edits and the escaped-spelling edits)
+  escaped. A placeholder already in the text is a boundary: an occurrence that holds one of its
+  characters is not one. The occurrences form a union of spans, and each maximal run of
+  overlapping occurrences becomes exactly **one** `<redacted>`; runs that only touch may stay
+  separate placeholders.
+- **I2, the pair rule is unchanged.** The longest-first raw pass and the pair rule run exactly
+  as before, on exactly the text they read before, so credential names are read before any
+  union is written and every output the pair rule produces is unchanged wherever no registered
+  secret overlaps another one or a credential name.
+- **I3, self-overlap.** With `ABABABAB` registered, `ABABABABAB q` exports `R q`.
+
+The union is written after the pair rule. Each run of the text that holds at least one raw
+occurrence is carried through every step that rewrote the text (joined edits, the URL and data
+URI catalog, the raw pass, each value shape, the pair rule) by position, as that step's edits;
+the image of the run in the result holds exactly what its characters became. The image is
+written as one `<redacted>` unless one edit of some step already held the whole run (it is then
+inside that edit's placeholder, omission marker or quoted placeholder; the edit of a token whose
+rewrite is not known by position never counts, see below), and images that overlap are written
+as one. Nothing outside the images changes: a name the pair rule read and its
+`<redacted>` value stay, unless a registered-secret occurrence held part of that name, in which
+case that part is covered with the run. A run of escaped occurrences alone is replaced by the
+escaped-spelling edits as before.
+
+| Input | Registered secrets | Export |
+|---|---|---|
+| `ABCDEFGHIJ0123456 x` | `ABCDEFGHIJ`, `J0123456` | `R x` |
+| `ABCDEFGHIJKLMNOPQRST z` | `ABCDEFGH`, `FGHIJKLMNO`, `MNOPQRST` | `R z` |
+| `ABCDEFGHIJK0123456 x` | `ABCDEFGHIJ`, `K0123456` | `RR x` (touching) |
+| `D1XDZ11Bauth=TAILV6` | `XDZ11Bau`, `D1XDZ11B` | `Rth=R` |
+| `note YXXBDC1api_key: TAILV43 tail` | `api_key:`, `YXXBDC1ap` | `note R R` |
+| `ABCDEFGHIJKLMNOPQRST z` | `ABCDEFGHIJ`, `HIJKLMNO`, `MNOPQRST` | `R z` |
+
+In `D1XDZ11Bauth=TAILV6` the raw pass replaces `D1XDZ11B` first, the pair rule reads `auth` and
+replaces `TAILV6`, and the run `D1XDZ11Bau` is then one placeholder. In the `api_key:` row the
+raw pass replaces `YXXBDC1ap`, the pair rule reads `i_key` (a credential name) and replaces the
+value, and the run `YXXBDC1api_key:` is then one placeholder. A second export of such a result
+reads the shortened name; it can hide more, never less (monotonic second export, below).
+
+A URL or data URI rewrite is known by position when the token's userinfo and sensitive query
+value edits write exactly the catalog's result, or when the catalog replaced the whole token with
+a placeholder or an omission marker. Any other rewrite (a URL path or fragment pair, a data URI
+inside a query value, anything else the catalog changes without recording positions) is not.
+
+**Fail closed on a rewritten URL token.** A run that meets (overlaps by at least one character)
+a token whose rewrite is not known by position makes that **whole token** one `<redacted>`,
+together with the rest of the run. The unit is the smallest one the reference locates in the
+output for such a rewrite: the URL or data URI token as the text grammar frames it (an enclosing
+closing single quote stays outside a URL token, as in prose), or the whole value for a whole URL
+value, which then exports as `<redacted>`. No query value is located on its own for such a rewrite, so a
+data URI inside a query value also takes the whole URL token. A run that only touches the token
+leaves it as it is. Over-redaction is accepted; a surviving character of any registered-secret
+occurrence is not. With `ABCDEFGHIJ` and `J0123456` registered:
+
+| Input | Export |
+|---|---|
+| `see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next` | `see R` |
+| `https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b` (prose, or a whole URL value) | `R` |
+
+In prose the pair rule first runs the path pair's value to the end of the text (as in
+`pair-rule-1b-path-mid`); without this rule `0123456`, the tail of `J0123456`, would survive
+after the raw replacement of `ABCDEFGHIJ`.
+
+**Monotonic second export.** For every case `x` of the property families, with `e1` the export
+of `x` and `e2` the export of `e1` (the same snapshot), `e2` hides every character `e1` hid and
+may hide more. Precisely:
+split `e2` at its placeholders and omission markers into literal pieces; the pieces are found in
+`e1` in order, each on characters outside `e1`'s markers, the first at the start of `e1` and the
+last at its end. So `e2` is `e1` with some stretches (every marker of `e1` inside one) written as
+one marker each, and `e2` holds no text that `e1` did not hold outside its markers. `e2` may
+differ from `e1`: with `ABCDEFGH` and `DEFGHmon` registered, `ABCDEFGHmonkey=val` exports
+`Rkey=val` (the pair rule read `monkey`, an excluded name, before the union shortened it), and
+a second export reads `key` and gives `Rkey=R`.
+
+Work: a text with no registered secret of eight characters or more is not read. Otherwise the
+occurrences are found at every position (the escaped ones on the view the joined-edits read
+already built), and the read is charged once to `limits.max_text_chars` (the text's length)
+exactly when a run that holds a raw occurrence holds two or more occurrences. Exhaustion fails
+closed as above. The reference is `Reference.overlap_runs`, `catalog_edits`, `close_overlaps`,
+`secret_occurrences` and `map_spans`; `check_overlap_invariant` checks I1 to I3 over 200 seeded
+cases and the monotonic second export over those and one fixed case on every `--check`. The
+cases are `escaped-spelling-joined-raw-overlap`, `-raw-three`, `-raw-self`,
+`-control-raw-touching`, `-pair-protect-1`, `-pair-protect-2`, `-raw-escaped`,
+`-url-path-run`, `-url-whole-value-run` (each `-prose` and `-json`) and `-raw-overlap-map-key`
+(`covers: ["escaped-spellings-joined"]`).
+
+| Case id prefix (`escaped-spelling-…`) | Registered secret | Input | Expected |
+|---|---|---|---|
+| `mixed-escape` | `FABLE/123` | `pre "F\u0041BLE\/123" post` | `pre "R" post` |
+| `backslash-quoted` | `FABLE/123` | `pre \"FABLE\/123\" post` | `pre \"R\" post` |
+| `unicode-escape` | `FABLE/123` | `xF\u0041BLE/123y` | `xRy` |
+| `surrogate-pair` | `FABLE🚀123` | `xFABLE\uD83D\uDE80123y` | `xRy` |
+| `quote-backslash` | `FABLE"\123` | `xFABLE\"\\123y` | `xRy` |
+| `public-escape-beside-hit` | `FABLE/123` | `"a\/b" F\u0041BLE\/123` | `"a\/b" R` |
+| `unpaired-high-surrogate` | `FABLE/123` | `x\uD83D\u0046ABLE\/123y` | `x\uD83DRy` |
+| `unpaired-low-surrogate` | `FABLE/123` | `x\uDE80F\u0041BLE\/123y` | `x\uDE80Ry` |
+| `invalid-escape` | `FABLE/123` | `x\qF\u0041BLE\/123y` | `x\qRy` |
+| `truncated-escape` | `FABLE/123` | `x\u12F\u0041BLE\/123y` | `x\u12Ry` |
+| `userinfo` | none | `go https:\/\/user:pass@host/ now` | `go https:\/\/R@host/ now` |
+| `userinfo-escaped-colon-at` | none | `go HTTPS:\/\/al\u003Apw\u0040h.invalid\/p now` | `go HTTPS:\/\/R\u0040h.invalid\/p now` |
+| `query-value` | none | `go https:\/\/h.invalid\/p?s\u0076=demo&model=ok#f` | `go https:\/\/h.invalid\/p?s\u0076=R&model=ok#f` |
+| `control-double-escaped` | `FABLE/123` | `a FABLE\\/123 b F\\u0041BLE/123 c` | unchanged |
+| `control-case` | `FABLE/123` | `fABLE\/123 and F\u0061BLE\/123` | unchanged |
+| `control-double-escaped-url` | none | `go https:\\/\\/user:pass@host/ now` | unchanged |
+| `control-userinfo-name-only` | none | `go https:\/\/name@h.invalid\/p now` | unchanged |
+| `control-plain-backslashes` | `FABLE/123` | `C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2` | unchanged |
+| `control-budget-at-max` | none | `go https:\/\/h.invalid\/p?` + 31 × `0\u002e` + `field=demo now` | unchanged |
+| `budget-over-max` | none | `go https:\/\/h.invalid\/p?` + 32 × `0\u002e` + `field=demo now` | `R` (the whole value) |
+| `map-key` | `FABLE/123` | key `F\u0041BLE\/123 note` | key `R note` |
+
+Each row is generated in prose (`free_text_urls`, `-prose`) and as `{"message": …}` at
+`response_body` (`-json`); the over-budget row expects the bare placeholder at both sites, and the
+map-key row is one `response_body` object. All carry `covers: ["escaped-spellings"]`; there are no
+per-language overrides. The text-budget charge is specified here but not pinned by a golden
+case: exhausting `max_text_chars` needs a multi-megabyte value. The name path budget pins
+fail-closed exhaustion instead.
 
 ### Privacy fixture format and synchronization
 
@@ -574,7 +816,7 @@ python3 -I spec/auto-instrumentation/sync.py
 ```
 
 On shared hosts, prefix **every** generator/test/runtime invocation with the host-safety
-wrapper `/Volumes/nikm4/futureagi/tmp/traceai-auto-review/heavy.sh` via `bash`.
+wrapper that the host provides, if it has one.
 
 ### Review follow-up (2026-10-30)
 
@@ -728,7 +970,8 @@ remains authoritative even for projected identity/metadata.
   abort, not a transport failure. A response read to its end (EOF, or exactly its
   `Content-Length`) is complete, however the application closes it.
 - **Export-time privacy.** The S1 Privacy boundary and hide flags cover every span the agent
-  exports, including forwarded application/library spans: attributes, status, events, links,
+  exports, including web request spans and any application spans the user opts to forward:
+  attributes, status, events, links,
   resources, instrumentation scopes and tracestate, on detached snapshots.
 - **Bounded work.** Instrumentation never adds latency before the request is sent: a request
   body that cannot be copied without blocking (a stream, a pipe, a slow replay) is treated as
@@ -738,8 +981,18 @@ remains authoritative even for projected identity/metadata.
   level and the call proceeds untouched.
 - Every attribute goes through the SDK's `TraceConfig` masking (`FI_HIDE_INPUTS`,
   `FI_HIDE_OUTPUTS`, `FI_HIDE_INPUT_MESSAGES`, ...), the same as library-layer spans.
+- **Privacy switch values.** Every SDK's zero-code agent reads `FI_HIDE_*` and
+  `FI_PII_REDACTION` the same way: `true`, `1`, `yes` and `on` turn a switch on, and `false`,
+  `0`, `no` and `off` turn it off, in any case and with surrounding spaces ignored. An empty
+  value is unset. Any other value turns the switch on, with one warning that names the
+  variable and the accepted values and never repeats the value: a privacy switch someone set
+  never silently does nothing. In Node, the launcher, fi-core, `@traceai/vercel` and
+  `@traceai/genkit` read the switches this way. Other packages that read these variables
+  themselves still follow their own parsing until they are updated.
 - Context attributes (`using_session`, `using_user`, `using_metadata`, ...) are added to wire
-  spans the same way library instrumentors add them.
+  spans the same way library instrumentors add them. Node registers no context manager:
+  applications without their own use the agent's `withSession`, `withUser`, `withMetadata`,
+  `withContext` and `withTracingSuppressed` helpers.
 
 ## Environment variables (all SDKs)
 
@@ -749,48 +1002,68 @@ remains authoritative even for projected identity/metadata.
 | `FI_BASE_URL` | `https://api.futureagi.com` | Collector base URL. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, else the working directory's name, else `DEFAULT_PROJECT_NAME` | FI routing project, recorded separately as `project_name`; never assigns or replaces the application's `service.name` or resource identity (A6). |
 | `FI_PROJECT_TYPE` | `observe` | `observe` or `experiment` for the zero-code path. |
-| `FI_AUTO_INSTRUMENT` | unset | Python only: `true` instruments every interpreter in the environment, with no command change. |
-| `FI_INSTRUMENTATIONS` | all | Comma-separated allowlist of integration names. |
+| `FI_AUTO_INSTRUMENT` | unset | Python only: `true` instruments every interpreter in the environment, with no command change. Node does not read it; use the `--require`/`--import` preload. |
+| `FI_INSTRUMENTATIONS` | all | Comma-separated allowlist of integration names. Incoming HTTP (`http`) is the exception: it is on only when this list names it. |
+| `FI_FORWARD_APP_SPANS` | `false` | Node only. `true` also sends the application's own spans to Future AGI, as releases before 0.2.0 did (code option `forwardApplicationSpans`). Off by default: Future AGI receives only AI spans. |
 | `FI_DISABLED_INSTRUMENTATIONS` | none | Comma-separated denylist. `wire` disables the wire layer. |
 | `FI_WIRE_CAPTURE` | `true` | `false` disables the wire layer. |
 | `FI_WIRE_MAX_BODY_BYTES` | `4194304` | Body buffering limit. |
 | `FI_AUTO_DEBUG` | `false` | Log the per-integration report at startup. |
-
-| `FI_SAMPLE_RATE` | `1.0` | Head sampling ratio, parent-based. |
+| `FI_SAMPLE_RATE` | `1.0` | Head sampling ratio, parent-based. Node: by trace id, so the application's sampling decision does not drop AI spans. With no parent or a sampled parent, an admitted AI span is sampled; under an unsampled parent it is recorded with the sampled flag off and still exported, so the application's spans inside the AI call keep the application's decision. When the application's sampler does not record a span the application starts around the provider request, with a parent span or without one, that AI call is exported twice, as the AI span and as a wire span, and no application span is exported: the unrecorded span has a new span id and no parent id, and the agent never matches it by trace id alone, which could drop a separate AI request in the same trace. |
 | `FI_CONFIG_FILE` | `./futureagi.toml` | Agent config file, see below. |
 
 `OTEL_SDK_DISABLED=true` turns everything off, as in upstream OpenTelemetry.
 
 ## Agent behaviour
 
-The zero-code entry points behave like an APM agent: install and run with an application-owned
-OpenTelemetry destination, or optionally set a complete FI credential pair for FI export.
-Content capture remains **ON by default**, subject to the same hide controls on every route.
+Zero-code tracing starts only when the user explicitly turns it on. Once on, every installed
+AI integration is traced with content captured by default (`FI_HIDE_*` hides it), and Future
+AGI receives only the AI spans, masked by the shared privacy catalog, while the application's
+own OpenTelemetry provider and its other spans are left untouched. It is AI instrumentation,
+not a general-purpose APM agent. Run it with a complete FI credential pair for FI export, or
+with a destination supplied in code. Content capture remains **ON by default**, subject to
+the same hide controls on every route.
 
 - **Neutral activation (A11, 2026-10-30).** An application-supplied SDK tracer provider,
   exporter **or** span processor is sufficient to activate the library and wire instrumentors,
-  with no FI keys. A supplied provider is reused; a supplied exporter/processor without a
-  provider is attached to the agent-created provider. Do not construct an FI exporter, resolve
+  with no FI keys. A supplied provider receives the AI spans when there is no FI route; a
+  supplied exporter/processor is the only processor of the agent-created provider. Do not construct an FI exporter, resolve
   an FI collector connection, test FI authentication, or warn about absent FI keys in this
   mode. A complete FI pair adds an FI destination only when that route is requested. With
-  neither an application destination nor a complete FI pair, skip exporter setup and warn
-  once; do not install a replacement provider or disturb existing application behaviour.
-  `OTEL_SDK_DISABLED=true` and explicit instrumentation disables still win.
+  neither a destination supplied in code nor a complete FI pair, install nothing (no
+  provider, hooks or globals) and warn once; a partial pair is part of that one warning. An
+  application provider found at runtime is not a destination. `OTEL_SDK_DISABLED=true` and
+  explicit instrumentation disables still win.
 - **Fail open.** An unreachable collector, a broken instrumentor or an unsupported library
-  version logs one warning and leaves the application running untouched. A missing/partial
-  FI pair never disables an application-owned destination. Nothing on the startup path makes
-  a network call or raises.
+  version logs one warning and leaves the application running untouched. An unsupported
+  runtime version logs one warning. A missing/partial FI pair never disables a destination
+  supplied in code. Nothing on the startup path makes a network call or raises.
 - **No signal-handler takeover.** The agent never replaces how the application handles
   SIGINT/SIGTERM. It flushes on normal exit (`atexit`, `beforeExit`, `AppDomain.ProcessExit`,
   shutdown hook) and exposes an explicit `shutdown()`/`flush()` for short-lived processes.
   Where a SIGTERM kills the process without running exit hooks (Python and Node: servers such
   as uvicorn re-raise SIGTERM after their own graceful shutdown), the agent chains in front of
   the existing SIGTERM handler: it flushes (bounded, 5 s), then runs the previous handler, or
-  restores the default action and re-raises, so the exit code is unchanged.
-- **Coexists with OpenTelemetry.** Reuse an application's global SDK tracer provider; add
-  only explicitly configured destinations and never replace existing processors/exporters.
-  When no provider exists, the agent may install one for the supplied destination or FI pair.
-  Initialization is once per process (S2); repeated initialization cannot rewire ownership.
+  restores the default action and re-raises, so the exit code is unchanged. It holds a
+  SIGTERM only while the FI route has spans to send, and not after the collector has failed.
+- **Coexists with OpenTelemetry.** (Implemented by the Node agent; the other runtimes
+  still follow their own sections until they adopt it.) The agent never registers a global tracer provider,
+  context manager or propagator, so an application SDK started before or after it registers
+  normally and its exporters receive its own spans. The agent keeps its own isolated
+  provider whose only processor is the FI route, binds every instrumentor and the wire layer
+  to it, and never attaches the FI route to the application's provider. AI spans still parent
+  under the application's active span, read through the application's context manager; with
+  none, the agent keeps parent links between its own spans in a private context that is
+  active only inside the callback or SDK call that set it. Future AGI receives
+  only spans from agent-bound tracers (wire and traceAI integration spans). The forwarding
+  switch (`FI_FORWARD_APP_SPANS=true`; Node `forwardApplicationSpans: true`) also attaches the
+  FI route to the application's provider, as releases before 0.2.0 did; `FI_HIDE_*` then also hides
+  other AI tracers' content keys (`ai.prompt*`, `ai.response.*`, `ai.toolCall.*`,
+  `gen_ai.prompt.*`, `gen_ai.completion.*`, `llm.prompts`, `traceloop.entity.input/output`,
+  `llm.input_messages.*`, `llm.output_messages.*` and the Vercel AI SDK content keys such as
+  `ai.value`, `ai.documents`, `ai.schema`, `ai.decision.*` and `ai.ranking`) on those spans. Vector database integrations enabled by the agent trace only vector
+  operations. Initialization is once per process (S2); repeated initialization cannot rewire
+  ownership.
 - **Resource identity (A6, 2026-10-30).** Preserve every application resource attribute,
   including `service.name`, `service.namespace`, `service.instance.id`, deployment and cloud
   identity; merging traceAI defaults must not drop unknown application keys. If the application
@@ -801,10 +1074,14 @@ Content capture remains **ON by default**, subject to the same hide controls on 
   (and existing project-type/version metadata). Add routing on the FI-owned export snapshot
   when the provider is host-owned; do not mutate its resource or other exporters' view.
   Resource preservation does not bypass S1 credential/media scrubbing of the FI export view.
-- **Transactions.** Incoming HTTP requests become root `SERVER` spans when a server
-  instrumentation is available for the framework in use (FastAPI, Flask, Django, Express,
-  ASP.NET Core, Spring), so every AI call is nested under the request that caused it.
-  Outgoing non-AI HTTP calls are not traced by default.
+- **Transactions.** (Implemented by the Node agent.) Incoming HTTP instrumentation is off by default. Only an explicit
+  allowlist entry turns it on (`FI_INSTRUMENTATIONS` including `http`). Even then, a `SERVER`
+  span is sent to Future AGI only when an AI span was seen in the same trace, so requests
+  with no AI call, such as health checks, are never sent. AI calls inside the application's
+  own request spans parent under them through the application's context manager. Outgoing
+  non-AI HTTP calls are not traced. Node: beside an application tracer provider present at
+  startup, the agent leaves incoming HTTP to the application and warns once; without an
+  application propagator, it reads the W3C `traceparent` with a private propagator.
 - **Report.** At startup, with `FI_AUTO_DEBUG=true`, and on demand through a `doctor`
   command, the agent prints the status of every integration (see statuses above), the
   resolved configuration with secrets masked, and whether the collector accepted a test
@@ -846,7 +1123,7 @@ debug = false
 
 | SDK | No code change | One line |
 | --- | --- | --- |
-| Python | `fi-instrument python app.py`, or `FI_AUTO_INSTRUMENT=true python app.py`, or `opentelemetry-instrument python app.py` | `fi_instrumentation.init()` |
+| Python | `fi-instrument python app.py`, or `FI_AUTO_INSTRUMENT=true python app.py`, or `FI_AUTO_INSTRUMENT=true opentelemetry-instrument python app.py` | `fi_instrumentation.init()` |
 | TypeScript | `node --import @traceai/auto/register app.js` (also `NODE_OPTIONS`, `-r @traceai/auto/register` for CJS) | `import { init } from "@traceai/auto"; init()` |
 | Go | blank import `_ "github.com/future-agi/traceAI/go/auto"` | `auto.Init(ctx)` |
 | C# | `DOTNET_STARTUP_HOOKS=/path/TraceAI.AutoInstrumentation.dll` | `TraceAIAuto.Init()` |
@@ -1026,7 +1303,7 @@ implementation, resource preservation or attribute-container admission.
 
 ## Node manual and zero-code batching compatibility
 
-RL2299h preserves the manual public API: explicit **or omitted** `batch: false`
+The manual public API is preserved: explicit **or omitted** `batch: false`
 on fi-core `register()` / `FITracerProvider` selects SimpleSpanProcessor. Manual
 `batch: true` selects bounded BatchSpanProcessor. The zero-code auto agent
 explicitly constructs BatchSpanProcessor for its owned export route and requests
@@ -1046,7 +1323,7 @@ Neither queuing nor successful local handoff proves remote collector acceptance.
 
 The shared credential catalog still masks access-key identifiers and untrusted
 token-named fields. Only the explicitly bound provider-root logprob paths above
-use RL 2299t's name-only exception and required reconstruction rule; numeric token
+use the reviewed name-only exception and required reconstruction rule; numeric token
 metrics remain available. Credential values use `<redacted>`; embedding-vector hiding is
 a fi-core content policy and uses its dev `__REDACTED__` marker, not a new catalog
 credential replacement. Generated privacy fixture bundles must be regenerated

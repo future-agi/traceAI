@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.warning("ai-evaluation is not installed, please install it to trace protect")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
     pass
 from fi_instrumentation import FITracer, TraceConfig
@@ -35,6 +35,8 @@ class OpenAIInstrumentor(BaseInstrumentor):  # type: ignore
     # Legacy provider entry points only defer once extraction/privacy parity is
     # present, not merely because an older shared package happens to be enabled.
     _supports_deepseek_extensions = True
+    # The shared instrumentor labels MiniMax hosts (api.minimax.io / api.minimax.chat) as provider "minimax".
+    _supports_minimax_provider = True
 
     __slots__ = (
         "_original_request",

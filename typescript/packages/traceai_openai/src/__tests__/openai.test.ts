@@ -1060,6 +1060,7 @@ describe("OpenAIInstrumentation", () => {
     expect(span.attributes).toMatchInlineSnapshot(`
 {
   "fi.span.kind": "LLM",
+  "gen_ai.conversation.id": "session-id",
   "gen_ai.operation.name": "text_completion",
   "gen_ai.provider.name": "openai",
   "gen_ai.request.model": "gpt-3.5-turbo-instruct",
@@ -1072,10 +1073,14 @@ describe("OpenAIInstrumentation", () => {
   "gen_ai.usage.total_tokens": 17,
   "input.mime_type": "text/plain",
   "input.value": "Say this is a test",
+  "llm.prompt_template.template": "hello {name}",
+  "llm.prompt_template.variables": "{"name":"world"}",
+  "llm.prompt_template.version": "V1.0",
   "output.mime_type": "text/plain",
   "output.value": "This is a test",
   "raw.input": "{"prompt":"Say this is a test","model":"gpt-3.5-turbo-instruct"}",
   "raw.output": "{"id":"cmpl-8fZu1H3VijJUWev9asnxaYyQvJTC9","object":"text_completion","created":1704920149,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"This is a test","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}",
+  "session.id": "session-id",
 }
 `);
   });
@@ -1245,8 +1250,6 @@ describe("OpenAIInstrumentation with TraceConfig", () => {
   "input.value": "__REDACTED__",
   "output.mime_type": "text/plain",
   "output.value": "This is a test",
-  "raw.input": "__REDACTED__",
-  "raw.output": "{"id":"cmpl-8fZu1H3VijJUWev9asnxaYyQvJTC9","object":"text_completion","created":1704920149,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"This is a test","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}",
 }
 `);
   });

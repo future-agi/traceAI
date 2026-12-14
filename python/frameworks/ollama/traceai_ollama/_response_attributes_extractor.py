@@ -18,6 +18,27 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+# Response-side fields that may be recorded while input settings are on. The request echoes (GenerateResponse.context
+# token ids, for one) are left out rather than stripped by name.
+_RESPONSE_FIELDS = (
+    "model", "created_at", "response", "thinking", "done", "done_reason", "total_duration", "load_duration",
+    "prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "embedding", "embeddings",
+)
+_MESSAGE_FIELDS = ("role", "content", "thinking", "tool_calls")
+
+
+def _input_hidden(config: Any) -> bool:
+    return bool(config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images)
+
+
+def _response_side(response: Mapping[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {k: response[k] for k in _RESPONSE_FIELDS if k in response}
+    message = response.get("message")
+    if isinstance(message, Mapping):
+        out["message"] = {k: message[k] for k in _MESSAGE_FIELDS if k in message}
+    return out
+
+
 class _ResponseAttributesExtractor:
     """Extract span attributes from Ollama response."""
 
@@ -83,7 +104,7 @@ class _ResponseAttributesExtractor:
 
         # Core masks dedicated attributes but cannot inspect serialized JSON.
         # Apply directional privacy to a telemetry copy, not to SDK responses.
-        output = dict(response)
+        output = dict(_response_side(response) if _input_hidden(self._config) else response)
         if self._config.hide_output_messages or self._config.hide_output_text:
             # Logprob tokens (including top alternatives) reveal generated text
             # even when the visible response/message content has been masked.

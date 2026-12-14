@@ -1,21 +1,44 @@
-import { Attributes } from '@opentelemetry/api';
+import { Attributes, diag } from '@opentelemetry/api';
 import { ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { addFIAttributesToSpan } from './utils';
+
+const SWITCH_ON = ['true', '1', 'yes', 'on'];
+const SWITCH_OFF = ['false', '0', 'no', 'off'];
+const warnedSwitches = new Set<string>();
+
+/** Reads one privacy switch. A switch someone set must never silently do nothing: true, 1,
+ * yes and on turn it on, false, 0, no and off turn it off (any case, surrounding spaces
+ * ignored), and an empty value counts as unset. Any other value turns it on, with one
+ * warning per variable that names the accepted values and never the value.
+ */
+function readSwitch(name: string): boolean | undefined {
+  const normalized = process.env[name]?.trim().toLowerCase();
+  if (normalized === undefined || normalized === '') return undefined;
+  if (SWITCH_ON.includes(normalized)) return true;
+  if (SWITCH_OFF.includes(normalized)) return false;
+  if (!warnedSwitches.has(name)) {
+    warnedSwitches.add(name);
+    try {
+      diag.warn(`@traceai/vercel: ${name} is not one of true, 1, yes, on, false, 0, no or off; treating it as on, so the content it controls is hidden.`);
+    } catch { /* Diagnostics must also fail open. */ }
+  }
+  return true;
+}
 
 /** Snapshot the FI environment contract once, when a processor is constructed.
  * Keep this adapter independent of fi-core, which requires OpenTelemetry SDK 2.x.
  */
 export function readPrivacyConfig() {
-  const enabled = (name: string) => process.env[name]?.toLowerCase() === 'true';
+  const enabled = (name: string) => readSwitch(name) === true;
   const hideInputs = enabled('FI_HIDE_INPUTS') || enabled('FI_HIDE_INPUT_MESSAGES') || enabled('FI_HIDE_INPUT_TEXT');
   const hideOutputs = enabled('FI_HIDE_OUTPUTS') || enabled('FI_HIDE_OUTPUT_MESSAGES') || enabled('FI_HIDE_OUTPUT_TEXT');
-  const errorFlag = process.env.FI_HIDE_ERROR_DETAILS?.trim().toLowerCase();
+  const hideErrorDetails = readSwitch('FI_HIDE_ERROR_DETAILS');
   return {
     hideInputs: hideInputs || enabled('FI_HIDE_INPUT_IMAGES'),
     hideOutputs,
     hideEmbeddingVectors: enabled('FI_HIDE_EMBEDDING_VECTORS'),
-    // Match fi-core's tri-state: invalid/unset values derive from content hiding.
-    hideErrorDetails: errorFlag === 'true' ? true : errorFlag === 'false' ? false : hideInputs || hideOutputs,
+    // Match fi-core's tri-state: an unset value derives from content hiding.
+    hideErrorDetails: hideErrorDetails ?? (hideInputs || hideOutputs),
   };
 }
 
@@ -40,6 +63,17 @@ const outputKeys = new Set([
   'message.tool_calls', 'reranker.output_documents', 'ai.decision.answers', 'ai.ranking',
 ]);
 
+/** True for the entry itself or any `<entry>.N...` child: the same family semantics as fi-core. */
+function inFamily(entries: Set<string>, key: string): boolean {
+  if (entries.has(key)) return true;
+  for (let dot = key.indexOf('.'); dot !== -1; dot = key.indexOf('.', dot + 1)) {
+    if (entries.has(key.slice(0, dot))) return true;
+  }
+  return false;
+}
+
+const embeddingVectorKeys = new Set(['ai.embedding', 'ai.embeddings', 'embedding.vector']);
+
 function maskAttributes(attributes: Attributes, config: PrivacyConfig): Attributes {
   const masked: Attributes = {};
   for (const [key, value] of Object.entries(attributes)) {
@@ -47,11 +81,11 @@ function maskAttributes(attributes: Attributes, config: PrivacyConfig): Attribut
     // private gateways can use arbitrary custom authentication header names.
     if (key.toLowerCase().startsWith('ai.request.headers.')) continue;
     if (config.hideErrorDetails && /(?:^|\.)(?:exception\.(?:message|stacktrace)|error\.message|error_message)$/.test(key)) continue;
-    if (config.hideInputs && (inputKeys.has(key) || /^embedding\.embeddings\.\d+\.embedding\.text$/.test(key))) continue;
-    if (config.hideOutputs && outputKeys.has(key)) continue;
-    if ((config.hideInputs || config.hideOutputs) && key === 'ai.response.providerMetadata') continue;
+    if (config.hideInputs && (inFamily(inputKeys, key) || /^embedding\.embeddings\.\d+\.embedding\.text$/.test(key))) continue;
+    if (config.hideOutputs && inFamily(outputKeys, key)) continue;
+    if ((config.hideInputs || config.hideOutputs) && (key === 'ai.response.providerMetadata' || key.startsWith('ai.response.providerMetadata.'))) continue;
     if ((config.hideOutputs || config.hideEmbeddingVectors) &&
-      (key === 'ai.embedding' || key === 'ai.embeddings' || key === 'embedding.vector' ||
+      (inFamily(embeddingVectorKeys, key) ||
         /^embedding\.embeddings\.\d+\.embedding\.vector$/.test(key))) continue;
     if (value !== undefined) masked[key] = value;
   }

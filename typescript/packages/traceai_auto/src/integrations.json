@@ -3,22 +3,28 @@
     "name": "anthropic",
     "package": "@traceai/anthropic",
     "targets": [
-      "@anthropic-ai/sdk"
+      "@anthropic-ai/sdk",
+      "@anthropic-ai/bedrock-sdk",
+      "@anthropic-ai/vertex-sdk"
     ],
     "className": "AnthropicInstrumentation",
     "modules": [
-      "@anthropic-ai/sdk"
+      "@anthropic-ai/sdk",
+      "@anthropic-ai/bedrock-sdk",
+      "@anthropic-ai/vertex-sdk"
     ]
   },
   {
     "name": "bedrock",
     "package": "@traceai/bedrock",
     "targets": [
-      "@aws-sdk/client-bedrock-runtime"
+      "@aws-sdk/client-bedrock-runtime",
+      "@aws-sdk/client-bedrock-agent-runtime"
     ],
     "className": "BedrockInstrumentation",
     "modules": [
-      "@aws-sdk/client-bedrock-runtime"
+      "@aws-sdk/client-bedrock-runtime",
+      "@aws-sdk/client-bedrock-agent-runtime"
     ]
   },
   {
@@ -329,7 +335,8 @@
     "className": "MongoDBInstrumentation",
     "modules": [
       "mongodb"
-    ]
+    ],
+    "vectorOnly": true
   },
   {
     "name": "n8n",
@@ -394,7 +401,8 @@
     "className": "PgVectorInstrumentation",
     "modules": [
       "pg"
-    ]
+    ],
+    "vectorOnly": true
   },
   {
     "name": "pi-coding-agent",
@@ -459,6 +467,18 @@
     "className": "RedisInstrumentation",
     "modules": [
       "redis"
+    ],
+    "vectorOnly": true
+  },
+  {
+    "name": "sagemaker",
+    "package": "@traceai/sagemaker",
+    "targets": [
+      "@aws-sdk/client-sagemaker-runtime"
+    ],
+    "className": "SageMakerInstrumentation",
+    "modules": [
+      "@aws-sdk/client-sagemaker-runtime"
     ]
   },
   {
@@ -481,6 +501,17 @@
     "className": "TogetherInstrumentation",
     "modules": [
       "together-ai"
+    ]
+  },
+  {
+    "name": "typesafe",
+    "package": "@traceai/typesafe",
+    "targets": [
+      "@typesafe-ai/sdk"
+    ],
+    "className": "TypeSafeInstrumentation",
+    "modules": [
+      "@typesafe-ai/sdk"
     ]
   },
   {

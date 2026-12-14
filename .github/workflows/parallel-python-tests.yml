@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   contract:
     name: Parallel (${{ matrix.parallel }}, OpenAI ${{ matrix.openai }}, ${{ matrix.distribution }})
@@ -79,7 +83,7 @@ jobs:
           sudo --preserve-env=FI_BASE_URL,FI_GRPC_URL unshare --net bash -c '
             set -e
             ip link set lo up
-            "$1" -I -m pytest \
+            "$1" -I -m pytest -o faulthandler_timeout=240 \
               python/frameworks/parallel/tests python/frameworks/openai/tests \
               -q -p no:cacheprovider
           ' _ "$PWD/.parallel-test-venv/bin/python"

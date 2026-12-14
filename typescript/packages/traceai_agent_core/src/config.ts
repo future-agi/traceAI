@@ -3,6 +3,8 @@ import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import { contentHash, readJson } from "./files.js";
 
+import { skillHost, slug } from "./skill-contract.js";
+
 export const DEFAULT_ENDPOINT = "https://api.futureagi.com/tracer/v1/traces";
 export const TRANSPORT_CONTRACT = "finalized-standard-otlp-v1" as const;
 /** Cursor CLI and IDE execute the same hooks and read the same settings file.
@@ -21,6 +23,7 @@ export interface Credentials {
   secretKey: string;
 }
 export interface AgentSettings {
+  agentName?: string;
   schemaVersion: 1;
   enabled?: boolean;
   profile?: string;
@@ -73,6 +76,7 @@ export interface ResolveOptions {
   flags?: Partial<Omit<AgentSettings, "schemaVersion">>;
 }
 export interface ResolvedConfig {
+  agentName?: string;
   agent: string;
   enabled: boolean;
   captureContent: boolean;
@@ -336,6 +340,7 @@ function settings(value: unknown): AgentSettings {
   const v = value as Record<string, unknown>;
   const allowed = [
     "schemaVersion",
+    "agentName",
     "enabled",
     "profile",
     "projectName",
@@ -478,6 +483,7 @@ export async function resolveConfig(
   const mapping = {
     FI_PROJECT_NAME: "projectName",
     FI_USER_ID: "userId",
+    TRACEAI_AGENT_NAME: "agentName",
   } as const;
   for (const [key, field] of Object.entries(mapping))
     if (env[key] !== undefined)
@@ -590,6 +596,7 @@ export async function resolveConfig(
   const errorPreference = bool(env.FI_HIDE_ERROR_DETAILS);
   const config: ResolvedConfig = {
     agent: options.agent,
+    agentName: slug(merged.agentName) ? merged.agentName : skillHost(options.agent),
     enabled: !!merged.enabled && !disabled && destinationApproved && !!creds,
     captureContent,
     endpoint: url,

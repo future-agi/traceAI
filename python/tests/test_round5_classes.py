@@ -1,4 +1,4 @@
-"""Round 5b additive controls. Authored RED-first; execution is a separate gate."""
+"""Additive controls for the round-5 privacy classes, written before the implementation."""
 
 import json
 
@@ -329,4 +329,4 @@ def test_error_resource_case_real_exporter():
 def test_pii_admission_census(text, expected):
     assert redact_pii_in_string(text) == expected
     assert_routes(text, expected, pii=True)
-    assert TraceConfig(pii_redaction=False).redact_value(text) == text
+    assert TraceConfig(pii_redaction=False, secret_redaction=False).redact_value(text) == text
