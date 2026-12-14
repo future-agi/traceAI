@@ -141,21 +141,50 @@ def host(setup_pipe, monkeypatch):
             "check_model_access": AsyncMock(),
             "get_function_module_by_id": AsyncMock(return_value=s.pipe),
             "generate_openai_chat_completion": s.delegate,
+            # Open WebUI 0.13+ dispatch_chat_completion helpers
+            "add_tether_model": AsyncMock(
+                side_effect=lambda request, user, model_id: request.app.state.MODELS
+            ),
+            "log_model_usage": lambda *args, **kwargs: None,
+            "get_response_usage": lambda response: None,
         }
-        for filename, name in (
+        # Support both Open WebUI 0.11/0.12 (openai_chat_*_template) and
+        # 0.13/0.14+ (dispatch_chat_completion + chat_completion_*_template).
+        required_fns = (
             ("open_webui/functions.py", "generate_function_chat_completion"),
             ("open_webui/utils/chat.py", "generate_chat_completion"),
+        )
+        optional_fns = (
+            ("open_webui/utils/chat.py", "dispatch_chat_completion"),
             ("open_webui/utils/misc.py", "openai_chat_message_template"),
             ("open_webui/utils/misc.py", "openai_chat_completion_message_template"),
             ("open_webui/utils/misc.py", "openai_chat_chunk_message_template"),
-        ):
-            module = ast.parse(wheel.read(filename).decode(), filename=filename)
+            ("open_webui/utils/misc.py", "chat_completion_template"),
+            ("open_webui/utils/misc.py", "chat_completion_message_template"),
+            ("open_webui/utils/misc.py", "chat_completion_chunk_template"),
+        )
+        parsed_modules: dict[str, ast.Module] = {}
+        for filename, name in required_fns + optional_fns:
+            if filename not in parsed_modules:
+                parsed_modules[filename] = ast.parse(
+                    wheel.read(filename).decode(), filename=filename
+                )
+            module = parsed_modules[filename]
             node = next(
-                n
-                for n in module.body
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and n.name == name
+                (
+                    n
+                    for n in module.body
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and n.name == name
+                ),
+                None,
             )
+            if node is None:
+                if (filename, name) in required_fns:
+                    raise LookupError(
+                        f"Missing required host function {name} in {filename}"
+                    )
+                continue
             # Compile the entire unchanged function, never rewritten hook snippets.
             exec(  # noqa: S102 - execute released host contract only in isolated tests
                 compile(ast.Module(body=[node], type_ignores=[]), filename, "exec"), ns

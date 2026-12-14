@@ -1,3 +1,17 @@
+## Unreleased
+
+### Added
+- Traces the Anthropic clients for Amazon Bedrock (`@anthropic-ai/bedrock-sdk`) and Google Vertex AI (`@anthropic-ai/vertex-sdk`): `messages.create` and streaming produce the same LLM spans as the base client, with `gen_ai.provider.name` set to `aws.bedrock` or `gcp.vertex_ai`. Finding each client's Messages class builds a probe client with placeholder keys and a stub auth object: no request, no credential source and no credential discovery. With the base SDK and a hosted client loaded together (they share one Messages class), `@traceai/auto` reports the integration as instrumented.
+
+### Changed
+- `init()` now returns an array of module definitions (the base SDK plus the two hosted-client packages) instead of one definition. `init()` is a protected method of the instrumentation base class; a subclass that overrides it or reads its result needs to accept an array.
+- Raw input and raw output are not recorded while any hide setting is on, and an input hide setting records only response-side fields as output.
+
+## [0.1.6] - 2026-11-12
+
+### Fixed
+- Manually configured tracing stops when disabled and resumes when re-enabled, separate copies of the Anthropic SDK loaded in one process can each be traced, and non-streamed output messages keep the text around tool calls.
+
 ## [0.1.3] - 2026-10-18
 ### Fix
 - Content hiding now applies to the prompt passed when the span is created (`gen_ai.input.messages`, `raw.input`), via `@traceai/fi-core` 1.1.0, which this release depends on. 0.1.2 was published against `@traceai/fi-core` `^0.1.13`, which exported those attributes unmasked.

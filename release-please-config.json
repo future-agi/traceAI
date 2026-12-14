@@ -2,12 +2,23 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "bootstrap-sha": "35f2e3dc364676fa5bdab1e71ae500daf9efc00c",
   "bump-patch-for-minor-pre-major": true,
+  "skip-changelog": true,
   "separate-pull-requests": false,
   "sequential-calls": true,
   "include-component-in-tag": true,
   "include-v-in-tag": true,
   "tag-separator": "-",
   "pull-request-title-pattern": "chore${scope}: release${component} ${version}",
+  "plugins": [
+    {
+      "type": "linked-versions",
+      "groupName": "csharp-sdk-and-startup-hook",
+      "components": [
+        "nuget-fi-instrumentation-otel",
+        "nuget-TraceAI.AutoInstrumentation"
+      ]
+    }
+  ],
   "packages": {
     "python/frameworks/temporal": {
       "release-type": "python",
@@ -216,6 +227,14 @@
       "package-name": "traceAI-google-genai",
       "extra-files": [
         "traceai_google_genai/version.py"
+      ]
+    },
+    "python/frameworks/google-generativeai": {
+      "release-type": "python",
+      "component": "traceai-google-generativeai",
+      "package-name": "traceAI-google-generativeai",
+      "extra-files": [
+        "traceai_google_generativeai/version.py"
       ]
     },
     "python/frameworks/google-genai-live": {
@@ -902,6 +921,14 @@
         "src/instrumentation.ts"
       ]
     },
+    "typescript/packages/traceai_sagemaker": {
+      "release-type": "node",
+      "component": "npm-traceai-sagemaker",
+      "package-name": "@traceai/sagemaker",
+      "extra-files": [
+        "src/version.ts"
+      ]
+    },
     "typescript/packages/traceai_strands": {
       "release-type": "node",
       "component": "npm-traceai-strands",
@@ -914,6 +941,14 @@
       "release-type": "node",
       "component": "npm-traceai-together",
       "package-name": "@traceai/together",
+      "extra-files": [
+        "src/version.ts"
+      ]
+    },
+    "typescript/packages/traceai_typesafe": {
+      "release-type": "node",
+      "component": "npm-traceai-typesafe",
+      "package-name": "@traceai/typesafe",
       "extra-files": [
         "src/version.ts"
       ]
@@ -997,12 +1032,23 @@
       "tag-separator": "/",
       "initial-version": "0.1.0"
     },
+    "go/auto": {
+      "release-type": "go",
+      "component": "go/auto",
+      "package-name": "github.com/future-agi/traceAI/go/auto",
+      "tag-separator": "/",
+      "initial-version": "0.1.0",
+      "release-as": "0.2.2"
+    },
     "go/eino": {
       "release-type": "go",
       "component": "go/eino",
       "package-name": "github.com/future-agi/traceAI/go/eino",
       "tag-separator": "/",
-      "initial-version": "0.1.0"
+      "initial-version": "0.1.0",
+      "exclude-paths": [
+        "go/eino/auto"
+      ]
     },
     "go/genai": {
       "release-type": "go",
@@ -1033,6 +1079,18 @@
         {
           "type": "xml",
           "path": "FIInstrumentation.csproj",
+          "xpath": "/Project/PropertyGroup/Version"
+        }
+      ]
+    },
+    "csharp/src/TraceAI.AutoInstrumentation": {
+      "release-type": "simple",
+      "component": "nuget-TraceAI.AutoInstrumentation",
+      "package-name": "TraceAI.AutoInstrumentation",
+      "extra-files": [
+        {
+          "type": "xml",
+          "path": "TraceAI.AutoInstrumentation.csproj",
           "xpath": "/Project/PropertyGroup/Version"
         }
       ]
@@ -1104,6 +1162,12 @@
           "path": "client.go"
         }
       ]
+    },
+    "python/frameworks/harbor": {
+      "release-type": "python",
+      "component": "traceai-harbor",
+      "package-name": "traceai-harbor",
+      "extra-files": ["traceai_harbor/version.py"]
     },
     "typescript/packages/traceai_huggingface_transformers": {
       "release-type": "node",
@@ -1309,12 +1373,76 @@
       "component": "npm-traceai-vitest-evals",
       "package-name": "@traceai/vitest-evals"
     },
+    "python/frameworks/elasticsearch": {
+      "release-type": "python",
+      "component": "traceai-elasticsearch",
+      "package-name": "traceAI-elasticsearch",
+      "extra-files": [
+        "traceai_elasticsearch/version.py"
+      ]
+    },
+    "python/frameworks/marqo": {
+      "release-type": "python",
+      "component": "traceai-marqo",
+      "package-name": "traceAI-marqo",
+      "extra-files": [
+        "traceai_marqo/version.py"
+      ]
+    },
+    "python/frameworks/watsonx": {
+      "release-type": "python",
+      "component": "traceai-watsonx",
+      "package-name": "traceAI-watsonx",
+      "extra-files": [
+        "traceai_watsonx/version.py"
+      ]
+    },
     "python/frameworks/openrouter": {
       "release-type": "python",
       "component": "traceai-openrouter",
       "package-name": "traceAI-openrouter",
       "extra-files": [
         "traceai_openrouter/version.py"
+      ]
+    },
+    "python/frameworks/sagemaker": {
+      "release-type": "python",
+      "component": "traceai-sagemaker",
+      "package-name": "traceAI-sagemaker",
+      "extra-files": [
+        "traceai_sagemaker/version.py"
+      ]
+    },
+    "python/frameworks/writer": {
+      "release-type": "python",
+      "component": "traceai-writer",
+      "package-name": "traceAI-writer",
+      "extra-files": [
+        "traceai_writer/version.py"
+      ]
+    },
+    "python/frameworks/alephalpha": {
+      "release-type": "python",
+      "component": "traceai-alephalpha",
+      "package-name": "traceAI-alephalpha",
+      "extra-files": [
+        "traceai_alephalpha/version.py"
+      ]
+    },
+    "python/frameworks/agentspec": {
+      "release-type": "python",
+      "component": "traceai-agentspec",
+      "package-name": "traceAI-agentspec",
+      "extra-files": [
+        "traceai_agentspec/version.py"
+      ]
+    },
+    "python/frameworks/promptflow": {
+      "release-type": "python",
+      "component": "traceai-promptflow",
+      "package-name": "traceAI-promptflow",
+      "extra-files": [
+        "traceai_promptflow/version.py"
       ]
     },
     "go/langchaingo": {
@@ -1324,11 +1452,21 @@
       "tag-separator": "/",
       "initial-version": "0.1.0"
     },
+    "ruby": {
+      "release-type": "simple",
+      "component": "ruby-traceai-auto",
+      "package-name": "traceai-auto",
+      "extra-files": [
+        "traceai-auto.gemspec"
+      ]
+    },
     "ruby/roast": {
-      "release-type": "ruby",
-      "component": "traceai-roast",
+      "release-type": "simple",
+      "component": "ruby-traceai-roast",
       "package-name": "traceai-roast",
-      "version-file": "lib/traceai/roast/version.rb"
+      "extra-files": [
+        "lib/traceai/roast/version.rb"
+      ]
     },
     "typescript/packages/traceai_n8n": {
       "release-type": "node",

@@ -187,6 +187,7 @@ class MCPTracker:
 
         # Set MCP-specific attributes
         span.set_attribute(ClaudeAgentAttributes.SPAN_KIND, ClaudeAgentSpanKind.MCP_TOOL.value)
+        span.set_attribute(ClaudeAgentAttributes.GEN_AI_SPAN_KIND, "TOOL")
         span.set_attribute(ClaudeAgentAttributes.MCP_SERVER_NAME, server_name)
 
         if server_info:
@@ -209,7 +210,7 @@ class MCPTracker:
         # Parse and set the actual tool name (without prefix)
         parsed = self.parse_tool_name(tool_name)
         if parsed:
-            span.set_attribute("claude_agent.mcp.tool_name", parsed["tool"])
+            span.set_attribute(ClaudeAgentAttributes.MCP_TOOL_NAME, parsed["tool"])
 
         return True
 
@@ -268,8 +269,8 @@ class MCPTracker:
 
         # List of configured servers
         server_names = list(self._servers.keys())
-        span.set_attribute("claude_agent.mcp.servers", ",".join(server_names))
-        span.set_attribute("claude_agent.mcp.server_count", len(server_names))
+        span.set_attribute(ClaudeAgentAttributes.MCP_SERVERS, ",".join(server_names))
+        span.set_attribute(ClaudeAgentAttributes.MCP_SERVER_COUNT, len(server_names))
 
         # Count of tools by server
         tool_counts = {
@@ -278,7 +279,7 @@ class MCPTracker:
         }
         if any(tool_counts.values()):
             span.set_attribute(
-                "claude_agent.mcp.discovered_tools",
+                ClaudeAgentAttributes.MCP_DISCOVERED_TOOLS,
                 sum(tool_counts.values()),
             )
 

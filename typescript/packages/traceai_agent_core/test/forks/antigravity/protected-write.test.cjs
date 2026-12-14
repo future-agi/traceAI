@@ -24,7 +24,7 @@ test('quoted redaction respects nested JSON escape depth including embedded quot
    for(let depth=0;depth<6;depth++){
      const result=redact('log '+encoded+' tail-kept');
      assert.ok(!result.includes('prefix-secret'));assert.ok(!result.includes('suffix-secret'));
-     assert.ok(result.includes('[REDACTED]'));assert.ok(result.includes('safe-field'));assert.ok(result.endsWith('tail-kept'));
+     assert.ok(/\[REDACTED\]|<redacted>/.test(result));assert.ok(result.includes('safe-field'));assert.ok(result.endsWith('tail-kept'));
      encoded=JSON.stringify(encoded);
    }
  }

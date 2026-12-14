@@ -31,10 +31,10 @@ Make an AI request, consume the response, then open **Observe → my-ai-app** in
 With the FI variables above already set, use `NODE_OPTIONS` for an npm script or process launcher:
 
 ```sh
-NODE_OPTIONS="--import @traceai/auto/register" npm start
+NODE_OPTIONS="--require @traceai/auto/register" npm start
 ```
 
-Preserve any other Node flags your deployment already needs. For CommonJS, either use the same `--import` preload or:
+Use `--require` in `NODE_OPTIONS`: every Node version accepts it, while a Node without `--import` refuses to start when `NODE_OPTIONS` contains it. On an unsupported Node version the agent prints one warning and the application runs untraced. Preserve any other Node flags your deployment already needs. For CommonJS, either use the same `--import` preload or:
 
 ```sh
 node --require @traceai/auto/register app.cjs
@@ -72,10 +72,11 @@ The **Try it with OpenAI** example, as it appears in Future AGI (a real run with
 
 - **Model calls without per-call wrappers.** OpenAI instrumentation is included. Recognized AI requests through the process's global `fetch` are also captured, including compatible gateways.
 - **More context from installed integrations.** Dedicated packages can add framework, agent, tool, retrieval and database spans. They retain their own method/version limits; auto-registration does not expand their coverage.
-- **One trace, not two copies of each call.** Wire capture yields to covered model spans and respects OpenTelemetry suppression. Existing providers keep their sampler, context and application processors.
+- **One trace, not two copies of each call.** Wire capture yields to covered model spans and respects OpenTelemetry suppression. On the default route it yields only to model spans the agent made, since your own model spans stay with your provider. It still yields when your code wraps the provider request in one recorded span of its own inside such a model span, or in a span from an app that has a context manager but no tracer provider. See the limits below for the cases it misses.
+- **Your OpenTelemetry setup stays yours.** The agent registers no global tracer provider, context manager or propagator, and by default never adds a processor to your provider (the outgoing propagation opt-in below adds one that only observes span starts). An SDK you start before or after the preload registers normally and its exporters keep receiving your spans. AI spans still parent under your active span.
 - **Standard OpenTelemetry.** Send to Future AGI by default, or use an [application-owned provider/exporter](https://github.com/future-agi/traceAI/blob/dev/typescript/packages/traceai_auto/docs/CONFIGURATION.md#bring-your-own-opentelemetry-destination) without FI credentials.
 
-This is AI instrumentation, not a general-purpose APM agent. Outgoing non-AI HTTP calls, arbitrary application functions and every possible AI transport are not automatically traced.
+This is AI instrumentation, not a general-purpose APM agent. **Future AGI receives only AI spans**: wire spans and spans from traceAI integrations. Your HTTP, database, cache and custom spans stay with your own provider. Incoming HTTP spans are off unless `FI_INSTRUMENTATIONS` lists `http`; even then a request span is sent only when the request made an AI call. When your application already has its own tracer provider at startup, the agent leaves incoming HTTP to your setup, prints one warning and reports `http` as disabled. Database integrations that the agent enables (pgvector, Redis, MongoDB) trace only vector operations. Outgoing non-AI HTTP calls, arbitrary application functions and every possible AI transport are not automatically traced. To also send your application's own spans, as earlier releases did, set `FI_FORWARD_APP_SPANS=true` (or `forwardApplicationSpans: true` in `init()`); see [forwarding application spans](https://github.com/future-agi/traceAI/blob/dev/typescript/packages/traceai_auto/docs/CONFIGURATION.md#forwarding-application-spans). Genkit creates its spans with the global tracer provider, so on the default route they stay with your provider and `report()` shows `genkit` as `manual`; the forwarding switch sends them.
 
 ## Supported libraries and protocols
 
@@ -99,8 +100,8 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 <!-- BEGIN GENERATED INTEGRATIONS -->
 | Configuration name | Target library | Instrumentation package | Setup |
 | --- | --- | --- | --- |
-| `anthropic` | `@anthropic-ai/sdk` | `@traceai/anthropic` | Import hook |
-| `bedrock` | `@aws-sdk/client-bedrock-runtime` | `@traceai/bedrock` | Import hook |
+| `anthropic` | `@anthropic-ai/sdk`, `@anthropic-ai/bedrock-sdk`, `@anthropic-ai/vertex-sdk` | `@traceai/anthropic` | Import hook |
+| `bedrock` | `@aws-sdk/client-bedrock-runtime`, `@aws-sdk/client-bedrock-agent-runtime` | `@traceai/bedrock` | Import hook |
 | `beeai` | `beeai-framework` | `@traceai/beeai` | Import hook |
 | `cerebras` | `@cerebras/cerebras_cloud_sdk` | `@traceai/cerebras` | Import hook |
 | `chromadb` | `chromadb` | `@traceai/chromadb` | Import hook |
@@ -141,8 +142,10 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 | `portkey` | `portkey-ai` | `@traceai/portkey` | Import hook |
 | `qdrant` | `@qdrant/js-client-rest` | `@traceai/qdrant` | Import hook |
 | `redis` | `redis` | `@traceai/redis` | Import hook |
+| `sagemaker` | `@aws-sdk/client-sagemaker-runtime` | `@traceai/sagemaker` | Import hook |
 | `strands` | `@strands-agents/sdk` | `@traceai/strands` | Import hook |
 | `together` | `together-ai` | `@traceai/together` | Import hook |
+| `typesafe` | `@typesafe-ai/sdk` | `@traceai/typesafe` | Import hook |
 | `vercel` | `ai` | `@traceai/vercel` | Enable entry |
 | `vertexai` | `@google-cloud/vertexai` | `@traceai/fi-instrumentation-vertexai` | Import hook |
 | `vitest-evals` | `vitest-evals` | `@traceai/vitest-evals` | Manual |
@@ -154,7 +157,18 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 
 </details>
 
-Dedicated instrumentors other than OpenAI are not installed implicitly. The bundled server-build adapters are inactive until you add their plugin to your build configuration. Genkit and Vercel versions without an enable entry report `manual`. Mastra is manual-only in this release. See each integration's README for supported methods and versions, and use doctor to inspect the version actually installed in your app.
+Dedicated instrumentors other than OpenAI are not installed implicitly. The bundled server-build adapters are inactive until you add their plugin to your build configuration. Genkit and Vercel versions without an enable entry report `manual`. Mastra is manual-only in this release. LangChain is not traced by the agent yet, in ES-module and CommonJS apps alike: the integration stays `pending`, and the model requests LangChain sends are still recorded: by the provider SDK's integration when one is on, otherwise as wire spans. See each integration's README for supported methods and versions, and use doctor to inspect the version actually installed in your app.
+
+Without an application context manager, calls from BeeAI, the OpenAI
+Agents SDK, the Vercel AI SDK 7, Genkit and ElevenLabs can also produce a
+wire span for the call's own request. BeeAI and the OpenAI Agents SDK
+start spans in the SDK's own event handlers or trace processor, so the
+agent cannot tie the SDK's request to the span without guessing. The
+Vercel AI SDK 7 and Genkit are turned on through their own enable entry,
+outside the agent's call scope. ElevenLabs patches namespace getters
+without the agent's scope and starts its span outside a call cell.
+Neither the call nor a request beside it is dropped.
+See [Limits to plan for](#limits-to-plan-for).
 
 ### HTTP protocol coverage
 
@@ -168,10 +182,11 @@ Recognition needs a matching endpoint and request shape, not just an AI-looking 
 | --- | --- | --- |
 | Prompts, model outputs, tool content and transcripts | Captured where supported | `FI_HIDE_INPUTS=true`, `FI_HIDE_OUTPUTS=true`; granular message/text flags are available |
 | Error details | Visible unless an input/output value, message, text or invocation-parameter hide flag implies hiding | `FI_HIDE_ERROR_DETAILS=true`; explicit `false` overrides the derived value, not secret/media masking |
-| Known credentials and signed URL values | Scrubbed in traceAI's export view | Additional exact secrets can be registered with `registerSecret()`; never rely on this to detect arbitrary free-text secrets |
+| Known credentials, signed URL values and credential-named pairs in text (`password=…`, `--token …`) | Scrubbed in traceAI's export view | Additional exact secrets can be registered with `registerSecret()`; never rely on this to detect arbitrary free-text secrets |
 | PII pattern redaction | **Off** | `FI_PII_REDACTION=true`; pattern matching is not comprehensive PII detection |
 | Base64 media and raw audio | Recognized payloads omitted; no audio bytes exported | Image cap defaults to `0`; increasing it does not enable base64 image export |
 | Embeddings | Catalog wire formats record dimensions, not vectors | `FI_HIDE_EMBEDDING_VECTORS=true` also hides vectors on library/forwarded and generic-JSON routes |
+| Your application's own spans | **Not sent** to Future AGI | `FI_FORWARD_APP_SPANS=true` sends them; `FI_HIDE_*` then also hides other AI tracers' prompt and response keys on them |
 | Extra instrumentors / server bundler plugins | Extra instrumentors are not installed; build plugins are inactive until configured | Install the integration or explicitly add a server bundler plugin |
 
 The agent sanitizes a detached copy for its own exporter. **Other exporters retain their own privacy policies.** Explicit application-owned processors are not silently rewritten. Host SDK limits may force the FI view to withhold content as `<unknown: host-truncated>` rather than export a partial value. Unknown, transformed or unobserved secrets cannot always be recognized; use the hide flags for sensitive content.
@@ -186,15 +201,44 @@ The most-used settings are below. Set them **before** loading the agent; later `
 | --- | --- | --- |
 | `FI_API_KEY` + `FI_SECRET_KEY` | Unset | Complete pair for the default Future AGI destination |
 | `FI_PROJECT_NAME` | See full reference | Project in Observe; set explicitly for stable routing |
-| `FI_BASE_URL` | `https://api.futureagi.com` | Collector base URL or full traces endpoint |
-| `FI_INSTRUMENTATIONS` | All eligible integrations | Comma-separated allowlist, e.g. `openai,wire` |
+| `FI_BASE_URL` | `https://api.futureagi.com` | Collector base URL or full traces endpoint, including a self-hosted one. The FI keys are sent only to this endpoint; an application-owned destination uses only the headers configured for it |
+| `FI_INSTRUMENTATIONS` | All eligible integrations, except `http` | Comma-separated allowlist, e.g. `openai,wire`; incoming HTTP spans need `http` listed here |
 | `FI_DISABLED_INSTRUMENTATIONS` | Empty | Denylist; takes precedence over the allowlist |
 | `FI_WIRE_CAPTURE` | `true` | Enable global-fetch capture and transport credential observation |
-| `FI_SAMPLE_RATE` | `1` | Root sampling ratio on agent-owned providers; existing providers keep their sampler |
+| `FI_SAMPLE_RATE` | Unset | Explicit sampling ratio for AI spans on the agent's own provider; overrides OTel sampler settings. Retains trace-id sampling and records admitted AI spans under an unsampled parent with the sampled flag off; see [Limits to plan for](#limits-to-plan-for) |
+| `FI_FORWARD_APP_SPANS` | `false` | Also send the application's own spans to Future AGI |
 | `FI_AUTO_DEBUG` | `false` | Print the masked startup report |
 | `OTEL_SDK_DISABLED` | `false` | Disable auto-instrumentation |
 
+`FI_BASE_URL`, `baseUrl`, and `base_url` in `futureagi.toml` (read from the working directory, or `FI_CONFIG_FILE`) or an fi profile all select the destination of the FI keys. When the file or a profile chose it, `init()` logs `Sending traces to <host> (base URL from the config file)` once, naming only the host; set `FI_BASE_URL` or `baseUrl` in code to take that decision out of the file. A self-hosted deployment is configured the same way: set `FI_BASE_URL` to its base URL together with the FI keys. A self-hosted `http://` base URL has its FI keys refused, so no traces are exported, unless `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp: true` is set; literal loopback (`localhost`, `127.0.0.1`, `::1`) needs no setting, and a Future AGI host (`futureagi.com`) always needs `https://`.
+
+**Transport and proxy.** Key-carrying sends use `@traceai/fi-core`'s own pinned transport (`undici` 6.29.1): an application's global dispatcher (including one a library such as `@openai/agents` installs), `globalThis.fetch` wrappers, APM wrappers of `fetch`, mocks and polyfills are not used for them and do not see them, and `@traceai/auto` may load before or after any of them. The application's own requests are unaffected: loading the SDK does not change the application's own `fetch`, its global dispatcher or the undici global slot. A send that carries no key goes direct and never reads the proxy setting. TLS verification is always on. A `dispatcher` option on a key-carrying send is refused with `FI_DISPATCHER_UNKNOWN`. Code that runs before the agent loads can still tamper with modules; that is out of scope. Subscribers to undici `diagnostics_channel` events (an APM agent that subscribes to them, for example) can see the request headers of these sends, the keys included. Exporting behind an https proxy: set `FI_HTTPS_PROXY` (or `httpsProxy` in `init`, which wins over it) to an `http://` or `https://` proxy URL, or start Node with `NODE_USE_ENV_PROXY=1` and set `HTTPS_PROXY` (`https_proxy`, as Node reads it) and `NO_PROXY`, which are read once when the package loads. The SDK opens its own CONNECT tunnel, for https destinations only; the destination's certificate is always verified, and so is the proxy's own for an `https://` proxy. `FI_HTTPS_PROXY` and `httpsProxy` apply whatever `NO_PROXY` says. A proxy URL with any other scheme is refused with `FI_PROXY_UNSUPPORTED`. Credentials in the proxy URL go to the proxy as `Proxy-Authorization` and travel unencrypted to an `http://` proxy. The proxy URL and its credentials are not logged, reported or exported. A send that carries no key goes direct and is not subject to the proxy rules. A plaintext destination is refused with `FI_PLAINTEXT_PROXIED` while a proxy is configured, loopback included. gRPC does not use `FI_HTTPS_PROXY` or `httpsProxy`.
+
+An explicit `sampleRate`, `FI_SAMPLE_RATE` or file `sample_rate` wins. Otherwise, agent-created providers honor `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`, defaulting to `ParentBased(TraceIdRatio(1))`; invalid settings fall back to that default with one agent warning. Parent-based samplers follow the parent's sampled flag, and dropped spans stay dropped. An application-owned provider always keeps its own sampler.
+
+On agent-created providers, sampled spans carry the numeric attribute `fi.sampling.ratio` (`0 < r < 1`) when the agent makes a fractional local ratio decision or inherits a valid ratio from a sampled parent's `fi=r:<ratio>` tracestate entry. All parent-based selections (including the default, `parentbased_always_on` / `parentbased_always_off` and `parentbased_traceidratio` at any root rate) and explicit `FI_SAMPLE_RATE` / `sampleRate` copy that entry for remote and local parents, even when the local root rate is `1`. Roots sampled locally at `1`, record-only spans, unsampled parents, invalid parent ratios and application-owned providers are not stamped. Non-parent-based `always_on` / `always_off` / `traceidratio` never inherit; fractional `traceidratio` stamps its own local ratio instead. An absent attribute is treated as `1.0` for dashboard weighting; on the agent's own provider, ratio metadata reserves one positive-budget attribute slot (displacing the last admitted ordinary attribute if necessary), but a zero budget, privacy redaction and fail-closed export refusal still take precedence. Local fractional ratio decisions also write `fi=r:<ratio>` in W3C tracestate, preserving other vendors' entries except rightmost entries that must be evicted to fit W3C limits, so children can inherit the trace-wide ratio across process boundaries. Explicit rates keep their existing local trace-id decisions, including dropping rejected trace IDs under sampled parents and recording admitted spans under unsampled parents with the sampled flag off.
+
 [Full configuration reference](https://github.com/future-agi/traceAI/blob/dev/typescript/packages/traceai_auto/docs/CONFIGURATION.md) covers every `init()` option, environment setting, config/profile precedence, privacy flag and CLI command.
+
+### Session, user and metadata for AI spans
+
+The agent registers no context manager. If your application has its own OpenTelemetry
+SDK, fi-core's context helpers used with `context.with` (for example
+`context.with(setSession(context.active(), { sessionId }), fn)`) reach AI spans as usual.
+Without one, `context.with` does nothing, so use the agent's helpers. They work in both
+cases and register nothing globally:
+
+```js
+const { withSession, withUser, withMetadata, withContext, withTracingSuppressed } = require('@traceai/auto');
+
+await withSession('session-42', () => withUser('user-7', () => withMetadata({ plan: 'pro' }, () => answer(question))));
+await withTracingSuppressed(() => healthCheckCall()); // no AI span, and other OpenTelemetry instrumentations see the suppression
+await withContext(myContext, () => answer(question)); // runs with exactly this context
+```
+
+`withSession`, `withUser`, `withMetadata` and `withTracingSuppressed` add to the current
+context and nest. `withContext(ctx, fn)` runs `fn` with `ctx` both in the agent's own
+context and through `context.with`.
 
 ### Outgoing W3C propagation (HTTP/HTTPS only)
 
@@ -222,6 +266,13 @@ node --import @traceai/auto/register app.mjs
 | `propagateOutgoingAdapters` | `TRACEAI_PROPAGATE_OUTGOING_ADAPTERS` | `propagate_outgoing_adapters` | `false` |
 | `propagateOutgoing` | `TRACEAI_PROPAGATE_OUTGOING` | `propagate_outgoing` | `default` |
 | `propagateHosts` | `TRACEAI_PROPAGATE_HOSTS` | `propagate_hosts` | No explicit rules |
+
+Headers are added only under spans whose start the agent observed. With the opt-in on
+and an FI route, the agent therefore adds one processor to your tracer provider (found
+on the API at startup, on the next tick, or at the next AI span start) that only notes when your spans
+start; it never exports, ends or changes a span, and is removed at shutdown. Requests
+read the active span through your context manager, so an application without its own
+OpenTelemetry setup gets no headers from this adapter.
 
 Policy alone, even `all`, never activates the adapter. Shared-catalog vendor hosts
 and provider ports (including Ollama's `11434`) are **unconditionally excluded**,
@@ -286,7 +337,7 @@ HTTP/HTTPS receipt, TLS, body/error parity and lifecycle on your deployed Node v
 | esbuild, Vite SSR, Rollup or webpack | Opt into the Node-server adapter and deploy the complete agent payload; keep AI SDKs external for library hooks |
 | AWS Lambda | Initialize once outside the handler and flush at each invocation boundary, not just process exit |
 | Edge / browser | The Node preload is not supported. The `/edge` subpath is a low-level fetch observer, not a configured tracing SDK |
-| Existing OpenTelemetry setup | Keep one global provider; configure a single export route for each destination |
+| Existing OpenTelemetry setup | Start your SDK as usual, before or after the preload; the agent keeps its own provider and sends only AI spans |
 
 [Framework recipes and packaging requirements](https://github.com/future-agi/traceAI/blob/dev/typescript/packages/traceai_auto/docs/FRAMEWORKS.md)
 
@@ -308,7 +359,7 @@ npx --no-install traceai-auto doctor --no-check
 
 | Symptom | What to check |
 | --- | --- |
-| Everything is `disabled` | Supply both FI keys in the same source, or configure an application destination. Check `OTEL_SDK_DISABLED` and the allowlist/denylist. |
+| Everything is `disabled` | Supply both FI keys in the same source, or pass a destination to `init()`. An application provider alone is not a destination. Check `OTEL_SDK_DISABLED` and the allowlist/denylist. |
 | `collector: failed` | Check `FI_BASE_URL`, both keys, outbound connectivity and collector access. Initialization itself never probes the collector. |
 | `collector: not_tested` | No completed test export yet, `--no-check`, zero sampling, or an application-owned destination. It is not a success signal. |
 | `missing_instrumentor` | Install the suggested dedicated package from bootstrap, then restart. |
@@ -325,6 +376,37 @@ npx --no-install traceai-auto doctor --no-check
 - **Response-driven completion:** unread and never-ending responses do not produce completed wire spans. Flush does not consume them for you. Cancelling a clone can end the shared capture before another branch finishes.
 - **Provider error semantics:** an error inside an HTTP 200 stream can retain HTTP-derived OK status; inspect finish reasons as well.
 - **Best-effort delivery:** natural-exit/SIGTERM flushes are bounded. Hard termination, Lambda freezing and collector failures can lose spans. The agent never makes app success depend on export success.
+- **Spans your app creates inside an AI call:** Spans your application creates inside an AI call (for example its own HTTP span for the provider request, or a database span inside a tool) are parented to a span that only Future AGI receives, so your own tracing backend shows them without that parent. They keep the same trace id. With an explicit FI sample rate, admitted AI spans under an unsampled parent keep the sampled flag off; with a parent-based agent sampler, that AI span is dropped instead. Non-parent-based OTel samplers make their own decision. Nothing of your application's is sent to Future AGI, and your provider and exporters are untouched.
+- **An AI request inside two or more of your own recorded spans:** when your code wraps the provider request in two or more recorded spans of its own in a row (for example a custom `fetch` that starts a request span and then an attempt span), Future AGI receives that call twice. It arrives as the integration's AI span and as a wire span whose parent is your inner span, which Future AGI does not receive. None of your spans is sent. One recorded span of yours around the request does not cause this, and neither does a span from an app that has a context manager but no tracer provider.
+- **An AI request inside a span your sampler did not record, when an explicit FI sample rate admits the AI spans:** in a trace your sampler did not sample (with an always-off, trace-id-ratio or parent-based sampler), a span your code starts around the provider request (for example in a custom `fetch`) gets an id of its own and no parent id, so the agent cannot connect it to the AI span. Future AGI then receives that call twice: as the integration's AI span and as a wire span whose parent is your span, which Future AGI does not receive. None of your spans is sent. The agent does not guess from the trace id: a separate AI request that your code sends with plain `fetch` in the same trace looks just the same, and a guess would drop it. In this case the call arrives twice rather than being dropped.
+- **A different model request made inside an AI call:** while an integration's AI call runs, wire capture takes every model API request made inside that call to be the call's own, which the AI span already records. If code that runs inside the call sends a different request to a model API (for example a custom `fetch` you give the SDK that first asks another model), that request gets no span of its own.
+- **Calls outside the agent's scope can arrive twice without an
+  application context manager:** BeeAI and the OpenAI Agents SDK start
+  spans in the SDK's own event handlers or trace processor, so the agent
+  cannot tie the SDK's request to the span without guessing. The Vercel
+  AI SDK 7 and Genkit are turned on through their own enable entry,
+  outside the agent's call scope. ElevenLabs patches namespace getters
+  without the agent's scope and starts its span outside a call cell.
+  For these five integrations, the call's own request can also arrive
+  in Future AGI as a wire span beside its AI span. Nothing is lost: a
+  request your code sends beside the call, in the same tick or while it
+  reads a stream, arrives as a wire span of its own. With an application
+  context manager, these calls arrive once. With the Vercel AI SDK 5 and
+  6, the AI SDK's spans nest without a context manager.
+- **Groq, Mistral and Portkey need updated integrations:** the fix needs
+  `@traceai/groq` 0.1.2 or later, `@traceai/mistral` 0.1.2 or later and
+  `@traceai/portkey` 0.1.3 or later. They keep their AI span to the SDK
+  call through a per-instance hook, even without an application context
+  manager: the SDK's own request no longer also arrives as a wire span,
+  and a request beside it still arrives as its own wire span. With older
+  versions of these packages, the call's own request can still arrive
+  twice. OpenAI and other integrations using OpenTelemetry's
+  instrumentation wrapper also keep their AI span to the call.
+  **Portkey Responses API limitation:** it delegates to the `openai`
+  package. When the agent's OpenAI integration is also on and the app
+  has no context manager, OpenAI starts its own span too. The request
+  produces two nested AI spans and no wire span; the call is not lost.
+- **LangChain is not traced by the agent yet:** in ES-module and CommonJS apps alike, the LangChain integration stays `pending` and records no LangChain spans. The model requests LangChain sends are still recorded: by the provider SDK's integration when one is on, otherwise as wire spans, so the calls themselves are not lost. Use `@traceai/langchain`'s own API until a later release adds it.
 
 [Architecture, complete capture limits and redistribution notices](https://github.com/future-agi/traceAI/blob/dev/typescript/packages/traceai_auto/docs/ARCHITECTURE.md)
 
