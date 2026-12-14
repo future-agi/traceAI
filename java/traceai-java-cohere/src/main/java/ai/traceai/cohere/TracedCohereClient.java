@@ -16,7 +16,8 @@ import java.util.Optional;
 
 /**
  * Instrumentation wrapper for Cohere Java client.
- * Wraps the Cohere client to provide automatic tracing of all API calls.
+ * Traces v1 chat, embed, rerank and chat streams, plus the same operations through
+ * {@link #v2()}. Calls made directly on {@link #unwrap()} are not traced.
  *
  * <p>Usage:</p>
  * <pre>
@@ -100,7 +101,8 @@ public class TracedCohereClient {
                     span.setAttribute("cohere.preamble", preamble));
             }
 
-            tracer.setRawInput(span, request);
+            // Use the same credential-safe tracing copy as the streaming path.
+            new CohereAttributes(tracer, span).rawInput(request);
 
             // Execute request
             NonStreamedChatResponse response = client.chat(request);
@@ -135,14 +137,14 @@ public class TracedCohereClient {
                         ToolCall toolCall = toolCalls.get(i);
                         span.setAttribute(SemanticConventions.MESSAGE_TOOL_CALLS + "." + i + "."
                             + SemanticConventions.TOOL_CALL_FUNCTION_NAME, toolCall.getName());
-                        span.setAttribute(SemanticConventions.MESSAGE_TOOL_CALLS + "." + i + "."
+                        tracer.setAttribute(span, SemanticConventions.MESSAGE_TOOL_CALLS + "." + i + "."
                             + SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS,
                             tracer.toJson(toolCall.getParameters()));
                     }
                 });
             }
 
-            tracer.setRawOutput(span, response);
+            setRawOutputUnlessHidden(span, response);
             span.setStatus(StatusCode.OK);
             return response;
 
@@ -152,6 +154,21 @@ public class TracedCohereClient {
         } finally {
             span.end();
         }
+    }
+
+    /**
+     * Records a raw response only while no hide setting is on. A response can echo the request (the chat history,
+     * the embedded texts, the returned documents) and may carry fields added by later SDK versions, so under any
+     * hide setting it is not recorded; the dedicated attributes still carry the operational data. Every raw-output
+     * write in this class goes through here.
+     */
+    private void setRawOutputUnlessHidden(Span span, Object response) {
+        TraceConfig config = tracer.getConfig();
+        if (config.isHideInputs() || config.isHideInputMessages()
+            || config.isHideOutputs() || config.isHideOutputMessages()) {
+            return;
+        }
+        tracer.setRawOutput(span, response);
     }
 
     /**
@@ -227,7 +244,7 @@ public class TracedCohereClient {
                 }
             });
 
-            tracer.setRawOutput(span, response);
+            setRawOutputUnlessHidden(span, response);
             span.setStatus(StatusCode.OK);
             return response;
 
@@ -295,7 +312,7 @@ public class TracedCohereClient {
                     units.getSearchUnits().ifPresent(searchUnits ->
                         span.setAttribute("cohere.rerank.search_units", searchUnits.longValue()))));
 
-            tracer.setRawOutput(span, response);
+            setRawOutputUnlessHidden(span, response);
             span.setStatus(StatusCode.OK);
             return response;
 
@@ -308,9 +325,53 @@ public class TracedCohereClient {
     }
 
     /**
-     * Gets the underlying Cohere client.
+     * Returns a typed traced facade for v2 chat, embed, rerank and chat streaming.
+     * @return the traced v2 client
+     */
+    public TracedCohereV2Client v2() {
+        return new TracedCohereV2Client(client.v2(), tracer);
+    }
+
+    /**
+     * Opens a traced v1 chat stream. Always use try-with-resources when consuming it.
+     * @param request the stream request
+     * @return the closeable stream of unchanged SDK events
+     */
+    public TracedCohereStream<StreamedChatResponse> chatStream(ChatStreamRequest request) {
+        return chatStream(request, null);
+    }
+
+    /**
+     * Opens a traced v1 chat stream with SDK request options.
+     * @param request the stream request
+     * @param options the SDK request options, or null for defaults
+     * @return the closeable stream of unchanged SDK events
+     */
+    public TracedCohereStream<StreamedChatResponse> chatStream(
+            ChatStreamRequest request, com.cohere.api.core.RequestOptions options) {
+        Span span = tracer.startSpan("Cohere Chat Stream", FISpanKind.LLM);
+        CohereAttributes attributes = new CohereAttributes(tracer, span);
+        try (Scope ignored = span.makeCurrent()) {
+            request.getModel().ifPresent(attributes::model);
+            request.getTemperature().ifPresent(value ->
+                span.setAttribute(SemanticConventions.LLM_REQUEST_TEMPERATURE, value.doubleValue()));
+            request.getMaxTokens().ifPresent(value ->
+                span.setAttribute(SemanticConventions.LLM_REQUEST_MAX_TOKENS, value.longValue()));
+            attributes.chatInput(request);
+            return new TracedCohereStream<>(client.chatStream(request, options), tracer, span,
+                attributes::v1Event, attributes::streamOutput);
+        } catch (RuntimeException | Error error) {
+            tracer.setError(span, error);
+            span.end();
+            throw error;
+        }
+    }
+
+    /**
+     * Gets the underlying, untraced Cohere client. Calls through this escape hatch
+     * bypass instrumentation; use {@link #v2()} for supported v2 operations.
      *
-     * @return the wrapped Cohere client
+     * @return the original SDK client, without tracing
      */
     public Cohere unwrap() {
         return client;

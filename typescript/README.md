@@ -9,7 +9,7 @@ OpenTelemetry instrumentation for Node.js AI applications. The core is `@traceai
 The OpenAI instrumentor supports OpenAI SDK 4 and 5. This example installs SDK 5 and runs TypeScript with `tsx`.
 
 ```bash
-npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation openai@5
+npm install @traceai/fi-core @traceai/openai "@opentelemetry/instrumentation@^0.223.2" openai@5
 npm install --save-dev tsx typescript @types/node
 ```
 
@@ -90,7 +90,7 @@ Content is captured by default. The core's `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS`, 
 | `@traceai/fireworks` | [traceai_fireworks](packages/traceai_fireworks/) |
 | `@traceai/genkit` | [traceai_genkit](packages/traceai_genkit/) |
 | `@traceai/fi-instrumentation-google-adk` | [traceai_google_adk](packages/traceai_google_adk/) |
-| `@traceai/google-genai` | [traceai_google_genai](packages/traceai_google_genai/) |
+| `@traceai/google-genai` (legacy `@google/generative-ai` only) | [traceai_google_genai](packages/traceai_google_genai/) |
 | `@traceai/groq` | [traceai_groq](packages/traceai_groq/) |
 | `@traceai/guardrails` | [traceai_guardrails](packages/traceai_guardrails/) |
 | `@traceai/huggingface` | [traceai_huggingface](packages/traceai_huggingface/) |
@@ -98,7 +98,7 @@ Content is captured by default. The core's `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS`, 
 | `@traceai/lancedb` | [traceai_lancedb](packages/traceai_lancedb/) |
 | `@traceai/langchain` | [traceai_langchain](packages/traceai_langchain/) |
 | `@traceai/fi-instrumentation-livekit` | [traceai_livekit](packages/traceai_livekit/) |
-| `@traceai/llamaindex` | [traceai_llamaindex](packages/traceai_llamaindex/) |
+| `@traceai/llamaindex` (deprecated) | [traceai_llamaindex](packages/traceai_llamaindex/) |
 | `@traceai/mastra` | [traceai_mastra](packages/traceai_mastra/) |
 | `@traceai/mcp` | [traceai_mcp](packages/traceai_mcp/) |
 | `@traceai/milvus` | [traceai_milvus](packages/traceai_milvus/) |
@@ -114,8 +114,10 @@ Content is captured by default. The core's `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS`, 
 | `@traceai/portkey` | [traceai_portkey](packages/traceai_portkey/) |
 | `@traceai/qdrant` | [traceai_qdrant](packages/traceai_qdrant/) |
 | `@traceai/redis` | [traceai_redis](packages/traceai_redis/) |
+| `@traceai/sagemaker` | [traceai_sagemaker](packages/traceai_sagemaker/) |
 | `@traceai/strands` | [traceai_strands](packages/traceai_strands/) |
 | `@traceai/together` | [traceai_together](packages/traceai_together/) |
+| `@traceai/typesafe` | [traceai_typesafe](packages/traceai_typesafe/) |
 | `@traceai/vercel` | [traceai_vercel](packages/traceai_vercel/) |
 | `@traceai/fi-instrumentation-vertexai` | [traceai_vertexai](packages/traceai_vertexai/) |
 | `@traceai/vllm` | [traceai_vllm](packages/traceai_vllm/) |

@@ -1,6 +1,12 @@
+import dataclasses
 import logging
+import math
+import sys
 from abc import ABC
+from collections.abc import Iterable
 from contextlib import contextmanager
+from datetime import date, datetime
+from enum import Enum
 from itertools import chain
 from typing import (
     TYPE_CHECKING,
@@ -11,10 +17,14 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Set,
     Tuple,
 )
+from uuid import UUID
 
 import opentelemetry.context as context_api
+from anthropic import AsyncStream, Stream
+from anthropic._response import BaseAPIResponse
 from anthropic.types import Message, MessageTokensCount, TextBlock, ToolUseBlock
 from fi_instrumentation import get_attributes_from_context, safe_json_dumps
 from fi_instrumentation.fi_types import (
@@ -32,6 +42,8 @@ from fi_instrumentation.fi_types import (
 )
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
+from traceai_anthropic._native import _NativeTracing
+from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
 from traceai_anthropic._utils import _finish_request_error
 from traceai_anthropic._with_span import _WithSpan
@@ -42,16 +54,63 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_RAW_RESPONSE_TYPES = (BaseAPIResponse,)
+try:
+    from anthropic._legacy_response import LegacyAPIResponse
+except ImportError:
+    # SDK 2.x removed the legacy raw response in favor of APIResponse.
+    pass
+else:
+    _RAW_RESPONSE_TYPES += (LegacyAPIResponse,)
+
+
+def _resolve_parent_context() -> Optional[context_api.Context]:
+    """Attach to an active LangChain span when OpenTelemetry context has none."""
+    if trace_api.get_current_span().get_span_context().is_valid:
+        return None
+    lc_module = sys.modules.get("traceai_langchain")
+    if lc_module is None:
+        return None
+    get_lc_span = getattr(lc_module, "get_current_span", None)
+    if not callable(get_lc_span):
+        return None
+    try:
+        lc_span = get_lc_span()
+    except Exception:
+        return None
+    if lc_span is not None and lc_span.get_span_context().is_valid:
+        return trace_api.set_span_in_context(lc_span)
+    return None
+
 
 class _WithTracer(ABC):
     """
     Base class for wrappers that need a tracer.
     """
 
-    def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        tracer: trace_api.Tracer,
+        *args: Any,
+        native_tracing: Optional[_NativeTracing] = None,
+        **kwargs: Any,
+    ) -> None:
 
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+        self._native_tracing = native_tracing
+
+    def _without_native_span(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
+        """The original method for this call, with the SDK's duplicate native span turned off."""
+        if self._native_tracing is None:
+            return wrapped
+        return self._native_tracing.without_native_span(wrapped, instance)
+
+    def _without_native_span_async(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
+        """`_without_native_span` for coroutine methods."""
+        if self._native_tracing is None:
+            return wrapped
+        return self._native_tracing.without_native_span_async(wrapped, instance)
 
     @contextmanager
     def _start_as_current_span(
@@ -60,6 +119,7 @@ class _WithTracer(ABC):
         try:
             span = self._tracer.start_span(
                 name=span_name,
+                context=_resolve_parent_context(),
                 record_exception=False,
                 set_status_on_exception=False,
                 attributes=attributes,
@@ -230,6 +290,16 @@ class _AsyncCompletionsWrapper(_WithTracer):
                 return response
 
 
+def _snapshot_messages(kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Share a reusable message sequence between telemetry and the SDK."""
+    messages = kwargs.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple)):
+        # An iterable may share a single iterator without implementing __next__.
+        # Copy kwargs, not the message values, and retain ordinary sequences as-is.
+        return {**kwargs, "messages": list(messages)}
+    return kwargs
+
+
 class _MessagesWrapper(_BaseWrapper):
     """
     Wrapper for the pipeline processing
@@ -245,7 +315,9 @@ class _MessagesWrapper(_BaseWrapper):
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
+        wrapped = self._without_native_span(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_input_messages = dict(arguments).pop("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -280,46 +352,11 @@ class _MessagesWrapper(_BaseWrapper):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-                streaming = kwargs.get("stream", False)
-                if not streaming:
-                    span.set_attributes(dict(_get_raw_output(response)))
-
-                # Get output content
-                output_content = None
-                if hasattr(response, "content"):
-                    if isinstance(response.content, list):
-                        for block in response.content:
-                            if hasattr(block, "text"):
-                                output_content = block.text
-                                break
-                            elif isinstance(block, dict) and "text" in block:
-                                output_content = block["text"]
-                                break
-
-                # Add I/O to span attributes instead of sending separately
-                self._add_io_to_span_attributes(span=span, output_data=output_content)
-
             except BaseException as exception:
                 _finish_request_error(span, exception)
                 raise
+            return _observe_message_response(response, span)
 
-            streaming = kwargs.get("stream", False)
-            if streaming:
-                return _MessagesStream(response, span)
-            else:
-                span.set_status(trace_api.StatusCode.OK)
-                span.set_attributes(
-                    dict(
-                        chain(
-                            _get_llm_model_name_from_response(response),
-                            _get_output_messages(response),
-                            _get_llm_token_counts(response.usage),
-                            _get_outputs(response),
-                        )
-                    )
-                )
-                span.finish_tracing()
-                return response
 
 
 class _AsyncMessagesWrapper(_WithTracer):
@@ -337,7 +374,9 @@ class _AsyncMessagesWrapper(_WithTracer):
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
+        wrapped = self._without_native_span_async(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_prompt = dict(arguments).pop("system", None)
         llm_input_messages = dict(arguments).pop("messages", None)
@@ -372,27 +411,36 @@ class _AsyncMessagesWrapper(_WithTracer):
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-                span.set_attributes(dict(_get_raw_output(response)))
             except BaseException as exception:
                 _finish_request_error(span, exception)
                 raise
-            streaming = kwargs.get("stream", False)
-            if streaming:
-                return _MessagesStream(response, span)
-            else:
-                span.set_status(trace_api.StatusCode.OK)
-                span.set_attributes(
-                    dict(
-                        chain(
-                            _get_llm_model_name_from_response(response),
-                            _get_output_messages(response),
-                            _get_llm_token_counts(response.usage),
-                            _get_async_outputs(response),
-                        )
-                    )
-                )
-                span.finish_tracing()
-                return response
+            return _observe_message_response(response, span, is_async=True)
+
+
+def _observe_message_response(response: Any, span: _WithSpan, *, is_async: bool = False) -> Any:
+    if isinstance(response, _RAW_RESPONSE_TYPES):
+        return _RawResponse(response, span, lambda parsed: _observe_message_response(parsed, span, is_async=is_async))
+    if isinstance(response, (Stream, AsyncStream)):
+        return _MessagesStream(response, span)
+    if span.is_finished:
+        return response
+    # A successful provider response must remain successful even if telemetry
+    # extraction fails. Keep usage independent of output serialization/privacy.
+    try:
+        for extract in (
+            lambda: _get_llm_token_counts(getattr(response, "usage", None)),
+            lambda: _get_llm_model_name_from_response(response),
+            lambda: _get_output_messages(response),
+            lambda: _get_async_outputs(response) if is_async else _get_outputs(response),
+        ):
+            try:
+                span.set_attributes(dict(extract()))
+            except Exception:
+                pass
+    finally:
+        span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
+    return response
+
 
 
 class _MessagesCountTokensWrapper(_BaseWrapper):
@@ -409,7 +457,9 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
     ):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
+        wrapped = self._without_native_span(wrapped, instance)
 
+        kwargs = _snapshot_messages(kwargs)
         arguments = kwargs
         llm_input_messages = arguments.get("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -458,26 +508,96 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
             return response
 
 
+_MAX_JSON_DEPTH = 32
+
+
+def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) -> Any:
+    """Recursively convert SDK models and dataclasses into plain JSON-serializable values."""
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(obj)}>"
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, Enum):
+        return _to_jsonable(obj.value, _depth + 1, _seen)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, UUID):
+        return str(obj)
+    if _depth >= _MAX_JSON_DEPTH:
+        return str(obj)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(obj)
+    if obj_id in _seen:
+        return "<circular>"
+    _seen.add(obj_id)
+    try:
+        if isinstance(obj, Mapping):
+            return {
+                str(k): _to_jsonable(v, _depth + 1, _seen)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
+        for method_name in ("model_dump", "to_dict", "dict"):
+            dumper = getattr(obj, method_name, None)
+            if callable(dumper) and type(obj).__module__ != "unittest.mock":
+                try:
+                    dumped = dumper()
+                except Exception:
+                    continue
+                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
+                    return _to_jsonable(dumped, _depth + 1, _seen)
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            return {
+                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
+                for f in dataclasses.fields(obj)
+            }
+        return str(obj)
+    finally:
+        _seen.discard(obj_id)
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    return safe_json_dumps(_to_jsonable(obj))
+
+
+def _serialize_response(response: Any) -> str:
+    dump_json = getattr(response, "model_dump_json", None)
+    if callable(dump_json):
+        try:
+            dumped = dump_json()
+            if isinstance(dumped, str):
+                return dumped
+        except Exception:
+            pass
+    to_dict = getattr(response, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return _safe_json_dumps(to_dict())
+        except Exception:
+            pass
+    return _safe_json_dumps(response)
+
+
 def _get_inputs(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, safe_json_dumps(arguments)
+    yield INPUT_VALUE, _safe_json_dumps(arguments)
     yield INPUT_MIME_TYPE, JSON
 
 
 def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, safe_json_dumps(arguments)
+    yield INPUT_VALUE, _safe_json_dumps(arguments)
 
 
 def _get_raw_output(response) -> Iterator[Tuple[str, Any]]:
-    if isinstance(response, (Message, MessageTokensCount)):
-        yield OUTPUT_VALUE, safe_json_dumps(response.to_dict())
-    elif hasattr(response, "to_dict"):
-        yield OUTPUT_VALUE, safe_json_dumps(response.to_dict())
-    else:
-        yield OUTPUT_VALUE, safe_json_dumps(response)
+    yield OUTPUT_VALUE, _serialize_response(response)
 
 
-def _get_query(query: str) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, query
+def _get_query(query: Optional[str]) -> Iterator[Tuple[str, Any]]:
+    if query is not None:
+        yield INPUT_VALUE, query
 
 
 def _get_response(response: Any) -> Iterator[Tuple[str, Any]]:
@@ -574,24 +694,12 @@ def _get_eval_input(input: Any) -> Iterator[Tuple[str, Any]]:
 
 
 def _get_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
-    yield OUTPUT_VALUE, response.model_dump_json()
+    yield OUTPUT_VALUE, _serialize_response(response)
     yield OUTPUT_MIME_TYPE, JSON
 
 
 def _get_async_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
-    output_value = response
-    if hasattr(response, "content"):
-        content = response.content
-        if isinstance(content, list):
-            for block in content:
-                if hasattr(block, "text"):
-                    output_value = block.text
-                    break
-                elif isinstance(block, dict) and "text" in block:
-                    output_value = block["text"]
-                    break
-
-    yield OUTPUT_VALUE, output_value
+    yield OUTPUT_VALUE, _serialize_response(response)
     yield OUTPUT_MIME_TYPE, JSON
 
 
@@ -599,9 +707,9 @@ def _get_llm_tools(
     invocation_parameters: Mapping[str, Any]
 ) -> Iterator[Tuple[str, Any]]:
     if isinstance(tools := invocation_parameters.get("tools"), list):
-        yield GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(tools)
+        yield GEN_AI_TOOL_DEFINITIONS, _safe_json_dumps(tools)
         for tool_index, tool_schema in enumerate(tools):
-            yield f"{GEN_AI_TOOL_DEFINITIONS}.{tool_index}.{TOOL_JSON_SCHEMA}", safe_json_dumps(
+            yield f"{GEN_AI_TOOL_DEFINITIONS}.{tool_index}.{TOOL_JSON_SCHEMA}", _safe_json_dumps(
                 tool_schema
             )
 
@@ -619,9 +727,18 @@ def _get_llm_system() -> Iterator[Tuple[str, Any]]:
 
 
 def _get_llm_token_counts(usage: "Usage") -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens
+    if usage is None:
+        return
+    cache_write = getattr(usage, "cache_creation_input_tokens", None)
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    input_tokens = usage.input_tokens + (cache_write or 0) + (cache_read or 0)
+    yield GEN_AI_USAGE_INPUT_TOKENS, input_tokens
     yield GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens
-    yield GEN_AI_USAGE_TOTAL_TOKENS, usage.input_tokens + usage.output_tokens
+    yield GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + usage.output_tokens
+    if cache_write is not None:
+        yield SpanAttributes.GEN_AI_USAGE_CACHE_WRITE_TOKENS, cache_write
+    if cache_read is not None:
+        yield SpanAttributes.GEN_AI_USAGE_CACHE_READ_TOKENS, cache_read
 
 
 def _get_llm_model_name_from_input(
@@ -639,14 +756,16 @@ def _get_llm_model_name_from_response(message: "Message") -> Iterator[Tuple[str,
 def _get_llm_invocation_parameters(
     invocation_parameters: Mapping[str, Any],
 ) -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(invocation_parameters)
+    yield GEN_AI_REQUEST_PARAMETERS, _safe_json_dumps(invocation_parameters)
 
 
 def _get_llm_prompts(prompt: str) -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_PROMPTS, safe_json_dumps(prompt)
+    yield GEN_AI_PROMPTS, _safe_json_dumps(prompt)
 
 
-def _get_llm_input_messages(messages: List[Dict[str, str]]) -> Any:
+def _get_llm_input_messages(messages: Optional[List[Dict[str, str]]]) -> Any:
+    if not messages:
+        return
     for i, message in enumerate(messages):
         tool_index = 0
         msg_prefix = f"{GEN_AI_INPUT_MESSAGES}.{i}"
@@ -697,7 +816,7 @@ def _get_tool_use_block(
     if block_input := (block.get("input") if isinstance(block, Mapping) else block.input):
         yield (
             f"{msg_prefix}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-            safe_json_dumps(block_input),
+            _safe_json_dumps(block_input),
         )
 
 
@@ -712,9 +831,8 @@ def _get_text_block_dct(
     block: Dict[str, Any], msg_prefix: str, block_index: int
 ) -> Iterator[Tuple[str, Any]]:
     yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TYPE}", "text"
-    yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TEXT}", block.get(
-        "text"
-    )
+    if (text := block.get("text")) is not None:
+        yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TEXT}", text
 
 
 def _get_image_block(
@@ -740,7 +858,7 @@ def _get_tool_result_block(
     if content := block.get("content"):
         yield (
             f"{msg_prefix}.{MESSAGE_CONTENT}",
-            (content if isinstance(content, str) else safe_json_dumps(content)),
+            (content if isinstance(content, str) else _safe_json_dumps(content)),
         )
 
 
@@ -762,12 +880,16 @@ def _get_output_messages(response: Any) -> Any:
         yield f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_ROLE}", response.role
         if isinstance(block, ToolUseBlock):
             yield (
+                f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_ID}",
+                block.id,
+            )
+            yield (
                 f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_NAME}",
                 block.name,
             )
             yield (
                 f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-                safe_json_dumps(block.input),
+                _safe_json_dumps(block.input),
             )
             tool_index += 1
         if isinstance(block, TextBlock):
