@@ -3065,7 +3065,7 @@ const countMarkers = (text: string) => text.split(replacement).length - 1;
  * many layers above it read it again. A text the export would change is the placeholder wherever it is read again; a text it leaves
  * unchanged is read so again at the same depth or nearer the root, where the depth limit is further away. Kept to a bound of
  * characters, then started again. */
-const constantsDecisions = new WeakMap<readonly string[], { chars: number; decided: Map<string, { changed: boolean; depth: number }> }>();
+const constantsDecisions = new WeakMap<readonly string[], { input: readonly unknown[]; chars: number; decided: Map<string, { changed: boolean; depth: number }> }>();
 const CONSTANTS_MEMO_CHARS = 1 << 22;
 function unreadableJSON(value: string, start: number, secrets: readonly string[], depth: number, budget: PrivacyBudget, ctx: { media: boolean; audio: boolean }, incomplete: boolean): boolean {
   let prefix: ReturnType<typeof readJSONPrefix>;
@@ -3086,8 +3086,12 @@ function unreadableJSON(value: string, start: number, secrets: readonly string[]
   } catch (error) { if (constants && error instanceof PrivacyPathBudget) throw error; return true; }
   if (constants) {
     // One JSON value once NaN and the infinities are read as numbers: the placeholder when its export would change it.
+    const input = Array.from(secrets as readonly unknown[]);
     let memo = constantsDecisions.get(secrets);
-    if (!memo || memo.chars > CONSTANTS_MEMO_CHARS) { memo = { chars: 0, decided: new Map() }; constantsDecisions.set(secrets, memo); }
+    if (!memo || memo.chars > CONSTANTS_MEMO_CHARS || memo.input.length !== input.length || !input.every((secret, i) => secret === memo!.input[i])) {
+      memo = { input: input.map(secret => typeof secret === "string" ? secret.split("").join("") : secret), chars: 0, decided: new Map() };
+      constantsDecisions.set(secrets, memo);
+    }
     const key = `${+ctx.media}${+ctx.audio}${+incomplete}\u0000${value}`;
     const known = memo.decided.get(key);
     if (known && (known.changed || depth <= known.depth)) return known.changed;

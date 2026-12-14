@@ -72,3 +72,14 @@ test("an array of secrets changed in place between two calls is read with the se
   expect(after).not.toBe(before);
   expect(runsShown(after, secrets)).toEqual([]);
 });
+
+test("an array of secrets changed in place is rechecked for JSON documents with NaN or Infinity", () => {
+  const doc = '{"score": NaN, "note": "SYNTHETIC_SECRET_VALUE_99"}';
+  const secrets = ["OTHER_SECRET_VALUE_00"];
+  expect(scrubValue(doc, secrets)).toBe(doc);
+  secrets[0] = "SYNTHETIC_SECRET_VALUE_99";
+  const mutated = scrubValue(doc, secrets);
+  const fresh = scrubValue(doc, [...secrets]);
+  expect(mutated).toBe(fresh);
+  expect(mutated).toBe("<redacted>");
+});

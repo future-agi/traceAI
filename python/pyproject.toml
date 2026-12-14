@@ -59,7 +59,7 @@ requests = "^2.32.3"
 urllib3 = ">=1.26.0,<3"
 typing-extensions = "^4.9.0"
 pydantic = "^2.9.2"
-wrapt = "^1.15.0"
+wrapt = ">=1.15.0,<3"
 jsonschema = "^4.21.1"
 futureagi = {version = ">=0.8.0", optional = true}
 opentelemetry-exporter-otlp-proto-grpc = {version = ">=1.29.0,<1.46", optional = true}
