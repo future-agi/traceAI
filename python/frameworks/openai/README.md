@@ -100,6 +100,155 @@ with OpenAI() as client:
 trace_provider.force_flush()  # Flush before a short-lived script exits.
 ```
 
+## Azure OpenAI
+
+Use the same `traceAI-openai` package and `OpenAIInstrumentor` for Azure OpenAI.
+Keep the tracer registration and instrumentation above, and replace the OpenAI
+client and request with one of the following examples. Do not enable a second
+OpenAI instrumentor for the same calls.
+
+Set your Azure resource key and **deployment name** (not the underlying model ID).
+You do not need an OpenAI API key:
+
+```bash
+export AZURE_OPENAI_API_KEY="your-azure-resource-key"
+export AZURE_OPENAI_DEPLOYMENT="your-deployment-name"
+```
+
+### v1 API
+
+For a resource that supports the [Azure OpenAI v1 API](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle),
+set its complete base URL, including `/openai/v1/`:
+
+```bash
+export AZURE_OPENAI_BASE_URL="https://your-resource.openai.azure.com/openai/v1/"
+```
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(
+    base_url=os.environ["AZURE_OPENAI_BASE_URL"],
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+) as client:
+    response = client.chat.completions.create(
+        model=os.environ["AZURE_OPENAI_DEPLOYMENT"],
+        messages=[{"role": "user", "content": "Say hello in five words."}],
+    )
+    print(response.choices[0].message.content)
+trace_provider.force_flush()
+```
+
+### Versioned Azure API
+
+For an existing `AzureOpenAI` application, keep your resource endpoint and an
+API version supported by your deployment. Public Azure resources use
+`https://your-resource.openai.azure.com`; [Azure Government](https://learn.microsoft.com/en-us/azure/azure-government/compare-azure-government-global-azure)
+resources use `https://your-resource.openai.azure.us`:
+
+```bash
+export AZURE_OPENAI_ENDPOINT="https://your-resource.openai.azure.us"
+export AZURE_OPENAI_API_VERSION="<supported-api-version>"
+```
+
+```python
+import os
+from openai import AzureOpenAI
+
+with AzureOpenAI(
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_version=os.environ["AZURE_OPENAI_API_VERSION"],
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+) as client:
+    response = client.chat.completions.create(
+        model=os.environ["AZURE_OPENAI_DEPLOYMENT"],
+        messages=[{"role": "user", "content": "Say hello in five words."}],
+    )
+    print(response.choices[0].message.content)
+trace_provider.force_flush()
+```
+
+Both clients use the existing instrumentation, including async clients and
+streaming. Spans from resource hosts under `openai.azure.com` and
+`openai.azure.us` are labelled `gen_ai.provider.name="azure"`; custom gateways
+retain their existing provider label. If you use Microsoft Entra ID, keep the
+SDK token-provider configuration for your cloud instead of the API-key setup.
+
+For `AzureOpenAI` and `AsyncAzureOpenAI` instances, including custom gateways,
+spans also record `azure.openai.deployment` (the client's `azure_deployment`,
+otherwise the request's `model`), `azure.openai.api_version` (when present in the
+client's default query), `server.address` (lowercase endpoint host only), and
+`server.port` (when explicitly present in the endpoint URL). Unavailable values
+are omitted; this metadata excludes full URLs, credentials and other query
+parameters. Plain `OpenAI`/`AsyncOpenAI` clients, including the v1 example above,
+keep provider attribution only. Explicit `set_client_provider(...)` overrides
+still take precedence for `gen_ai.provider.name`.
+
+Azure Government does not change the trace export destination. Configure an
+approved Future AGI destination and content settings before tracing sensitive
+workloads; prompts and responses are captured by default.
+## Baseten
+
+Use the same `OpenAIInstrumentor` with Baseten's OpenAI-compatible clients; no
+second instrumentor is needed. After the Quickstart tracer setup, create your
+client with `api_key=os.environ["BASETEN_API_KEY"]` and the appropriate base URL:
+
+- Model APIs: `https://inference.baseten.co/v1`.
+- Dedicated deployments: your deployment's OpenAI-compatible base URL, such as
+  `https://model-abc123.api.baseten.co/environments/production/sync/v1`.
+
+The hosted endpoint and dedicated `model-*.api.baseten.co` endpoints, including
+regional model endpoints, are attributed to `baseten`. Unknown proxies retain
+`openai` unless you set an explicit client provider override. Supported API
+routes and model names depend on the deployment; use the values in
+[Baseten's inference API reference](https://docs.baseten.co/reference/inference-api/overview).
+The standalone Model APIs recipe in `python/examples/baseten` accepts only Model
+APIs URLs; use the OpenAI client directly for a dedicated deployment. Baseten's
+separate Performance Client and non-OpenAI protocols need their own tracing setup.
+
+## MiniMax Chat Completions
+
+MiniMax's [OpenAI-compatible API](https://platform.minimax.io/docs/api-reference/text-openai-api)
+uses the same `OpenAIInstrumentor`; no second instrumentor is needed. With the
+tracer provider configured above, make a text request as follows:
+
+```python
+import os
+
+from openai import OpenAI
+from traceai_openai import OpenAIInstrumentor
+
+OpenAIInstrumentor().instrument(tracer_provider=trace_provider)
+
+with OpenAI(
+    api_key=os.environ["MINIMAX_API_KEY"],
+    base_url="https://api.minimax.io/v1",
+) as client:
+    response = client.chat.completions.create(
+        model=os.environ["MINIMAX_MODEL"],
+        messages=[{"role": "user", "content": "Give me three names for a weather app."}],
+    )
+    print(response.choices[0].message.content)
+```
+
+Set `MINIMAX_API_KEY` to your MiniMax key and `MINIMAX_MODEL` to a model available
+to your account. The international endpoint is `https://api.minimax.io/v1`;
+the [mainland China endpoint](https://platform.minimax.cn/docs/api-reference/text-openai-api)
+is `https://api.minimax.cn/v1`. These exact hosts, plus the legacy
+`api.minimaxi.com` and `api.minimax.chat` hosts, produce
+`gen_ai.provider.name=minimax`. Custom proxies retain the `openai` attribution;
+a MiniMax model name alone does not identify the serving provider.
+
+Enable only one instrumentor for a request. Combining `OpenAIInstrumentor` and
+`MiniMaxInstrumentor` produces duplicate model spans. The dedicated
+`traceAI-minimax` package is **not deprecated** by this setup: the shared route
+requires OpenAI SDK 1.69 or later and is not yet a field-for-field replacement.
+If you depend on the dedicated package's response IDs or finish reasons, keep
+that integration until those fields have a migration path. The shared route
+also does not yet export streamed tool arguments and can omit streamed text
+when the final chunk has null usage; use non-streaming calls for these cases.
+
 ## Vercel AI Gateway
 
 Use the same `OpenAIInstrumentor` for Chat Completions sent to Vercel AI Gateway;

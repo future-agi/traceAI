@@ -267,8 +267,8 @@ describe('Anthropic Response Attributes', () => {
       const parsed = JSON.parse(attributes[SemanticConventions.LLM_OUTPUT_MESSAGES] as string);
       expect(parsed).toHaveLength(1);
       expect(parsed[0].role).toBe('assistant');
-      // The implementation keeps the *last* text content
-      expect(parsed[0].content).toBe('Let me get that information.');
+      // retain text on both sides of the tool call.
+      expect(parsed[0].content).toBe('I\'ll check the weather for you.Let me get that information.');
       expect(parsed[0].tool_calls).toHaveLength(1);
       expect(parsed[0].tool_calls[0].function.name).toBe('get_weather');
       expect(parsed[0].tool_calls[0].function.arguments).toBe('{"location":"New York"}');
@@ -663,6 +663,24 @@ describe('Anthropic Response Attributes', () => {
       );
 
       consoleSpy.mockRestore();
+    });
+  });
+});
+
+
+describe("cumulative streaming usage", () => {
+  it("merges partial snapshots without adding cumulative output counts", () => {
+    const { reconstructedMessage } = aggregateAnthropicStreamEvents([
+      { type: "message_start", message: { usage: { input_tokens: 3, output_tokens: 1, cache_creation_input_tokens: 4, cache_read_input_tokens: 5 } } },
+      { type: "message_delta", delta: {}, usage: { output_tokens: 2 } },
+      { type: "message_delta", delta: {}, usage: { output_tokens: 3, cache_creation_input_tokens: null } },
+    ] as any);
+    expect(getAnthropicUsageAttributes(reconstructedMessage)).toMatchObject({
+      "gen_ai.usage.input_tokens": 12,
+      "gen_ai.usage.output_tokens": 3,
+      "gen_ai.usage.total_tokens": 15,
+      "gen_ai.usage.cache_write_tokens": 4,
+      "gen_ai.usage.cache_read_tokens": 5,
     });
   });
 });

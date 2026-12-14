@@ -152,9 +152,10 @@ class TestHeaderParsing:
     def test_parse_env_headers_invalid_format(self, caplog):
         """Test parsing invalid header format."""
         header_string = "invalid_header_format"
-        with pytest.raises(ValueError, match="not enough values to unpack"):
+        with caplog.at_level(logging.WARNING):
             result = parse_env_headers(header_string)
-        # Exception is raised before logging occurs, so we just verify the exception
+        assert result == {}
+        assert any("missing '='" in record.message for record in caplog.records)
 
     def test_parse_env_headers_empty_string(self):
         """Test parsing empty string."""
