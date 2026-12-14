@@ -26,10 +26,11 @@ module TraceAI
         if body.is_a?(String)
           ctype = Wire.content_type(headers)
           if ctype.start_with?('multipart/')
-            @request[:fields], @request[:files] = Wire.multipart(body, Wire.header(headers, 'content-type'))
+            @request[:fields], @request[:files] = Wire.multipart(body, Wire.header(headers, 'content-type'), session_id: @request[:session_id])
           elsif Wire.binary?(ctype)
             @request[:binary] = true; @request[:body_size] = body.bytesize
           elsif body.bytesize > @limit
+            Privacy.observe_raw_body_credentials(body, ctype, @request[:session_id])
             @request[:truncated] = true
           else
             @request[:body] = body
@@ -117,7 +118,10 @@ module TraceAI
       def finish
         return if @finished
         @finished = true
-        Privacy.observe_body_credentials(@upload_reader.fields, @request[:session_id]) if @upload_reader
+        if @upload_reader
+          @upload_reader.finish
+          Privacy.observe_body_credentials(@upload_reader.fields, @request[:session_id])
+        end
         if @upload_reader&.complete
           @request[:fields] = @upload_reader.fields; @request[:files] = @upload_reader.files; @request[:unavailable] = false
         end
@@ -297,6 +301,7 @@ module TraceAI
                 form.first(128).each do |name, value, opts|
                   opts ||= {}
                   if value.is_a?(String) && !opts[:filename]
+                    Privacy.observe_raw_body_credentials(value, opts[:content_type].to_s, Auto.session_id(Auto.request_context)) if value.bytesize > 65_536 || value.include?(':') || value.include?('=')
                     metadata[:fields][Wire.utf8(name.to_s, 256)] = Wire.utf8(value, 65_536)
                   else
                     metadata[:files] << {name: name.to_s, filename: opts[:filename] || (value.respond_to?(:path) ? File.basename(value.path.to_s) : nil), content_type: opts[:content_type] || 'application/octet-stream', size: value.is_a?(File) ? value.stat.size - value.pos : nil}
@@ -315,7 +320,9 @@ module TraceAI
                 if defined?(StringIO) && stream.instance_of?(StringIO)
                   storage = StringIO.instance_method(:string).bind_call(stream)
                   position = StringIO.instance_method(:pos).bind_call(stream)
-                  if storage.bytesize - position > Auto.config['wire_max_body_bytes'] && !Wire.content_type(req.each_header.to_h).start_with?('multipart/')
+                  sio_ctype = Wire.content_type(req.each_header.to_h)
+                  if storage.bytesize - position > Auto.config['wire_max_body_bytes'] && !sio_ctype.start_with?('multipart/')
+                    Privacy.observe_raw_body_credentials(storage, sio_ctype, Auto.session_id(Auto.request_context), offset: position)
                     metadata[:truncated] = true
                   else
                     payload = position.zero? ? storage : storage.byteslice(position..)
@@ -325,7 +332,7 @@ module TraceAI
               capture = Capture.new(req.method, url, req.each_header.to_h, payload, metadata, started: started, clock: clock)
               capture.net_request = req
               if !payload && !metadata[:fields] && Wire.content_type(req.each_header.to_h).start_with?('multipart/') && req.body_stream
-                capture.upload_reader = MultipartReader.new(Wire.header(req.each_header.to_h, 'content-type'))
+                capture.upload_reader = MultipartReader.new(Wire.header(req.each_header.to_h, 'content-type'), session_id: capture.request[:session_id])
                 req.instance_variable_set(:@traceai_upload_reader, capture.upload_reader)
               end
               token = Auto.attach_context(Auto.capture_context(capture))
@@ -609,7 +616,10 @@ module TraceAI
                    end
             files << {name: Wire.utf8(name, 256), filename: Wire.utf8(filename, 1024), content_type: Wire.utf8(part_type, 256), size: size}
           elsif value.instance_of?(StringIO)
-            fields[Wire.utf8(name, 256)] = Wire.utf8(StringIO.instance_method(:string).bind_call(value), 65_536)
+            s = StringIO.instance_method(:string).bind_call(value)
+            pos = StringIO.instance_method(:pos).bind_call(value)
+            Privacy.observe_raw_body_credentials(s, part_type.to_s, Auto.current_session_id, offset: pos) if (s.bytesize - pos) > 65_536 || s.include?(':') || s.include?('=')
+            fields[Wire.utf8(name, 256)] = Wire.utf8(pos.zero? ? s : s.byteslice(pos..), 65_536)
           end
         end
         {fields: fields, files: files}

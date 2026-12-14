@@ -76,6 +76,11 @@ module TraceAI
       rescue Codec::ParserError, Codec::NestingError, EncodingError
         nil
       end
+      def json_members(data)
+        Codec.parse_members(data) if data && !data.empty?
+      rescue Codec::ParserError, Codec::NestingError, EncodingError
+        nil
+      end
       def text(value)
         case value
         when String then value
@@ -155,7 +160,7 @@ module TraceAI
       end
       # Scan a binary view so String#index and byteslice use the same offsets;
       # decode only bounded metadata, never alter the application's body.
-      def multipart(body, ctype)
+      def multipart(body, ctype, session_id: nil)
         body = body.b
         boundary = ctype[/boundary="?([^";]+)"?/i, 1]
         return [{}, []] unless boundary
@@ -179,7 +184,20 @@ module TraceAI
               if filename || binary?(part_type.to_s.downcase)
                 files << {name: name, filename: filename, content_type: part_type, size: last - start}
               else
-                fields[name] = body.byteslice(start, [last - start, 65_536].min).force_encoding('UTF-8').scrub
+                part_len = last - start
+                if part_len > 65_536
+                  raw_part = body.byteslice(start, [part_len, Privacy::RAW_DISCOVERY_MAX_BYTES].min)
+                  if session_id.nil? || !Privacy.credential?(name)
+                    Privacy.observe_raw_body_credentials(raw_part, part_type.to_s, session_id)
+                  elsif raw_part.force_encoding('UTF-8').scrub != session_id
+                    Auto.register_secret(utf8(raw_part, 65_536))
+                    Privacy.observe_raw_body_credentials(raw_part, part_type.to_s, session_id)
+                  end
+                else
+                  raw_slice = body.byteslice(start, part_len)
+                  Privacy.observe_raw_body_credentials(raw_slice, part_type.to_s, session_id) if raw_slice.include?(':') || raw_slice.include?('=')
+                end
+                fields[name] = body.byteslice(start, [part_len, 65_536].min).force_encoding('UTF-8').scrub
               end
             end
           end
@@ -356,8 +374,12 @@ module TraceAI
           multipart = %w[openai.audio_transcription elevenlabs.stt].include?(@format)
           # Multipart bypasses the body limit: retain text metadata only, never file bytes.
           if multipart && body && ctype.start_with?('multipart/')
-            fields, files = Wire.multipart(body, Wire.header(@req[:headers], 'content-type')); body = nil
+            fields, files = Wire.multipart(body, Wire.header(@req[:headers], 'content-type'), session_id: @req[:session_id]); body = nil
+          elsif body && ctype.start_with?('multipart/') && body.bytesize > @limit
+            Wire.multipart(body, Wire.header(@req[:headers], 'content-type'), session_id: @req[:session_id])
+            @req[:truncated] = true; body = nil
           elsif body && body.bytesize > @limit && !Wire.binary?(ctype)
+            Privacy.observe_raw_body_credentials(body, ctype, @req[:session_id])
             @req[:truncated] = true; body = nil
           end
           Privacy.observe_body_credentials(fields, @req[:session_id]) if fields
@@ -379,8 +401,15 @@ module TraceAI
             return false unless %w[deepgram.listen assemblyai.transcript].include?(@format)
             put('gen_ai.audio.mime_type', ctype); put('traceai.audio.input_bytes', @req[:body_size] || body&.bytesize)
           elsif body
-            parsed = Wire.json(body)
-            Privacy.observe_body_credentials(parsed, @req[:session_id]) unless parsed.nil?
+            if ctype.start_with?('multipart/')
+              mp_fields, = Wire.multipart(body, Wire.header(@req[:headers], 'content-type'), session_id: @req[:session_id])
+              Privacy.observe_body_credentials(mp_fields, @req[:session_id]) if mp_fields && !mp_fields.empty?
+            end
+            members = Wire.json_members(body)
+            parsed = members ? members[0] : nil
+            duplicates = members ? members[1] : false
+            observed = parsed.nil? ? false : Privacy.observe_body_credentials(parsed, @req[:session_id])
+            Privacy.observe_raw_body_credentials(body, ctype, @req[:session_id]) if !observed || duplicates
             if @format == 'bedrock.invoke' && (!parsed.nil? || body.strip == 'null') && !parsed.is_a?(Hash)
               @input, @input_mime = Codec.generate(parsed), 'application/json'
             else

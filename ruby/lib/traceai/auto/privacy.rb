@@ -122,11 +122,311 @@ module TraceAI
       # is correlation data the application chose to export, so it is not
       # learned as a secret even under a credential-like key such as
       # metadata.session_id. The key itself still gets the name rule on export.
+      RAW_DISCOVERY_MAX_BYTES = 16 * 1024 * 1024
+      RAW_DISCOVERY_MAX_HITS = 524_288
+      RAW_DISCOVERY_MAX_KEY_BYTES = 512
+      RAW_DISCOVERY_MAX_VALUE_BYTES = 16_384
+      RAW_DISCOVERY_SUBTREE_BYTES = 65_536
+      RAW_DISCOVERY_SUBTREE_VALUES = 256
+
       def observe_body_credentials(value, session_id = nil)
         session_id = nil unless Codec.type(session_id) == String && !session_id.empty?
         observe_credentials(value, nil, 0, [100_000, 64 * 1024 * 1024], session_id)
+        true
       rescue Limit
+        false
+      end
+
+      # B1 fallback: linear, bounded raw-body credential scan for requests whose
+      # body could not be parsed within budget (truncated over wire_max_body_bytes,
+      # malformed JSON, deep nesting, wide node budget, duplicate keys, form, or text).
+      def observe_raw_body_credentials(raw, content_type = '', session_id = nil, offset: 0)
+        return if Codec.type(raw) != String || raw.empty?
+        offset = offset.to_i
+        return if offset.negative? || offset >= raw.bytesize
+        mime = Codec.type(content_type) == String ? content_type.split(';', 2).first.to_s.strip.downcase : ''
+        return if mime.start_with?('audio/', 'video/', 'image/') || %w[application/octet-stream application/vnd.amazon.eventstream].include?(mime)
+        session_id = nil unless Codec.type(session_id) == String && !session_id.empty?
+
+        len = [raw.bytesize - offset, RAW_DISCOVERY_MAX_BYTES].min
+        buf = offset.zero? && len == raw.bytesize ? raw.b : raw.byteslice(offset, len).b
+        return if buf.nil? || buf.empty?
+
+        state = {keys: {}, hits: 0}
+        scan_raw_colon_pairs(buf, buf.bytesize, session_id, state) if buf.byteindex(':')
+        is_form = mime == 'application/x-www-form-urlencoded'
+        scan_raw_equals_pairs(buf, buf.bytesize, is_form, session_id, state) if buf.byteindex('=')
         nil
+      end
+
+      def raw_key_credential?(key, state, query: false)
+        utf8 = key.ascii_only? ? key : key.encode('UTF-8', invalid: :replace, undef: :replace)
+        return false if utf8.empty? || utf8.length > RAW_DISCOVERY_MAX_KEY_BYTES
+        cache_key = query ? "q:#{utf8}" : utf8
+        cached = state[:keys][cache_key]
+        return cached unless cached.nil?
+        decision = query ? query_credential?(utf8) : credential?(utf8)
+        state[:keys][cache_key] = decision if state[:keys].size < 8192
+        decision
+      end
+
+      def odd_backslashes?(buf, index)
+        count = 0
+        cursor = index - 1
+        while cursor >= 0 && buf.getbyte(cursor) == 92
+          count += 1
+          cursor -= 1
+        end
+        count.odd?
+      end
+
+      def unescape_json_bytes(raw_b)
+        return raw_b.force_encoding('UTF-8').scrub unless raw_b.byteindex('\\')
+        out = +''.b
+        i = 0
+        len = raw_b.bytesize
+        while i < len
+          bs = raw_b.byteindex('\\', i)
+          unless bs
+            out << raw_b.byteslice(i, len - i)
+            break
+          end
+          out << raw_b.byteslice(i, bs - i) if bs > i
+          decoded, width = Codec.string_escape(raw_b, bs)
+          if decoded
+            out << decoded.b
+            i = bs + width
+          else
+            out << raw_b.byteslice(bs, 1)
+            i = bs + 1
+          end
+        end
+        out.force_encoding('UTF-8').scrub
+      end
+
+      def remember_raw_secret(key_str, raw_val, extra_val, session_id)
+        is_auth = leaf(key_str).end_with?('authorization')
+        candidates = extra_val.nil? ? [raw_val] : [raw_val, extra_val]
+        candidates.uniq.each do |candidate|
+          next if candidate.nil? || candidate.empty?
+          v = candidate.ascii_only? ? candidate : candidate.encode('UTF-8', invalid: :replace, undef: :replace)
+          next if v.bytesize < 8 || v == REDACTED || OMISSION.match?(v)
+          bare = is_auth ? v.sub(/\A\S+\s+/, '') : v
+          next if session_id && (v == session_id || bare == session_id)
+          Auto.register_secret(v)
+          Auto.register_secret(bare) if is_auth && bare != v && bare.bytesize >= 8 && bare != REDACTED && !OMISSION.match?(bare)
+        end
+      end
+
+      def raw_token_byte?(byte)
+        return false unless byte
+        (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) ||
+          byte == 95 || byte == 46 || byte == 45 || byte == 91 || byte == 93 # _ . - [ ]
+      end
+
+      def raw_space_byte?(byte)
+        byte == 32 || byte == 9 || byte == 13 || byte == 10
+      end
+
+      def read_raw_json_string(buf, after_quote, end_byte, escaped_pair)
+        limit = [after_quote + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+        cursor = after_quote
+        val_end = limit
+        next_pos = limit
+        while cursor < limit
+          q = buf.byteindex('"', cursor)
+          break unless q && q < limit
+          if escaped_pair
+            if odd_backslashes?(buf, q)
+              val_end = q - 1
+              next_pos = q + 1
+              break
+            end
+          elsif !odd_backslashes?(buf, q)
+            val_end = q
+            next_pos = q + 1
+            break
+          end
+          cursor = q + 1
+        end
+        slice_b = val_end > after_quote ? buf.byteslice(after_quote, val_end - after_quote) : ''.b
+        raw_str = slice_b.dup.force_encoding('UTF-8').scrub
+        if slice_b.byteindex('\\')
+          decoded = unescape_json_bytes(slice_b)
+          decoded = unescape_json_bytes(decoded.b) if escaped_pair && decoded.b.byteindex('\\')
+          [[raw_str, decoded], next_pos]
+        else
+          [[raw_str, nil], next_pos]
+        end
+      end
+
+      def scan_raw_json_subtree(buf, open_pos, end_byte, escaped_pair, key_str, session_id)
+        limit = [open_pos + RAW_DISCOVERY_SUBTREE_BYTES, end_byte].min
+        depth = 0
+        cursor = open_pos
+        values_found = 0
+        while cursor < limit && values_found < RAW_DISCOVERY_SUBTREE_VALUES
+          b = buf.getbyte(cursor)
+          if b == 34 || (escaped_pair && b == 92 && buf.getbyte(cursor + 1) == 34)
+            after_q = b == 92 ? cursor + 2 : cursor + 1
+            pair, cursor = read_raw_json_string(buf, after_q, limit, escaped_pair)
+            peek = cursor
+            peek += 1 while peek < limit && raw_space_byte?(buf.getbyte(peek))
+            unless buf.getbyte(peek) == 58 # Skip object property names before ':'
+              values_found += 1
+              remember_raw_secret(key_str, pair[0], pair[1], session_id)
+            end
+          else
+            if b == 123 || b == 91 # { or [
+              depth += 1
+            elsif b == 125 || b == 93 # } or ]
+              depth -= 1
+              break if depth <= 0
+            end
+            cursor += 1
+          end
+        end
+      end
+
+      def find_raw_quoted_key(buf, k_end)
+        escaped = odd_backslashes?(buf, k_end)
+        min_pos = [k_end - RAW_DISCOVERY_MAX_KEY_BYTES, 0].max
+        cursor = escaped ? k_end - 2 : k_end - 1
+        while cursor >= min_pos
+          if buf.getbyte(cursor) == 34
+            if escaped
+              return [unescape_json_bytes(buf.byteslice(cursor + 1, k_end - 1 - cursor - 1)), true] if odd_backslashes?(buf, cursor)
+            elsif !odd_backslashes?(buf, cursor)
+              raw_k = buf.byteslice(cursor + 1, k_end - cursor - 1)
+              return [unescape_json_bytes(raw_k), false]
+            end
+          end
+          cursor -= 1
+        end
+        nil
+      end
+
+      def scan_raw_colon_pairs(buf, end_byte, session_id, state)
+        pos = 0
+        while pos < end_byte && state[:hits] < RAW_DISCOVERY_MAX_HITS
+          pos = buf.byteindex(':', pos)
+          break unless pos
+          state[:hits] += 1
+
+          k_end = pos - 1
+          k_end -= 1 while k_end >= 0 && raw_space_byte?(buf.getbyte(k_end))
+          if k_end < 0
+            pos += 1
+            next
+          end
+
+          last_b = buf.getbyte(k_end)
+          if last_b == 34 # Quoted JSON key
+            found = find_raw_quoted_key(buf, k_end)
+            if found
+              key_str, escaped_pair = found
+              if raw_key_credential?(key_str, state)
+                v_start = pos + 1
+                v_start += 1 while v_start < end_byte && raw_space_byte?(buf.getbyte(v_start))
+                vb = buf.getbyte(v_start)
+                if vb == 34 || (escaped_pair && vb == 92 && buf.getbyte(v_start + 1) == 34)
+                  after_q = vb == 92 ? v_start + 2 : v_start + 1
+                  pair, _next = read_raw_json_string(buf, after_q, end_byte, escaped_pair)
+                  remember_raw_secret(key_str, pair[0], pair[1], session_id)
+                elsif vb == 91 || vb == 123 # '[' or '{'
+                  scan_raw_json_subtree(buf, v_start, end_byte, escaped_pair, key_str, session_id)
+                end
+              end
+            end
+          elsif raw_token_byte?(last_b) # Unquoted Header / Key: Value
+            k_start = k_end
+            k_start -= 1 while k_start.positive? && (k_end - k_start) < RAW_DISCOVERY_MAX_KEY_BYTES && raw_token_byte?(buf.getbyte(k_start - 1))
+            prev_b = k_start.positive? ? buf.getbyte(k_start - 1) : nil
+            if prev_b.nil? || raw_space_byte?(prev_b) || prev_b == 59 || prev_b == 44 || prev_b == 40 || prev_b == 123
+              token = buf.byteslice(k_start, k_end + 1 - k_start).force_encoding('UTF-8').scrub
+              if !%w[http https ftp data].include?(token.downcase) && raw_key_credential?(token, state)
+                v_start = pos + 1
+                v_start += 1 while v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
+                vb = buf.getbyte(v_start)
+                if vb == 34 || vb == 39
+                  quote_b = vb
+                  v_cursor = v_start + 1
+                  v_lim = [v_cursor + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+                  v_cursor += 1 while v_cursor < v_lim && buf.getbyte(v_cursor) != quote_b && buf.getbyte(v_cursor) != 10 && buf.getbyte(v_cursor) != 13
+                  val = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
+                  remember_raw_secret(token, val, nil, session_id)
+                elsif v_start < end_byte
+                  v_lim = [v_start + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+                  v_cursor = v_start
+                  v_cursor += 1 while v_cursor < v_lim && buf.getbyte(v_cursor) != 10 && buf.getbyte(v_cursor) != 13
+                  val = buf.byteslice(v_start, v_cursor - v_start).rstrip.force_encoding('UTF-8').scrub
+                  remember_raw_secret(token, val, nil, session_id)
+                end
+              end
+            end
+          end
+          pos += 1
+        end
+      end
+
+      def scan_raw_equals_pairs(buf, end_byte, is_form, session_id, state)
+        pos = 0
+        while pos < end_byte && state[:hits] < RAW_DISCOVERY_MAX_HITS
+          pos = buf.byteindex('=', pos)
+          break unless pos
+          state[:hits] += 1
+
+          k_end = pos - 1
+          k_end -= 1 while !is_form && k_end >= 0 && (buf.getbyte(k_end) == 32 || buf.getbyte(k_end) == 9)
+          if k_end < 0
+            pos += 1
+            next
+          end
+
+          k_lim = [k_end - RAW_DISCOVERY_MAX_KEY_BYTES, 0].max
+          k_start = k_end + 1
+          while k_start > k_lim
+            b = buf.getbyte(k_start - 1)
+            break if b == 38 || b == 63 || b == 35 || b == 59 || b == 44 || b == 34 || b == 39 || b == 40 || raw_space_byte?(b)
+            break unless raw_token_byte?(b) || b == 37 || b == 43 # % or +
+            k_start -= 1
+          end
+
+          if k_start <= k_end
+            boundary = k_start.positive? ? buf.getbyte(k_start - 1) : nil
+            query_delim = boundary == 63 || boundary == 38 # '?' or '&'
+            raw_k = buf.byteslice(k_start, k_end + 1 - k_start).force_encoding('UTF-8').scrub
+            decoded_k = (is_form || query_delim || raw_k.include?('%')) ? decode_component(raw_k) : raw_k
+            if raw_key_credential?(decoded_k, state, query: query_delim) || (decoded_k != raw_k && raw_key_credential?(raw_k, state, query: query_delim))
+              v_start = pos + 1
+              v_start += 1 while !is_form && v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
+              vb = buf.getbyte(v_start)
+              if !is_form && (vb == 34 || vb == 39)
+                quote_b = vb
+                v_cursor = v_start + 1
+                v_lim = [v_cursor + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+                v_cursor += 1 while v_cursor < v_lim && buf.getbyte(v_cursor) != quote_b && buf.getbyte(v_cursor) != 10 && buf.getbyte(v_cursor) != 13
+                raw_v = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
+                decoded_v = (query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id)
+              elsif pos + 1 < end_byte
+                vs = pos + 1
+                v_lim = [vs + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+                vc = vs
+                while vc < v_lim
+                  c = buf.getbyte(vc)
+                  break if c == 38 || c == 35 || c == 34 || c == 39 || raw_space_byte?(c)
+                  break if !is_form && (c == 59 || c == 44 || c == 41 || c == 93 || c == 125)
+                  vc += 1
+                end
+                raw_v = buf.byteslice(vs, vc - vs).force_encoding('UTF-8').scrub
+                decoded_v = (is_form || query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id)
+              end
+            end
+          end
+          pos += 1
+        end
       end
       def observe_credentials(value, key, depth, budget, session_id = nil)
         budget[0] -= 1
