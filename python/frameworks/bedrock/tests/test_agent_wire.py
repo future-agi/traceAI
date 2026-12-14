@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 import boto3
+import botocore.session
 import pytest
 from botocore.config import Config
 from botocore.exceptions import ClientError, EventStreamError
@@ -303,10 +304,16 @@ def test_guardrail_outcome_assessments_and_privacy(
         assert SpanAttributes.OUTPUT_VALUE not in agent.attributes
     else:
         assert llm.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == 11
-        assert (
-            llm.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL]
-            == "amazon.nova-lite-v1:0"
-        )
+        if (
+            "foundationModel"
+            in received[0]["trace"]["trace"]["orchestrationTrace"][
+                "modelInvocationInput"
+            ]
+        ):
+            assert (
+                llm.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL]
+                == "amazon.nova-lite-v1:0"
+            )
         if privacy not in ("outputs", "both", "env_hidden"):
             assert llm.attributes[SpanAttributes.OUTPUT_VALUE] == "model answer"
             assert agent.attributes[SpanAttributes.OUTPUT_VALUE] == "answer"
@@ -439,7 +446,15 @@ def test_tool_and_retrieval_content_privacy(wire_client, privacy, kind):
                 "knowledgeBaseLookupOutput": {
                     "retrievedReferences": [
                         {
-                            "content": {"type": "TEXT", "text": "PRIVATE-DOCUMENT"},
+                            "content": (
+                                {"type": "TEXT", "text": "PRIVATE-DOCUMENT"}
+                                if "type"
+                                in botocore.session.get_session()
+                                .get_service_model("bedrock-agent-runtime")
+                                .shape_for("RetrievalResultContent")
+                                .members
+                                else {"text": "PRIVATE-DOCUMENT"}
+                            ),
                             "location": {
                                 "type": "S3",
                                 "s3Location": {"uri": "s3://public/document"},
