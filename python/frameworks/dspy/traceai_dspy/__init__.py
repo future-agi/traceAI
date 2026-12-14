@@ -107,7 +107,7 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
             module=_DSPY_MODULE,
             name="Retrieve.forward",
             factory=CopyableFunctionWrapper,
-            args=(_RetrieverForwardWrapper(self._tracer),),
+            args=(_RetrieverForwardWrapper(self._tracer, config),),
         )
 
         wrap_object(
@@ -221,27 +221,35 @@ class _LMCallWrapper(_WithTracer):
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
-        arguments = _bind_arguments(wrapped, *args, **kwargs)
-        messages = arguments.get("messages")
-        prompts = arguments.get("prompt")
         span_name = instance.__class__.__name__ + ".__call__"
+        attributes: Dict[str, AttributeValue] = {GEN_AI_SPAN_KIND: LLM.value}
+        try:
+            arguments = _bind_arguments(wrapped, *args, **kwargs)
+            messages = arguments.get("messages")
+            prompts = arguments.get("prompt")
+            attributes.update(
+                dict(
+                    _flatten(
+                        {
+                            **dict(_input_value_and_mime_type(messages)),
+                            **dict(_eval_input(messages)),
+                            **dict(_llm_prompt(prompts)),
+                            **dict(_raw_input(arguments)),
+                            **dict(_llm_model_name(instance)),
+                            **dict(_llm_invocation_parameters(instance, arguments)),
+                            **dict(_llm_input_messages(arguments)),
+                            **dict(get_attributes_from_context()),
+                        }
+                    )
+                )
+            )
+        except Exception:
+            # Attribute extraction must not prevent the application model call.
+            # Do not include payloads or exception details in this diagnostic.
+            logger.warning("Failed to extract model input attributes")
         with self._tracer.start_as_current_span(
             span_name,
-            attributes=dict(
-                _flatten(
-                    {
-                        GEN_AI_SPAN_KIND: LLM,
-                        **dict(_input_value_and_mime_type(messages)),
-                        **dict(_eval_input(messages)),
-                        **dict(_llm_prompt(prompts)),
-                        **dict(_raw_input(arguments)),
-                        **dict(_llm_model_name(instance)),
-                        **dict(_llm_invocation_parameters(instance, arguments)),
-                        **dict(_llm_input_messages(arguments)),
-                        **dict(get_attributes_from_context()),
-                    }
-                )
-            ),
+            attributes=attributes,
         ) as span:
             response = wrapped(*args, **kwargs)
             span.set_status(StatusCode.OK)
@@ -425,6 +433,13 @@ class _RetrieverForwardWrapper(_WithTracer):
     decided to instrument it.
     """
 
+    def __init__(
+        self, tracer: trace_api.Tracer, config: Optional[TraceConfig] = None
+    ) -> None:
+        super().__init__(tracer)
+        # Without a config, the default TraceConfig applies (it reads the FI_HIDE_* settings).
+        self._hides_input = _hides_input(config if config is not None else TraceConfig())
+
     def __call__(
         self,
         wrapped: Callable[..., Any],
@@ -444,7 +459,8 @@ class _RetrieverForwardWrapper(_WithTracer):
                         GEN_AI_SPAN_KIND: RETRIEVER.value,
                         INPUT_VALUE: _get_input_value(wrapped, *args, **kwargs),
                         INPUT_MIME_TYPE: JSON,
-                        **dict(_raw_output(arguments)),
+                        # The bound arguments carry the query: not recorded while an input setting is on.
+                        **({} if self._hides_input else dict(_raw_output(arguments))),
                     }
                 )
             ),
@@ -748,13 +764,12 @@ def _eval_input(messages: list) -> Iterator[Tuple[str, Any]]:
     eval_input = []
     for message in messages:
         if isinstance(message, dict) and "content" in message:
-            eval_input.append(message["content"])
+            content = message["content"]
+            eval_input.append(
+                content if isinstance(content, str) else safe_json_dumps(content)
+            )
 
-    if eval_input and len(eval_input) > 0:
-        yield INPUT_VALUE, safe_json_dumps(eval_input[0])
-
-    eval_input = "\n".join(eval_input)
-    yield INPUT_VALUE, safe_json_dumps(eval_input)
+    yield INPUT_VALUE, safe_json_dumps("\n".join(eval_input))
 
 
 def _convert_to_dict(obj: Any) -> Any:
@@ -771,6 +786,13 @@ def _convert_to_dict(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         return [_convert_to_dict(item) for item in obj]
     return obj
+
+
+def _hides_input(config: TraceConfig) -> bool:
+    return any(
+        getattr(config, name, False)
+        for name in ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
+    )
 
 
 def _raw_input(raw_input: Any) -> Iterator[Tuple[str, Any]]:

@@ -30,7 +30,7 @@ def _get_attributes_from_chat_completion_response(
     response: "ChatCompletionResponse",
 ) -> Iterator[Tuple[str, AttributeValue]]:
     if model := getattr(response, "model", None):
-        yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
+        yield SpanAttributes.GEN_AI_RESPONSE_MODEL, model
     if usage := getattr(response, "usage", None):
         yield from _get_attributes_from_completion_usage(usage)
     if (choices := getattr(response, "choices", None)) and isinstance(
@@ -58,7 +58,7 @@ def _get_attributes_from_stream_chat_completion_response(
 ) -> Iterator[Tuple[str, AttributeValue]]:
     data = response.data
     if model := data.get("model", None):
-        yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
+        yield SpanAttributes.GEN_AI_RESPONSE_MODEL, model
     if usage := data.get("usage", None):
         yield from _get_attributes_from_completion_usage(usage)
     if (choices := data.get("choices", None)) and isinstance(choices, Iterable):
@@ -81,6 +81,12 @@ def _get_attributes_from_chat_completion_message(
         tool_calls, Iterable
     ):
         for index, tool_call in enumerate(tool_calls):
+            if tool_call_id := _get_attribute_or_value(tool_call, "id"):
+                yield (
+                    f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                    f"{ToolCallAttributes.TOOL_CALL_ID}",
+                    tool_call_id,
+                )
             if function := _get_attribute_or_value(tool_call, "function"):
                 if name := _get_attribute_or_value(function, "name"):
                     yield (
