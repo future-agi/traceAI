@@ -348,7 +348,7 @@ class TestFiTracingProcessor:
         self.processor.on_span_end(span)
         
         # Verify function handling
-        mock_get_attributes.assert_called_once_with(function_data)
+        mock_get_attributes.assert_called_once_with(function_data, function_data.output)
 
     def test_on_span_end_missing_span(self):
         """Test span end handling when span doesn't exist."""
