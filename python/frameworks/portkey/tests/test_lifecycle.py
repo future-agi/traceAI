@@ -610,11 +610,11 @@ def test_instrument_failure_rolls_back(monkeypatch):
     wrap = traceai_portkey.wrap_function_wrapper
     calls = []
 
-    def fail_second(**kwargs):
-        calls.append(kwargs)
+    def fail_second(*args, **kwargs):
+        calls.append((args, kwargs))
         if len(calls) == 2:
             raise RuntimeError("patch-error")
-        return wrap(**kwargs)
+        return wrap(*args, **kwargs)
 
     monkeypatch.setattr(traceai_portkey, "wrap_function_wrapper", fail_second)
     provider = TracerProvider()
