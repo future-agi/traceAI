@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.futureagi</groupId>
         <artifactId>traceai-java-parent</artifactId>
-        <version>1.0.0</version>
+        <version>1.4.1</version>
     </parent>
     <artifactId>traceai-bom</artifactId>
     <packaging>pom</packaging>
@@ -17,6 +15,11 @@
             <dependency>
                 <groupId>com.futureagi</groupId>
                 <artifactId>traceai-java-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.futureagi</groupId>
+                <artifactId>traceai-java-annotations</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -42,6 +45,11 @@
             <dependency>
                 <groupId>com.futureagi</groupId>
                 <artifactId>traceai-java-google-genai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.futureagi</groupId>
+                <artifactId>traceai-java-google-adk</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -106,6 +114,11 @@
             </dependency>
             <dependency>
                 <groupId>com.futureagi</groupId>
+                <artifactId>traceai-java-azure-search-v12</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.futureagi</groupId>
                 <artifactId>traceai-java-pgvector</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -121,6 +134,11 @@
             </dependency>
             <dependency>
                 <groupId>com.futureagi</groupId>
+                <artifactId>traceai-java-quarkus-langchain4j</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.futureagi</groupId>
                 <artifactId>traceai-spring-ai</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -132,6 +150,11 @@
             <dependency>
                 <groupId>com.futureagi</groupId>
                 <artifactId>traceai-java-semantic-kernel</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.futureagi</groupId>
+                <artifactId>traceai-javaagent</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
