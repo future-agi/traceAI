@@ -99,6 +99,20 @@ from traceai_claude_agent_sdk import instrument_claude_agent_sdk
 instrumentor = instrument_claude_agent_sdk()
 ```
 
+### With a TraceConfig
+
+Pass a `TraceConfig` to choose what content the spans record. Without one, settings are read from the `FI_*` environment variables when instrumentation starts.
+
+```python
+from fi_instrumentation import TraceConfig
+from traceai_claude_agent_sdk import ClaudeAgentInstrumentor
+
+ClaudeAgentInstrumentor().instrument(
+    tracer_provider=provider,
+    config=TraceConfig(hide_inputs=True, hide_outputs=True),
+)
+```
+
 ## Subagent Tracing
 
 The instrumentation automatically tracks subagent (Task tool) executions with proper parent-child span relationships:
