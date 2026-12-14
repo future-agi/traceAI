@@ -789,9 +789,23 @@ async def _trace_async_generator(
 ) -> AsyncGenerator[Any, Any]:
     with context as span_context:
         stream = _Stream(generator, span_context._span)
+        # The event loop already tracks this wrapper. It must be the only
+        # finalization owner. If the wrapped generator were also registered,
+        # shutdown_asyncgens() could aclose() it concurrently with the wrapper's
+        # own cleanup and fail with "asynchronous generator is already running".
+        # Native async generators register with the loop when their first
+        # awaitable is created, so turn the hooks off for that one synchronous
+        # call only. Generators the application creates later keep the loop's
+        # normal finalization.
+        hooks = sys.get_asyncgen_hooks()
+        try:
+            sys.set_asyncgen_hooks(firstiter=None, finalizer=None)
+            first = generator.__anext__()
+        finally:
+            sys.set_asyncgen_hooks(*hooks)
         try:
             try:
-                output = await stream.step(generator.__anext__)
+                output = await stream.step(lambda: first)
                 while True:
                     try:
                         value = yield output
