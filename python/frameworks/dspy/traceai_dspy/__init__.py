@@ -130,6 +130,12 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
                     (cls, method, original, patched, method in cls.__dict__)
                 )
                 setattr(cls, method, patched)
+            # Direct dspy.Retrieve.forward(...) calls bypass Module.__call__
+            # and therefore do not invoke DSPy callbacks. Wrap forward with a
+            # dedup guard so __call__ stays single-span while direct forward is traced.
+            self._patch(
+                dspy.Retrieve, "forward", _RetrieverForwardWrapper, callback=callback
+            )
 
         # DSPy does not emit callbacks for these two components. Only these
         # supplemental patches produce spans on callback-capable releases.
@@ -143,12 +149,14 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
         for method, wrapper in callback_methods(cls):
             self._patch(cls, method, wrapper)
 
-    def _patch(self, cls: Any, method: str, wrapper: Any) -> None:
+    def _patch(
+        self, cls: Any, method: str, wrapper: Any, **wrapper_kwargs: Any
+    ) -> None:
         if cls is None or not hasattr(cls, method):
             return
         original = getattr(cls, method)
         owned = method in cls.__dict__
-        handler = wrapper(self._tracer, config=self._config)
+        handler = wrapper(self._tracer, config=self._config, **wrapper_kwargs)
         self._wrappers.append(handler)
         patched = CopyableFunctionWrapper(original, handler)
         setattr(cls, method, patched)
@@ -256,7 +264,10 @@ class _LMCallWrapper(_WithTracer):
         span_name = instance.__class__.__name__ + ".__call__"
         attributes: Dict[str, AttributeValue] = {GEN_AI_SPAN_KIND: LLM}
         try:
-            arguments = lm_inputs(_bind_arguments(wrapped, *args, **kwargs))
+            arguments = lm_inputs(
+                _bind_arguments(wrapped, *args, **kwargs),
+                hide_parameters=self._config.hide_llm_invocation_parameters,
+            )
             messages = arguments.get("messages")
             prompts = arguments.get("prompt")
             attributes.update(
@@ -464,6 +475,17 @@ class _RetrieverForwardWrapper(_WithTracer):
     decided to instrument it.
     """
 
+    def __init__(
+        self,
+        tracer: trace_api.Tracer,
+        *args: Any,
+        config: Optional[TraceConfig] = None,
+        callback: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(tracer, *args, config=config, **kwargs)
+        self._callback = callback
+
     def __call__(
         self,
         wrapped: Callable[..., Any],
@@ -471,7 +493,11 @@ class _RetrieverForwardWrapper(_WithTracer):
         args: Tuple[type, Any],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            not self._enabled
+            or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or (self._callback is not None and self._callback.has_active_call(instance))
+        ):
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".forward"
         arguments = _bind_arguments(wrapped, *args, **kwargs)

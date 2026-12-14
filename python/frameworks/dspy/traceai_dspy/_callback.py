@@ -38,6 +38,7 @@ class _Call:
     span: trace.Span
     token: Any
     kind: str
+    instance: Any = None
 
 
 def _payload(value: Any) -> str:
@@ -57,6 +58,10 @@ class _DSPyCallback(BaseCallback):
     def disable(self) -> None:
         with self._lock:
             self._enabled = False
+
+    def has_active_call(self, instance: Any) -> bool:
+        with self._lock:
+            return any(call.instance is instance for call in self._calls.values())
 
     def _start(
         self,
@@ -79,7 +84,10 @@ class _DSPyCallback(BaseCallback):
                 if isinstance(instance, dspy.Retrieve):
                     kind = FiSpanKindValues.RETRIEVER.value
             if kind == FiSpanKindValues.LLM.value:
-                inputs = lm_inputs(inputs)
+                inputs = lm_inputs(
+                    inputs,
+                    hide_parameters=self._config.hide_llm_invocation_parameters,
+                )
             attributes = {
                 SpanAttributes.GEN_AI_SPAN_KIND: kind,
                 SpanAttributes.INPUT_VALUE: _payload(inputs),
@@ -105,7 +113,7 @@ class _DSPyCallback(BaseCallback):
                 name, attributes=capture_attributes(attributes, self._config)
             )
             token = context.attach(trace.set_span_in_context(span))
-            self._calls[call_id] = _Call(span, token, kind)
+            self._calls[call_id] = _Call(span, token, kind, instance)
 
     def _end(
         self, call_id: str, outputs: Any, exception: BaseException | None = None

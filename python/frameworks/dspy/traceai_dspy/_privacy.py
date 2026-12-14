@@ -126,9 +126,17 @@ def generation_parameters(parameters: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
-def lm_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+def lm_inputs(
+    inputs: Mapping[str, Any], *, hide_parameters: bool = False
+) -> dict[str, Any]:
     result = sanitize(inputs)
-    if isinstance(result.get("kwargs"), Mapping):
+    if hide_parameters:
+        if isinstance(result, dict):
+            result.pop("kwargs", None)
+            for key in list(result):
+                if key in GENERATION_PARAMETERS:
+                    del result[key]
+    elif isinstance(result.get("kwargs"), Mapping):
         result["kwargs"] = generation_parameters(result["kwargs"])
     return result
 
@@ -146,7 +154,6 @@ def capture_attributes(
         config.hide_input_messages
         or config.hide_input_text
         or config.hide_input_images
-        or config.hide_llm_invocation_parameters
     )
     hide_output = config.hide_output_messages or config.hide_output_text
     for key in list(attributes):
@@ -160,6 +167,11 @@ def capture_attributes(
         elif hide_output and key == SpanAttributes.OUTPUT_VALUE:
             attributes[key] = REDACTED
         elif hide_output and key == SpanAttributes.OUTPUT_MIME_TYPE:
+            del attributes[key]
+        elif (
+            config.hide_llm_invocation_parameters
+            and key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS
+        ):
             del attributes[key]
         elif key.startswith("embedding.embeddings.") and key.endswith(
             ".embedding.text"
