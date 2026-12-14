@@ -245,6 +245,14 @@
         "traceai_google_genai_live/version.py"
       ]
     },
+    "python/frameworks/grafi": {
+      "release-type": "python",
+      "component": "traceai-grafi",
+      "package-name": "traceAI-grafi",
+      "extra-files": [
+        "traceai_grafi/__init__.py"
+      ]
+    },
     "python/frameworks/groq": {
       "release-type": "python",
       "component": "traceai-groq",
@@ -1475,6 +1483,11 @@
       "extra-files": [
         "src/instrumentation.ts"
       ]
+    },
+    "typescript/packages/traceai_openrouter_agent": {
+      "release-type": "node",
+      "component": "npm-traceai-openrouter-agent",
+      "package-name": "@traceai/openrouter-agent"
     }
   }
 }
