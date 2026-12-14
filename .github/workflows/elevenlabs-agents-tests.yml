@@ -27,7 +27,7 @@ jobs:
         include:
           - python: '3.10'
             elevenlabs: '2.70.0'
-            instrumentation: '0.1.11'
+            instrumentation: '1.1.0'
             distribution: wheel
           - python: '3.13'
             elevenlabs: '2.75.0'
