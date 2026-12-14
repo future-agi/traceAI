@@ -33,7 +33,7 @@ python = ">=3.10,<3.14"
 # send_realtime_input / send_tool_response / receive methods work at the 2.28 floor.
 # send_context_update is optional on older SDKs, covered at 2.34. Keep the preview API below 3.
 google-genai = ">=2.28,<3"
-fi-instrumentation-otel = ">=0.1.11"
+fi-instrumentation-otel = ">=1.1.0"
 opentelemetry-api = ">=1.29.0"
 opentelemetry-sdk = ">=1.29.0"
 opentelemetry-instrumentation = ">=0.50b0"
