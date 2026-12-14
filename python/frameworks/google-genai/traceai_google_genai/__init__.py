@@ -58,30 +58,30 @@ class GoogleGenAIInstrumentor(BaseInstrumentor):  # type: ignore
 
         self._original_generate_content = Models.generate_content
         wrap_function_wrapper(
-            module="google.genai.models",
-            name="Models.generate_content",
-            wrapper=_SyncGenerateContent(tracer=self._tracer),
+            "google.genai.models",
+            "Models.generate_content",
+            _SyncGenerateContent(tracer=self._tracer),
         )
 
         self._original_async_generate_content = AsyncModels.generate_content
         wrap_function_wrapper(
-            module="google.genai.models",
-            name="AsyncModels.generate_content",
-            wrapper=_AsyncGenerateContentWrapper(tracer=self._tracer),
+            "google.genai.models",
+            "AsyncModels.generate_content",
+            _AsyncGenerateContentWrapper(tracer=self._tracer),
         )
 
         self._original_generate_content_stream = Models.generate_content_stream
         wrap_function_wrapper(
-            module="google.genai.models",
-            name="Models.generate_content_stream",
-            wrapper=_SyncGenerateContentStream(tracer=self._tracer),
+            "google.genai.models",
+            "Models.generate_content_stream",
+            _SyncGenerateContentStream(tracer=self._tracer),
         )
 
         self._original_async_generate_content_stream = AsyncModels.generate_content_stream
         wrap_function_wrapper(
-            module="google.genai.models",
-            name="AsyncModels.generate_content_stream",
-            wrapper=_AsyncGenerateContentStream(tracer=self._tracer),
+            "google.genai.models",
+            "AsyncModels.generate_content_stream",
+            _AsyncGenerateContentStream(tracer=self._tracer),
         )
 
         from traceai_google_genai._resource_wrappers import instrument_resources

@@ -69,64 +69,64 @@ class OllamaInstrumentor(BaseInstrumentor):
         # Wrap synchronous Client methods
         self._original_chat = ollama_module.Client.chat
         wrap_function_wrapper(
-            module="ollama",
-            name="Client.chat",
-            wrapper=_ChatWrapper(tracer=self._tracer),
+            "ollama",
+            "Client.chat",
+            _ChatWrapper(tracer=self._tracer),
         )
 
         self._original_generate = ollama_module.Client.generate
         wrap_function_wrapper(
-            module="ollama",
-            name="Client.generate",
-            wrapper=_GenerateWrapper(tracer=self._tracer),
+            "ollama",
+            "Client.generate",
+            _GenerateWrapper(tracer=self._tracer),
         )
 
         # 'embed' accepts one or many inputs; 'embeddings' is the legacy endpoint.
         if hasattr(ollama_module.Client, "embed"):
             self._original_embed = ollama_module.Client.embed
             wrap_function_wrapper(
-                module="ollama",
-                name="Client.embed",
-                wrapper=_EmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "Client.embed",
+                _EmbedWrapper(tracer=self._tracer),
             )
 
         if hasattr(ollama_module.Client, "embeddings"):
             self._original_embeddings = ollama_module.Client.embeddings
             wrap_function_wrapper(
-                module="ollama",
-                name="Client.embeddings",
-                wrapper=_EmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "Client.embeddings",
+                _EmbedWrapper(tracer=self._tracer),
             )
 
         # Wrap asynchronous AsyncClient methods
         self._original_async_chat = ollama_module.AsyncClient.chat
         wrap_function_wrapper(
-            module="ollama",
-            name="AsyncClient.chat",
-            wrapper=_AsyncChatWrapper(tracer=self._tracer),
+            "ollama",
+            "AsyncClient.chat",
+            _AsyncChatWrapper(tracer=self._tracer),
         )
 
         self._original_async_generate = ollama_module.AsyncClient.generate
         wrap_function_wrapper(
-            module="ollama",
-            name="AsyncClient.generate",
-            wrapper=_AsyncGenerateWrapper(tracer=self._tracer),
+            "ollama",
+            "AsyncClient.generate",
+            _AsyncGenerateWrapper(tracer=self._tracer),
         )
 
         if hasattr(ollama_module.AsyncClient, "embed"):
             self._original_async_embed = ollama_module.AsyncClient.embed
             wrap_function_wrapper(
-                module="ollama",
-                name="AsyncClient.embed",
-                wrapper=_AsyncEmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "AsyncClient.embed",
+                _AsyncEmbedWrapper(tracer=self._tracer),
             )
 
         if hasattr(ollama_module.AsyncClient, "embeddings"):
             self._original_async_embeddings = ollama_module.AsyncClient.embeddings
             wrap_function_wrapper(
-                module="ollama",
-                name="AsyncClient.embeddings",
-                wrapper=_AsyncEmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "AsyncClient.embeddings",
+                _AsyncEmbedWrapper(tracer=self._tracer),
             )
 
         # Module helpers are bound aliases, not lookups of Client methods.
@@ -137,39 +137,39 @@ class OllamaInstrumentor(BaseInstrumentor):
         }
         if hasattr(ollama_module, "chat"):
             wrap_function_wrapper(
-                module="ollama",
-                name="chat",
-                wrapper=_ChatWrapper(tracer=self._tracer),
+                "ollama",
+                "chat",
+                _ChatWrapper(tracer=self._tracer),
             )
 
         if hasattr(ollama_module, "generate"):
             wrap_function_wrapper(
-                module="ollama",
-                name="generate",
-                wrapper=_GenerateWrapper(tracer=self._tracer),
+                "ollama",
+                "generate",
+                _GenerateWrapper(tracer=self._tracer),
             )
 
         if hasattr(ollama_module, "embed"):
             wrap_function_wrapper(
-                module="ollama",
-                name="embed",
-                wrapper=_EmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "embed",
+                _EmbedWrapper(tracer=self._tracer),
             )
 
         if hasattr(ollama_module, "embeddings"):
             wrap_function_wrapper(
-                module="ollama",
-                name="embeddings",
-                wrapper=_EmbedWrapper(tracer=self._tracer),
+                "ollama",
+                "embeddings",
+                _EmbedWrapper(tracer=self._tracer),
             )
 
         # Wrap Protect if available
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

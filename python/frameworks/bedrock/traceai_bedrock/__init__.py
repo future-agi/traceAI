@@ -385,9 +385,9 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_client_creator = boto.ClientCreator.create_client
 
         wrap_function_wrapper(
-            module=_MODULE,
-            name="ClientCreator.create_client",
-            wrapper=_client_creation_wrapper(
+            _MODULE,
+            "ClientCreator.create_client",
+            _client_creation_wrapper(
                 tracer=self._tracer, module_version=botocore.__version__
             ),
         )
@@ -395,9 +395,9 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

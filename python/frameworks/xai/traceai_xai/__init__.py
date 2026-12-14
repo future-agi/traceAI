@@ -101,17 +101,17 @@ class XAIInstrumentor(BaseInstrumentor):
         # Wrap synchronous completions
         self._original_completions_create = Completions.create
         wrap_function_wrapper(
-            module="openai.resources.chat",
-            name="Completions.create",
-            wrapper=_CompletionsWrapper(tracer=self._tracer),
+            "openai.resources.chat",
+            "Completions.create",
+            _CompletionsWrapper(tracer=self._tracer),
         )
 
         # Wrap asynchronous completions
         self._original_async_completions_create = AsyncCompletions.create
         wrap_function_wrapper(
-            module="openai.resources.chat",
-            name="AsyncCompletions.create",
-            wrapper=_AsyncCompletionsWrapper(tracer=self._tracer),
+            "openai.resources.chat",
+            "AsyncCompletions.create",
+            _AsyncCompletionsWrapper(tracer=self._tracer),
         )
 
     def _uninstrument(self, **kwargs: Any) -> None:

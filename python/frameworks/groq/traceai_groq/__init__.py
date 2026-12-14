@@ -64,16 +64,16 @@ class GroqInstrumentor(BaseInstrumentor):  # type: ignore[misc]
 
         self._original_completions_create = Completions.create
         wrap_function_wrapper(
-            module="groq.resources.chat.completions",
-            name="Completions.create",
-            wrapper=_CompletionsWrapper(tracer=self._tracer, config=config),
+            "groq.resources.chat.completions",
+            "Completions.create",
+            _CompletionsWrapper(tracer=self._tracer, config=config),
         )
 
         self._original_async_completions_create = AsyncCompletions.create
         wrap_function_wrapper(
-            module="groq.resources.chat.completions",
-            name="AsyncCompletions.create",
-            wrapper=_AsyncCompletionsWrapper(tracer=self._tracer, config=config),
+            "groq.resources.chat.completions",
+            "AsyncCompletions.create",
+            _AsyncCompletionsWrapper(tracer=self._tracer, config=config),
         )
 
         # Audio spans exist only with an enabled attachment manager: plain tracing is unchanged.
@@ -89,18 +89,18 @@ class GroqInstrumentor(BaseInstrumentor):  # type: ignore[misc]
                 except (ImportError, AttributeError):
                     continue  # Older SDKs have no such method (groq 0.9.0 has no speech).
                 wrap_function_wrapper(
-                    module=module_name,
-                    name=f"{class_name}.create",
-                    wrapper=wrapper_for(self._tracer, attachments, config, operation, is_async),
+                    module_name,
+                    f"{class_name}.create",
+                    wrapper_for(self._tracer, attachments, config, operation, is_async),
                 )
                 self._original_audio.append((owner, original))
 
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

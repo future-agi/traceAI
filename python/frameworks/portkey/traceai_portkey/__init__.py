@@ -48,9 +48,9 @@ class PortkeyInstrumentor(BaseInstrumentor):
                         continue
                     self._originals.append((cls, cls.create))
                     wrap_function_wrapper(
-                        module=module_name,
-                        name=f"{name}.create",
-                        wrapper=wrapper(tracer=self._tracer),
+                        module_name,
+                        f"{name}.create",
+                        wrapper(tracer=self._tracer),
                     )
         except Exception:
             self._uninstrument()

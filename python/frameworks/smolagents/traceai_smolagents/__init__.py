@@ -69,9 +69,9 @@ class SmolagentsInstrumentor(BaseInstrumentor):
         run_wrapper = _RunWrapper(tracer=self._tracer)
         self._original_run_method = getattr(MultiStepAgent, "run", None)
         wrap_function_wrapper(
-            module="smolagents",
-            name="MultiStepAgent.run",
-            wrapper=run_wrapper,
+            "smolagents",
+            "MultiStepAgent.run",
+            run_wrapper,
         )
 
         # Patch the actual execution entry points, not inherited aliases.
@@ -104,9 +104,9 @@ class SmolagentsInstrumentor(BaseInstrumentor):
         tool_call_wrapper = _ToolCallWrapper(tracer=self._tracer, media=media)
         self._original_tool_call_method = getattr(Tool, "__call__", None)
         wrap_function_wrapper(
-            module="smolagents",
-            name="Tool.__call__",
-            wrapper=tool_call_wrapper,
+            "smolagents",
+            "Tool.__call__",
+            tool_call_wrapper,
         )
 
         from smolagents import local_python_executor

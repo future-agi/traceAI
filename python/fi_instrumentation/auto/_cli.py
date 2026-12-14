@@ -29,6 +29,29 @@ NOT_TRACED_HINT = ("Libraries marked missing_instrumentor are not traced yet: th
                    "through its traceAI package. Run `fi-instrument bootstrap --install`, then restart the app.")
 
 
+_BARE_PYTHON_NAMES = frozenset({"python", "python.exe", "python3", "python3.exe"})
+
+
+def _resolve_program(name: str, env: dict) -> str:
+    """Resolve the program to launch, preferring the active venv interpreter for bare ``python``."""
+    has_sep = "/" in name or "\\" in name
+    if not has_sep and name.lower() in _BARE_PYTHON_NAMES:
+        venv = env.get("VIRTUAL_ENV")
+        if venv:
+            candidates = (
+                [Path(venv) / "Scripts" / "python.exe"]
+                if _WINDOWS
+                else [Path(venv) / "bin" / name, Path(venv) / "bin" / "python"]
+            )
+            for candidate in candidates:
+                if candidate.is_file():
+                    return str(candidate)
+        if sys.executable and (sys.prefix != sys.base_prefix or (Path(sys.prefix) / "pyvenv.cfg").is_file()):
+            if Path(sys.executable).is_file():
+                return sys.executable
+    return shutil.which(name, path=env.get("PATH")) or name
+
+
 def _run(argv: Sequence[str]) -> int:
     if not argv:
         print("fi-instrument: give the program to run, e.g. fi-instrument python app.py", file=sys.stderr)
@@ -39,7 +62,7 @@ def _run(argv: Sequence[str]) -> int:
     paths = [str(SITECUSTOMIZE_DIR)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["FI_AUTO_INSTRUMENT"] = "true"
-    program = shutil.which(argv[0]) or argv[0]
+    program = _resolve_program(argv[0], env)
     try:
         if _WINDOWS:
             return _wait_for([program, *argv[1:]], env)

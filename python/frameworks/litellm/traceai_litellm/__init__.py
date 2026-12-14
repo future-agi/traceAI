@@ -777,9 +777,9 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         if Protect is not None:
             self._original_protect = inspect.getattr_static(Protect, "protect")
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
             self._wrapped_protect = inspect.getattr_static(Protect, "protect")
         else:

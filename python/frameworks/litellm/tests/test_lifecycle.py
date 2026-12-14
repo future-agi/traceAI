@@ -347,7 +347,7 @@ def test_uninstrument_restores_protect(monkeypatch):
     protect = SimpleNamespace(protect=original)
     monkeypatch.setattr(traceai_litellm, "Protect", protect)
 
-    def install_wrapper(**kwargs):
+    def install_wrapper(*args, **kwargs):
         protect.protect = lambda *args, **kwargs: original(*args, **kwargs)
 
     monkeypatch.setattr(traceai_litellm, "wrap_function_wrapper", install_wrapper)
