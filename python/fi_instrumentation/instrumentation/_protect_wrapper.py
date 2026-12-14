@@ -156,7 +156,13 @@ class GuardrailProtectWrapper:
         ) as span:
             try:
                 result = wrapped(*args, **kwargs)
+            except Exception as e:
+                span.record_exception(e)
+                span.set_status(Status(StatusCode.ERROR, str(e)))
+                logger.error(f"Exception during protect call: {e}", exc_info=True)
+                raise
 
+            try:
                 span.set_attributes(
                     dict(
                         chain(
@@ -166,20 +172,18 @@ class GuardrailProtectWrapper:
                     )
                 )
 
-                if result.get("status") == "passed":
+                if isinstance(result, dict) and result.get("status") == "passed":
                     span.set_status(Status(StatusCode.OK))
-                else:
+                elif isinstance(result, dict):
                     failed_rule = result.get("failed_rule", "unknown")
                     span.set_status(
                         Status(
                             StatusCode.ERROR, f"Guardrail check failed: {failed_rule}"
                         )
                     )
+                else:
+                    span.set_status(Status(StatusCode.OK))
+            except Exception as exc:
+                logger.debug("Failed to record protect output attributes: %s", exc)
 
-                return result
-
-            except Exception as e:
-                span.record_exception(e)
-                span.set_status(Status(StatusCode.ERROR, str(e)))
-                logger.error(f"Exception during protect call: {e}", exc_info=True)
-                raise
+            return result

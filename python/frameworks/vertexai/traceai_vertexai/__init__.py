@@ -5,7 +5,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.warning("ai-evaluation is not installed, please install it to trace protect")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
     pass
 from fi_instrumentation import FITracer, TraceConfig
@@ -50,7 +50,9 @@ class VertexAIInstrumentor(BaseInstrumentor):  # type: ignore
             wrap_function_wrapper(
                 module=method.__module__,
                 name=method.__name__,
-                wrapper=lambda f, _, args, kwargs: _Wrapper(tracer)(f(*args, **kwargs)),
+                wrapper=lambda f, _, args, kwargs: _Wrapper(tracer, config)(
+                    f(*args, **kwargs)
+                ),
             )
         if Protect is not None:
             self._original_protect = Protect.protect
