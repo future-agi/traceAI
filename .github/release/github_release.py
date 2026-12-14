@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -42,6 +44,11 @@ def _gh_api(*args: str) -> str:
     return subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=60, check=True).stdout
 
 
+def _iso_minus_one_second(timestamp: str) -> str:
+    dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(timezone.utc)
+    return (dt - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def release_commits(repo: str, tag: str, version: str, sha: str, path: str | None) -> tuple[str | None, list[str] | None]:
     """The previous tag and the commit subjects since it that touch ``path``, newest first, or (None, None)."""
     prefix = tag[: -len(version)] if tag.endswith(version) else None
@@ -51,23 +58,52 @@ def release_commits(repo: str, tag: str, version: str, sha: str, path: str | Non
     since = previous_tag([r.removeprefix("refs/tags/") for r in refs], tag, version)
     if since is None:
         return None, None
-    since_date = _gh_api(f"repos/{repo}/commits/{since}", "--jq", ".commit.committer.date").strip()
-    if not since_date:
-        return None, None
-    query = f"repos/{repo}/commits?sha={sha}&per_page=100" + (f"&path={path}" if path else "")
-    subjects: list[str] = []
+
+    # Use GitHub's compare range (since...sha) so commits merged after the previous tag
+    # are included regardless of their committer date.
+    compared: list[tuple[str, str, str]] = []
+    total_commits: int | None = None
     for page in range(1, COMMIT_PAGES + 1):
-        rows = _gh_api(f"{query}&page={page}", "--jq",
-                       '.[] | [.commit.committer.date, (.commit.message | split("\\n")[0])] | @tsv').splitlines()
+        raw = _gh_api(
+            f"repos/{repo}/compare/{since}...{sha}?per_page=100&page={page}",
+            "--jq",
+            '{status: .status, total_commits: .total_commits, commits: [.commits[] | [.sha, .commit.committer.date, (.commit.message | split("\\n")[0])]]}',
+        )
+        data = json.loads(raw)
+        if data.get("status") not in ("ahead", "identical"):
+            return None, None
+        total_commits = int(data.get("total_commits", 0))
+        if total_commits == 0:
+            return since, []
+        batch = data.get("commits") or []
+        for item in batch:
+            compared.append((item[0], item[1], item[2]))
+        if len(compared) >= total_commits or not batch:
+            break
+    if total_commits is None or len(compared) < total_commits:
+        # GitHub compare truncates above 250 commits or pages were exhausted: do not present a partial list.
+        return None, None
+
+    if not path:
+        return since, [subject for _, _, subject in reversed(compared)]
+
+    oldest_date = min(c_date for _, c_date, _ in compared)
+    since_param = _iso_minus_one_second(oldest_date)
+    query = f"repos/{repo}/commits?sha={sha}&path={path}&since={since_param}&per_page=100"
+    path_shas: set[str] = set()
+    completed = False
+    for page in range(1, COMMIT_PAGES + 1):
+        rows = _gh_api(f"{query}&page={page}", "--jq", ".[].sha").splitlines()
         if not rows:
-            return since, subjects
-        for row in rows:
-            date, _, subject = row.partition("\t")
-            if date <= since_date:
-                return since, subjects
-            subjects.append(subject)
-    # The previous tag is further back than the pages read: do not present a partial list as complete.
-    return None, None
+            completed = True
+            break
+        path_shas.update(rows)
+        if len(rows) < 100:
+            completed = True
+            break
+    if not completed:
+        return None, None
+    return since, [subject for c_sha, _, subject in reversed(compared) if c_sha in path_shas]
 
 
 def main():

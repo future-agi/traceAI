@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.11', '3.13']
-        agentscope: ['2.0.10', '2.0.11', 'latest']
+        agentscope: ['2.0.10', '2.0.11', '2.0.12', '2.0.13', 'latest']
         distribution: ['wheel', 'sdist']
     steps:
       - uses: actions/checkout@v4

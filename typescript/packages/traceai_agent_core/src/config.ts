@@ -494,10 +494,11 @@ export async function resolveConfig(
     env.FI_AGENT_CAPTURE_CONTENT ??
     (hermes ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
   if (captureEnv !== undefined) envConfig.captureContent = bool(captureEnv);
-  if (env.FI_OTLP_ENDPOINT !== undefined || env.FI_BASE_URL !== undefined)
+  const explicitEndpoint = env.FI_OTLP_ENDPOINT ?? env.FI_TRACES_URL;
+  if (explicitEndpoint !== undefined || env.FI_BASE_URL !== undefined)
     envConfig.transport =
-      env.FI_OTLP_ENDPOINT !== undefined
-        ? { endpoint: env.FI_OTLP_ENDPOINT }
+      explicitEndpoint !== undefined
+        ? { endpoint: explicitEndpoint }
         : { baseUrl: env.FI_BASE_URL };
   for (const [source, layer] of [
     ["user", user],
