@@ -21,7 +21,11 @@ from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 from traceai_openai._client_provider import _get_client_provider
 from traceai_openai._deepseek import _DeepSeekChatAccumulator
-from traceai_openai._providers import provider_from_host
+from traceai_openai._providers import (
+    CLOUDFLARE_ENDPOINTS,
+    provider_from_cloudflare,
+    provider_from_host,
+)
 from traceai_openai._privacy import redact, request_credentials, response_credentials, response_output, safe_request
 from traceai_openai._request_context import capture_request_credentials
 from traceai_openai._request_attributes_extractor import _RequestAttributesExtractor
@@ -170,6 +174,24 @@ class _WithOpenAI(ABC):
     def _get_attributes_from_instance(
         self, instance: Any, request_parameters: Mapping[str, Any]
     ) -> Iterator[Tuple[str, AttributeValue]]:
+        client_provider = _get_client_provider(instance)
+        base_url = getattr(instance, "base_url", None)
+        host = getattr(base_url, "host", None)
+        host = host.lower().rstrip(".") if isinstance(host, str) else None
+        if client_provider is None and host in CLOUDFLARE_ENDPOINTS:
+            # Keep the gateway distinct from the inference provider. Never export
+            # the full URL: its path/query/userinfo can contain IDs or credentials.
+            yield SpanAttributes.SERVER_ADDRESS, host
+            if (port := getattr(base_url, "port", None)) is not None:
+                yield SpanAttributes.SERVER_PORT, port
+            provider = provider_from_cloudflare(
+                host=host,
+                path=base_url.path,
+                model=request_parameters.get("model"),
+            )
+            if provider is not None:
+                yield SpanAttributes.GEN_AI_PROVIDER_NAME, provider
+            return
         yield SpanAttributes.GEN_AI_PROVIDER_NAME, self._provider_for_instance(instance)
         try:
             # Host attribution alone does not make a plain OpenAI client Azure-specific.
@@ -614,6 +636,11 @@ def _parse_request_args(
                 if not isinstance(value, Omit)
             }
     request_parameters: Mapping[str, Any] = json_data if isinstance(json_data, Mapping) else {}
+    # The SDK applies extra_body after json_data. Honor a model override so a
+    # dynamic Cloudflare route is never labelled from the superseded argument.
+    extra_json = getattr(args[1], "extra_json", None)
+    if isinstance(extra_json, Mapping) and "model" in extra_json:
+        request_parameters = {**request_parameters, "model": extra_json["model"]}
     # FIXME: Because request parameters is just a Mapping, it can contain any value as long as it
     # serializes correctly in an HTTP request body. For example, Enum values may be present if a
     # third-party library puts them there. Enums can turn into their intended string values via
