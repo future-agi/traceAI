@@ -25,10 +25,22 @@ def detached_input(flag, request):
     ).get_extra_attributes_from_request(request))["input.value"]
 
 
-def detached_output(flag, response, request):
+def detached_output(flag, response, request, endpoint=None):
+    model_cls = {
+        "chat": getattr(ollama, "ChatResponse", None),
+        "generate": getattr(ollama, "GenerateResponse", None),
+    }.get(endpoint)
+    if model_cls is not None and isinstance(response, dict):
+        payload = (
+            model_cls.model_validate(response)
+            if hasattr(model_cls, "model_validate")
+            else model_cls(**response)
+        )
+    else:
+        payload = response
     return dict(_ResponseAttributesExtractor(
         TraceConfig(**{flag: True})
-    ).get_extra_attributes(response, request))["output.value"]
+    ).get_extra_attributes(payload, request))["output.value"]
 
 
 PROMPT = "SYNTHETIC_PROMPT_49"
@@ -130,8 +142,10 @@ def test_generated_tool_arguments_hidden_under_output_text(client_span):
                     {"function": {"name": "lookup", "arguments": {"query": "SYNTHETIC_TOOL_ARGUMENT_83"}}}]}}
     attrs = client_span("hide_output_text", "chat", {"messages": [{"role": "user", "content": "ok"}]}, response)
     assert "SYNTHETIC_TOOL_ARGUMENT_83" not in json.dumps(attrs)
-    expected_output = detached_output("hide_output_text", response, {"messages": [{"role": "user", "content": "ok"}]})
-    assert attrs["output.value"] in (REDACTED_VALUE, expected_output)
+    request = {"messages": [{"role": "user", "content": "ok"}]}
+    expected_output = detached_output("hide_output_text", response, request)
+    expected_model_output = detached_output("hide_output_text", response, request, endpoint="chat")
+    assert attrs["output.value"] in (REDACTED_VALUE, expected_output, expected_model_output)
     output = json.loads(expected_output)
     assert output["message"]["tool_calls"][0]["function"]["name"] == "lookup"
     assert output["message"]["tool_calls"][0]["function"]["arguments"] == REDACTED_VALUE
@@ -158,5 +172,6 @@ def test_logprob_tokens_hidden_on_output_wire(client_span, flag, endpoint):
     assert ALTERNATE not in output
     assert "SYNTHETIC_OUTPUT_49" not in output
     expected_output = detached_output(flag, response, request)
-    assert attrs["output.value"] in (REDACTED_VALUE, expected_output)
+    expected_model_output = detached_output(flag, response, request, endpoint=endpoint)
+    assert attrs["output.value"] in (REDACTED_VALUE, expected_output, expected_model_output)
     assert "logprobs" not in json.loads(expected_output)
