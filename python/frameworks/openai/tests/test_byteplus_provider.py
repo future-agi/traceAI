@@ -286,8 +286,8 @@ def test_byteplus_host_normalization(host):
 @pytest.mark.parametrize(
     "host",
     [
-        "ark.ap-southeast.bytepluses.com.evil.example",
-        "ark.eu-west.bytepluses.com.evil.example",
+        "ark.ap-southeast.bytepluses.com.proxy.example.com",
+        "ark.eu-west.bytepluses.com.proxy.example.com",
         "proxy.ark.ap-southeast.bytepluses.com",
         "notark.ap-southeast.bytepluses.com",
         "ark.unknown.bytepluses.com",

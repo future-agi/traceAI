@@ -243,7 +243,7 @@ def test_documented_model_routes(wire_spans, base_url, model, provider):
 
 @pytest.mark.parametrize("base_url", [COMPAT, REST])
 @pytest.mark.parametrize(
-    "model", ["unknown/gpt-4.1", "gemini-3-flash", "google/", "google.evil/gemini"]
+    "model", ["unknown/gpt-4.1", "gemini-3-flash", "google/", "google.other/gemini"]
 )
 def test_unknown_model_does_not_guess(wire_spans, base_url, model):
     call(base_url, model)
@@ -292,9 +292,9 @@ def test_missing_or_invalid_model_has_no_provider(model):
     [
         ("https://api.openai.com/v1", "openai"),
         ("https://generativelanguage.googleapis.com/v1beta/openai", "google"),
-        ("https://gateway.ai.cloudflare.com.evil.example/v1/a/g/compat", "openai"),
+        ("https://gateway.ai.cloudflare.com.proxy.example.com/v1/a/g/compat", "openai"),
         (
-            "https://api.cloudflare.com.evil.example/client/v4/accounts/a/ai/v1",
+            "https://api.cloudflare.com.proxy.example.com/client/v4/accounts/a/ai/v1",
             "openai",
         ),
         ("http://localhost:9999/v1", "openai"),
