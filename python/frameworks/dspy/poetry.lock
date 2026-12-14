@@ -581,14 +581,14 @@ test = ["pytest (>=6)"]
 
 [[package]]
 name = "fi-instrumentation-otel"
-version = "1.2.2"
+version = "1.5.0"
 description = "OpenTelemetry tracing for AI applications: tracer setup, span helpers, exporters, and semantic conventions for Future AGI."
 optional = false
-python-versions = "<3.14,>3.9"
+python-versions = "<3.16,>=3.10"
 groups = ["main"]
 files = [
-    {file = "fi_instrumentation_otel-1.2.2-py3-none-any.whl", hash = "sha256:25cf88f93e33aa928d4fae0f631afe8a32565639490862b715869e0633becbaf"},
-    {file = "fi_instrumentation_otel-1.2.2.tar.gz", hash = "sha256:b675df47d7a03c506fbd2e4b0420fe4f74d12a6353a88b219bfd97797b276d4c"},
+    {file = "fi_instrumentation_otel-1.5.0-py3-none-any.whl", hash = "sha256:90f3fa59c8e1fa0ec0953e02b5ab985567317366078b9cf155d08fa14af71d80"},
+    {file = "fi_instrumentation_otel-1.5.0.tar.gz", hash = "sha256:a669aa1bbcb41f79c6206222622450ba3603032368334da9c416c8c2e3c20183"},
 ]
 
 [package.dependencies]
@@ -3351,4 +3351,4 @@ type = ["pytest-mypy"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10, <3.13"
-content-hash = "20b2b8b700b17ba53be1bc950837c3f96a0c1ba6cf3595b328ba3064f216ffc9"
+content-hash = "8a19bad5d727f25a7261814ac392a5faed8e68a5de9089a05b37531a63cd577d"

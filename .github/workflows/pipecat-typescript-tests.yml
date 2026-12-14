@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   client-contract:
     name: Pipecat client contract (Node ${{ matrix.node }})
@@ -49,10 +53,11 @@ jobs:
       - name: Prepare a clean tarball consumer
         run: |
           mkdir -p "$RUNNER_TEMP/pipecat-package"
+          pnpm --dir packages/fi-core pack --out "$RUNNER_TEMP/fi-core.tgz"
           pnpm --dir packages/traceai_pipecat pack --pack-destination "$RUNNER_TEMP/pipecat-package"
           tarballs=("$RUNNER_TEMP/pipecat-package/"*.tgz)
           test "${#tarballs[@]}" -eq 1
-          node packages/traceai_pipecat/test/prepare-packed.cjs "${tarballs[0]}" "$RUNNER_TEMP/pipecat-consumer"
+          node packages/traceai_pipecat/test/prepare-packed.cjs "${tarballs[0]}" "$RUNNER_TEMP/pipecat-consumer" "$RUNNER_TEMP/fi-core.tgz"
           git diff --exit-code -- pnpm-lock.yaml
       - name: Test installed tarball with loopback-only networking
         run: |
