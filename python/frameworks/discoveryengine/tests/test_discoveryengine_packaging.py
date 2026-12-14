@@ -103,7 +103,8 @@ def test_classifiers_and_python_range_match_the_tested_versions():
 def test_versions_agree():
     assert re.search(r'^version = "{0}"$'.format(re.escape(__version__)), PYPROJECT.read_text(), re.M)
     assert CHANGELOG.read_text().splitlines()[0] == "# Changelog"
-    assert "## {0}".format(__version__) in CHANGELOG.read_text()
+    # Hand-written "## x.y.z" or release-please "## [x.y.z](compare-url) (date)".
+    assert re.search(r"^## \[?{0}\]?(?:\(|\s|$)".format(re.escape(__version__)), CHANGELOG.read_text(), re.M)
 
 
 def _attribute_constants():
@@ -130,5 +131,7 @@ def test_the_readme_states_the_caps_the_code_applies():
     assert "1 KB" in readme
     # No stack trace is recorded, so there is no stack trace cap.
     assert not hasattr(_wrappers, "MAX_STACKTRACE_BYTES")
-    assert "16 KB" not in readme
+    assert _wrappers.MAX_CONTENT_BYTES == 16 * 1024
+    assert "16 KB" in readme
+    assert "capture_content=True" in readme
     assert "`exception.stacktrace` is never written" in readme

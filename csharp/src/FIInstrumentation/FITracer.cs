@@ -158,9 +158,19 @@ public class FITracer
     /// </summary>
     public FISpan StartSpan(string name, FISpanKind kind)
     {
-        var activity = _activitySource.StartActivity(name, ActivityKind.Internal)
-            ?? throw new InvalidOperationException(
-                "Failed to create activity. Ensure a TracerProvider with a listener is configured.");
+        if (SuppressTracing.IsSuppressed)
+        {
+            // Do not start an Activity: another listener may sample it even when OTel is suppressed.
+            return new FISpan(new Activity(name) { IsAllDataRequested = false }, _config, recording: false);
+        }
+
+        var activity = _activitySource.StartActivity(name, ActivityKind.Internal);
+        // A head sampler may drop the span or request propagation only. Neither is
+        // an application error, and neither should capture FI attributes or content.
+        if (activity == null)
+            return new FISpan(new Activity(name) { IsAllDataRequested = false }, _config, recording: false);
+        if (!activity.IsAllDataRequested)
+            return new FISpan(activity, _config, recording: false);
 
         activity.SetTag(SemanticConventions.FiSpanKind, kind.ToValue());
         ApplyContextAttributes(activity);
@@ -202,9 +212,9 @@ public class FITracer
 
     // ── Internal helpers ────────────────────────────────────────
 
-    private static void ApplyContextAttributes(Activity activity)
+    private void ApplyContextAttributes(Activity activity)
     {
-        foreach (var (key, value) in ContextAttributes.GetAttributesFromContext())
+        foreach (var (key, value) in ContextAttributes.GetAttributesFromContext(_config))
         {
             activity.SetTag(key, value);
         }
