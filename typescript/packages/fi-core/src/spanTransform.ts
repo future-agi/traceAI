@@ -32,30 +32,21 @@ export class TransformingSpanExporter implements SpanExporter {
   }
 }
 
-/** Preserve SDK getters and method receivers without changing its span. */
+/** Return a plain non-Proxy ReadableSpan view with replaced attributes. */
 export function spanWithAttributes(
   span: ReadableSpan,
   attributes: ReadableSpan["attributes"],
 ): ReadableSpan {
-  const descriptor = Object.getOwnPropertyDescriptor(span, "attributes");
-  if (descriptor && !descriptor.configurable && !descriptor.writable && !descriptor.set) {
-    // A frozen span cannot be proxied with different attributes; copy its
-    // public ReadableSpan fields instead.
-    return {
-      name: span.name, kind: span.kind, spanContext: () => span.spanContext(),
-      parentSpanContext: span.parentSpanContext, startTime: span.startTime,
-      endTime: span.endTime, status: span.status, attributes, links: span.links,
-      events: span.events, duration: span.duration, ended: span.ended,
-      resource: span.resource, instrumentationScope: span.instrumentationScope,
-      droppedAttributesCount: span.droppedAttributesCount,
-      droppedEventsCount: span.droppedEventsCount, droppedLinksCount: span.droppedLinksCount,
-    };
-  }
-  return new Proxy(span, {
-    get(target, property) {
-      if (property === "attributes") return attributes;
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
+  // Always return a plain data-property copy (never a Proxy) so export-privacy's
+  // proxy-rejecting descriptor inspection preserves resource and span fields,
+  // while keeping spanContext bound to the original span without mutating it.
+  return {
+    name: span.name, kind: span.kind, spanContext: () => span.spanContext(),
+    parentSpanContext: span.parentSpanContext, startTime: span.startTime,
+    endTime: span.endTime, status: span.status, attributes, links: span.links,
+    events: span.events, duration: span.duration, ended: span.ended,
+    resource: span.resource, instrumentationScope: span.instrumentationScope,
+    droppedAttributesCount: span.droppedAttributesCount,
+    droppedEventsCount: span.droppedEventsCount, droppedLinksCount: span.droppedLinksCount,
+  };
 }
