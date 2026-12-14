@@ -4,15 +4,17 @@ from enum import Enum
 from typing import Any, Dict, Iterable, Iterator, Mapping, Tuple, TypeVar
 
 from fi_instrumentation import TraceConfig, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     MessageAttributes,
+    MessageContentAttributes,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
 )
-from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry.util.types import AttributeValue
+
 from traceai_groq._utils import (
     _as_input_attributes,
     _extract_eval_input,
@@ -109,6 +111,7 @@ class _RequestAttributesExtractor:
                 f"Failed to get input attributes from request parameters of "
                 f"type {type(request_parameters)}"
             )
+            raise
 
     def get_extra_attributes_from_request(
         self,
@@ -138,41 +141,77 @@ class _RequestAttributesExtractor:
             and not isinstance(input_messages, OneShotIterator)
         ):
             for index, input_message in list(enumerate(input_messages)):
-                for key, value in self._get_attributes_from_message_param(input_message):
+                for key, value in self._get_attributes_from_message_param(
+                    input_message
+                ):
                     yield f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}.{key}", value
 
     def _get_attributes_from_message_param(
         self,
         message: Mapping[str, Any],
     ) -> Iterator[Tuple[str, AttributeValue]]:
-        if not hasattr(message, "get"):
-            return
-        if role := get_attribute_value(message, "role"):
+        if role := get_attribute(message, "role"):
             yield (
                 MessageAttributes.MESSAGE_ROLE,
                 role.value if isinstance(role, Enum) else role,
             )
-
-        if content := get_attribute_value(message, "content"):
+        if content := get_attribute(message, "content"):
             if isinstance(content, str):
                 yield (
                     MessageAttributes.MESSAGE_CONTENT,
                     content,
                 )
-            elif is_iterable_of(content, dict):
+            elif isinstance(content, Iterable) and not isinstance(
+                content, OneShotIterator
+            ):
                 for index, c in list(enumerate(content)):
                     for key, value in self._get_attributes_from_message_content(c):
-                        yield f"{MessageAttributes.MESSAGE_CONTENTS}.{index}.{key}", value
+                        yield (
+                            f"{MessageAttributes.MESSAGE_CONTENTS}.{index}.{key}",
+                            value,
+                        )
 
-        if name := get_attribute_value(message, "name"):
+        if name := get_attribute(message, "name"):
             yield MessageAttributes.MESSAGE_NAME, name
 
-        if (tool_calls := get_attribute_value(message, "tool_calls")) and isinstance(
-            tool_calls, Iterable
+        if tool_call_id := get_attribute(message, "tool_call_id"):
+            yield MessageAttributes.MESSAGE_TOOL_CALL_ID, tool_call_id
+
+        # Deprecated by Groq
+        if function_call := get_attribute(message, "function_call"):
+            if function_name := get_attribute(function_call, "name"):
+                yield MessageAttributes.MESSAGE_FUNCTION_CALL_NAME, function_name
+            if function_arguments := get_attribute(function_call, "arguments"):
+                yield (
+                    MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON,
+                    function_arguments,
+                )
+
+        if (
+            (tool_calls := get_attribute(message, "tool_calls"))
+            and isinstance(tool_calls, Iterable)
+            and not isinstance(tool_calls, OneShotIterator)
         ):
             for index, tool_call in enumerate(tool_calls):
-                for key, value in self._get_attributes_from_tool_call(tool_call):
-                    yield f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}.{key}", value
+                if (tool_call_id := get_attribute(tool_call, "id")) is not None:
+                    yield (
+                        f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                        f"{ToolCallAttributes.TOOL_CALL_ID}",
+                        tool_call_id,
+                    )
+                if function := get_attribute(tool_call, "function"):
+                    if name := get_attribute(function, "name"):
+                        yield (
+                            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}",
+                            name,
+                        )
+                    if arguments := get_attribute(function, "arguments"):
+                        yield (
+                            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
+                            arguments,
+                        )
 
     def _get_attributes_from_message_content(
         self,
@@ -180,34 +219,19 @@ class _RequestAttributesExtractor:
     ) -> Iterator[Tuple[str, AttributeValue]]:
         content = dict(content)
         type_ = content.pop("type", None)
+        if type_ is None:
+            return
+
         if type_ == "text":
-            yield f"{MessageAttributes.MESSAGE_CONTENT_TYPE}", "text"
-            if text := content.pop("text", None):
-                yield f"{MessageAttributes.MESSAGE_CONTENT_TEXT}", text
+            if text := content.pop("text"):
+                yield f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "text"
+                yield f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}", text
         elif type_ == "image_url":
-            yield f"{MessageAttributes.MESSAGE_CONTENT_TYPE}", "image"
-            if image := content.pop("image_url", None):
-                for key, value in self._get_attributes_from_image(image):
-                    yield f"{MessageAttributes.MESSAGE_CONTENT_IMAGE}.{key}", value
-
-    def _get_attributes_from_image(
-        self,
-        image: Mapping[str, Any],
-    ) -> Iterator[Tuple[str, AttributeValue]]:
-        if url := get_attribute_value(image, "url"):
-            yield f"{MessageAttributes.MESSAGE_CONTENT_IMAGE_URL}", url
-
-    def _get_attributes_from_tool_call(
-        self,
-        tool_call: Mapping[str, Any],
-    ) -> Iterator[Tuple[str, AttributeValue]]:
-        if function := get_attribute_value(tool_call, "function"):
-            if name := get_attribute_value(function, "name"):
-                yield ToolCallAttributes.TOOL_CALL_FUNCTION_NAME, name
-            if arguments := get_attribute_value(function, "arguments"):
+            if image := content.pop("image_url"):
+                yield f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "image"
                 yield (
-                    ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON,
-                    arguments,
+                    f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}",
+                    image.get("url", ""),
                 )
 
 
@@ -218,7 +242,7 @@ def is_iterable_of(lst: Iterable[object], tp: T) -> bool:
     return isinstance(lst, Iterable) and all(isinstance(x, tp) for x in lst)
 
 
-def get_attribute_value(obj: Any, key: str) -> Any:
+def get_attribute(obj: Any, attr_name: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
-        return obj.get(key)
-    return getattr(obj, key, None)
+        return obj.get(attr_name, default)
+    return getattr(obj, attr_name, default)
