@@ -82,7 +82,8 @@ Completed task snapshots are reconstructed only when the result exposes `value.c
 | Attribute | Where | Source |
 | --- | --- | --- |
 | `session.id` | run and child spans | `agent.agentId` (`agent-<uuid>` local, `bc-<uuid>` cloud), unless your app set a session id through fi-core context; on a create/resume error span only when an agent id was passed |
-| `gen_ai.conversation.id`, `cursor.runtime` | run | the agent id; `local` or `cloud` from the id |
+| `gen_ai.conversation.id` | run and child spans | the agent id, also when your app set a session id |
+| `cursor.runtime` | run | `local` or `cloud` from the id |
 | `cursor.agent.id`, `cursor.run.id` | run and child spans | `agent.agentId`, `run.id` |
 | `cursor.request.id` | run | `RunResult.requestId` / `run.requestId` (a live local run sends no `request` event; one is used when present) |
 | `gen_ai.request.model`, `cursor.model.params` | run, assistant | `send({ model })`, `agent.model`, `run.model`, `RunResult.model` |
