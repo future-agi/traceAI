@@ -98,17 +98,17 @@ class CerebrasInstrumentor(BaseInstrumentor):
         # Wrap synchronous completions
         self._original_completions_create = CompletionsResource.create
         wrap_function_wrapper(
-            module="cerebras.cloud.sdk.resources.chat.completions",
-            name="CompletionsResource.create",
-            wrapper=_CompletionsWrapper(tracer=self._tracer),
+            "cerebras.cloud.sdk.resources.chat.completions",
+            "CompletionsResource.create",
+            _CompletionsWrapper(tracer=self._tracer),
         )
 
         # Wrap asynchronous completions
         self._original_async_completions_create = AsyncCompletionsResource.create
         wrap_function_wrapper(
-            module="cerebras.cloud.sdk.resources.chat.completions",
-            name="AsyncCompletionsResource.create",
-            wrapper=_AsyncCompletionsWrapper(tracer=self._tracer),
+            "cerebras.cloud.sdk.resources.chat.completions",
+            "AsyncCompletionsResource.create",
+            _AsyncCompletionsWrapper(tracer=self._tracer),
         )
 
         # Text completions are absent from the minimum supported SDK (1.0.0).
@@ -124,14 +124,14 @@ class CerebrasInstrumentor(BaseInstrumentor):
             text_module.AsyncCompletionsResource.create
         )
         wrap_function_wrapper(
-            module="cerebras.cloud.sdk.resources.completions",
-            name="CompletionsResource.create",
-            wrapper=_CompletionsWrapper(tracer=self._tracer, text=True),
+            "cerebras.cloud.sdk.resources.completions",
+            "CompletionsResource.create",
+            _CompletionsWrapper(tracer=self._tracer, text=True),
         )
         wrap_function_wrapper(
-            module="cerebras.cloud.sdk.resources.completions",
-            name="AsyncCompletionsResource.create",
-            wrapper=_AsyncCompletionsWrapper(tracer=self._tracer, text=True),
+            "cerebras.cloud.sdk.resources.completions",
+            "AsyncCompletionsResource.create",
+            _AsyncCompletionsWrapper(tracer=self._tracer, text=True),
         )
 
     def _uninstrument(self, **kwargs: Any) -> None:

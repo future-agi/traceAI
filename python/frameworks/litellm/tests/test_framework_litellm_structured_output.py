@@ -41,7 +41,9 @@ def completion_case(request, monkeypatch):
     function_name, streaming = request.param
     span = MagicMock(spec=trace_api.Span)
     tracer = MagicMock()
-    tracer.start_as_current_span.return_value.__enter__.return_value = span
+    # The wrappers start the span explicitly and end it themselves, so that a
+    # stream span can stay open until the caller finishes consuming it.
+    tracer.start_span.return_value = span
     instrumentor = LiteLLMInstrumentor()
     monkeypatch.setattr(instrumentor, "_tracer", tracer, raising=False)
 
@@ -67,7 +69,6 @@ def completion_case(request, monkeypatch):
             original=original,
             response=response,
             span=span,
-            span_context=tracer.start_as_current_span.return_value,
             kwargs={
                 "model": "gpt-4o-mini",
                 "messages": [{"role": "user", "content": "Return value 1"}],
@@ -177,14 +178,8 @@ def test_application_error_is_preserved(completion_case):
 
     assert raised.value is error
     _assert_forwarded_once(case)
-    if case.streaming:
-        # The real span context records the exception exactly once. A mock
-        # context must receive the same exception rather than record it twice.
-        case.span_context.__exit__.assert_called_once()
-        exc_type, exc_value, traceback = case.span_context.__exit__.call_args.args
-        assert exc_type is type(error)
-        assert exc_value is error
-        assert traceback is not None
-        case.span.record_exception.assert_not_called()
-    else:
-        case.span.record_exception.assert_called_once_with(error)
+    # Streaming or not, the failed call records the exception exactly once and
+    # ends its span exactly once.
+    case.span.record_exception.assert_called_once_with(error)
+    case.span.set_status.assert_called_with(trace_api.StatusCode.ERROR)
+    case.span.end.assert_called_once_with()

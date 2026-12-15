@@ -105,34 +105,34 @@ class PineconeInstrumentor(BaseInstrumentor):
 
         # Wrap methods
         wrap_function_wrapper(
-            module=index_class,
-            name="query",
-            wrapper=QueryWrapper(tracer=tracer, config=config),
+            index_class,
+            "query",
+            QueryWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
-            module=index_class,
-            name="upsert",
-            wrapper=UpsertWrapper(tracer=tracer, config=config),
+            index_class,
+            "upsert",
+            UpsertWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
-            module=index_class,
-            name="delete",
-            wrapper=DeleteWrapper(tracer=tracer, config=config),
+            index_class,
+            "delete",
+            DeleteWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
-            module=index_class,
-            name="fetch",
-            wrapper=FetchWrapper(tracer=tracer, config=config),
+            index_class,
+            "fetch",
+            FetchWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
-            module=index_class,
-            name="update",
-            wrapper=UpdateWrapper(tracer=tracer, config=config),
+            index_class,
+            "update",
+            UpdateWrapper(tracer=tracer, config=config),
         )
         wrap_function_wrapper(
-            module=index_class,
-            name="describe_index_stats",
-            wrapper=DescribeIndexStatsWrapper(tracer=tracer, config=config),
+            index_class,
+            "describe_index_stats",
+            DescribeIndexStatsWrapper(tracer=tracer, config=config),
         )
 
         logger.debug("Pinecone instrumentation enabled")

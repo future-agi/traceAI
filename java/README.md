@@ -295,6 +295,7 @@ Each name below is an artifact in the Maven reactor. Provider/framework dependen
 | Retrieval | Azure AI Search (synchronous SDK 12.x; compilation floor 12.0.3, newest validated 12.1.1) | `traceai-java-azure-search-v12` |
 | Retrieval | PostgreSQL pgvector | `traceai-java-pgvector` |
 | Retrieval | Elasticsearch | `traceai-java-elasticsearch` |
+| Framework | Koog JVM (native OpenTelemetry adapter) | `traceai-java-koog` |
 | Framework | LangChain4j | `traceai-langchain4j` |
 | Framework | Spring AI | `traceai-spring-ai` |
 | Framework | Spring Boot auto-configuration | `traceai-spring-boot-starter` |

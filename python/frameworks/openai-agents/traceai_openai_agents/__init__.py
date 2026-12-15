@@ -12,6 +12,23 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+def _attachment_manager(kwargs: Any) -> Any:
+    """The shared manager passed as ``attachments`` (or ``attachment_manager``), if it can admit.
+
+    A missing, disabled or pre-attachments core leaves tracing exactly as before.
+    """
+    manager = kwargs.get("attachments")
+    if manager is None:
+        manager = kwargs.get("attachment_manager")
+    if manager is None:
+        return None
+    try:
+        from fi_instrumentation.attachments.media_capture import active
+    except ImportError:
+        return None
+    return manager if active(manager) else None
+
+
 class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
     """Bridge the official OpenAI Agents tracing processor to OpenTelemetry.
 
@@ -41,7 +58,15 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
 
         from traceai_openai_agents._processor import FiTracingProcessor
 
-        processor = FiTracingProcessor(cast(Tracer, tracer), tracer_provider=tracer_provider)
+        # The provider-owned shared manager, passed as ``attachments`` (auto also passes
+        # ``attachment_manager``). Nothing is captured unless an enabled manager is supplied.
+        processor = FiTracingProcessor(
+            cast(Tracer, tracer),
+            tracer_provider=tracer_provider,
+            attachments=_attachment_manager(kwargs),
+            trace_config=config,
+            attachment_capture=kwargs.get("attachment_capture"),
+        )
         if exclusive_processor:
             from agents import set_trace_processors
 

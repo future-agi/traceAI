@@ -338,4 +338,35 @@ public class ExportSnapshotPrivacyTests : InitIsolation
         Assert.Empty(safe.TagObjects); Assert.Empty(safe.Events); Assert.Empty(safe.Links); Assert.Null(safe.TraceStateString); Assert.Null(safe.StatusDescription);
         Assert.Equal("retained-unless-failure",original.GetTagItem("safe")); Assert.Equal(5000,original.Events.Count());
     }
+
+    public static IEnumerable<object[]> CollidingExportedTagNameRows()
+    {
+        yield return new object[]
+        {
+            new[] { "K7Q2X9WMapi_key", "Q7Q2X9WMmodel" },
+            new KeyValuePair<string,object?>[]
+            {
+                new("K7Q2X9WMapi_key=v", "first"),
+                new("Q7Q2X9WMmodel=v", "second"),
+            },
+            "<redacted>=v",
+            WirePrivacy.Redacted,
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(CollidingExportedTagNameRows))]
+    public void SpanTagsExportingToSameNameKeepRedactedValue(
+        string[] secrets, KeyValuePair<string,object?>[] tags, string expectedKey, string expectedValue)
+    {
+        foreach(var secret in secrets) TraceAIAuto.RegisterSecret(secret);
+        var privacy=new AutoProcessor(new AutoConfig(Options()));
+        using var original=new Activity("colliding-tags").Start();
+        foreach(var tag in tags) original.SetTag(tag.Key, tag.Value);
+        var batch=new Batch<Activity>([original], 1);
+        Activity copy=Assert.Single(privacy.PrepareExport(in batch, Resource.Empty).Spans);
+        var exported=Assert.Single(copy.TagObjects, tag=>tag.Key!="traceai.capture.layer");
+        Assert.Equal(expectedKey, exported.Key);
+        Assert.Equal(expectedValue, exported.Value);
+    }
 }

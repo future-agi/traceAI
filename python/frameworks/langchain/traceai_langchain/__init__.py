@@ -68,33 +68,33 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
         self._tracer: Optional[LangChainFiTracer] = LangChainFiTracer(self.fi_tracer)
         self._original_callback_manager_init = BaseCallbackManager.__init__
         wrap_function_wrapper(
-            module="langchain_core.callbacks",
-            name="BaseCallbackManager.__init__",
-            wrapper=_BaseCallbackManagerInit(self._tracer),
+            "langchain_core.callbacks",
+            "BaseCallbackManager.__init__",
+            _BaseCallbackManagerInit(self._tracer),
         )
         self._original_chat_generate_with_cache = BaseChatModel._generate_with_cache
         wrap_function_wrapper(
-            module="langchain_core.language_models.chat_models",
-            name="BaseChatModel._generate_with_cache",
-            wrapper=_ChatModelGenerateWrapper(self._tracer),
+            "langchain_core.language_models.chat_models",
+            "BaseChatModel._generate_with_cache",
+            _ChatModelGenerateWrapper(self._tracer),
         )
         self._original_chat_agenerate_with_cache = BaseChatModel._agenerate_with_cache
         wrap_function_wrapper(
-            module="langchain_core.language_models.chat_models",
-            name="BaseChatModel._agenerate_with_cache",
-            wrapper=_ChatModelAsyncGenerateWrapper(self._tracer),
+            "langchain_core.language_models.chat_models",
+            "BaseChatModel._agenerate_with_cache",
+            _ChatModelAsyncGenerateWrapper(self._tracer),
         )
         self._original_chat_stream = BaseChatModel.stream
         wrap_function_wrapper(
-            module="langchain_core.language_models.chat_models",
-            name="BaseChatModel.stream",
-            wrapper=_ChatModelStreamWrapper(self._tracer),
+            "langchain_core.language_models.chat_models",
+            "BaseChatModel.stream",
+            _ChatModelStreamWrapper(self._tracer),
         )
         self._original_chat_astream = BaseChatModel.astream
         wrap_function_wrapper(
-            module="langchain_core.language_models.chat_models",
-            name="BaseChatModel.astream",
-            wrapper=_ChatModelAsyncStreamWrapper(self._tracer),
+            "langchain_core.language_models.chat_models",
+            "BaseChatModel.astream",
+            _ChatModelAsyncStreamWrapper(self._tracer),
         )
         try:
             from langchain_core.language_models.llms import BaseLLM
@@ -104,18 +104,18 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
         if BaseLLM is not None and hasattr(BaseLLM, "_generate_helper"):
             self._original_llm_generate_helper = BaseLLM._generate_helper
             wrap_function_wrapper(
-                module="langchain_core.language_models.llms",
-                name="BaseLLM._generate_helper",
-                wrapper=_LLMGenerateHelperWrapper(self._tracer),
+                "langchain_core.language_models.llms",
+                "BaseLLM._generate_helper",
+                _LLMGenerateHelperWrapper(self._tracer),
             )
         else:
             self._original_llm_generate_helper = None
         if BaseLLM is not None and hasattr(BaseLLM, "_agenerate_helper"):
             self._original_llm_agenerate_helper = BaseLLM._agenerate_helper
             wrap_function_wrapper(
-                module="langchain_core.language_models.llms",
-                name="BaseLLM._agenerate_helper",
-                wrapper=_LLMAsyncGenerateHelperWrapper(self._tracer),
+                "langchain_core.language_models.llms",
+                "BaseLLM._agenerate_helper",
+                _LLMAsyncGenerateHelperWrapper(self._tracer),
             )
         else:
             self._original_llm_agenerate_helper = None
@@ -123,9 +123,9 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(self._tracer),
             )
         else:
             self._original_protect = None

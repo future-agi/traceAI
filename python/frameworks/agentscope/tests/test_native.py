@@ -1,7 +1,6 @@
 """Real AgentScope objects and middleware; synthetic next handlers, no vendor calls."""
 
 import asyncio
-import re
 from importlib.metadata import version
 
 import pytest
@@ -21,16 +20,36 @@ from agentscope.state import AgentState
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from packaging.version import Version
 from traceai_agentscope import TracingMiddleware, configure
 from traceai_agentscope._projection import TOOL_ERROR
 
-# AgentScope 2.0.13 and later end a cancelled or early-closed operation without an error
-# status; earlier versions mark it ERROR. The exported status follows AgentScope.
-INTERRUPTED_STATUS = (
-    StatusCode.UNSET
-    if tuple(map(int, re.match(r"(\d+)\.(\d+)\.(\d+)", version("agentscope")).groups())) >= (2, 0, 13)
-    else StatusCode.ERROR
+
+def _interrupted_status(agentscope_version: str) -> StatusCode:
+    # AgentScope 2.0.13 and later end a cancelled or early-closed operation without an error
+    # status; earlier versions mark it ERROR. The exported status follows AgentScope.
+    return (
+        StatusCode.UNSET
+        if Version(agentscope_version) >= Version("2.0.13")
+        else StatusCode.ERROR
+    )
+
+
+INTERRUPTED_STATUS = _interrupted_status(version("agentscope"))
+
+
+@pytest.mark.parametrize(
+    ("agentscope_version", "expected"),
+    [
+        ("2.0.10", StatusCode.ERROR),
+        ("2.0.12", StatusCode.ERROR),
+        ("2.0.13rc1", StatusCode.ERROR),
+        ("2.0.13", StatusCode.UNSET),
+        ("2.0.14", StatusCode.UNSET),
+    ],
 )
+def test_interrupted_status_version_boundary(agentscope_version, expected):
+    assert _interrupted_status(agentscope_version) == expected
 
 
 def make_agent(middleware=None):

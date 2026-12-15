@@ -300,6 +300,68 @@ that supports `hide_error_details`.
   and text/SRT/VTT transcription formats are outside this audio extraction contract.
   Use the parsed JSON or SSE transcription route above for audio tracing.
 
+## Cloudflare AI Gateway
+
+Use the same `OpenAIInstrumentor` with Cloudflare's [REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/) base URL, `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1`. Existing `/v1/{account_id}/{gateway_id}/compat` clients on `gateway.ai.cloudflare.com` remain supported; Cloudflare recommends the REST API for new integrations.
+
+On these endpoints, documented model prefixes identify the requested provider: `openai/`, `anthropic/`, `google/` or `google-ai-studio/`, and `xai/` or `grok/`. Workers AI's `@cf/` prefix identifies Cloudflare, not the model's author. Dynamic routes (`dynamic/{route}`), unknown prefixes and unsupported Cloudflare paths leave `gen_ai.provider.name` unset rather than guessing. `server.address` (and a non-default `server.port`) retains the Cloudflare endpoint; account IDs, gateway IDs, query strings and URL credentials are not captured as endpoint attributes.
+
+Cloudflare's native gateway export is a separate tracing route. Enabling both produces separate application and gateway spans; this instrumentor does not deduplicate them.
+
+## BytePlus ModelArk
+
+Use the same `OpenAIInstrumentor` with BytePlus's OpenAI-compatible Chat API;
+no separate BytePlus instrumentation package is needed. Set `ARK_API_KEY` and
+`ARK_MODEL` to your ModelArk platform key and model or endpoint ID, alongside
+`FI_API_KEY` and `FI_SECRET_KEY` for Future AGI.
+
+```python
+import os
+
+from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
+from openai import OpenAI
+from traceai_openai import OpenAIInstrumentor
+
+trace_provider = register(
+    project_type=ProjectType.OBSERVE,
+    project_name="byteplus-chat",
+)
+OpenAIInstrumentor().instrument(tracer_provider=trace_provider)
+
+try:
+    with OpenAI(
+        api_key=os.environ["ARK_API_KEY"],
+        base_url="https://ark.ap-southeast.bytepluses.com/api/v3",
+    ) as client:
+        response = client.chat.completions.create(
+            model=os.environ["ARK_MODEL"],
+            messages=[{"role": "user", "content": "Suggest a name for a travel app."}],
+        )
+        print(response.choices[0].message.content)
+finally:
+    trace_provider.force_flush()
+    trace_provider.shutdown()
+```
+
+The [documented regional hosts](https://docs.byteplus.com/docs/ModelArk/2191806)
+`ark.ap-southeast.bytepluses.com` (Johor) and `ark.eu-west.bytepluses.com`
+(Dublin) are attributed to `gen_ai.provider.name=byteplus`. Use the host for
+your key and endpoint's region. The `/api/v3` endpoint is ModelArk's platform
+API, not the Coding Plan endpoint; the wrong endpoint can incur separate charges.
+
+This recipe covers Python Chat Completions: synchronous and asynchronous calls,
+streaming text, non-streaming tool-call outputs, and token usage when returned.
+For streaming usage, pass `stream_options={"include_usage": True}` and consume
+the stream. Streaming tool-call spans include tool definitions and usage, but
+the shared instrumentor does not currently record their generated tool arguments.
+Tool execution needs its own instrumentation. This is not instrumentation for
+`arkruntime.Ark`, reasoning content, or other proprietary ModelArk APIs.
+
+Prompts, completions, tool definitions and request parameters are captured by
+default. Review [traceAI privacy settings](https://docs.futureagi.com/docs/tracing)
+before sending sensitive content.
+
 ## Vercel AI Gateway
 
 Use the same `OpenAIInstrumentor` for Chat Completions sent to Vercel AI Gateway;

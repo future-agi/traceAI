@@ -4,6 +4,7 @@ from fi_instrumentation import FITracer, TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from traceai_smolagents._wrappers import (
+    _Media,
     _ModelWrapper,
     _ModelStreamWrapper,
     _RunWrapper,
@@ -15,6 +16,23 @@ from traceai_smolagents.version import __version__
 from wrapt import wrap_function_wrapper
 
 _instruments = ("smolagents >= 1.2.2",)
+
+
+def _attachment_manager(kwargs: Any) -> Any:
+    """The shared manager passed as ``attachments`` (or ``attachment_manager``), if it can admit.
+
+    A missing, disabled or pre-attachments core leaves tracing exactly as before.
+    """
+    manager = kwargs.get("attachments")
+    if manager is None:
+        manager = kwargs.get("attachment_manager")
+    if manager is None:
+        return None
+    try:
+        from fi_instrumentation.attachments.media_capture import active
+    except ImportError:
+        return None
+    return manager if active(manager) else None
 
 
 class SmolagentsInstrumentor(BaseInstrumentor):
@@ -44,13 +62,16 @@ class SmolagentsInstrumentor(BaseInstrumentor):
             trace_api.get_tracer(__name__, __version__, tracer_provider),
             config=config,
         )
+        # The provider-owned shared manager, passed as ``attachments`` (auto also passes
+        # ``attachment_manager``). Nothing is captured unless an enabled manager is supplied.
+        media = _Media(_attachment_manager(kwargs), config, kwargs.get("attachment_capture"))
 
         run_wrapper = _RunWrapper(tracer=self._tracer)
         self._original_run_method = getattr(MultiStepAgent, "run", None)
         wrap_function_wrapper(
-            module="smolagents",
-            name="MultiStepAgent.run",
-            wrapper=run_wrapper,
+            "smolagents",
+            "MultiStepAgent.run",
+            run_wrapper,
         )
 
         # Patch the actual execution entry points, not inherited aliases.
@@ -69,7 +90,7 @@ class SmolagentsInstrumentor(BaseInstrumentor):
         for model_subclass in exported_model_subclasses:
             method = "generate" if hasattr(model_subclass, "generate") else "__call__"
             wrappers = {
-                method: _ModelWrapper(tracer=self._tracer, method_name=method),
+                method: _ModelWrapper(tracer=self._tracer, method_name=method, media=media),
                 "generate_stream": _ModelStreamWrapper(tracer=self._tracer, config=config),
             }
             for method_name, wrapper in wrappers.items():
@@ -80,12 +101,12 @@ class SmolagentsInstrumentor(BaseInstrumentor):
                 self._original_model_call_methods[(model_subclass, method_name)] = vars(model_subclass)[method_name]
                 wrap_function_wrapper(model_subclass, method_name, wrapper)
 
-        tool_call_wrapper = _ToolCallWrapper(tracer=self._tracer)
+        tool_call_wrapper = _ToolCallWrapper(tracer=self._tracer, media=media)
         self._original_tool_call_method = getattr(Tool, "__call__", None)
         wrap_function_wrapper(
-            module="smolagents",
-            name="Tool.__call__",
-            wrapper=tool_call_wrapper,
+            "smolagents",
+            "Tool.__call__",
+            tool_call_wrapper,
         )
 
         from smolagents import local_python_executor

@@ -27,6 +27,7 @@ from anthropic import AsyncStream, Stream
 from anthropic._response import BaseAPIResponse
 from anthropic.types import Message, MessageTokensCount, TextBlock, ToolUseBlock
 from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -93,12 +94,52 @@ class _WithTracer(ABC):
         tracer: trace_api.Tracer,
         *args: Any,
         native_tracing: Optional[_NativeTracing] = None,
+        attachments: Any = None,
+        config: Any = None,
         **kwargs: Any,
     ) -> None:
 
         super().__init__(*args, **kwargs)
         self._tracer = tracer
         self._native_tracing = native_tracing
+        # Provider-owned shared attachment manager, or None (no capture, no imports).
+        self._attachments = attachments
+        self._config = config
+
+    @contextmanager
+    def _start_messages_media_span(self, span_name: str, arguments: Mapping[str, Any]) -> Iterator[_WithSpan]:
+        """Messages span with attachment capture: content attributes are set after capture,
+        from a telemetry-only copy whose admitted media blocks are fi-attachment URIs."""
+        with self._start_as_current_span(
+            span_name=span_name,
+            attributes=dict(
+                chain(
+                    get_attributes_from_context(),
+                    _get_llm_model_name_from_input(arguments),
+                    _get_llm_provider(),
+                    _get_llm_system(),
+                    _get_llm_span_kind(),
+                )
+            ),
+        ) as span:
+            telemetry = arguments
+            try:
+                from traceai_anthropic._attachments import (
+                    capture_anthropic_attachments,
+                    project_anthropic_media,
+                )
+
+                captured = capture_anthropic_attachments(
+                    self._attachments, span._span, arguments, trace_config=self._config
+                )
+                telemetry = project_anthropic_media(arguments, captured)
+            except Exception:
+                logger.debug("Attachment capture unavailable", exc_info=True)
+            try:
+                span.set_attributes(_content_attributes(telemetry, config=self._config))
+            except Exception:
+                logger.warning("Failed to set input attributes")
+            yield span
 
     def _without_native_span(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
         """The original method for this call, with the SDK's duplicate native span turned off."""
@@ -193,7 +234,7 @@ class _CompletionsWrapper(_BaseWrapper):
                     _get_inputs(llm_filtered_input_messages),
                     _get_llm_invocation_parameters(llm_invocation_parameters),
                     _get_llm_tools(llm_invocation_parameters),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -266,7 +307,7 @@ class _AsyncCompletionsWrapper(_WithTracer):
                     _get_inputs(filtered_llm_input_messages),
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -318,6 +359,14 @@ class _MessagesWrapper(_BaseWrapper):
         wrapped = self._without_native_span(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
+        if self._attachments is not None:
+            with self._start_messages_media_span("Messages", kwargs) as span:
+                try:
+                    response = wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _finish_request_error(span, exception)
+                    raise
+                return _observe_message_response(response, span)
         arguments = kwargs
         llm_input_messages = dict(arguments).pop("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -343,7 +392,7 @@ class _MessagesWrapper(_BaseWrapper):
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -377,6 +426,14 @@ class _AsyncMessagesWrapper(_WithTracer):
         wrapped = self._without_native_span_async(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
+        if self._attachments is not None:
+            with self._start_messages_media_span("AsyncMessages", kwargs) as span:
+                try:
+                    response = await wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _finish_request_error(span, exception)
+                    raise
+                return _observe_message_response(response, span, is_async=True)
         arguments = kwargs
         llm_prompt = dict(arguments).pop("system", None)
         llm_input_messages = dict(arguments).pop("messages", None)
@@ -402,7 +459,7 @@ class _AsyncMessagesWrapper(_WithTracer):
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -482,7 +539,7 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
                     _get_llm_prompts(llm_prompt),
                     _get_llm_input_messages(llm_input_messages),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -506,6 +563,27 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
                 span.set_attribute(SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, output_data)
             span.finish_tracing()
             return response
+
+
+def _content_attributes(arguments: Mapping[str, Any], config: Optional[TraceConfig] = None) -> Dict[str, Any]:
+    """The Messages content attributes, in the same order the non-attachment path sets them."""
+    llm_input_messages = dict(arguments).pop("messages", None)
+    llm_prompt = dict(arguments).pop("system", None)
+    invocation_parameters = _get_invocation_parameters(arguments)
+    extracted_data = _extract_image_data(llm_input_messages)
+    return dict(
+        chain(
+            _get_llm_prompts(llm_prompt),
+            _get_llm_input_messages(llm_input_messages),
+            _get_llm_invocation_parameters(invocation_parameters),
+            _get_llm_tools(invocation_parameters),
+            _get_inputs(extracted_data["filtered_messages"]),
+            _get_image_inputs(extracted_data["input_images"], config=config),
+            _get_eval_input(extracted_data["eval_input"]),
+            _get_raw_input(arguments),
+            _get_query(extracted_data["query"]),
+        )
+    )
 
 
 _MAX_JSON_DEPTH = 32
@@ -630,7 +708,12 @@ def _extract_image_data(messages):
 
         def process_image_item(item):
             source = item.get("source", {})
-            if source.get("type") == "base64":
+            url = source.get("url")
+            if source.get("type") == "url" and isinstance(url, str) and url.startswith("fi-attachment:"):
+                # A captured image (telemetry-only projection) keeps its eval placeholder.
+                input_images.append(url)
+                eval_input.append("{{" + f"{SpanAttributes.INPUT_IMAGES}.{len(input_images) - 1}" + "}}")
+            elif source.get("type") == "base64":
                 data = source.get("data")
                 if data:
                     input_images.append(data)
@@ -683,9 +766,30 @@ def _extract_image_data(messages):
         }
 
 
-def _get_image_inputs(input_images: Optional[List[str]]) -> Iterator[Tuple[str, Any]]:
-    if input_images:
-        yield SpanAttributes.INPUT_IMAGES, safe_json_dumps(input_images)
+def _get_image_inputs(
+    input_images: Optional[List[str]],
+    config: Optional[TraceConfig] = None,
+) -> Iterator[Tuple[str, Any]]:
+    if not input_images:
+        return
+    if config is not None and (
+        config.hide_inputs or config.hide_input_messages or config.hide_input_images
+    ):
+        return
+    max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+    if max_len is not None:
+        filtered = []
+        for img in input_images:
+            if (
+                isinstance(img, str)
+                and not img.startswith(("fi-attachment:", "http://", "https://", "gs://"))
+                and len(img) > max_len
+            ):
+                filtered.append(REDACTED_VALUE)
+            else:
+                filtered.append(img)
+        input_images = filtered
+    yield SpanAttributes.INPUT_IMAGES, safe_json_dumps(input_images)
 
 
 def _get_eval_input(input: Any) -> Iterator[Tuple[str, Any]]:

@@ -164,7 +164,11 @@ def test_provider_forwarded_for_every_registered_name(
     instrumentor, _ = install_instrumentor(library)
     instrumentor.instrument = Mock()
     traceai.init(auto_instrument=[library], verbose=False)
-    instrumentor.instrument.assert_called_once_with(tracer_provider=provider)
+    if traceai._INSTRUMENTOR_REGISTRY[library] in traceai._EXPLICIT_ONLY:
+        instrumentor.instrument.assert_not_called()
+        return
+    instrumentor.instrument.assert_called_once()
+    assert instrumentor.instrument.call_args.kwargs["tracer_provider"] is provider
 
 
 def test_unknown_library_is_nonfatal(providers, capsys):

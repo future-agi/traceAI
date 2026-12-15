@@ -195,6 +195,15 @@ _NON_SPAN_KEYS = frozenset({
     ("_subagent_tracker.py", "tool_calls"),
     ("_subagent_tracker.py", "turns"),
     ("_subagent_tracker.py", "child_subagents"),
+    ("_attachments.py", "<key>"),
+    ("_attachments.py", "content_types"),
+    ("_attachments.py", "operations"),
+    ("_attachments.py", "schema_version"),
+    ("_attachments.py", "sources"),
+    ("_attachments.py", "unsupported"),
+    ("_instrumentor.py", "attachment_capture"),
+    ("_instrumentor.py", "attachments"),
+    ("_instrumentor.py", "trace_config"),
 })
 _PACKAGE = Path(__file__).resolve().parents[1] / "traceai_claude_agent_sdk"
 
