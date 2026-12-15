@@ -725,6 +725,9 @@ final class CredentialPairs {
         String run() {
             StringBuilder out = null;
             int copied = 0, i = 0, dashesColon = -1;
+            // Cursors of the user-information word read (the scheme separator branch): space is the first whitespace at or after the
+            // last word start it was read from (or length); atLast is the last '@' in [the last reset, atFrom), or -1.
+            int space = -1, atFrom = 0, atLast = -1;
             while (i < length) {
                 char c = text.charAt(i);
                 int start = -1, stop = -1;
@@ -759,9 +762,14 @@ final class CredentialPairs {
                     int at = lastAt(text, i + 3, end);
                     if (at < 0) {
                         // A password may hold '/', '?' or '#': a user:password form before a later '@' in the same word runs to it.
-                        int word = i + 3;
-                        while (word < length && word - i < 1024 && !Character.isWhitespace(text.charAt(word))) word++;
-                        int later = lastAt(text, i + 3, word);
+                        // The word is [i + 3, word): it ends at whitespace, the end of the text or i + 1024. Both bounds only grow with
+                        // i, so forward cursors find that whitespace and the last '@' before word, reading each character once per pass
+                        // rather than up to 1024 characters twice for every separator.
+                        if (space < i + 3) { space = i + 3; while (space < length && !Character.isWhitespace(text.charAt(space))) space++; }
+                        int word = Math.min(space, i + 1024);
+                        if (atFrom < i + 3) { atFrom = i + 3; atLast = -1; }
+                        for (; atFrom < word; atFrom++) if (text.charAt(atFrom) == '@') atLast = atFrom;
+                        int later = atLast >= i + 3 ? atLast : -1;
                         int colon = -1;
                         for (int k = i + 3; k < later && colon < 0; k++) if (text.charAt(k) == ':') colon = k;
                         if (later > i + 3 && colon > i + 3) at = later;
