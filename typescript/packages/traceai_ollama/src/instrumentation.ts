@@ -35,6 +35,7 @@ const MODULE_NAME = "ollama";
 // Identify our exact wrappers, including when inherited by the default singleton.
 // This is not an admission flag: separate CJS/ESM constructors need separate patches.
 const patchedFunctions = new WeakSet<object>();
+const activeStreamsByClient = new WeakMap<object, Set<() => void>>();
 let activePatchCount = 0;
 
 interface MethodPatch {
@@ -238,7 +239,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
   protected init() {
     const module = new InstrumentationNodeModuleDefinition(
       MODULE_NAME,
-      [">=0.4.0"],
+      [">=0.4.9"],
       this.patch.bind(this),
       this.unpatch.bind(this),
     );
@@ -271,6 +272,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
       generate: this.createGenerateWrapper(this),
       embed: this.createEmbedWrapper(this),
       embeddings: this.createEmbeddingsWrapper(this),
+      abort: this.createAbortWrapper(),
     };
     for (const owner of [Ollama?.prototype, defaultOllama]) {
       if (!owner) continue;
@@ -291,6 +293,26 @@ export class OllamaInstrumentation extends InstrumentationBase {
       }
     }
     return module;
+  }
+
+  /**
+   * Creates a wrapper for the client-wide abort method so SDKs without per-stream
+   * abort() (0.4.9 through 0.5.1) still finalize active streams with UNSET status.
+   */
+  private createAbortWrapper() {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (original: any): any => {
+      return function patchedAbort(this: unknown, ...args: unknown[]) {
+        const active = this && typeof this === "object" ? activeStreamsByClient.get(this) : undefined;
+        try {
+          return original.apply(this, args);
+        } finally {
+          if (active) {
+            for (const cancel of Array.from(active)) cancel();
+          }
+        }
+      };
+    };
   }
 
   /**
@@ -356,7 +378,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.OK });
             span.end();
           } else if (isAsyncIterator(result)) {
-            return wrapChatStream(result, span);
+            return wrapChatStream(result, span, this);
           }
           return result;
         }).catch((error: Error) => {
@@ -431,7 +453,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.OK });
             span.end();
           } else if (isAsyncIterator(result)) {
-            return wrapGenerateStream(result, span);
+            return wrapGenerateStream(result, span, this);
           }
           return result;
         }).catch((error: Error) => {
@@ -643,6 +665,7 @@ function wrapStream<T>(
   span: Span,
   onChunk: (chunk: T) => void,
   getAttributes: () => Attributes,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<T> {
   const iterator = stream[Symbol.asyncIterator]();
   let ended = false;
@@ -717,7 +740,7 @@ function wrapStream<T>(
   // The SDK client keeps the original stream in its active-request list. Observe
   // that object's abort as well, so client.abort() closes even an unread span.
   // Restore it on completion so the SDK cannot retain our captured output.
-  const originalAbort = stream.abort;
+  const originalAbort = typeof stream.abort === "function" ? stream.abort : undefined;
   if (originalAbort) {
     const ownAbort = Object.prototype.hasOwnProperty.call(stream, "abort");
     const abort = () => {
@@ -733,6 +756,21 @@ function wrapStream<T>(
       if (stream.abort !== abort) return;
       if (ownAbort) stream.abort = originalAbort;
       else delete stream.abort;
+    };
+  } else if (client && typeof client === "object") {
+    let active = activeStreamsByClient.get(client);
+    if (!active) {
+      active = new Set();
+      activeStreamsByClient.set(client, active);
+    }
+    const cancel = () => {
+      cancellation ??= { code: SpanStatusCode.UNSET };
+      finish(cancellation);
+    };
+    active.add(cancel);
+    restoreAbort = () => {
+      active.delete(cancel);
+      if (active.size === 0) activeStreamsByClient.delete(client);
     };
   }
 
@@ -753,6 +791,7 @@ function wrapStream<T>(
 function wrapChatStream(
   stream: OllamaAbortableAsyncIterator<OllamaChatResponse>,
   span: Span,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<OllamaChatResponse> {
   const message: OllamaMessage = { role: "assistant", content: "" };
   let lastResponse: OllamaChatResponse | undefined;
@@ -777,13 +816,14 @@ function wrapChatStream(
       [SemanticConventions.LLM_MODEL_NAME]: lastResponse.model,
       ...getChatUsageAttributes(lastResponse),
     } : {}),
-  }));
+  }), client);
 }
 
 /** Capture generate content and thinking without changing yielded chunks. */
 function wrapGenerateStream(
   stream: OllamaAbortableAsyncIterator<OllamaGenerateResponse>,
   span: Span,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<OllamaGenerateResponse> {
   const message: OllamaMessage = { role: "assistant", content: "" };
   let lastChunk: OllamaGenerateResponse | undefined;
@@ -805,7 +845,7 @@ function wrapGenerateStream(
       [SemanticConventions.LLM_MODEL_NAME]: lastChunk.model,
       ...getGenerateUsageAttributes(lastChunk),
     } : {}),
-  }));
+  }), client);
 }
 
 /**

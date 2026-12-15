@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: ['0.4.0', '0.6.4']
+        sdk: ['0.4.9', '0.6.4']
     defaults:
       run:
         shell: bash
