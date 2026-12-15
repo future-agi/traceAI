@@ -430,6 +430,7 @@ internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcesso
 {
     private sealed class Association { internal BaseProvider? Provider; }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseExporter<Activity>,Association> Associations=new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseProvider,object> ProviderLocks=new();
     public override ExportResult Export(in Batch<Activity> batch)
     {
         bool previous=ExportCallback.Active; ExportCallback.Active=true;
@@ -465,7 +466,11 @@ internal sealed class BorrowedExporter(BaseExporter<Activity> inner,AutoProcesso
                 {
                     if(RuntimeLayout.ProviderResource is not { DeclaringType: {} sdk } field || !sdk.IsInstanceOfType(own))
                         throw new MissingMemberException("TracerProviderSdk","Resource");
-                    field.SetValue(own,snapshot.Resource);
+                    lock(ProviderLocks.GetOrCreateValue(own))
+                    {
+                        field.SetValue(own,snapshot.Resource);
+                        return inner.Export(in safe);
+                    }
                 }
                 return inner.Export(in safe);
             }
