@@ -109,6 +109,76 @@ class SharedPairRuleGroupsTest {
         group("15 data URI continuation lines", List.of("data-uri-continuation"), List.of());
     }
 
+    @Test void group16EscapedJsonSeparators() throws Exception {
+        group("16 escaped JSON separators", List.of("escaped-json-separator"), List.of("pair-rule-escaped-sep-"));
+    }
+
+    /**
+     * the shared rows pair-rule-escaped-sep-* as the reference authors them (generate_privacy_fixtures.py), each as a -prose row
+     * (free_text_urls) and a -json row (response_body, {"message": text}): a JSON-escaped '=' or ':' (a backslash run and u003d,
+     * u003D, u003a or u003A) is a pair separator, and ONE export hides the value. The texts are built from a backslash constant and
+     * plain text, never typed as an escape. Each row is checked like a shared case (the export, then its idempotency).
+     */
+    static List<String[]> escapedSepRows() {
+        String bs = "\\", eq = bs + "u003d", eqUpper = bs + "u003D", co = bs + "u003a", coUpper = bs + "u003A";
+        String escaped = bs + "\"", r = "<redacted>";
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[] {"quoted-equals", "cfg " + escaped + "password" + eq + "\" TAILV", "cfg " + escaped + "password" + eq + r});
+        rows.add(new String[] {"quoted-equals-upper", "cfg " + escaped + "password" + eqUpper + "\" TAILV", "cfg " + escaped + "password" + eqUpper + r});
+        rows.add(new String[] {"quoted-colon", "log " + escaped + "note token" + co + "\" TAILV", "log " + escaped + "note token" + co + r});
+        rows.add(new String[] {"quoted-colon-upper", "log " + escaped + "note token" + coUpper + "\" TAILV", "log " + escaped + "note token" + coUpper + r});
+        rows.add(new String[] {"bare-equals", "log password" + eq + "TAILV then more", "log password" + eq + r});
+        rows.add(new String[] {"bare-colon", "log api_key" + co + " TAILV then more", "log api_key" + co + " " + r});
+        rows.add(new String[] {"double-backslash", "log password" + bs + eq + "TAILV then more", "log password" + bs + eq + r});
+        rows.add(new String[] {"value-end", "log token" + eq + "TAILV, model=keep", "log token" + eq + r + ", model=keep"});
+        rows.add(new String[] {"list-header", "log cookie" + co + " a=1; b=TAILX\nthen more", "log cookie" + co + " " + r + "\nthen more"});
+        rows.add(new String[] {"quoted-name", "log " + escaped + "password" + escaped + eq + "TAILV then more", "log " + escaped + "password" + escaped + eq + r});
+        rows.add(new String[] {"json-in-json", "{\"m\":\"cfg " + bs.repeat(3) + "\"password" + bs.repeat(2) + "u003d" + bs + "\" TAILV\"}",
+            "{\"m\":\"cfg " + bs.repeat(3) + "\"password" + bs.repeat(2) + "u003d" + r + "\"}"});
+        rows.add(new String[] {"fragment", "x " + escaped + "pre " + escaped + " token" + bs + eq + escaped + "TAILV end",
+            "x " + escaped + "pre " + escaped + " token" + bs + eq + r});
+        rows.add(new String[] {"control-name", "log model" + eq + "keep then more", "log model" + eq + "keep then more"});
+        rows.add(new String[] {"control-other-escape", "log password" + bs + "u003bTAILV then more", "log password" + bs + "u003bTAILV then more"});
+        rows.add(new String[] {"control-quoted-model", "cfg " + escaped + "model" + eq + "\" keep", "cfg " + escaped + "model" + eq + "\" keep"});
+        return rows;
+    }
+
+    @Test void group16EscapedJsonSeparatorRowsInOnePass() {
+        List<String> failures = new ArrayList<>();
+        for (String[] row : escapedSepRows()) {
+            String name = "pair-rule-escaped-sep-" + row[0], text = row[1], clean = row[2];
+            boolean control = name.contains("-control-");
+            if (control != text.equals(clean)) failures.add(name + ": a control keeps its input, every other row changes");
+            // The export of the prose and the JSON form, then the export of that export (idempotency).
+            failures.addAll(PrivacyFixturesTest.check(Map.of("name", name + "-prose", "covers", List.of(),
+                "input", Map.of("site", "free_text_urls", "path", "", "value", text), "expected", clean)));
+            failures.addAll(PrivacyFixturesTest.check(Map.of("name", name + "-json", "covers", List.of(),
+                "input", Map.of("site", "response_body", "path", "", "value", Map.of("message", text)), "expected", Map.of("message", clean))));
+            // The pair rule (the base pass) and then the sweep, in ONE pass, leave no value marker of a non-control row, and are
+            // idempotent on their own output (the escaped separator is read by the sweep only).
+            String once = CredentialPairs.sweep(CredentialPairs.redactCredentialPairs(text), false);
+            if (!control && once.contains("TAIL")) failures.add(name + ": one pair-rule pass and sweep leave the value: " + once);
+            if (control && !once.equals(text)) failures.add(name + ": the pair rule or the sweep changes a control: " + once);
+            if (!CredentialPairs.sweep(CredentialPairs.redactCredentialPairs(once), false).equals(once)) failures.add(name + ": the pair rule and sweep are not idempotent: " + once);
+        }
+        assertTrue(failures.isEmpty(), String.join("\n", failures));
+    }
+
+    /** the width of a JSON-escaped separator: a backslash run of any length and u003d, u003D, u003a or u003A; nothing else. */
+    @Test void escapedSeparatorWidthReadsOnlyEscapedEqualsAndColon() {
+        String bs = "\\";
+        assertEquals(6, CredentialPairs.escapedSeparatorWidth("a" + bs + "u003d", 1));
+        assertEquals(6, CredentialPairs.escapedSeparatorWidth(bs + "u003D", 0));
+        assertEquals(6, CredentialPairs.escapedSeparatorWidth(bs + "u003a", 0));
+        assertEquals(6, CredentialPairs.escapedSeparatorWidth(bs + "u003A", 0));
+        assertEquals(8, CredentialPairs.escapedSeparatorWidth(bs.repeat(3) + "u003d", 0));
+        assertEquals(0, CredentialPairs.escapedSeparatorWidth(bs + "u003b", 0));
+        assertEquals(0, CredentialPairs.escapedSeparatorWidth(bs + "U003d", 0));
+        assertEquals(0, CredentialPairs.escapedSeparatorWidth(bs + "u003", 0));
+        assertEquals(0, CredentialPairs.escapedSeparatorWidth("u003d", 0));
+        assertEquals(0, CredentialPairs.escapedSeparatorWidth("=", 0));
+    }
+
     /**
      * Group 9: the pair rule and the free-text export are linear on adversarial inputs. Each unit is repeated to 1.6M characters; the
      * pair rule over it must finish under the bound, and it must replace a value exactly where the shared reference does (its timing

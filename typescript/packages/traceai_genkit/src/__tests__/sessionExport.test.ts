@@ -54,8 +54,9 @@ it("the processor marks only Genkit spans: an application span's session id keep
     expect(finished).toHaveLength(1);
     const clean = privacyFilter().span(finished[0]);
     expect(clean.attributes["session.id"]).not.toBe("application-session-0099");
-    expect(finished[0].attributes).not.toHaveProperty(["gen_ai.conversation.id"]);
-    expect(clean.attributes).not.toHaveProperty(["gen_ai.conversation.id"]);
+    // The context stamps gen_ai.conversation.id on this span too; it must not
+    // export the session value that session.id withholds.
+    expect(clean.attributes["gen_ai.conversation.id"]).toBe(clean.attributes["session.id"]);
     expect(JSON.stringify(clean.attributes)).not.toContain("application-session-0099");
   } finally { await provider.shutdown(); }
 });

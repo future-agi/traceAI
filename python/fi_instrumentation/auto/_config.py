@@ -23,7 +23,7 @@ from fi_instrumentation._configuration import (  # noqa: F401  (re-exported)
 logger = logging.getLogger("fi_instrumentation.auto")
 
 _SECRET_KEYS = ("api_key", "secret_key")
-_SETTINGS = ("api_key", "secret_key", "base_url", "project_name", "project_type", "project_version_name",
+_SETTINGS = ("api_key", "secret_key", "base_url", "traces_url", "project_name", "project_type", "project_version_name",
              "instrumentations", "disabled_instrumentations", "sample_rate", "debug", "config_file")
 
 
@@ -32,6 +32,17 @@ def _as_list(value: Any) -> Optional[List[str]]:
         return None
     items = value if isinstance(value, list) else str(value).split(",")
     return [str(item).strip().lower().replace("-", "_") for item in items if str(item).strip()]
+
+
+def _source_rank(source: Optional[str]) -> int:
+    """Precedence of a setting's source, as resolve() orders them: argument, environment, file, default."""
+    if source == "argument":
+        return 3
+    if source and source.startswith("env "):
+        return 2
+    if source and source.startswith("file "):
+        return 1
+    return 0
 
 
 def _privacy_keys(trace_config: Any) -> List[str]:
@@ -47,6 +58,7 @@ class AutoConfig:
     api_key: Optional[str] = None
     secret_key: Optional[str] = None
     base_url: Optional[str] = None
+    traces_url: Optional[str] = None
     project_name: Optional[str] = None
     project_type: str = "observe"
     project_version_name: Optional[str] = None
@@ -62,6 +74,19 @@ class AutoConfig:
     incomplete_key_pair: bool = False
     # Why export to Future AGI is off although both keys are set; already reported with one warning.
     export_off: Optional[str] = None
+
+    @property
+    def collector_base_url(self) -> Optional[str]:
+        """Trace collector base URL: traces_url, unless base_url comes from a higher-precedence source.
+
+        traces_url wins over base_url from the same source (FI_TRACES_URL over FI_BASE_URL), but an
+        explicit ``init(base_url=...)`` argument wins over FI_TRACES_URL from the environment.
+        """
+        if not self.traces_url:
+            return self.base_url
+        if self.base_url and _source_rank(self.sources.get("base_url")) > _source_rank(self.sources.get("traces_url")):
+            return self.base_url
+        return self.traces_url
 
     @property
     def has_credentials(self) -> bool:
@@ -196,18 +221,18 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
         return None, "default"
 
     _, named = config_path(config_file, environ)
-    for key in ("base_url", "project_name", "project_version_name"):
+    for key in ("base_url", "traces_url", "project_name", "project_version_name"):
         value, source = pick(key)
-        if (key == "base_url" and source == f"file {path}" and not named
+        if (key in ("base_url", "traces_url") and source == f"file {path}" and not named
                 and (pair is None or pair_source != source)):
             # A file found in the working directory may come with a checkout: it must not send keys
             # from elsewhere, or the traces, to a collector it names, and they must not go to the
             # default collector instead. A file named explicitly is the user's own choice.
             if pair is not None:
                 config.export_off = (
-                    f"{path} sets base_url, but the Future AGI keys do not come from that file, so the keys "
+                    f"{path} sets {key}, but the Future AGI keys do not come from that file, so the keys "
                     "and traces are sent nowhere, neither to that collector nor to the default one. Put the "
-                    "keys in the same file, set FI_BASE_URL, or name the file with FI_CONFIG_FILE.")
+                    "keys in the same file, set FI_BASE_URL / FI_TRACES_URL, or name the file with FI_CONFIG_FILE.")
                 logger.warning("traceAI: export to Future AGI is off: %s", config.export_off)
             continue
         if value is not None:

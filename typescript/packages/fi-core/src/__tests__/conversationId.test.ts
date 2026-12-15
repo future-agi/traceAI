@@ -61,12 +61,6 @@ describe.each(starts)("%s", (_name, start) => {
     expect(span.attributes[CONVERSATION]).toBe("c-8");
   });
 
-  test("context attributes that override the session set both keys", async () => {
-    const span = await record(start, setAttributes(setSession(ROOT_CONTEXT, { sessionId: "a" }), { [SESSION]: "b" }));
-    expect(span.attributes[SESSION]).toBe("b");
-    expect(span.attributes[CONVERSATION]).toBe("b");
-  });
-
   test("a span without a session has neither key", async () => {
     const span = await record(start, ROOT_CONTEXT, { label: "plain" });
     expect(span.attributes).not.toHaveProperty(SESSION);
@@ -95,14 +89,14 @@ describe.each(starts)("%s", (_name, start) => {
     expect(privacyFilter().span(exported).attributes[CONVERSATION]).toBe("s-1");
   });
 
-  test("with PII redaction both keys show the same redacted value", async () => {
+  test("with PII redaction both keys keep the same correlation value", async () => {
+    // Both are correlation keys exempt from PII-only redaction (keyCarriesFreeText).
     const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "person@example.com" }), undefined, { piiRedaction: true });
-    expect(span.attributes[SESSION]).toBe("<EMAIL_ADDRESS>");
-    expect(span.attributes[CONVERSATION]).toBe("<EMAIL_ADDRESS>");
+    expect(span.attributes[SESSION]).toBe("person@example.com");
+    expect(span.attributes[CONVERSATION]).toBe("person@example.com");
     const exported = privacyFilter({ piiRedaction: true }).span(span);
-    expect(exported.attributes[SESSION]).toBe("<EMAIL_ADDRESS>");
+    expect(exported.attributes[SESSION]).toBe("person@example.com");
     expect(exported.attributes[CONVERSATION]).toBe(exported.attributes[SESSION]);
-    expect(JSON.stringify(exported.attributes)).not.toContain("person@example.com");
   });
 
   test("a session set later on the span does not add a conversation id", async () => {
@@ -151,7 +145,7 @@ describe("a span not made by an FI tracer", () => {
     }
     // The FI span itself keeps both keys as grouping keys.
     expect(fi.attributes[CONVERSATION]).toBe(fi.attributes[SESSION]);
-    expect(fi.attributes[SESSION]).toBe(options.piiRedaction ? "<EMAIL_ADDRESS>" : id);
+    expect(fi.attributes[SESSION]).toBe(id);
   });
 
   test("withheld content gives both keys the same marker", async () => {

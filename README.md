@@ -64,7 +64,7 @@ Prefer explicit instrumentation or another language? Pick your language. These e
 
 | Language | Instrumentation | Install / coordinates |
 | :--- | :--- | :--- |
-| [Python](#python) | Framework instrumentors · Python 3.10–3.13 for this example | `pip install fi-instrumentation-otel traceai-openai` |
+| [Python](#python) | Framework instrumentors · Python 3.10–3.15 for this example; most other instrumentors 3.10–3.13 | `pip install fi-instrumentation-otel traceai-openai` |
 | [TypeScript / JavaScript](#typescript--javascript) | Node.js instrumentors · OpenAI SDK 4 or 5 | `npm install @traceai/fi-core @traceai/openai` |
 | [Java](#java) | Client wrappers · Java 17+ | Maven: `com.futureagi:traceai-java-openai:1.0.0` |
 | [Go](#go) | Middleware · Go 1.26+ for OpenAI | `go get github.com/future-agi/traceAI/go/openai@latest` |
@@ -331,6 +331,8 @@ After a call finishes, open the `traceai-quickstart` project in **Observe** in F
 Python and TypeScript provide framework instrumentors; Java provides client wrappers and framework modules; Go provides middleware and framework integrations. **C# provides [manual spans and activities](csharp/src/FIInstrumentation/), not automatic framework instrumentation**, so its framework cells are intentionally empty.
 
 All 80 families are listed below, grouped by what they integrate. Runtime variants share a row: OpenAI includes Realtime; Google GenAI includes Live; AG2 includes its classic SDK. LangGraph ships in the LangChain integration. Shared SDKs are not counted as integrations. Package availability is not a claim of complete upstream feature compatibility; check each package's source and documentation for its scope.
+
+**OpenAI-compatible provider recipes:** [Qwen / Alibaba Cloud Model Studio (Python)](python/examples/qwen/) uses the maintained [OpenAI instrumentor](python/frameworks/openai/), not a separate Qwen package.
 
 [Model providers](#model-providers) · [Agent frameworks](#agent-frameworks) · [RAG & vector databases](#rag-vector-databases) · [Tools & search](#tools-search) · [Voice & realtime](#voice-realtime) · [Gateways & proxies](#gateways-proxies) · [Coding agents](#coding-agents) · [Java frameworks](#java-frameworks) · [Other](#other)
 

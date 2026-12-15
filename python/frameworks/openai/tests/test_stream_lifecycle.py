@@ -334,29 +334,38 @@ def test_cancel_stream_iteration_finishes_before_close(tracing, base_url, hide_e
 def test_cancel_async_close_finishes(tracing, base_url, close_method):
     async def run():
         closing = asyncio.Event()
+        release = asyncio.Event()
 
         class SlowCloseBody(http.AsyncByteStream):
             async def __aiter__(self):
                 yield CHUNK_BYTES
 
             async def aclose(self):
+                # httpx2 >= 2.17 lets a cancelled Response.aclose() run again, and asyncio.run's
+                # shutdown of the SDK's stream generators does so. Only the first close blocks,
+                # or that retry waits forever.
+                if closing.is_set():
+                    return
                 closing.set()
-                await asyncio.Event().wait()
+                await release.wait()
 
         def handler(_):
             return http.Response(
                 200, headers={"content-type": "text/event-stream"}, stream=SlowCloseBody(),
             )
 
-        async with client(handler, base_url, True) as sdk:
-            stream = await sdk.chat.completions.create(**ARGS, stream=True)
-            await stream.__anext__()
-            task = asyncio.create_task(getattr(stream, close_method)())
-            await asyncio.wait_for(closing.wait(), 2)
-            task.cancel("synthetic close cancellation")
-            with cancelled("synthetic close cancellation"):
-                await task
-            assert task.cancelled()
-            only_span(tracing, StatusCode.ERROR)
+        try:
+            async with client(handler, base_url, True) as sdk:
+                stream = await sdk.chat.completions.create(**ARGS, stream=True)
+                await stream.__anext__()
+                task = asyncio.create_task(getattr(stream, close_method)())
+                await asyncio.wait_for(closing.wait(), 2)
+                task.cancel("synthetic close cancellation")
+                with cancelled("synthetic close cancellation"):
+                    await task
+                assert task.cancelled()
+                only_span(tracing, StatusCode.ERROR)
+        finally:
+            release.set()
     asyncio.run(run())
     only_span(tracing, StatusCode.ERROR)

@@ -1,7 +1,12 @@
+import dataclasses
 import logging
+import math
+import sys
 from abc import ABC
 from collections.abc import Iterable
 from contextlib import contextmanager
+from datetime import date, datetime
+from enum import Enum
 from itertools import chain
 from typing import (
     TYPE_CHECKING,
@@ -12,14 +17,17 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Set,
     Tuple,
 )
+from uuid import UUID
 
 import opentelemetry.context as context_api
 from anthropic import AsyncStream, Stream
 from anthropic._response import BaseAPIResponse
 from anthropic.types import Message, MessageTokensCount, TextBlock, ToolUseBlock
 from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -57,6 +65,25 @@ else:
     _RAW_RESPONSE_TYPES += (LegacyAPIResponse,)
 
 
+def _resolve_parent_context() -> Optional[context_api.Context]:
+    """Attach to an active LangChain span when OpenTelemetry context has none."""
+    if trace_api.get_current_span().get_span_context().is_valid:
+        return None
+    lc_module = sys.modules.get("traceai_langchain")
+    if lc_module is None:
+        return None
+    get_lc_span = getattr(lc_module, "get_current_span", None)
+    if not callable(get_lc_span):
+        return None
+    try:
+        lc_span = get_lc_span()
+    except Exception:
+        return None
+    if lc_span is not None and lc_span.get_span_context().is_valid:
+        return trace_api.set_span_in_context(lc_span)
+    return None
+
+
 class _WithTracer(ABC):
     """
     Base class for wrappers that need a tracer.
@@ -67,12 +94,52 @@ class _WithTracer(ABC):
         tracer: trace_api.Tracer,
         *args: Any,
         native_tracing: Optional[_NativeTracing] = None,
+        attachments: Any = None,
+        config: Any = None,
         **kwargs: Any,
     ) -> None:
 
         super().__init__(*args, **kwargs)
         self._tracer = tracer
         self._native_tracing = native_tracing
+        # Provider-owned shared attachment manager, or None (no capture, no imports).
+        self._attachments = attachments
+        self._config = config
+
+    @contextmanager
+    def _start_messages_media_span(self, span_name: str, arguments: Mapping[str, Any]) -> Iterator[_WithSpan]:
+        """Messages span with attachment capture: content attributes are set after capture,
+        from a telemetry-only copy whose admitted media blocks are fi-attachment URIs."""
+        with self._start_as_current_span(
+            span_name=span_name,
+            attributes=dict(
+                chain(
+                    get_attributes_from_context(),
+                    _get_llm_model_name_from_input(arguments),
+                    _get_llm_provider(),
+                    _get_llm_system(),
+                    _get_llm_span_kind(),
+                )
+            ),
+        ) as span:
+            telemetry = arguments
+            try:
+                from traceai_anthropic._attachments import (
+                    capture_anthropic_attachments,
+                    project_anthropic_media,
+                )
+
+                captured = capture_anthropic_attachments(
+                    self._attachments, span._span, arguments, trace_config=self._config
+                )
+                telemetry = project_anthropic_media(arguments, captured)
+            except Exception:
+                logger.debug("Attachment capture unavailable", exc_info=True)
+            try:
+                span.set_attributes(_content_attributes(telemetry, config=self._config))
+            except Exception:
+                logger.warning("Failed to set input attributes")
+            yield span
 
     def _without_native_span(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
         """The original method for this call, with the SDK's duplicate native span turned off."""
@@ -93,6 +160,7 @@ class _WithTracer(ABC):
         try:
             span = self._tracer.start_span(
                 name=span_name,
+                context=_resolve_parent_context(),
                 record_exception=False,
                 set_status_on_exception=False,
                 attributes=attributes,
@@ -166,7 +234,7 @@ class _CompletionsWrapper(_BaseWrapper):
                     _get_inputs(llm_filtered_input_messages),
                     _get_llm_invocation_parameters(llm_invocation_parameters),
                     _get_llm_tools(llm_invocation_parameters),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -239,7 +307,7 @@ class _AsyncCompletionsWrapper(_WithTracer):
                     _get_inputs(filtered_llm_input_messages),
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -291,6 +359,14 @@ class _MessagesWrapper(_BaseWrapper):
         wrapped = self._without_native_span(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
+        if self._attachments is not None:
+            with self._start_messages_media_span("Messages", kwargs) as span:
+                try:
+                    response = wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _finish_request_error(span, exception)
+                    raise
+                return _observe_message_response(response, span)
         arguments = kwargs
         llm_input_messages = dict(arguments).pop("messages", None)
         llm_prompt = dict(arguments).pop("system", None)
@@ -316,7 +392,7 @@ class _MessagesWrapper(_BaseWrapper):
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -350,6 +426,14 @@ class _AsyncMessagesWrapper(_WithTracer):
         wrapped = self._without_native_span_async(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
+        if self._attachments is not None:
+            with self._start_messages_media_span("AsyncMessages", kwargs) as span:
+                try:
+                    response = await wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _finish_request_error(span, exception)
+                    raise
+                return _observe_message_response(response, span, is_async=True)
         arguments = kwargs
         llm_prompt = dict(arguments).pop("system", None)
         llm_input_messages = dict(arguments).pop("messages", None)
@@ -375,7 +459,7 @@ class _AsyncMessagesWrapper(_WithTracer):
                     _get_llm_invocation_parameters(invocation_parameters),
                     _get_llm_tools(invocation_parameters),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -455,7 +539,7 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
                     _get_llm_prompts(llm_prompt),
                     _get_llm_input_messages(llm_input_messages),
                     _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images),
+                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
                     _get_eval_input(eval_input),
                     _get_raw_input(arguments),
                     _get_query(query),
@@ -481,26 +565,117 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
             return response
 
 
+def _content_attributes(arguments: Mapping[str, Any], config: Optional[TraceConfig] = None) -> Dict[str, Any]:
+    """The Messages content attributes, in the same order the non-attachment path sets them."""
+    llm_input_messages = dict(arguments).pop("messages", None)
+    llm_prompt = dict(arguments).pop("system", None)
+    invocation_parameters = _get_invocation_parameters(arguments)
+    extracted_data = _extract_image_data(llm_input_messages)
+    return dict(
+        chain(
+            _get_llm_prompts(llm_prompt),
+            _get_llm_input_messages(llm_input_messages),
+            _get_llm_invocation_parameters(invocation_parameters),
+            _get_llm_tools(invocation_parameters),
+            _get_inputs(extracted_data["filtered_messages"]),
+            _get_image_inputs(extracted_data["input_images"], config=config),
+            _get_eval_input(extracted_data["eval_input"]),
+            _get_raw_input(arguments),
+            _get_query(extracted_data["query"]),
+        )
+    )
+
+
+_MAX_JSON_DEPTH = 32
+
+
+def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) -> Any:
+    """Recursively convert SDK models and dataclasses into plain JSON-serializable values."""
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(obj)}>"
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, Enum):
+        return _to_jsonable(obj.value, _depth + 1, _seen)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, UUID):
+        return str(obj)
+    if _depth >= _MAX_JSON_DEPTH:
+        return str(obj)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(obj)
+    if obj_id in _seen:
+        return "<circular>"
+    _seen.add(obj_id)
+    try:
+        if isinstance(obj, Mapping):
+            return {
+                str(k): _to_jsonable(v, _depth + 1, _seen)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
+        for method_name in ("model_dump", "to_dict", "dict"):
+            dumper = getattr(obj, method_name, None)
+            if callable(dumper) and type(obj).__module__ != "unittest.mock":
+                try:
+                    dumped = dumper()
+                except Exception:
+                    continue
+                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
+                    return _to_jsonable(dumped, _depth + 1, _seen)
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            return {
+                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
+                for f in dataclasses.fields(obj)
+            }
+        return str(obj)
+    finally:
+        _seen.discard(obj_id)
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    return safe_json_dumps(_to_jsonable(obj))
+
+
+def _serialize_response(response: Any) -> str:
+    dump_json = getattr(response, "model_dump_json", None)
+    if callable(dump_json):
+        try:
+            dumped = dump_json()
+            if isinstance(dumped, str):
+                return dumped
+        except Exception:
+            pass
+    to_dict = getattr(response, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return _safe_json_dumps(to_dict())
+        except Exception:
+            pass
+    return _safe_json_dumps(response)
+
+
 def _get_inputs(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, safe_json_dumps(arguments)
+    yield INPUT_VALUE, _safe_json_dumps(arguments)
     yield INPUT_MIME_TYPE, JSON
 
 
 def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, safe_json_dumps(arguments)
+    yield INPUT_VALUE, _safe_json_dumps(arguments)
 
 
 def _get_raw_output(response) -> Iterator[Tuple[str, Any]]:
-    if isinstance(response, (Message, MessageTokensCount)):
-        yield OUTPUT_VALUE, safe_json_dumps(response.to_dict())
-    elif hasattr(response, "to_dict"):
-        yield OUTPUT_VALUE, safe_json_dumps(response.to_dict())
-    else:
-        yield OUTPUT_VALUE, safe_json_dumps(response)
+    yield OUTPUT_VALUE, _serialize_response(response)
 
 
-def _get_query(query: str) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, query
+def _get_query(query: Optional[str]) -> Iterator[Tuple[str, Any]]:
+    if query is not None:
+        yield INPUT_VALUE, query
 
 
 def _get_response(response: Any) -> Iterator[Tuple[str, Any]]:
@@ -533,7 +708,12 @@ def _extract_image_data(messages):
 
         def process_image_item(item):
             source = item.get("source", {})
-            if source.get("type") == "base64":
+            url = source.get("url")
+            if source.get("type") == "url" and isinstance(url, str) and url.startswith("fi-attachment:"):
+                # A captured image (telemetry-only projection) keeps its eval placeholder.
+                input_images.append(url)
+                eval_input.append("{{" + f"{SpanAttributes.INPUT_IMAGES}.{len(input_images) - 1}" + "}}")
+            elif source.get("type") == "base64":
                 data = source.get("data")
                 if data:
                     input_images.append(data)
@@ -586,9 +766,30 @@ def _extract_image_data(messages):
         }
 
 
-def _get_image_inputs(input_images: Optional[List[str]]) -> Iterator[Tuple[str, Any]]:
-    if input_images:
-        yield SpanAttributes.INPUT_IMAGES, safe_json_dumps(input_images)
+def _get_image_inputs(
+    input_images: Optional[List[str]],
+    config: Optional[TraceConfig] = None,
+) -> Iterator[Tuple[str, Any]]:
+    if not input_images:
+        return
+    if config is not None and (
+        config.hide_inputs or config.hide_input_messages or config.hide_input_images
+    ):
+        return
+    max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+    if max_len is not None:
+        filtered = []
+        for img in input_images:
+            if (
+                isinstance(img, str)
+                and not img.startswith(("fi-attachment:", "http://", "https://", "gs://"))
+                and len(img) > max_len
+            ):
+                filtered.append(REDACTED_VALUE)
+            else:
+                filtered.append(img)
+        input_images = filtered
+    yield SpanAttributes.INPUT_IMAGES, safe_json_dumps(input_images)
 
 
 def _get_eval_input(input: Any) -> Iterator[Tuple[str, Any]]:
@@ -597,24 +798,12 @@ def _get_eval_input(input: Any) -> Iterator[Tuple[str, Any]]:
 
 
 def _get_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
-    yield OUTPUT_VALUE, response.model_dump_json()
+    yield OUTPUT_VALUE, _serialize_response(response)
     yield OUTPUT_MIME_TYPE, JSON
 
 
 def _get_async_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
-    output_value = response
-    if hasattr(response, "content"):
-        content = response.content
-        if isinstance(content, list):
-            for block in content:
-                if hasattr(block, "text"):
-                    output_value = block.text
-                    break
-                elif isinstance(block, dict) and "text" in block:
-                    output_value = block["text"]
-                    break
-
-    yield OUTPUT_VALUE, output_value
+    yield OUTPUT_VALUE, _serialize_response(response)
     yield OUTPUT_MIME_TYPE, JSON
 
 
@@ -622,9 +811,9 @@ def _get_llm_tools(
     invocation_parameters: Mapping[str, Any]
 ) -> Iterator[Tuple[str, Any]]:
     if isinstance(tools := invocation_parameters.get("tools"), list):
-        yield GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(tools)
+        yield GEN_AI_TOOL_DEFINITIONS, _safe_json_dumps(tools)
         for tool_index, tool_schema in enumerate(tools):
-            yield f"{GEN_AI_TOOL_DEFINITIONS}.{tool_index}.{TOOL_JSON_SCHEMA}", safe_json_dumps(
+            yield f"{GEN_AI_TOOL_DEFINITIONS}.{tool_index}.{TOOL_JSON_SCHEMA}", _safe_json_dumps(
                 tool_schema
             )
 
@@ -671,14 +860,16 @@ def _get_llm_model_name_from_response(message: "Message") -> Iterator[Tuple[str,
 def _get_llm_invocation_parameters(
     invocation_parameters: Mapping[str, Any],
 ) -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(invocation_parameters)
+    yield GEN_AI_REQUEST_PARAMETERS, _safe_json_dumps(invocation_parameters)
 
 
 def _get_llm_prompts(prompt: str) -> Iterator[Tuple[str, Any]]:
-    yield GEN_AI_PROMPTS, safe_json_dumps(prompt)
+    yield GEN_AI_PROMPTS, _safe_json_dumps(prompt)
 
 
-def _get_llm_input_messages(messages: List[Dict[str, str]]) -> Any:
+def _get_llm_input_messages(messages: Optional[List[Dict[str, str]]]) -> Any:
+    if not messages:
+        return
     for i, message in enumerate(messages):
         tool_index = 0
         msg_prefix = f"{GEN_AI_INPUT_MESSAGES}.{i}"
@@ -729,7 +920,7 @@ def _get_tool_use_block(
     if block_input := (block.get("input") if isinstance(block, Mapping) else block.input):
         yield (
             f"{msg_prefix}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-            safe_json_dumps(block_input),
+            _safe_json_dumps(block_input),
         )
 
 
@@ -744,9 +935,8 @@ def _get_text_block_dct(
     block: Dict[str, Any], msg_prefix: str, block_index: int
 ) -> Iterator[Tuple[str, Any]]:
     yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TYPE}", "text"
-    yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TEXT}", block.get(
-        "text"
-    )
+    if (text := block.get("text")) is not None:
+        yield f"{msg_prefix}.{MESSAGE_CONTENT}.{block_index}.{MESSAGE_CONTENT_TEXT}", text
 
 
 def _get_image_block(
@@ -772,7 +962,7 @@ def _get_tool_result_block(
     if content := block.get("content"):
         yield (
             f"{msg_prefix}.{MESSAGE_CONTENT}",
-            (content if isinstance(content, str) else safe_json_dumps(content)),
+            (content if isinstance(content, str) else _safe_json_dumps(content)),
         )
 
 
@@ -803,7 +993,7 @@ def _get_output_messages(response: Any) -> Any:
             )
             yield (
                 f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-                safe_json_dumps(block.input),
+                _safe_json_dumps(block.input),
             )
             tool_index += 1
         if isinstance(block, TextBlock):

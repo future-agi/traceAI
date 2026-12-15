@@ -27,9 +27,11 @@ describe("a JSON text cut off immediately after a quoted member name", () => {
 
   const kept: [name: string, input: string, secrets: string[], expected: string][] = [
     ["credential name after prose", "note " + tokenTail, [], "note " + tokenTail],
-    ["overlap after prose", "note " + overlapTail, overlap, 'note {"\\u0074oken <redacted>\\u00e9 pxx":'],
+    // The escaped spelling of q7Zr4kXw9é pxx shares text with the raw replacement of PLNTq7Zr4kXw9: the joined edits replace both as one
+    // placeholder before the passes run (Reference.joined_edits).
+    ["overlap after prose", "note " + overlapTail, overlap, 'note {"\\u0074oken <redacted>":'],
     ["ordinary member name", '{"\\u0074opic":', [], '{"\\u0074opic":'],
-    ["overlap in an ordinary name", '{"PLNTq7Zr4kXw9\\u00e9 pxx":', overlap, '{"<redacted>\\u00e9 pxx":'],
+    ["overlap in an ordinary name", '{"PLNTq7Zr4kXw9\\u00e9 pxx":', overlap, '{"<redacted>":'],
     ["complete credential member", '{"\\u0074oken":"VAL1"}', [], '{"token":"<redacted>"}'],
     ["data URI followed by prose", "data:audio/wav;base64,AAAA trailing prose", [], "<omitted: 4 base64 chars> trailing prose"],
   ];

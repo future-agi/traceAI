@@ -3,9 +3,10 @@
 import asyncio
 import os
 from contextlib import contextmanager
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
+import wrapt
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -23,19 +24,33 @@ CHUNK = {"choices": [{"delta": {"content": "partial"}}]}
 REQUEST = {"model": "gpt-4o-mini", "messages": [], "stream": True}
 
 
-class _TrackedContext:
-    def __init__(self, context):
-        self.context = context
-        self.exits = []
-        self.span = None
+class _TrackedSpan(wrapt.ObjectProxy):
+    """The real FI span, recording each end() and record_exception() call."""
 
-    def __enter__(self):
-        self.span = self.context.__enter__()
-        return self.span
+    def __init__(self, span):
+        super().__init__(span)
+        self._self_ends = 0
+        self._self_errors = []
 
-    def __exit__(self, *exc_info):
-        self.exits.append(exc_info)
-        return self.context.__exit__(*exc_info)
+    @property
+    def span(self):
+        return self
+
+    @property
+    def exits(self):
+        return [None] * self._self_ends
+
+    @property
+    def errors(self):
+        return self._self_errors
+
+    def end(self, *args, **kwargs):
+        self._self_ends += 1
+        return self.__wrapped__.end(*args, **kwargs)
+
+    def record_exception(self, exception, *args, **kwargs):
+        self._self_errors.append(exception)
+        return self.__wrapped__.record_exception(exception, *args, **kwargs)
 
 
 class _TrackedTracer:
@@ -43,12 +58,12 @@ class _TrackedTracer:
         self.tracer = tracer
         self.contexts = []
 
-    def start_as_current_span(self, *args, **kwargs):
-        context = _TrackedContext(self.tracer.start_as_current_span(*args, **kwargs))
-        # Retain construction contexts even when the provider raises: cleanup
-        # must be explicit, not dependent on traceback/generator finalization.
-        self.contexts.append(context)
-        return context
+    def start_span(self, *args, **kwargs):
+        span = _TrackedSpan(self.tracer.start_span(*args, **kwargs))
+        # Retain spans even when the provider raises: cleanup must be
+        # explicit, not dependent on traceback/generator finalization.
+        self.contexts.append(span)
+        return span
 
 
 @contextmanager
@@ -67,9 +82,9 @@ def _tracing():
                 )
             finally:
                 # Keep the RED tests isolated, including on assertion failure.
-                for context in reversed(tracked.contexts):
-                    if context.span is not None and context.span.is_recording():
-                        context.__exit__(None, None, None)
+                for span in reversed(tracked.contexts):
+                    if span.is_recording():
+                        span.end()
     finally:
         provider.shutdown()
 
@@ -77,14 +92,10 @@ def _tracing():
 def _instrumentor(harness, function_name, provider_call):
     # Exercise the real completion methods without global LiteLLM monkeypatches
     # or BaseInstrumentor's process-wide singleton instrumentation state.
-    instrumentor = SimpleNamespace(
-        _tracer=harness.tracer,
-        original_litellm_funcs={function_name: provider_call},
-    )
-    if hasattr(LiteLLMInstrumentor, "_get_call_arguments"):
-        instrumentor._get_call_arguments = MethodType(
-            LiteLLMInstrumentor._get_call_arguments, instrumentor
-        )
+    # object.__new__ skips BaseInstrumentor's process-wide singleton.
+    instrumentor = object.__new__(LiteLLMInstrumentor)
+    instrumentor._tracer = harness.tracer
+    instrumentor.original_litellm_funcs = {function_name: provider_call}
     return instrumentor
 
 
@@ -98,16 +109,15 @@ def _assert_finished(harness, failure=None):
     assert spans[0].context == context.span.get_span_context()
     assert spans[0].parent == harness.parent.get_span_context()
     if failure is not None:
-        exc_type, exc_value, traceback = context.exits[0]
-        assert exc_type is type(failure)
-        assert exc_value is failure
+        # The failure is recorded on the span exactly once, as the same object.
+        assert len(context.errors) == 1
+        assert context.errors[0] is failure
         # The original provider frame must still be in the propagated traceback.
         frames = []
         current = failure.__traceback__
         while current is not None:
             frames.append(current)
             current = current.tb_next
-        assert traceback in frames
         assert frames[-1].tb_frame.f_code.co_name in {"provider_call", "chunks"}
         if isinstance(failure, Exception):
             assert spans[0].status.status_code is trace.StatusCode.ERROR

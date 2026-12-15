@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   semantic-kernel:
     name: Semantic Kernel ${{ matrix.semantic-kernel }}
@@ -60,6 +64,7 @@ jobs:
         with:
           name: semantic-kernel-${{ matrix.semantic-kernel }}-reports
           path: java/traceai-java-semantic-kernel/target/surefire-reports/
+          retention-days: 1
 
   legacy-binary:
     name: Semantic Kernel binary consumers (1.3, 1.4, 1.5)

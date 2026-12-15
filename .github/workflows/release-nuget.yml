@@ -51,3 +51,4 @@ jobs:
           name: ${{ matrix.tag }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
+          retention-days: 1

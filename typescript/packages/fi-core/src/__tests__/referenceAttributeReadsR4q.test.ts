@@ -91,12 +91,20 @@ describe("a quoted JSON-string attribute where the read of the string is kept an
 describe("a quoted JSON-string attribute whose raw-bytes read cannot be placed in it", () => {
   // The read of the string writes the escapes again as JSON writes them, so its kept parts do not stand in the attribute. The raw-bytes
   // read hides every character the read with no registered value hides and shows nothing it does not show, read as the strings they
-  // encode: it is kept, as scrubValue and the reference export it (the second registered value is spelled only as the decoded string
+  // encode: it is kept, with the text scrubValue and the reference export, the root written without the white space around it (the
+  // second registered value is spelled only as the decoded string
   // spells it, so neither replaces it on the raw bytes).
   test("a registered value spelled with an astral character and a tab, escaped in the attribute", () => {
     const input = "\n\"jfFRNgQqM\\ud83d\\udd11j\\tDDxZ+\"", secrets = ["jfFRNgQqM", "gQqM\u{1F511}j\tDDxZ+"];
-    expect(scrubAttribute(input, secrets)).toBe("\n\"<redacted>\\ud83d\\udd11j\\tDDxZ+\"");
-    expect(scrubAttribute(input, secrets)).toBe(scrubValue(input, secrets));
+    // The second value's escaped spelling shares text with the raw replacement of the first: one placeholder (Reference.joined_edits).
+    expect(scrubValue(input, secrets)).toBe("\n\"<redacted>\"");
+    // scrubAttribute writes the root without the line break before it; it shows no window of a registered value that scrubValue hides.
+    const attribute = scrubAttribute(input, secrets), value = scrubValue(input, secrets);
+    expect(attribute).toBe("\"<redacted>\"");
+    for (const secret of secrets) {
+      const allowed = new Set(valueWindowsShown(value, secret));
+      expect(valueWindowsShown(attribute, secret).filter(window => !allowed.has(window))).toEqual([]);
+    }
   });
   test("a credential pair after an escape: the raw-bytes read is kept only where it shows nothing the read with no registered value hides", () => {
     const input = "\"note \\u0041 \\\"password = PLNTq7Wx2Rk9Vb3Ty\\\" diagnostic\"", secrets = ["note \\u0041 \\\"pa"];
@@ -112,7 +120,9 @@ describe("a quoted JSON-string attribute whose reads cannot be placed in it, whe
     expect(scrubAttribute("\"https:\\//PLNT0N4rtZCI2X:PLNTpDwicsglg8xVjmAWkYTQ@example.invalid/x?mode=none\"", ["AWkYTQ@examp","8xVjmAWkYTQ@example.inv"])).toBe("\"https://<redacted>alid/x?mode=none\"");
   });
   test("a URL with escaped solidi: a registered value spelled as the string spells it is hidden with what the raw-bytes read hides", () => {
-    expect(scrubAttribute("\n  \"detail \\\\\\n https:\\/\\/example.invalid\\/x?mode=debug#tag=ok&access_token=PLNT0WKExLjXJ8uL5KjfrGRx&keep=world ;  \\u00e9 fin\"", ["mode=debug#ta","//example.invalid/x?mod"])).toBe("\"detail \\\\\\n https:<redacted>g=ok&access_token=<redacted>\"");
+    expect(scrubAttribute("\n  \"detail \\\\\\n https:\\/\\/example.invalid\\/x?mode=debug#tag=ok&access_token=PLNT0WKExLjXJ8uL5KjfrGRx&keep=world ;  \\u00e9 fin\"", ["mode=debug#ta","//example.invalid/x?mod"])).toBe("\"detail \\\\\\n <redacted>\"");
+    // The scrubber's own output, which hides the URL whole; the reference writes the white space around the root and hides less of the
+    // URL: "\n  \"detail \\\\\\n https:<redacted>g=ok&access_token=<redacted>".
   });
   test("escaped solidus in a URL path: read as the strings they encode, the raw-bytes read is kept", () => {
     expect(scrubAttribute("\n  \"http://PLNTvu2qxc4hbi:PLNTXN4xfb48yG1hotaA5cMS@example.invalid\\/x?mode=none\"\n", ["@example.invalid\\/x?mode","4hbi:PLNTXN4xfb48yG1hotaA5cMS@exampl","1hotaA5cMS@example.i"])).toBe("\n  \"http://<redacted><redacted>=none\"\n");

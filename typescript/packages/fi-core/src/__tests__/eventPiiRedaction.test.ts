@@ -88,6 +88,42 @@ describe("PII redaction of events, exceptions and the status", () => {
       expect(event?.attributes).toEqual({ "retry.reason": "rate limited for <EMAIL_ADDRESS>", "retry.attempt": 2 });
     });
 
+    it("scans card numbers on span, event and link attributes", () => {
+      const tracer = tracerWith(config);
+      const parent = tracer.startSpan("parent");
+      const values = { "order.note": "4111111111111111", "order.notes.0": "4111 1111 1111 1111 999" };
+      const redactedValues = { "order.note": "<CREDIT_CARD>", "order.notes.0": "<CREDIT_CARD>" };
+      const span = tracer.startSpan("llm", {
+        attributes: values,
+        links: [{ context: parent.spanContext(), attributes: values }],
+      });
+      span.addEvent("retry", { ...values, "retry.reason": "card 4111111111111111" });
+      span.end();
+      const recorded = onlySpan();
+      expect(recorded.attributes).toMatchObject(redactedValues);
+      expect(recorded.links[0].attributes).toMatchObject(redactedValues);
+      expect(recorded.events[0].attributes).toEqual({ ...redactedValues, "retry.reason": "card <CREDIT_CARD>" });
+      parent.end();
+    });
+
+    it("replaces the whole joined digit run around a card in event attributes", () => {
+      const span = tracerWith(config).startSpan("llm");
+      span.addEvent("retry", {
+        "retry.reason": "card 4111 1111 1111 1111 212-555-0199 declined",
+        "retry.note": "ref 2026-5555555555554444-07 and 4111111111111111, 212-555-0199",
+        // A JSON escape (backslash and n) before the digits starts a card; digits
+        // glued to an identifier stay as they are.
+        "retry.body": String.raw`line one\n4111 1111 1111 1111 then ref_5555555555554444x`,
+      });
+      span.end();
+      const [event] = onlySpan().events;
+      expect(event.attributes).toEqual({
+        "retry.reason": "card <CREDIT_CARD> declined",
+        "retry.note": "ref <CREDIT_CARD> and <CREDIT_CARD>, <PHONE_NUMBER>",
+        "retry.body": String.raw`line one\n<CREDIT_CARD> then ref_5555555555554444x`,
+      });
+    });
+
     it("a thrown string is redacted", () => {
       const span = tracerWith(config).startSpan("llm");
       span.recordException(`no account for ${EMAIL}`);

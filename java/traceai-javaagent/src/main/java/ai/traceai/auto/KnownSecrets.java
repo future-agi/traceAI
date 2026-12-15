@@ -100,21 +100,78 @@ final class KnownSecrets {
             }
             return best;
         }
-        String scrub(String text) {
+        boolean withinScanBudget(int length) {
             if (unavailable) throw new IllegalStateException("Privacy registry unavailable");
-            if ((long)text.length() * (secrets.size() + 1) > 16 * 1024 * 1024) return "<redacted>";
+            return (long)length * (secrets.size() + 1) <= 16 * 1024 * 1024;
+        }
+        void requireScanBudget(int length) {
+            if (!withinScanBudget(length)) throw new IllegalStateException("Privacy registry scan budget");
+        }
+        void rawMatches(String text, Hit hit) {
+            requireScanBudget(text.length());
+            for (Secret secret : secrets) secret.matches(text, null, hit);
+        }
+        void escapedMatches(String view, BitSet boundaries, Hit hit) {
+            requireScanBudget(view.length());
+            for (Secret secret : secrets) if (!secret.value.equals(CredentialPairs.REDACTED)) secret.matches(view, boundaries, hit);
+        }
+        /** Every-position mode of the raw read: each secret at every position of {@code text}, overlapping and self-overlapping
+         *  occurrences included. An occurrence that holds a character of a placeholder already in the text (found left to right, without
+         *  overlap) is not one. The caller checks the scan budget first. */
+        void everyRawMatch(String text, Hit hit) {
+            BitSet held = new BitSet();
+            String marker = CredentialPairs.REDACTED;
+            for (int found = text.indexOf(marker); found >= 0; found = text.indexOf(marker, found + marker.length()))
+                held.set(found, found + marker.length());
+            for (Secret secret : secrets) if (!secret.value.equals(marker)) secret.matches(text, held, hit);
+        }
+        /** The runs {start, end} of {@code text} that {@link #scrub(String)} replaces, by position, sorted: the secrets in snapshot order
+         *  (longest first), each found left to right without overlap in every stretch of the text that holds no placeholder and no run an
+         *  earlier secret took. */
+        List<int[]> rawRuns(String text) {
+            String marker = CredentialPairs.REDACTED;
+            List<int[]> taken = new ArrayList<>(), runs = new ArrayList<>();
+            for (int found = text.indexOf(marker); found >= 0; found = text.indexOf(marker, found + marker.length()))
+                taken.add(new int[] {found, found + marker.length()});
+            Comparator<int[]> order = Comparator.comparingInt(run -> run[0]);
+            for (Secret secret : secrets) {
+                if (secret.value.equals(marker)) continue;
+                List<int[]> blocked = new ArrayList<>(taken);
+                blocked.addAll(runs);
+                blocked.sort(order);
+                List<int[]> found = new ArrayList<>();
+                int position = 0;
+                for (int[] block : blocked) {
+                    if (block[0] > position) secret.consume(text, position, block[0], found);
+                    position = Math.max(position, block[1]);
+                }
+                secret.consume(text, position, text.length(), found);
+                runs.addAll(found);
+            }
+            runs.sort(order);
+            return runs;
+        }
+        String scrub(String text) {
+            if (!withinScanBudget(text.length())) return "<redacted>";
             for (Secret secret : secrets) text = secret.replace(text);
             return text;
         }
         /** Known secrets in a URL value the catalog framed: the spans the catalog recorded move with each replacement (a span a secret
          *  overlaps is dropped). False when the value is too large to scan, and the whole value becomes the placeholder. */
-        boolean scrub(PrivacyCatalog.Framed framed) {
-            if (unavailable) throw new IllegalStateException("Privacy registry unavailable");
-            if ((long)framed.text.length() * (secrets.size() + 1) > 16 * 1024 * 1024) return false;
-            for (Secret secret : secrets) PrivacyCatalog.INSTANCE.replaceRuns(framed, secret.runs(framed.text.toString()));
+        boolean scrub(PrivacyCatalog.Framed framed) { return scrub(framed, null); }
+        /** As {@link #scrub(PrivacyCatalog.Framed)}; with {@code steps}, each secret that replaces anything is recorded as one step. */
+        boolean scrub(PrivacyCatalog.Framed framed, List<EscapedSpellings.Step> steps) {
+            if (!withinScanBudget(framed.text.length())) return false;
+            for (Secret secret : secrets) {
+                String before = framed.text.toString();
+                List<int[]> runs = secret.runs(before);
+                PrivacyCatalog.INSTANCE.replaceRuns(framed, runs);
+                if (steps != null && !runs.isEmpty()) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(runs), framed.text.toString()));
+            }
             return true;
         }
     }
+    @FunctionalInterface interface Hit { void accept(int start, int end); }
     /** KMP keeps replacement linear even for long, repeated-prefix credentials. */
     private static final class Secret {
         final String value;
@@ -130,14 +187,33 @@ final class KnownSecrets {
         /** The runs {start, end} that {@link #replace} replaces. */
         List<int[]> runs(String text) {
             List<int[]> runs = new ArrayList<>();
-            for (int i = 0, j = 0; i < text.length(); i++) {
-                if (text.startsWith("<redacted>", i)) { j = 0; i += "<redacted>".length() - 1; continue; }
+            matches(text, null, (start, end) -> runs.add(new int[]{start, end}));
+            return runs;
+        }
+        /** The matches {@link #replace} takes in text[from, to) (a stretch with no placeholder), left to right, each consumed. */
+        void consume(String text, int from, int to, List<int[]> out) {
+            for (int i = from, j = 0; i < to; i++) {
                 while (j > 0 && text.charAt(i) != value.charAt(j)) j = prefix[j - 1];
                 if (text.charAt(i) == value.charAt(j)) j++;
-                if (j != value.length()) continue;
-                runs.add(new int[] {i + 1 - j, i + 1}); j = 0;
+                if (j == value.length()) { out.add(new int[] {i + 1 - j, i + 1}); j = 0; }
             }
-            return runs;
+        }
+        /** A raw pass consumes each hit. With boundaries (an escaped view, or the every-position raw read) keep the matched suffix to
+         *  find overlaps. */
+        void matches(String text, BitSet boundaries, Hit hit) {
+            for (int i = 0, j = 0; i < text.length(); i++) {
+                if (boundaries != null) {
+                    if (boundaries.get(i)) { j = 0; continue; }
+                } else if (text.startsWith(CredentialPairs.REDACTED, i)) {
+                    j = 0; i += CredentialPairs.REDACTED.length() - 1; continue;
+                }
+                while (j > 0 && text.charAt(i) != value.charAt(j)) j = prefix[j - 1];
+                if (text.charAt(i) == value.charAt(j)) j++;
+                if (j == value.length()) {
+                    hit.accept(i + 1 - j, i + 1);
+                    j = boundaries == null ? 0 : prefix[j - 1];
+                }
+            }
         }
         String replace(String text) {
             StringBuilder result = null; int copied = 0;

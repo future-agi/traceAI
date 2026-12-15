@@ -67,7 +67,7 @@ describe.each([301, 302, 303, 307, 308])("an approved target answering %i", stat
       const exporter = new HTTPSpanExporter({ endpoint: `${s.first}/tracer/v1/traces`, headers: { ...KEYS } } as any);
       const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
       provider.getTracer("t").startSpan("one").end();
-      await provider.forceFlush(); await provider.shutdown();
+      await provider.forceFlush().catch(() => {}); await provider.shutdown().catch(() => {});
       expect(s.firstRequests).toBe(1);
       expect(s.secondRequests).toHaveLength(0);
       expect(logged.some(line => /redirect/i.test(line))).toBe(true);

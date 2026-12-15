@@ -140,6 +140,41 @@ class IncomingRequestsE2ETest {
         assertNewRoot(exported.get(3), TRACE_1, TRACE_2);
     }
 
+    @Test void packagedAgentPublishesTheAdviceHandles() throws Exception {
+        // The servlet advice woven into the application calls the handles in the published per-JVM entry:
+        // ServletApp puts counting handles in front of them, and every request goes through those.
+        String log = run("tomcat", Map.of("SERVLET_APP_COUNT_ADVICE", "1"), "/call|" + SAMPLED_1 + "|-", "/call|-|-");
+        assertTrue(log.contains("ADVICE_HANDLES=true"), log);
+        String counts = log.lines().filter(line -> line.startsWith("ADVICE_ENTERS=")).findFirst().orElseThrow();
+        assertEquals(2, Integer.parseInt(counts.replaceAll("ADVICE_ENTERS=(\\d+).*", "$1")), log);
+        assertEquals(2, Integer.parseInt(counts.replaceAll(".*ADVICE_EXITS=(\\d+)", "$1")), log);
+        List<Map<String, Object>> exported = ordered();
+        assertEquals(2, exported.size(), exported.toString());
+        assertJoined(exported.get(0), TRACE_1, PARENT_1);
+        assertNewRoot(exported.get(1), TRACE_1, TRACE_2);
+    }
+
+    @Test void asyncDispatchJoinsCallerTrace() throws Exception {
+        // The dispatched /call runs service again on a container thread and reads the original request's headers.
+        String log = run("tomcat", Map.of(), "/dispatch|" + SAMPLED_1 + "|-", "/call|-|-");
+        assertTrue(log.contains("RESPONSE 0 STATUS=200"), log);
+        List<Map<String, Object>> exported = ordered();
+        assertEquals(2, exported.size(), exported.toString());
+        assertJoined(exported.get(0), TRACE_1, PARENT_1);
+        assertNewRoot(exported.get(1), TRACE_1, TRACE_2);
+    }
+
+    @Test void forwardKeepsOriginalContext() throws Exception {
+        // The forwarded /call runs inside the original service call, under the context it set.
+        String log = run("tomcat", Map.of(), "/forward|" + SAMPLED_1 + "|-", "/call|-|-");
+        assertTrue(log.contains("RESPONSE 0 STATUS=200"), log);
+        assertEquals(1, threads(log).size(), log);
+        List<Map<String, Object>> exported = ordered();
+        assertEquals(2, exported.size(), exported.toString());
+        assertJoined(exported.get(0), TRACE_1, PARENT_1);
+        assertNewRoot(exported.get(1), TRACE_1, TRACE_2);
+    }
+
     @Test void servletOverridingThePublicServiceMethodJoinsToo() throws Exception {
         // Jersey's ServletContainer and CXF override service(ServletRequest, ServletResponse) without calling HttpServlet's.
         String log = run("tomcat", Map.of(), "/own/call|" + SAMPLED_1 + "|-", "/own/call|-|-", "/call|" + SAMPLED_2 + "|-");

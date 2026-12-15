@@ -41,7 +41,8 @@ def _run_generate(config):
             response = client.generate(model="offline-model", prompt="synthetic prompt")
         finally:
             client._client.close()
-        assert list(response.context) == CONTEXT_TOKENS
+        ctx = response["context"] if isinstance(response, dict) else response.context
+        assert list(ctx) == CONTEXT_TOKENS
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
         return json.dumps(dict(spans[0].attributes), default=str) + json.dumps(

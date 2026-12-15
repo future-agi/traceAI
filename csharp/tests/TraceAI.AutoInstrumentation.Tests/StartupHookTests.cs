@@ -129,6 +129,76 @@ public class StartupHookTests
         var span=Assert.Single(server.Exports.SelectMany(Otlp.Spans));
         Assert.Equal("wire",span.Attributes["traceai.capture.layer"]); Assert.Equal("hello back",span.Attributes["output.value"]);
     }
+    [Theory]
+    [InlineData("net8.0", 302)]
+    [InlineData("net10.0", 302)]
+    [InlineData("net8.0", 307)]
+    [InlineData("net10.0", 307)]
+    [InlineData("net8.0", 308)]
+    [InlineData("net10.0", 308)]
+    public async Task StartupHookRedirectIsNotFollowedToSecondOrigin(string framework, int redirectStatus)
+    {
+        await using var appServer = new MockServer(Encoding.UTF8.GetBytes(JsonResponse), "application/json");
+        var firstHits = new ConcurrentBag<(string? ApiKey, string? SecretKey)>();
+        var targetHits = new ConcurrentBag<(string? ApiKey, string? SecretKey)>();
+
+        using var targetProbe = new TcpListener(IPAddress.Loopback, 0); targetProbe.Start(); var targetPort = ((IPEndPoint)targetProbe.LocalEndpoint).Port; targetProbe.Stop();
+        using var targetListener = new HttpListener(); targetListener.Prefixes.Add($"http://localhost:{targetPort}/"); targetListener.Start();
+        var targetLoop = Task.Run(async () =>
+        {
+            while (targetListener.IsListening)
+            {
+                HttpListenerContext c;
+                try { c = await targetListener.GetContextAsync(); } catch { return; }
+                targetHits.Add((c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
+                c.Response.StatusCode = 200;
+                c.Response.Close();
+            }
+        });
+
+        using var firstProbe = new TcpListener(IPAddress.Loopback, 0); firstProbe.Start(); var firstPort = ((IPEndPoint)firstProbe.LocalEndpoint).Port; firstProbe.Stop();
+        using var firstListener = new HttpListener(); firstListener.Prefixes.Add($"http://127.0.0.1:{firstPort}/"); firstListener.Start();
+        var firstLoop = Task.Run(async () =>
+        {
+            while (firstListener.IsListening)
+            {
+                HttpListenerContext c;
+                try { c = await firstListener.GetContextAsync(); } catch { return; }
+                firstHits.Add((c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
+                c.Response.StatusCode = redirectStatus;
+                c.Response.Headers["Location"] = $"http://localhost:{targetPort}/redirected";
+                c.Response.Close();
+            }
+        });
+
+        try
+        {
+            var result = await RunApp(appServer.Url + "v1/chat/completions", "json", new Dictionary<string, string?>
+            {
+                ["FI_BASE_URL"] = $"http://127.0.0.1:{firstPort}",
+                ["FI_API_KEY"] = "test-key",
+                ["FI_SECRET_KEY"] = "test-secret",
+                ["FI_PROJECT_NAME"] = "hook-redirect-test",
+                ["FI_CONFIG_FILE"] = Path.Combine(WireFixtureTests.Repo, "csharp", "no-such-config.toml"),
+            }, framework);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(JsonResponse, Encoding.UTF8.GetString(Convert.FromBase64String(result.Output.Trim())));
+            Assert.NotEmpty(firstHits);
+            Assert.All(firstHits, h =>
+            {
+                Assert.Equal("test-key", h.ApiKey);
+                Assert.Equal("test-secret", h.SecretKey);
+            });
+            Assert.Empty(targetHits);
+            Assert.Contains("Collector unavailable", result.Error);
+        }
+        finally
+        {
+            firstListener.Stop(); firstListener.Close();
+            targetListener.Stop(); targetListener.Close();
+            await Task.WhenAll(firstLoop, targetLoop);
+        }
+    }
     internal sealed record ChildResult(int ExitCode,string Output,string Error);
     internal static async Task<ChildResult> RunApp(string url,string mode,Dictionary<string,string?> environment,string framework="net10.0",bool stock=false)
     {

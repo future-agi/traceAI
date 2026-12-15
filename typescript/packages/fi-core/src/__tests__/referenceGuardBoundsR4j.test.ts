@@ -112,17 +112,20 @@ describe("a member value whose percent forms take more readings than the bound a
   // The value ends in a percent form encoded k times over ('%2525...41'); each decoding is one more reading.
   const cases: [string, string, number, string][] = [];
   for (const tail of ["\\ p", "\\\\ p", "\" p"]) for (const k of [31, 32, 33, 40]) for (const shape of ["pair", "object", "literal"]) cases.push([`tail ${JSON.stringify(tail)}, ${k} encodings, in ${shape === "object" ? "an" : "a"} ${shape}`, tail, k, shape]);
-  test.each(cases)("%s: the export is the text with its secrets replaced on the raw bytes", (_label, tail, k, shape) => {
+  // In a pair or an object of the text, the longer secret is spelled with one layer of JSON escapes, and that spelling shares text with
+  // the raw replacement of the shorter one: the joined edits replace both as one placeholder (Reference.joined_edits). In a literal it is
+  // spelled with two layers, which the joined edits do not read.
+  test.each(cases)("%s: the export is the text with its secrets replaced on the raw bytes, the joined spelling with them", (_label, tail, k, shape) => {
     const value = A + tail + " %" + "25".repeat(k) + "41", secrets = [A, A.slice(4) + tail];
     const input = ({ pair: 'x "k": ' + JSON.stringify(value) + " y", object: 'body {"k": ' + JSON.stringify(value) + "} end", literal: JSON.stringify('{"k": ' + JSON.stringify(value) + "}") } as Record<string, string>)[shape];
     const out = scrubValue(input, secrets) as string;
-    expect(out).toBe(rawReplaced(input, secrets));
+    expect(out).toBe(shape === "literal" ? rawReplaced(input, secrets) : input.replace(A + JSON.stringify(tail).slice(1, -1), "<redacted>"));
     expect(shownRuns(out, [A])).toEqual([]);
   });
   test("the pair 'x \"k\": \"LQ64F0FD13\\\\ p %2525...41\" y' with 31 encodings", () => {
     const input = 'x "k": "LQ64F0FD13\\\\ p %' + "25".repeat(31) + '41" y', secrets = [A, "F0FD13\\ p"];
     const out = scrubValue(input, secrets) as string;
-    expect(out).toBe('x "k": "<redacted>\\\\ p %' + "25".repeat(31) + '41" y');
+    expect(out).toBe('x "k": "<redacted> %' + "25".repeat(31) + '41" y');
     expect(scrubText(input, secrets)).toBe(out);
   });
 });
@@ -147,16 +150,18 @@ describe("each kind of reading of the export", () => {
   // The longer secret holds an e-acute, a quote or a backslash, so it is spelled as given only once read. The shorter one is hidden whole.
   const B = "F0FD13é pxx";
   const exact: [string, string, string[], string][] = [
-    ["the text itself", 'body: {"k": "LQ64F0FD13\\u00e9 pxx"} retry', [A, B], 'body: {"k": "<redacted>\\u00e9 pxx"} retry'],
+    // Where the text itself spells the longer secret with one layer of escapes, the joined edits replace it with the shorter one as one
+    // placeholder (Reference.joined_edits).
+    ["the text itself", 'body: {"k": "LQ64F0FD13\\u00e9 pxx"} retry', [A, B], 'body: {"k": "<redacted>"} retry'],
     ["the string a JSON string literal encodes", JSON.stringify('{"k": "LQ64F0FD13\\u00e9 pxx"}'), [A, B], JSON.stringify('{"k": "<redacted>\\u00e9 pxx"}')],
-    ["a member name of a JSON text", 'note {"LQ64F0FD13\\u00e9 pxx": [1]} end', [A, B], 'note {"<redacted>\\u00e9 pxx": [1]} end'],
+    ["a member name of a JSON text", 'note {"LQ64F0FD13\\u00e9 pxx": [1]} end', [A, B], 'note {"<redacted>": [1]} end'],
     ["a member name of a JSON text in a literal", JSON.stringify('{"LQ64F0FD13\\u00e9 pxx": [1]}'), [A, B], JSON.stringify('{"<redacted>\\u00e9 pxx": [1]}')],
     ["a JSON string literal inside the string a literal encodes", JSON.stringify('say "LQ64F0FD13\\u00e9 pxx" ok'), [A, B], JSON.stringify('say "<redacted>\\u00e9 pxx" ok')],
     ["an escaped quote inside a JSON string literal of a literal", JSON.stringify('say "LQ64F0FD13\\" p" ok'), [A, 'F0FD13" p'], JSON.stringify('say "<redacted>\\" p" ok')],
     ["an escaped quote outside any literal", JSON.stringify('say LQ64F0FD13\\" p ok'), [A, 'F0FD13" p'], JSON.stringify('say <redacted>\\" p ok')],
     ["an escape outside any literal", JSON.stringify("say LQ64F0FD13\\u00e9 pxx ok"), [A, B], JSON.stringify("say <redacted>\\u00e9 pxx ok")],
     ["percent forms in a URL in prose in a literal", JSON.stringify("see https://h.io/?q=LQ64F0FD13%C3%A9+pxx ok"), [A, B], JSON.stringify("see https://h.io/?q=<redacted>%C3%A9+pxx ok")],
-    ["a percent form beside a backslash in a pair", 'x "k": "LQ64F0FD13\\\\ p %41" y', [A, "F0FD13\\ p"], 'x "k": "<redacted>\\\\ p %41" y'],
+    ["a percent form beside a backslash in a pair", 'x "k": "LQ64F0FD13\\\\ p %41" y', [A, "F0FD13\\ p"], 'x "k": "<redacted> %41" y'],
   ];
   test.each(exact)("%s", (_label, input, secrets, expected) => {
     for (const order of [secrets, [...secrets].reverse()]) {
