@@ -137,6 +137,16 @@ class Sink:
                 buf += chunk
                 if self._complete(buf):
                     break
+                if (
+                    not h2
+                    and len(buf) >= 5
+                    and buf[0] == 0x16
+                    and buf[1] == 0x03
+                    and len(buf) >= 5 + int.from_bytes(buf[3:5], "big")
+                ):
+                    # A TLS client waits for ServerHello after sending ClientHello;
+                    # break immediately instead of idling on the 30 ms read timeout.
+                    break
                 if buf.startswith(b"PRI * HTTP/2.0") and not h2:
                     # An HTTP/2 client sends its request headers after the server's SETTINGS frame.
                     h2 = True
