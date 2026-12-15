@@ -117,18 +117,19 @@ module TraceAI
       # Only call for bodies/fields the wire layer has already parsed. Match the
       # codec's larger input bounds, not the export sanitizer's smaller budget:
       # every credential in an accepted body must protect unrelated later spans.
-      # `session_id` is the session id the application set through the agent
-      # for this request (using_session). A body value that is exactly that id
-      # is correlation data the application chose to export, so it is not
-      # learned as a secret even under a credential-like key such as
-      # metadata.session_id. The key itself still gets the name rule on export.
       RAW_DISCOVERY_MAX_BYTES = 16 * 1024 * 1024
       RAW_DISCOVERY_MAX_HITS = 4_194_304
       RAW_DISCOVERY_MAX_KEY_BYTES = 512
       RAW_DISCOVERY_MAX_VALUE_BYTES = 16_384
       RAW_DISCOVERY_SUBTREE_BYTES = 65_536
       RAW_DISCOVERY_SUBTREE_VALUES = 256
+      RAW_DISCOVERY_MAX_REGISTRATIONS = 64
 
+      # `session_id` is the session id the application set through the agent
+      # for this request (using_session). A body value that is exactly that id
+      # is correlation data the application chose to export, so it is not
+      # learned as a secret even under a credential-like key such as
+      # metadata.session_id. The key itself still gets the name rule on export.
       def observe_body_credentials(value, session_id = nil)
         session_id = nil unless Codec.type(session_id) == String && !session_id.empty?
         observe_credentials(value, nil, 0, [100_000, 64 * 1024 * 1024], session_id)
@@ -152,10 +153,18 @@ module TraceAI
         buf = offset.zero? && len == raw.bytesize ? raw.b : raw.byteslice(offset, len).b
         return if buf.nil? || buf.empty?
 
-        state = {keys: {}}
+        state = {
+          keys: {},
+          has_cr: !buf.byteindex("\r").nil?,
+          work_budget: [buf.bytesize * 2, 2 * 1024 * 1024].min,
+          registered: 0,
+          seen: {},
+        }
         scan_raw_colon_pairs(buf, buf.bytesize, session_id, state) if buf.byteindex(':')
         is_form = mime == 'application/x-www-form-urlencoded'
-        scan_raw_equals_pairs(buf, buf.bytesize, is_form, session_id, state) if buf.byteindex('=')
+        if state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0 && buf.byteindex('=')
+          scan_raw_equals_pairs(buf, buf.bytesize, is_form, session_id, state)
+        end
         nil
       end
 
@@ -204,18 +213,73 @@ module TraceAI
         out.force_encoding('UTF-8').scrub
       end
 
-      def remember_raw_secret(key_str, raw_val, extra_val, session_id)
-        is_auth = leaf(key_str).end_with?('authorization')
+      def remember_raw_secret(key_str, raw_val, extra_val, session_id, state)
+        return if state[:registered] >= RAW_DISCOVERY_MAX_REGISTRATIONS || state[:work_budget] <= 0
+        if extra_val.nil?
+          return if raw_val.nil? || raw_val.bytesize < 8 || state[:seen].key?(raw_val)
+        elsif (raw_val.nil? || raw_val.bytesize < 8 || state[:seen].key?(raw_val)) &&
+              (extra_val.bytesize < 8 || state[:seen].key?(extra_val))
+          return
+        end
+        is_auth = key_str.downcase.include?('authorization') && leaf(key_str).end_with?('authorization')
         candidates = extra_val.nil? ? [raw_val] : [raw_val, extra_val]
         candidates.uniq.each do |candidate|
+          break if state[:registered] >= RAW_DISCOVERY_MAX_REGISTRATIONS || state[:work_budget] <= 0
           next if candidate.nil? || candidate.empty?
+          state[:work_budget] -= candidate.bytesize
           v = candidate.ascii_only? ? candidate : candidate.encode('UTF-8', invalid: :replace, undef: :replace)
           next if v.bytesize < 8 || v == REDACTED || OMISSION.match?(v)
           bare = is_auth ? v.sub(/\A\S+\s+/, '') : v
           next if session_id && (v == session_id || bare == session_id)
-          Auto.register_secret(v)
-          Auto.register_secret(bare) if is_auth && bare != v && bare.bytesize >= 8 && bare != REDACTED && !OMISSION.match?(bare)
+          unless state[:seen].key?(v)
+            state[:seen][v] = true
+            Auto.register_secret(v)
+            state[:registered] += 1
+          end
+          if is_auth && bare != v && bare.bytesize >= 8 && bare != REDACTED && !OMISSION.match?(bare) &&
+             !state[:seen].key?(bare) && state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS
+            state[:seen][bare] = true
+            Auto.register_secret(bare)
+            state[:registered] += 1
+          end
         end
+      end
+
+      def find_raw_line_end(buf, start_pos, end_byte, state)
+        nl = buf.byteindex("\n", start_pos) || end_byte
+        return nl unless state[:has_cr]
+        cr = buf.byteindex("\r", start_pos) || end_byte
+        nl < cr ? nl : cr
+      end
+
+      def raw_unquoted_delim?(byte)
+        byte == 44 || byte == 59 || byte == 41 || byte == 93 || byte == 125 || byte == 34 || byte == 39
+      end
+
+      def read_raw_unquoted_token(buf, v_start, v_lim, allow_auth_scheme)
+        vc = v_start
+        while vc < v_lim
+          c = buf.getbyte(vc)
+          break if raw_space_byte?(c) || raw_unquoted_delim?(c)
+          vc += 1
+        end
+        if allow_auth_scheme && vc > v_start && vc < v_lim
+          c = buf.getbyte(vc)
+          if c == 32 || c == 9
+            next_start = vc
+            next_start += 1 while next_start < v_lim && (buf.getbyte(next_start) == 32 || buf.getbyte(next_start) == 9)
+            if next_start < v_lim && !raw_unquoted_delim?(buf.getbyte(next_start))
+              vc = next_start
+              while vc < v_lim
+                c2 = buf.getbyte(vc)
+                break if raw_space_byte?(c2) || raw_unquoted_delim?(c2)
+                vc += 1
+              end
+            end
+          end
+        end
+        val = vc > v_start ? buf.byteslice(v_start, vc - v_start).force_encoding('UTF-8').scrub : ''
+        [val, vc]
       end
 
       def raw_token_byte?(byte)
@@ -261,21 +325,23 @@ module TraceAI
         end
       end
 
-      def scan_raw_json_subtree(buf, open_pos, end_byte, escaped_pair, key_str, session_id)
+      def scan_raw_json_subtree(buf, open_pos, end_byte, escaped_pair, key_str, session_id, state)
         limit = [open_pos + RAW_DISCOVERY_SUBTREE_BYTES, end_byte].min
         depth = 0
         cursor = open_pos
         values_found = 0
-        while cursor < limit && values_found < RAW_DISCOVERY_SUBTREE_VALUES
+        while cursor < limit && values_found < RAW_DISCOVERY_SUBTREE_VALUES &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
           b = buf.getbyte(cursor)
           if b == 34 || (escaped_pair && b == 92 && buf.getbyte(cursor + 1) == 34)
             after_q = b == 92 ? cursor + 2 : cursor + 1
             pair, cursor = read_raw_json_string(buf, after_q, limit, escaped_pair, limit)
+            state[:work_budget] -= (cursor - after_q + 1)
             peek = cursor
             peek += 1 while peek < limit && raw_space_byte?(buf.getbyte(peek))
             unless buf.getbyte(peek) == 58 # Skip object property names before ':'
               values_found += 1
-              remember_raw_secret(key_str, pair[0], pair[1], session_id)
+              remember_raw_secret(key_str, pair[0], pair[1], session_id, state)
             end
           else
             if b == 123 || b == 91 # { or [
@@ -316,7 +382,8 @@ module TraceAI
         hits = 0
         subtree_until = 0
         line_end = -1
-        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS
+        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
           pos = buf.byteindex(':', pos)
           break unless pos
           hits += 1
@@ -340,10 +407,11 @@ module TraceAI
                 vb = buf.getbyte(v_start)
                 if vb == 34 || (escaped_pair && vb == 92 && buf.getbyte(v_start + 1) == 34)
                   after_q = vb == 92 ? v_start + 2 : v_start + 1
-                  pair, _next = read_raw_json_string(buf, after_q, end_byte, escaped_pair)
-                  remember_raw_secret(key_str, pair[0], pair[1], session_id)
+                  pair, next_pos = read_raw_json_string(buf, after_q, end_byte, escaped_pair)
+                  state[:work_budget] -= (next_pos - after_q + 1)
+                  remember_raw_secret(key_str, pair[0], pair[1], session_id, state)
                 elsif (vb == 91 || vb == 123) && v_start >= subtree_until # '[' or '{'
-                  scanned = scan_raw_json_subtree(buf, v_start, end_byte, escaped_pair, key_str, session_id)
+                  scanned = scan_raw_json_subtree(buf, v_start, end_byte, escaped_pair, key_str, session_id, state)
                   subtree_until = scanned if scanned > subtree_until
                 end
               end
@@ -359,21 +427,24 @@ module TraceAI
                 v_start += 1 while v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
                 vb = buf.getbyte(v_start)
                 if v_start < end_byte
-                  if v_start >= line_end
-                    nl = buf.byteindex("\n", v_start)
-                    cr = buf.byteindex("\r", v_start)
-                    line_end = [nl || end_byte, cr || end_byte].min
-                  end
+                  line_end = find_raw_line_end(buf, v_start, end_byte, state) if v_start >= line_end
                   if vb == 34 || vb == 39
                     v_lim = [v_start + 1 + RAW_DISCOVERY_MAX_VALUE_BYTES, line_end].min
                     q = buf.byteindex(vb.chr, v_start + 1)
                     v_cursor = q && q < v_lim ? q : v_lim
+                    state[:work_budget] -= (v_cursor - v_start + 1)
                     val = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
-                    remember_raw_secret(token, val, nil, session_id)
+                    remember_raw_secret(token, val, nil, session_id, state)
+                    pos = v_cursor if v_cursor > pos
                   else
                     v_lim = [v_start + RAW_DISCOVERY_MAX_VALUE_BYTES, line_end].min
-                    val = buf.byteslice(v_start, v_lim - v_start).rstrip.force_encoding('UTF-8').scrub
-                    remember_raw_secret(token, val, nil, session_id)
+                    allow_auth = token.downcase.include?('authorization') && leaf(token).end_with?('authorization')
+                    val, v_cursor = read_raw_unquoted_token(buf, v_start, v_lim, allow_auth)
+                    state[:work_budget] -= (v_cursor - v_start + 8)
+                    remember_raw_secret(token, val, nil, session_id, state)
+                    if v_cursor > pos + 1
+                      pos = buf.getbyte(v_cursor - 1) == 58 ? v_cursor - 2 : v_cursor - 1
+                    end
                   end
                 end
               end
@@ -390,7 +461,8 @@ module TraceAI
         hits = 0
         eq_delim = -1
         eq_line_end = -1
-        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS
+        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
           pos = buf.byteindex('=', pos)
           break unless pos
           hits += 1
@@ -421,23 +493,21 @@ module TraceAI
               v_start += 1 while !is_form && v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
               vb = buf.getbyte(v_start)
               if !is_form && (vb == 34 || vb == 39)
-                if v_start + 1 >= eq_line_end
-                  nl = buf.byteindex("\n", v_start + 1)
-                  cr = buf.byteindex("\r", v_start + 1)
-                  eq_line_end = [nl || end_byte, cr || end_byte].min
-                end
+                eq_line_end = find_raw_line_end(buf, v_start + 1, end_byte, state) if v_start + 1 >= eq_line_end
                 v_lim = [v_start + 1 + RAW_DISCOVERY_MAX_VALUE_BYTES, eq_line_end].min
                 q = buf.byteindex(vb.chr, v_start + 1)
                 v_cursor = q && q < v_lim ? q : v_lim
+                state[:work_budget] -= (v_cursor - v_start + 1)
                 raw_v = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
                 decoded_v = (query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
-                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id)
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id, state)
+                pos = v_cursor if v_cursor > pos
               elsif pos + 1 < end_byte
                 vs = pos + 1
                 v_lim = [vs + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
                 if vs >= eq_delim
                   vc = vs
-                  while vc < end_byte
+                  while vc < v_lim
                     c = buf.getbyte(vc)
                     break if c == 38 || c == 35 || c == 34 || c == 39 || raw_space_byte?(c)
                     break if !is_form && (c == 59 || c == 44 || c == 41 || c == 93 || c == 125)
@@ -446,9 +516,11 @@ module TraceAI
                   eq_delim = vc
                 end
                 vc = eq_delim < v_lim ? eq_delim : v_lim
+                state[:work_budget] -= (vc - vs + 1)
                 raw_v = buf.byteslice(vs, vc - vs).force_encoding('UTF-8').scrub
                 decoded_v = (is_form || query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
-                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id)
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id, state)
+                pos = vc - 1 if vc > pos + 1
               end
             end
           else
