@@ -14,7 +14,7 @@ dependencies = [
   "fi-instrumentation-otel>=1.2.2,<2",
   "transformers>=4.42,<6",
   "opentelemetry-instrumentation>=0.50b0,<1",
-  "wrapt>=1.15,<2",
+  "wrapt>=1.15,<3",
 ]
 
 [project.optional-dependencies]

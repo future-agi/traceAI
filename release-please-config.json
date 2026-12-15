@@ -2,6 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "bootstrap-sha": "35f2e3dc364676fa5bdab1e71ae500daf9efc00c",
   "bump-patch-for-minor-pre-major": true,
+  "skip-changelog": true,
   "separate-pull-requests": false,
   "sequential-calls": true,
   "include-component-in-tag": true,
@@ -98,14 +99,6 @@
       "package-name": "traceAI-bedrock",
       "extra-files": [
         "traceai_bedrock/version.py"
-      ]
-    },
-    "python/frameworks/beeai": {
-      "release-type": "python",
-      "component": "traceai-beeai",
-      "package-name": "traceai-beeai",
-      "extra-files": [
-        "traceai_beeai/__init__.py"
       ]
     },
     "python/frameworks/cerebras": {
@@ -242,6 +235,14 @@
       "package-name": "traceAI-google-genai-live",
       "extra-files": [
         "traceai_google_genai_live/version.py"
+      ]
+    },
+    "python/frameworks/grafi": {
+      "release-type": "python",
+      "component": "traceai-grafi",
+      "package-name": "traceAI-grafi",
+      "extra-files": [
+        "traceai_grafi/__init__.py"
       ]
     },
     "python/frameworks/groq": {
@@ -1036,7 +1037,8 @@
       "component": "go/auto",
       "package-name": "github.com/future-agi/traceAI/go/auto",
       "tag-separator": "/",
-      "initial-version": "0.1.0"
+      "initial-version": "0.1.0",
+      "release-as": "0.2.2"
     },
     "go/eino": {
       "release-type": "go",
@@ -1159,6 +1161,14 @@
           "type": "generic",
           "path": "client.go"
         }
+      ]
+    },
+    "python/frameworks/harbor": {
+      "release-type": "python",
+      "component": "traceai-harbor",
+      "package-name": "traceai-harbor",
+      "extra-files": [
+        "traceai_harbor/version.py"
       ]
     },
     "typescript/packages/traceai_huggingface_transformers": {
@@ -1466,6 +1476,25 @@
       "package-name": "@traceai/n8n",
       "extra-files": [
         "src/instrumentation.ts"
+      ]
+    },
+    "typescript/packages/traceai_openrouter_agent": {
+      "release-type": "node",
+      "component": "npm-traceai-openrouter-agent",
+      "package-name": "@traceai/openrouter-agent"
+    },
+    "typescript/packages/traceai_flue": {
+      "release-type": "node",
+      "component": "npm-traceai-flue",
+      "package-name": "@traceai/flue"
+    },
+    "ruby/traceai-openai": {
+      "release-type": "simple",
+      "component": "ruby-traceai-openai",
+      "package-name": "traceai-openai",
+      "extra-files": [
+        "traceai-openai.gemspec",
+        "lib/traceai/openai.rb"
       ]
     }
   }

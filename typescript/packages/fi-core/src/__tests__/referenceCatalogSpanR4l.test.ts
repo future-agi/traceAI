@@ -16,8 +16,10 @@ const secretCases = [
     input: "log https://e.invalid/%74oken=PLNTHead9?PLNTTail7&a=PLNTOther8 next",
     secrets: ["PLNTHead9?PLNTTail7", "PLNTTail7&a=PLNTOther8"],
     hidden: ["PLNTHead9", "PLNTTail7", "PLNTOther8"],
-    kept: ["log https://e.invalid/"],
-    exact: "log https://e.invalid/%74oken=<redacted>", // d2
+    kept: ["log "],
+    // The run of both occurrences meets a URL token whose path pair rewrite has no position record: the whole token is one placeholder
+    // (Reference.close_overlaps, fail closed on a rewritten URL token).
+    exact: "log <redacted>",
   },
   {
     name: "P1-2 hides both occurrences when only one crosses a catalog edit",
@@ -68,7 +70,9 @@ const secretCases = [
     input: "begin data:text/plain;base64,SGVsbG8= password=PLNTval9 tail end",
     secrets: ["data:text/plain;base64,SGVsbG8= password"],
     hidden: ["PLNTval9"],
-    exact: "begin <omitted: 8 base64 chars> password=<redacted>", // d2
+    // The registered value runs on past the data URI's omission: the overlap union writes its run (the omission and " password") as
+    // one placeholder after the pair rule read the name (Reference.close_overlaps).
+    exact: "begin <redacted>=<redacted>",
   },
   {
     name: "P1-4 hides a secret starting at a literal input placeholder",
@@ -99,12 +103,12 @@ describe.each(scrubbers)("$name", ({ scrub, checkContext }) => {
     if (checkContext) expect(out).toBe("https://<redacted>@e.invalid/?%74oken=<redacted>&safe=yes"); // d2
   });
 
-  test("P3b keeps the query text outside the secret in a later value", () => {
+  test("P3b a secret in a URL whose path pair rewrite has no position record takes the whole URL", () => {
     const out = scrub("https://e.invalid/token=x?foo=bar&token=PLNTHead9?foo=bar", ["PLNTHead9?foo=bar"]);
     expect(out).not.toContain("PLNTHead9");
-    expect(out).toContain("token=");
-    // scrubText reads the URL as prose, where the pair rule takes 'token=' to the end of the text.
-    if (checkContext) expect(out).toBe("https://e.invalid/token=<redacted>?foo=bar&token=<redacted>"); // d2
+    // The run meets a URL token (here the whole value) whose path pair rewrite is not known by position: the whole token is one
+    // placeholder (Reference.close_overlaps, fail closed on a rewritten URL token), at both sites.
+    expect(out).toBe("<redacted>");
   });
 });
 

@@ -118,16 +118,19 @@ function modelOutputText(output: Json): string | undefined {
 interface StepOptions {
   tracer: FITracer;
   parent: Span;
+  /** Open step spans by `<kind>:<traceId>`. */
+  open: Map<string, Span>;
 }
 
 /** Child spans for the steps in a trace event stream, built as the events arrive. */
 class AgentTraceBuilder {
-  private readonly open = new Map<string, Span>();
+  private readonly open: Map<string, Span>;
   private readonly knowledgeBaseIds = new WeakMap<Span, string | undefined>();
   private readonly parentContext: Context;
 
   constructor(private readonly options: StepOptions) {
     this.parentContext = trace.setSpan(context.active(), options.parent);
+    this.open = options.open;
   }
 
   private start(name: string, attributes: Record<string, string | number>): Span {
@@ -336,8 +339,11 @@ class AgentTraceBuilder {
         SemanticConventions.OUTPUT_VALUE,
         asString(code.executionOutput) ?? error,
       );
-      if (error) span.setStatus({ code: SpanStatusCode.ERROR, message: error });
-      else span.setStatus({ code: SpanStatusCode.OK });
+      if (error) {
+        // The error text stays in output.value, where the hide settings apply.
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        span.setAttribute("error.type", "CodeInterpreterExecutionError");
+      } else span.setStatus({ code: SpanStatusCode.OK });
       span.end();
     } else if (knowledgeBase) {
       const span = this.take(traceId, "kb");
@@ -381,12 +387,13 @@ class AgentTraceBuilder {
   }
 
   private failure(failure: Json) {
-    const reason = asString(failure.failureReason) ?? asString(failure.failureCode) ?? "agent failure";
     const span = this.start("agent_failure", {
       [SemanticConventions.FI_SPAN_KIND]: FISpanKind.CHAIN,
     });
-    span.setStatus({ code: SpanStatusCode.ERROR, message: reason });
-    span.setAttribute("error.type", asString(failure.failureCode) ?? "AgentFailure");
+    // The reason text stays in output.value, where the hide settings apply.
+    setSpanAttribute(span, SemanticConventions.OUTPUT_VALUE, asString(failure.failureReason));
+    span.setStatus({ code: SpanStatusCode.ERROR });
+    span.setAttribute("error.type", failureType(failure.failureCode));
     span.end();
   }
 
@@ -397,15 +404,26 @@ class AgentTraceBuilder {
 
   /** Ends every step still open (the stream stopped before its output arrived). */
   endAll() {
-    for (const span of this.open.values()) {
-      try {
-        span.end();
-      } catch (error) {
-        diag.warn("Error ending Bedrock agent step span:", error);
-      }
-    }
-    this.open.clear();
+    endSteps(this.open);
   }
+}
+
+/** Ends the open step spans with no status (UNSET) and forgets them. */
+function endSteps(open: Map<string, Span>) {
+  for (const span of open.values()) {
+    try {
+      span.end();
+    } catch (error) {
+      diag.warn("Error ending Bedrock agent step span:", error);
+    }
+  }
+  open.clear();
+}
+
+/** `error.type` of a failureTrace: its failure code (a number in the API), else a stable name. */
+function failureType(code: unknown): string {
+  if (typeof code === "number" && Number.isFinite(code)) return String(code);
+  return asString(code) ?? "AgentFailure";
 }
 
 function compact(values: Record<string, string | undefined>): Record<string, string> {
@@ -414,9 +432,44 @@ function compact(values: Record<string, string | undefined>): Record<string, str
   );
 }
 
+interface AgentStreamSpan {
+  span: Span;
+  ended: boolean;
+  /** At least one event was read from the stream. */
+  read: boolean;
+  /** The open step spans (the same map the trace builder fills). */
+  steps: Map<string, Span>;
+}
+
+// Holdings contain only span state: no source, wrapper, iterator, trace builder or
+// callback closing over them. The weak token lives with the returned stream and its
+// iterators, so an abandoned completion can actually be collected.
+const agentStreams = typeof FinalizationRegistry === "undefined"
+  ? undefined
+  : new FinalizationRegistry<AgentStreamSpan>((state) => {
+    if (state.ended) return;
+    state.ended = true;
+    try {
+      try {
+        // Child steps end before the root span.
+        endSteps(state.steps);
+        state.span.setAttribute("fi.stream.consumed", false);
+        if (state.read) state.span.setAttribute("fi.stream.partial", true);
+        state.span.setStatus({ code: SpanStatusCode.UNSET });
+      } finally {
+        state.span.end();
+      }
+    } catch (error) {
+      diag.warn("Error finalizing unconsumed Bedrock agent stream:", error);
+    }
+  });
+
 /**
  * Wraps the `completion` stream of an InvokeAgent response. The agent span ends when the
  * stream is fully consumed, fails, or is abandoned (the caller stops iterating or closes it).
+ * A stream that is dropped before it ends, without return(), ends best-effort on GC as UNSET
+ * with fi.stream.consumed=false, plus fi.stream.partial=true when some events were read; open
+ * step spans end first. No timer, no upstream pull.
  */
 export function observeAgentCompletion({
   stream,
@@ -431,14 +484,20 @@ export function observeAgentCompletion({
   onDone: (cancelled: boolean) => void;
   onError: (error: unknown) => void;
 }): AsyncIterable<unknown> {
-  const steps = new AgentTraceBuilder({ tracer, parent: span });
+  const openSteps = new Map<string, Span>();
+  const steps = new AgentTraceBuilder({ tracer, parent: span, open: openSteps });
   const decoder = new TextDecoder();
   let output = "";
   let finished = false;
+  const lifetime = {};
+  const lifecycle: AgentStreamSpan = { span, ended: false, read: false, steps: openSteps };
+  agentStreams?.register(lifetime, lifecycle, lifetime);
 
   const finalize = (result: { error: unknown } | { cancelled: boolean }) => {
     if (finished) return;
     finished = true;
+    lifecycle.ended = true;
+    agentStreams?.unregister(lifetime);
     try {
       output += decoder.decode();
       if (output) {
@@ -469,10 +528,13 @@ export function observeAgentCompletion({
     }
   };
 
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<unknown> {
+  // The iterable and each iterator hold the GC token, so it lives exactly as long as they do.
+  const completion: AsyncIterable<unknown> & { readonly lifetime: object } = {
+    lifetime,
+    [Symbol.asyncIterator](): AsyncIterator<unknown> & { readonly lifetime: object } {
       const source = stream[Symbol.asyncIterator]();
       return {
+        lifetime,
         async next(...args: [] | [undefined]) {
           let result: IteratorResult<unknown>;
           try {
@@ -482,7 +544,10 @@ export function observeAgentCompletion({
             throw error;
           }
           if (result.done) finalize({ cancelled: false });
-          else observe(result.value);
+          else {
+            lifecycle.read = true;
+            observe(result.value);
+          }
           return result;
         },
         async return(value?: unknown) {
@@ -504,4 +569,5 @@ export function observeAgentCompletion({
       };
     },
   };
+  return completion;
 }

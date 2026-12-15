@@ -41,7 +41,7 @@ test('unified core redacts secret aliases and nested structured values before tr
       JSON.stringify({[key]:{padding:'x'.repeat(21000),value:secret}})]) {
       const attrs=normalizeSpan(span({'openclaw.content.output_messages':value}),config).attributes;
       assert.ok(!attrs['output.value'].includes(secret));
-      assert.ok(attrs['output.value'].includes('[REDACTED]'));
+      assert.ok(/\[REDACTED\]|<redacted>/.test(attrs['output.value']));
       assert.ok(attrs['output.value'].length<=20000);
     }
   }

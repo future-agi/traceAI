@@ -100,7 +100,9 @@ describe("two overlapping registered values of which the URL catalog cuts one, i
   // Both occurrences are hidden whole with the replaced value, as one placeholder from the first of them.
   const cases: [string, string[], string][] = [
     ["& https://e.invalid/p?q=1&api_key=PLNTV8nrrx5WJ&b=2 log", ["5WJ&b=2 log", "://e.invalid/p?q=1&api_key=PLNT", "tps://e.invalid/p?q=1&api_key="], "& ht<redacted>"],
-    ["= https://e.invalid/p#access_token=PLNTkZFbBi3NCLePU x", ["n=PLNTkZFbBi3NCL", "ttps://e.invalid/p#access_token=", "TkZFbBi3NCLePU x"], "= h<redacted>"],
+    // The fragment pair rewrite has no position record: the run meets the URL token, which is one placeholder with the rest of the run
+    // (Reference.close_overlaps, fail closed on a rewritten URL token).
+    ["= https://e.invalid/p#access_token=PLNTkZFbBi3NCLePU x", ["n=PLNTkZFbBi3NCL", "ttps://e.invalid/p#access_token=", "TkZFbBi3NCLePU x"], "= <redacted>"],
   ];
   test.each(cases)("%s", (text, secrets, expected) => {
     expect(scrubText(text, secrets)).toBe(expected);
@@ -135,13 +137,15 @@ describe("two reads whose kept parts could stand at more than one place", () => 
 
 describe("two reads of which one writes more than placeholders, neither hiding all the other hides", () => {
   // The joined read rewrites quotes, so it cannot be placed on the text; the reference-order read shows 4 characters of a part the
-  // joined read forced, so the text is the placeholder.
-  const cases: [string, string[]][] = [
-    ['}["TAILVD9E0F93B"] pwd="]"="Authorization" password=', ["MK181385", '="Author', '9E0F93B"] pwd="]"']],
-    ['\\":\\"key\\" password=a b,\\""=MK051B424C x \\true pwd=', ["MK051B424C", '\\"key\\" p']],
-    ['"={{\\": pwd=client_secret\\"wd": "MK523BE86C56"} pwd=', ['": pwd=client_sec']],
+  // joined read forced, so the text is the placeholder. Where the reference's own output shows text neither read forces, the row is
+  // pinned to that output instead.
+  const cases: [string, string[], string][] = [
+    ['}["TAILVD9E0F93B"] pwd="]"="Authorization" password=', ["MK181385", '="Author', '9E0F93B"] pwd="]"'], "<redacted>"],
+    ['\\":\\"key\\" password=a b,\\""=MK051B424C x \\true pwd=', ["MK051B424C", '\\"key\\" p'], "<redacted>"],
+    // Not the placeholder: this row is pinned to the reference's output (Reference.scrub, framed), which shows the value after "wd".
+    ['"={{\\": pwd=client_secret\\"wd": "MK523BE86C56"} pwd=', ['": pwd=client_sec'], '"={{<redacted>ret\\"wd": "MK523BE86C56"} pwd=<redacted>'],
   ];
-  test.each(cases)("%s", (text, secrets) => {
-    expect(scrubText(text, secrets)).toBe("<redacted>");
+  test.each(cases)("%s", (text, secrets, expected) => {
+    expect(scrubText(text, secrets)).toBe(expected);
   });
 });

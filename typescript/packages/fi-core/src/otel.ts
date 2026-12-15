@@ -10,6 +10,7 @@ import {
   SpanStatusCode,
 } from "@opentelemetry/api";
 import { ProjectType, EvalTag, prepareEvalTags } from "./fi_types";
+import { SpanTransform, TransformingSpanExporter } from "./spanTransform";
 import { ExportResult, ExportResultCode } from "@opentelemetry/core";
 import {
   ReadableSpan,
@@ -492,7 +493,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     super({ url, headers });
     if (fiBound) isolateHttpExporterHeaders(this, { url, headers }, headers);
     // Every send is judged on its final url and headers, after every merge the exporter performs.
-    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy);
+    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);
     privacyDestinations.add(this);
   }
@@ -533,6 +534,8 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
 
 // --- TracerProvider ---
 export interface FITracerProviderOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** Default false selects SimpleSpanProcessor; true selects BatchSpanProcessor. */
   batch?: boolean;
   resource?: Resource;
@@ -596,7 +599,8 @@ class FITracerProvider extends BasicTracerProvider {
     let defaultProcessor: DefaultBatchSpanProcessor | DefaultSimpleSpanProcessor | undefined;
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
-      const exporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
         : new DefaultSimpleSpanProcessor(exporter);
@@ -619,6 +623,7 @@ class FITracerProvider extends BasicTracerProvider {
       // A user-supplied runtime processor is moved ahead of the registry. It
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
+      config.traceConfig,
     );
     // Keep the actual SDK default at the top level for native adapters that borrow
     // its exporter, and for SDK-owned flush/shutdown of its accepted batch queue.
@@ -725,6 +730,8 @@ class BatchSpanProcessor extends OTelBatchSpanProcessor {
 }
 
 export interface RegisterOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** See `createSpanExporter`: plaintext to a self-hosted collector that is not a Future AGI host. */
   allowInsecureHttp?: boolean;
   /**
@@ -870,6 +877,7 @@ if (!projectName) {
     resourceAttributes: options.resourceAttributes,
     allowInsecureHttp: options.allowInsecureHttp,
     httpsProxy: options.httpsProxy,
+    spanTransform: options.spanTransform,
   });
 
   if (setGlobalTracerProvider) {

@@ -241,6 +241,8 @@ class _Span(BaseSpan):
     _cancel_reason: Optional[str] = PrivateAttr()
     _workflow_run: bool = PrivateAttr()
     _run_handler: Any = PrivateAttr()
+    _instance: Any = PrivateAttr()
+    _span_name: str = PrivateAttr()
 
     def __init__(
         self,
@@ -248,6 +250,8 @@ class _Span(BaseSpan):
         config: Optional[TraceConfig] = None,
         span_kind: Optional[str] = None,
         parent: Optional["_Span"] = None,
+        instance: Any = None,
+        span_name: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -256,6 +260,8 @@ class _Span(BaseSpan):
         self._active = otel_span.is_recording()
         self._span_kind = span_kind
         self._parent = parent
+        self._instance = instance
+        self._span_name = span_name
         self._first_token_timestamp = None
         self._attributes = {}
         self._waiting_for_streaming = False
@@ -956,12 +962,25 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
     _otel_tracer: Tracer = PrivateAttr()
     _config: TraceConfig = PrivateAttr()
     _export_queue: _ExportQueue = PrivateAttr()
+    _aliased_spans: Dict[str, str] = PrivateAttr()
 
     def __init__(self, tracer: Tracer, config: Optional[TraceConfig] = None) -> None:
         super().__init__()
         self._config = config if config is not None else TraceConfig()
         self._otel_tracer = tracer
         self._export_queue = _ExportQueue()
+        self._aliased_spans = {}
+
+    def resolve_span_id(self, span_id: Optional[str]) -> Optional[str]:
+        if not span_id:
+            return span_id
+        with self.lock:
+            seen = set()
+            current = span_id
+            while current in self._aliased_spans and current not in seen:
+                seen.add(current)
+                current = self._aliased_spans[current]
+            return current
 
     def new_span(
         self,
@@ -974,17 +993,32 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
     ) -> Optional[_Span]:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return None
+        resolved_parent_id = self.resolve_span_id(parent_span_id)
         with self.lock:
-            parent = self.open_spans.get(parent_span_id) if parent_span_id else None
-        if parent is None and parent_span_id:
+            parent = self.open_spans.get(resolved_parent_id) if resolved_parent_id else None
+        if parent is None and resolved_parent_id:
             # A lazy stream can create model spans after its call has returned.
-            parent = self._export_queue.find(parent_span_id)
+            parent = self._export_queue.find(resolved_parent_id)
         if parent is None:
             parent = _response_span.get()
             if parent is not None:
-                parent_span_id = parent.id_
+                resolved_parent_id = parent.id_
+        span_name = id_.partition("-")[0]
+        if (
+            parent is not None
+            and instance is not None
+            and isinstance(instance, (BaseLLM, MultiModalLLM))
+            and parent._instance is instance
+            and parent._span_name == span_name
+        ):
+            # Subclass LLM methods (e.g. OpenAILike.complete -> super().complete)
+            # can trigger @dispatcher.span twice for the same call; fold the inner
+            # frame into the outer span instead of emitting a duplicate LLM span.
+            with self.lock:
+                self._aliased_spans[id_] = parent.id_
+            return None
         otel_span = self._otel_tracer.start_span(
-            name=id_.partition("-")[0],
+            name=span_name,
             start_time=time_ns(),
             attributes=dict(get_attributes_from_context()),
             context=(parent.context if parent else None),
@@ -994,8 +1028,10 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             config=self._config,
             span_kind=_init_span_kind(instance),
             parent=parent,
+            instance=instance,
+            span_name=span_name,
             id_=id_,
-            parent_id=parent_span_id,
+            parent_id=resolved_parent_id,
         )
         span.process_instance(instance)
         span.process_input(instance, bound_args)
@@ -1017,6 +1053,9 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return None
         with self.lock:
+            if id_ in self._aliased_spans:
+                self._aliased_spans.pop(id_, None)
+                return None
             span = self.open_spans.get(id_)
         if span and span._workflow_run:
             return self._exit_workflow_run(span, instance, result)
@@ -1083,6 +1122,9 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return None
         with self.lock:
+            if id_ in self._aliased_spans:
+                self._aliased_spans.pop(id_, None)
+                return None
             span = self.open_spans.get(id_)
         if span is None:
             span = self._export_queue.find(id_)
@@ -1243,9 +1285,10 @@ class EventHandler(BaseEventHandler, extra="allow"):
             return None
         if not event.span_id:
             return event
-        span = self._span_handler.open_spans.get(event.span_id)
-        if span is None:
-            span = self._span_handler._export_queue.find(event.span_id)
+        resolved_id = self._span_handler.resolve_span_id(event.span_id)
+        span = self._span_handler.open_spans.get(resolved_id) if resolved_id else None
+        if span is None and resolved_id:
+            span = self._span_handler._export_queue.find(resolved_id)
         if span is None:
             logger.warning(f"Open span is missing for {event.span_id=}, {event.id_=}")
         else:

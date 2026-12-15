@@ -79,7 +79,7 @@ describe("a secret that touches a JSON-like span, before a quoted pair name, wit
     ["takes a quoted key out before an unclosed object", "\"AAAAAAAA\":\"\"{token\":\"TAILV111111", ["AAAAAAAA"], 21, "<redacted>{token\":{gap}<redacted>", "<redacted>{token\":{gap}<redacted>", "\"<redacted>\":\"\"{token\":{gap}\"<redacted>\""],
     ["takes a quoted key out before a longer run of keys", "\"AAAAAAAA\":\"\"\"auth\":\"\"{token\":\"TAILV111111", ["AAAAAAAA"], 30, "<redacted>", "<redacted>", "\"<redacted>\":\"\"\"auth\":\"<redacted>\"{token\":{gap}\"<redacted>\""],
     ["overlaps another secret in a literal that starts with a brace", "\"{x: TAILV8C0819,pass:\"", ["{x: TAILV8C08", "819,pass"], 16, "\"<redacted>\"", "\"<redacted>19{gap},pass:<redacted>", "\"<redacted>19{gap},pass:<redacted>"],
-    ["ends a string that is followed by a closing brace", "\"pass\\\": 1.5}\"\":TAILVF\"", ["\": 1.5}\""], 16, "\"<redacted>\"\"<redacted>\"", "\"<redacted>\"\":{gap}<redacted>", "\"pass\\<redacted>\":{gap}\"<redacted>\""],
+    ["ends a string that is followed by a closing brace", "\"pass\\\": 1.5}\"\":TAILVF\"", ["\": 1.5}\""], 16, "\"pass<redacted>\":{gap}\"<redacted>\"", "\"pass<redacted>\":{gap}\"<redacted>\"", "\"pass<redacted>\":{gap}\"<redacted>\""],
   ];
   for (const [title, text, secrets, at, spaces, newlines, reference] of cases) {
     for (const n of [1030, 2100]) {

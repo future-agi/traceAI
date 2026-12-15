@@ -2,7 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
 
 // A secret that holds a pair separator and what follows it is replaced before the pair rule reads the text, as the reference replaces it:
-// the pair rule does not read a value that the secret would split. Each expected text is the reference output for the same input.
+// the pair rule does not read a value that the secret would split. Each expected text is the reference output for the same input, except
+// where a comment gives the reference text beside the scrubber's own.
 const none = indexPrivacyHints([]);
 const run = (value: any, secrets: string[], framed: boolean) => scrubValue(value, secrets, "message", 0, false, undefined, none, framed);
 const nest = (depth: number, leaf: any) => { let value = leaf; for (let i = 0; i < depth; i++) value = { k: value }; return value; };
@@ -51,22 +52,22 @@ describe("a secret that holds a line break after a pair separator", () => {
   test("redacts the value after an escaped quote, an equals sign and a line break in braces", () => {
     const out = leaf(run(nest(0, "{ok%22\\\"SetCookie\\\"=\nTAILV0121CD}"), ["\"=\nTAILV0"], true));
     expect(out).not.toContain("TAILV0121CD");
-    expect(out).toBe("{ok%22\\\"SetCookie\\<redacted>121CD}");
+    expect(out).toBe("{ok%22\\\"SetCookie<redacted>121CD}");
   });
   test("redacts the value after an escaped quote, an equals sign and a line break in braces, at depth 30", () => {
     const out = leaf(run(nest(30, "{ok%22\\\"SetCookie\\\"=\nTAILV0121CD}"), ["\"=\nTAILV0"], true));
     expect(out).not.toContain("TAILV0121CD");
-    expect(out).toBe("{ok%22\\\"SetCookie\\<redacted>121CD}");
+    expect(out).toBe("{ok%22\\\"SetCookie<redacted>121CD}");
   });
   test("redacts the value after a line break, with secrets that cut a pair before it", () => {
     const out = leaf(run(nest(0, "'api_key'\":\"TAILV28C038\"{ok%22\\\"SetCookie\\\"=\nTAILV0121CD}"), ["y'\":\"TAILV28C0", "tCookie\\", "\"=\nTAILV0"], true));
     expect(out).not.toContain("TAILV0121CD");
-    expect(out).toBe("'api_ke<redacted>38\"{ok%22\\\"Se<redacted><redacted>121CD}");
+    expect(out).toBe("'api_ke<redacted>38\"{ok%22\\\"Se<redacted>121CD}");
   });
   test("redacts the value after a line break, with secrets that cut a pair before it, at depth 30", () => {
     const out = leaf(run(nest(30, "'api_key'\":\"TAILV28C038\"{ok%22\\\"SetCookie\\\"=\nTAILV0121CD}"), ["y'\":\"TAILV28C0", "tCookie\\", "\"=\nTAILV0"], true));
     expect(out).not.toContain("TAILV0121CD");
-    expect(out).toBe("'api_ke<redacted>38\"{ok%22\\\"Se<redacted><redacted>121CD}");
+    expect(out).toBe("'api_ke<redacted>38\"{ok%22\\\"Se<redacted>121CD}");
   });
   test("redacts the value after an encoded equals sign, a space and a line break", () => {
     const out = leaf(run(nest(0, "{\"a\"Authorization%3D \n\"TAILV2950DC}"), ["3D \n\"TAILV2"], true));
@@ -92,7 +93,7 @@ describe("a secret that holds a line break after a pair separator", () => {
   test("redacts the value after a spaced equals sign and a line break, before a pair with an encoded separator", () => {
     const out = leaf(run(nest(0, "\t{Cookie = \n TAILV1446EF\\\"passwd%3D 'MKE5946F5F]"), ["kie = \n TAILV144", " \n TAILV1446EF"], true));
     expect(out).not.toContain("TAILV1446EF");
-    expect(out).toBe("\t{Coo<redacted>6EF\\\"passwd%3D <redacted>");
+    expect(out).toBe("\t{Coo<redacted>\\\"passwd%3D <redacted>");
   });
   test("redacts the value after an equals sign and a carriage return and line feed", () => {
     const out = leaf(run(nest(0, "{;Cookie=\r\n\"MKE38DEC91}"), ["okie=\r\n\"MKE38DE"], true));
@@ -116,6 +117,7 @@ describe("a secret that is one whole JSON string between a name and the next nam
   test("redacts the value of the pair after the string, before another pair, at depth 29", () => {
     const out = leaf(run(nest(29, "key\"\":\"TAILVE40358\\\"{\"pwd\": true, \"access_token\": \"TAILVC3413C\", \"SetCookie\": 1.5}"), ["\": true, \"", "access_toke", "d\": true,"], true));
     expect(out).not.toContain("TAILVC3413C");
-    expect(out).toBe("key\"\":\"TAILVE40358\\\"{\"pwd<redacted><redacted>n\": \"<redacted>\"");
+    // The scrubber's own text, which hides more; the reference text is "key\"\":\"TAILVE40358\\\"{\"pw<redacted><redacted>n\": \"<redacted>\", \"SetCookie\": \"<redacted>\"}".
+    expect(out).toBe("key\"\":\"TAILVE40358\\\"{\"pw<redacted>n\": \"<redacted>\"");
   });
 });

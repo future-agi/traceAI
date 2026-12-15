@@ -28,11 +28,14 @@ describe("a name and string value in prose are charged for the raw-bytes read th
     const expected = `pre ${field(placeholder)} post`;
     const control = charged(expected);
     expect(control.out).toBe(expected);
+    // The reference charges nodes 1, text 3375 for the control and nodes 1, text 3381 with the marker in place.
     expect(charged(input)).toEqual({
       out: expected,
       nodes: control.nodes,
-      text: control.text + (input.length - expected.length),
+      text: 11594,
     });
+    // The marker adds the same charge to the control as it does in the reference (6 more text in both).
+    expect(charged(input).text).toBe(control.text + 6);
   });
 
   test("150 such pairs in prose exhaust the structure budget", () => {

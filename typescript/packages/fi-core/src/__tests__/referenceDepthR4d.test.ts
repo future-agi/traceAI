@@ -29,7 +29,7 @@ describe("a secret that runs from a header separator across a line break into th
   });
   test("takes the value out one level before the depth limit, after escaped quotes (prose)", () => {
     const out = run(nest(31, "{x \\\"Cookie\\\"=\nTAILV285BE9\""), ["\"Cookie\\\"=\nT", "\\\"=\nTAILV", "\\\"=\nTAILV28"], false);
-    expect(out).toEqual(nest(31, "{x \\<redacted>AILV285BE9\""));
+    expect(out).toEqual(nest(31, "{x \\<redacted>5BE9\""));
   });
   test("takes the value out inside a JSON text nested thirty levels", () => {
     const leaf = "{{Authorization:\nMK116F2E46}\\\"";

@@ -32,11 +32,38 @@ module TraceAI
           generate(type_name(value), depth + 1, budget)
         end
       end
+      SHORT_ESCAPES = {'"' => '"', '\\' => '\\', '/' => '/', 'b' => "\b", 'f' => "\f", 'n' => "\n", 'r' => "\r", 't' => "\t"}.freeze
+      HEX_UNIT = /\A[0-9A-Fa-f]{4}\z/n
+      LOW_SURROGATE = /\A\\u[dD][c-fC-F][0-9A-Fa-f]{2}\z/n
+
+      # Read at the source backslash, in bytes. The parser rejects nil; the privacy
+      # reader treats its width as a boundary and resumes at the next source byte.
+      def string_escape(text, at)
+        tag = text.byteslice(at + 1, 1)
+        return [SHORT_ESCAPES.fetch(tag), 2] if SHORT_ESCAPES.key?(tag)
+        return [nil, 1] unless tag == 'u'
+        hex = text.byteslice(at + 2, 4)
+        return [nil, 1] unless HEX_UNIT.match?(hex)
+        point = hex.to_i(16)
+        if point.between?(0xd800, 0xdbff)
+          pair = text.byteslice(at + 6, 6)
+          return [nil, 6] unless LOW_SURROGATE.match?(pair)
+          point = 0x10000 + ((point - 0xd800) << 10) + pair.byteslice(2, 4).to_i(16) - 0xdc00
+          return [point.chr(Encoding::UTF_8), 12]
+        end
+        return [nil, 6] if point.between?(0xdc00, 0xdfff)
+        [point.chr(Encoding::UTF_8), 6]
+      end
+
       def parse(text) = Reader.new(text).parse
+      # The parsed value and whether any object in the text repeats a member name (the last one is kept, so the
+      # earlier member and its whole value are not in the parsed value).
+      def parse_members(text) = (reader = Reader.new(text); [reader.parse, reader.duplicates])
       class Reader
+        attr_reader :duplicates
         def initialize(text)
           raise ParserError unless Codec.type(text) == String && text.bytesize <= 64 * 1024 * 1024
-          @text = text.dup.force_encoding('UTF-8'); @pos = 0; @remaining = 100_000
+          @text = text.dup.force_encoding('UTF-8'); @pos = 0; @remaining = 100_000; @duplicates = false
           raise ParserError unless @text.valid_encoding?
           @text = @text.b
         end
@@ -62,7 +89,7 @@ module TraceAI
               if object
                 whitespace; key = string; whitespace
                 raise ParserError unless @text[@pos] == ':'
-                @pos += 1; result[key] = value(depth + 1)
+                @pos += 1; @duplicates ||= result.key?(key); result[key] = value(depth + 1)
               else
                 result << value(depth + 1)
               end
@@ -99,22 +126,10 @@ module TraceAI
             return out.force_encoding('UTF-8') if char == '"'
             raise ParserError if char.ord < 32
             if char == '\\'
-              char = @text[@pos]; @pos += 1
-              if char == 'u'
-                hex = @text[@pos, 4]; raise ParserError unless hex&.match?(/\A[0-9a-fA-F]{4}\z/)
-                @pos += 4; point = hex.to_i(16)
-                if (0xd800..0xdbff).cover?(point)
-                  pair = @text[@pos, 6]; raise ParserError unless pair&.match?(/\A\\u[dD][c-fC-F][0-9a-fA-F]{2}\z/)
-                  @pos += 6; point = 0x10000 + ((point - 0xd800) << 10) + pair[2..].to_i(16) - 0xdc00
-                elsif (0xdc00..0xdfff).cover?(point)
-                  raise ParserError
-                end
-                out << [point].pack('U')
-              else
-                decoded = {'"' => '"', '\\' => '\\', '/' => '/', 'b' => "\b", 'f' => "\f", 'n' => "\n", 'r' => "\r", 't' => "\t"}[char]
-                raise ParserError unless decoded
-                out << decoded
-              end
+              decoded, width = Codec.string_escape(@text, @pos - 1)
+              raise ParserError unless decoded
+              @pos += width - 1
+              out << decoded.b
             else
               out << char
             end

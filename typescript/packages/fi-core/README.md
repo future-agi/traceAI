@@ -310,6 +310,34 @@ span.setAttributes({
 span.end();
 ```
 
+## TanStack AI
+
+TanStack AI creates the spans with its own `otelMiddleware`. The `@traceai/fi-core/tanstack` subpath supplies the options for that middleware and an isolated Future AGI provider, so you don't add a second instrumentation:
+
+```ts
+import { chat } from "@tanstack/ai";
+import { otelMiddleware } from "@tanstack/ai/middlewares/otel";
+import { flushTraces, registerTanStackTracing, tanStackOtelOptions } from "@traceai/fi-core/tanstack";
+
+const provider = registerTanStackTracing({ projectName: "my-chatbot" });
+const tracer = provider.getTracer("tanstack-ai");
+
+const stream = chat({
+  adapter,
+  messages,
+  threadId, // optional: an opaque conversation id
+  middleware: [otelMiddleware(tanStackOtelOptions(tracer, { threadIdAsSession: Boolean(threadId) }))],
+});
+```
+
+- **Privacy.** Messages, tool arguments and results, error text and stack traces are not exported by default. `captureContent: true` exports content and error text through your `redact` function; a redactor that throws yields `[redaction_failed]`. Stack traces are never exported.
+- **Tokens are counted once.** TanStack also writes the sum of every model call's usage onto the chat span. In the Future AGI export only, that sum moves to `tanstack.ai.root_usage.*` when the model-call spans carry usage. Other exporters on the same provider receive TanStack's spans with the Future AGI enrichment attributes, and the root keeps its usage there.
+- **Sessions.** `threadIdAsSession: true` exports the `threadId` you pass to `chat()` as `session.id`. Use an opaque id, never an email address or user name.
+- **Existing OpenTelemetry apps.** `registerTanStackTracing()` never replaces the global provider, and each chat starts a new trace unless you pass `joinActiveTrace: true`. To export through a provider you already own instead, wrap your exporter: `new TransformingSpanExporter(exporter, normalizeTanStackSpan)`.
+- **Serverless.** `await flushTraces(provider)` waits at most 2 seconds and never throws. In a long-lived server, call `shutdownTraces(provider)` when the process stops.
+
+To test against packed builds (floor `@tanstack/ai` 0.69.0 with OpenTelemetry SDK 2.0.1, and current 1.0.1 with SDK 2.12.0), prepare a fixture with `node test/install-tanstack-fixture.cjs DIR floor|current CORE_TGZ SEMCONV_TGZ`, then run `TANSTACK_FIXTURE=DIR pnpm test:tanstack`.
+
 ## Development
 
 ### Building
@@ -571,7 +599,9 @@ plus the resumed and forked-from session ids `claude_agent.resume_session_id`,
 as application spans that `@traceai/auto` forwards, keep the credential name rule
 for these keys, so a session-named value on them is exported as `<redacted>`.
 Their values are still never registered as secrets, so an FI span with the same
-session id keeps it.
+session id keeps it. On FI tracer spans the session id also appears as
+`gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
+the span's `session.id` is exported as that `session.id` is.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,

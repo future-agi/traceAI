@@ -64,7 +64,7 @@ Prefer explicit instrumentation or another language? Pick your language. These e
 
 | Language | Instrumentation | Install / coordinates |
 | :--- | :--- | :--- |
-| [Python](#python) | Framework instrumentors · Python 3.10–3.13 for this example | `pip install fi-instrumentation-otel traceai-openai` |
+| [Python](#python) | Framework instrumentors · Python 3.10–3.15 for this example; most other instrumentors 3.10–3.13 | `pip install fi-instrumentation-otel traceai-openai` |
 | [TypeScript / JavaScript](#typescript--javascript) | Node.js instrumentors · OpenAI SDK 4 or 5 | `npm install @traceai/fi-core @traceai/openai` |
 | [Java](#java) | Client wrappers · Java 17+ | Maven: `com.futureagi:traceai-java-openai:1.0.0` |
 | [Go](#go) | Middleware · Go 1.26+ for OpenAI | `go get github.com/future-agi/traceAI/go/openai@latest` |
@@ -332,6 +332,8 @@ Python and TypeScript provide framework instrumentors; Java provides client wrap
 
 All 80 families are listed below, grouped by what they integrate. Runtime variants share a row: OpenAI includes Realtime; Google GenAI includes Live; AG2 includes its classic SDK. LangGraph ships in the LangChain integration. Shared SDKs are not counted as integrations. Package availability is not a claim of complete upstream feature compatibility; check each package's source and documentation for its scope.
 
+**OpenAI-compatible provider recipes:** [Qwen / Alibaba Cloud Model Studio (Python)](python/examples/qwen/) uses the maintained [OpenAI instrumentor](python/frameworks/openai/), not a separate Qwen package.
+
 [Model providers](#model-providers) · [Agent frameworks](#agent-frameworks) · [RAG & vector databases](#rag-vector-databases) · [Tools & search](#tools-search) · [Voice & realtime](#voice-realtime) · [Gateways & proxies](#gateways-proxies) · [Coding agents](#coding-agents) · [Java frameworks](#java-frameworks) · [Other](#other)
 
 <a id="model-providers"></a>
@@ -378,7 +380,7 @@ Agent orchestration, application frameworks, and agent-to-agent communication.
 | <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> AgentScope | [SDK](python/frameworks/agentscope/ "traceAI-agentscope") | — | — | — | — |
 | <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> Agno | [SDK](python/frameworks/agno/ "traceai-agno") | — | — | — | — |
 | <img src=".github/assets/integrations/autogen-tile.png" width="24" height="24" alt=""> AutoGen | [SDK](python/frameworks/autogen/ "traceAI-autogen") | — | — | — | — |
-| <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> BeeAI | [SDK](python/frameworks/beeai/ "traceai-beeai") | [SDK](typescript/packages/traceai_beeai/ "@traceai/beeai") | — | — | — |
+| <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> BeeAI | — | [SDK](typescript/packages/traceai_beeai/ "@traceai/beeai") | — | — | — |
 | <img src=".github/assets/integrations/crewai-tile.svg" width="24" height="24" alt=""> CrewAI | [SDK](python/frameworks/crewai/ "traceAI-crewai") | — | — | — | — |
 | <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> Eino | — | — | — | [SDK](go/eino/ "github.com/future-agi/traceAI/go/eino") | — |
 | <img src=".github/assets/integrations/package-tile.svg" width="24" height="24" alt=""> Genkit | — | [SDK](typescript/packages/traceai_genkit/ "@traceai/genkit") | — | — | — |

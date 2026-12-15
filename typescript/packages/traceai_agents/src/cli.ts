@@ -289,6 +289,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       p.values["--base-url"]
         ? endpointFromBase(p.values["--base-url"])
         : (process.env.FI_OTLP_ENDPOINT ??
+            process.env.FI_TRACES_URL ??
             (process.env.FI_BASE_URL
               ? endpointFromBase(process.env.FI_BASE_URL)
               : (existing?.transport?.endpoint ??

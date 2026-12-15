@@ -505,3 +505,65 @@ def test_sigterm_flushes_and_keeps_the_default_exit(tmp_path):
             proc.stderr.close()
         spans = decode_spans(server.collected)
     assert [s["name"] for s in spans] == ["ChatCompletion"]
+
+
+def test_fi_instrument_prefers_active_venv_python_on_windows(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv"
+    venv_python = venv / "Scripts" / "python.exe"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("")
+    launched = []
+
+    class FakePopen:
+        def __init__(self, argv, env=None):
+            launched.append(list(argv))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: r"C:\Python312\python.exe")
+    monkeypatch.setattr(_cli.subprocess, "Popen", FakePopen)
+
+    assert _cli.main(["python", "-c", "import app"]) == 0
+    assert launched == [[str(venv_python), "-c", "import app"]]
+
+
+def test_fi_instrument_falls_back_to_venv_sys_executable_without_virtual_env(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv"
+    venv_python = venv / "Scripts" / "python.exe"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("")
+    launched = []
+
+    class FakePopen:
+        def __init__(self, argv, env=None):
+            launched.append(list(argv))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(_cli.sys, "executable", str(venv_python))
+    monkeypatch.setattr(_cli.sys, "prefix", str(venv))
+    monkeypatch.setattr(_cli.sys, "base_prefix", str(tmp_path / "system"))
+    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: r"C:\Python312\python.exe")
+    monkeypatch.setattr(_cli.subprocess, "Popen", FakePopen)
+
+    assert _cli.main(["python.exe", "app.py"]) == 0
+    assert launched == [[str(venv_python), "app.py"]]
+
+
+def test_fi_instrument_keeps_explicit_python_path_and_other_programs(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv"
+    venv_python = venv / "Scripts" / "python.exe"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("")
+    monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
+    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: f"C:\\bin\\{name}")
+
+    env = {"VIRTUAL_ENV": str(venv), "PATH": r"C:\bin"}
+    assert _cli._resolve_program(r"C:\custom\python.exe", env) == r"C:\bin\C:\custom\python.exe"
+    assert _cli._resolve_program("uvicorn", env) == r"C:\bin\uvicorn"

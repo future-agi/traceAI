@@ -112,6 +112,7 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 | `deepseek` | `openai` | `@traceai/deepseek` | Import hook |
 | `elevenlabs` | `@elevenlabs/elevenlabs-js` | `@traceai/elevenlabs` | Manual |
 | `fireworks` | `openai` | `@traceai/fireworks` | Import hook |
+| `flue` | `@flue/runtime` | `@traceai/flue` | Manual |
 | `genkit` | `genkit` | `@traceai/genkit` | Enable entry |
 | `google-adk` | `@google/adk` | `@traceai/fi-instrumentation-google-adk` | Import hook |
 | `google-genai` | `@google/generative-ai` | `@traceai/google-genai` | Import hook |
@@ -135,6 +136,7 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 | `openai` | `openai` | `@traceai/openai` (included) | Import hook |
 | `openai-agents` | `@openai/agents` | `@traceai/openai-agents` | Import hook |
 | `openrouter` | `@openrouter/sdk` | `@traceai/openrouter` | Manual |
+| `openrouter-agent` | `@openrouter/agent` | `@traceai/openrouter-agent` | Manual |
 | `pgvector` | `pg`, `pgvector` | `@traceai/pgvector` | Import hook |
 | `pi-coding-agent` | `@mariozechner/pi-coding-agent` | `@traceai/pi-coding-agent` | Manual |
 | `pinecone` | `@pinecone-database/pinecone` | `@traceai/pinecone` | Import hook |

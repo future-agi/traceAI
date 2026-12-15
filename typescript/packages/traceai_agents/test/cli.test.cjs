@@ -519,3 +519,26 @@ for (const accepted of [true, false]) test(`masked saved-key recovery: replaceme
   assert.equal(saved.apiKey, accepted ? 'synthetic-replacement-api' : 'synthetic-old-api');
   assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
 });
+
+test('setup honors FI_TRACES_URL when FI_OTLP_ENDPOINT is unset', async t => {
+  const f = await fixture(t);
+  let hits = 0;
+  const server = http.createServer((q, r) => {
+    hits += 1;
+    q.resume(); q.on('end', () => { r.statusCode = 200; r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const tracesUrl = `http://127.0.0.1:${server.address().port}/tracer/v1/traces`;
+  const res = await f.run(['setup', 'opencode', '--project', 'coding-agents', '--configure-only', '--json'], {
+    FI_API_KEY: 'synthetic-traces-api', FI_SECRET_KEY: 'synthetic-traces-secret',
+    FI_TRACES_URL: tracesUrl,
+    FI_BASE_URL: 'http://127.0.0.1:1',
+  });
+  assert.equal(res.code, 0, res.stderr || res.stdout);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.configured, true);
+  assert.ok(hits >= 1, 'expected verification request to FI_TRACES_URL');
+  const saved = Object.values(JSON.parse(await fs.readFile(path.join(f.env.FI_AGENT_CONFIG_DIR, 'credentials.json'))).profiles)[0];
+  assert.equal(saved.endpoint, tracesUrl);
+});

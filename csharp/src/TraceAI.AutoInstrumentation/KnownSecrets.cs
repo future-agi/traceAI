@@ -118,8 +118,12 @@ internal static class KnownSecrets
     // are immutable; mutation/eviction publishes a new snapshot on the next export.
     internal static string[] Snapshot()
     { lock(State[0]) return ReadSnapshot(); }
+    /// <summary>ForExport calls made on the current thread. Tests read it to check how many registry reads one step makes; export
+    /// batches run on their own thread, so they do not change another thread's count.</summary>
+    [ThreadStatic] internal static int ExportReadsOnThisThread;
     internal static string[] ForExport(AutoConfig config)
     {
+        ExportReadsOnThisThread++;
         lock(State[0])
         {
             // FI keys are mandatory at every export. They are pinned, so no amount of unrelated churn can evict them.

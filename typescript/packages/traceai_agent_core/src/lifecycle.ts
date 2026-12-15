@@ -217,17 +217,18 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     ? endpoint(options.otlpEndpoint)
     : options.baseUrl
       ? endpointFromBase(options.baseUrl)
-      : env.FI_OTLP_ENDPOINT
-        ? endpoint(env.FI_OTLP_ENDPOINT)
+      : env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL
+        ? endpoint((env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL)!)
         : env.FI_BASE_URL
           ? endpointFromBase(env.FI_BASE_URL)
           : (old?.endpoint ?? DEFAULT_ENDPOINT);
   if (environmentOnly) {
-    const destination = env.FI_OTLP_ENDPOINT
-      ? endpoint(env.FI_OTLP_ENDPOINT)
-      : env.FI_BASE_URL
-        ? endpointFromBase(env.FI_BASE_URL)
-        : DEFAULT_ENDPOINT;
+    const destination =
+      env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL
+        ? endpoint((env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL)!)
+        : env.FI_BASE_URL
+          ? endpointFromBase(env.FI_BASE_URL)
+          : DEFAULT_ENDPOINT;
     if (url !== destination) throw new Error("CLOUD_DESTINATION_ENV_REQUIRED");
   }
   if (
@@ -248,6 +249,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     options.otlpEndpoint ||
     options.baseUrl ||
     env.FI_OTLP_ENDPOINT ||
+    env.FI_TRACES_URL ||
     env.FI_BASE_URL
   );
   const explicitProject =

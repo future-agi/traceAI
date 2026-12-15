@@ -39,16 +39,24 @@ function shown(out: string): string[] {
   return runs;
 }
 
-// One object (or pair) in prose; `m` is the marker or the plain value. The nodes and text characters are those f0d94678 charges with the
-// marker in place; the exported text is the Reference's (d2dab4e8): the input with the marker replaced.
+// One object (or pair) in prose; `m` is the marker or the plain value. The nodes and text characters are those the scrubber charges with
+// the marker in place, each at least what the reference charges for the same call (written beside each row); the exported text is the
+// Reference's (d2dab4e8): the input with the marker replaced.
 const single: [string, (m: string) => string, number, number][] = [
-  ["an object with a string nested three JSON layers deep", m => `pre ${JSON.stringify({ k: m, v: deepShort })} post`, 13, 3957],
-  ["an array with a string nested three JSON layers deep", m => `pre ${JSON.stringify([m, deepShort, [4, 5, 6]])} post`, 17, 3955],
-  ["a name:value pair whose object value holds 200 zeros and a string nested three JSON layers deep", m => `pre "k": ${JSON.stringify({ s: m, a: Array(200).fill(0), v: deepShort })} post`, 214, 4369],
-  ["an object with 1000 zeros and a string nested three JSON layers deep", m => `pre ${JSON.stringify({ k: m, a: Array(1000).fill(0), v: deepLong })} post`, 1014, 26364],
-  ["a name:value pair whose object value holds 1000 zeros and a string nested three JSON layers deep", m => `pre "k": ${JSON.stringify({ s: m, a: Array(1000).fill(0), v: deepLong })} post`, 1014, 26369],
-  ["a spaced object with a string nested three JSON layers deep", m => `note {"k": "${m}", "v": ${JSON.stringify(spaced(3))}} end`, 9, 5047],
-  ["a spaced object with a string nested four JSON layers deep", m => `note {"k": "${m}", "v": ${JSON.stringify(spaced(4))}} end`, 10, 6041],
+  // The reference charges nodes 1, text 2322.
+  ["an object with a string nested three JSON layers deep", m => `pre ${JSON.stringify({ k: m, v: deepShort })} post`, 13, 4732],
+  // The reference charges nodes 1, text 2322.
+  ["an array with a string nested three JSON layers deep", m => `pre ${JSON.stringify([m, deepShort, [4, 5, 6]])} post`, 17, 4730],
+  // The reference charges nodes 1, text 3555.
+  ["a name:value pair whose object value holds 200 zeros and a string nested three JSON layers deep", m => `pre "k": ${JSON.stringify({ s: m, a: Array(200).fill(0), v: deepShort })} post`, 214, 5555],
+  // The reference charges nodes 1, text 18540.
+  ["an object with 1000 zeros and a string nested three JSON layers deep", m => `pre ${JSON.stringify({ k: m, a: Array(1000).fill(0), v: deepLong })} post`, 1014, 32545],
+  // The reference charges nodes 1, text 18555.
+  ["a name:value pair whose object value holds 1000 zeros and a string nested three JSON layers deep", m => `pre "k": ${JSON.stringify({ s: m, a: Array(1000).fill(0), v: deepLong })} post`, 1014, 32555],
+  // The reference charges nodes 1, text 2805.
+  ["a spaced object with a string nested three JSON layers deep", m => `note {"k": "${m}", "v": ${JSON.stringify(spaced(3))}} end`, 9, 5983],
+  // The reference charges nodes 1, text 3093.
+  ["a spaced object with a string nested four JSON layers deep", m => `note {"k": "${m}", "v": ${JSON.stringify(spaced(4))}} end`, 10, 7073],
 ];
 
 describe("an object or pair in prose whose leaf read has too many readings to weigh is charged for the read it exports", () => {

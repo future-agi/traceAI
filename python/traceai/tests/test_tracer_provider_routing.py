@@ -60,8 +60,10 @@ class TestTracerProviderRouting(unittest.TestCase):
                         register.call_args.kwargs["set_global_tracer_provider"],
                         set_global,
                     )
-                    instrumentor.instrument.assert_called_once_with(
-                        tracer_provider=configured_provider
+                    instrumentor.instrument.assert_called_once()
+                    self.assertIs(
+                        instrumentor.instrument.call_args.kwargs["tracer_provider"],
+                        configured_provider,
                     )
                     self.assertIs(selected_providers[0], configured_provider)
                     get_global.assert_not_called()

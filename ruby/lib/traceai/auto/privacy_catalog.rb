@@ -453,7 +453,11 @@ module TraceAI
           # Copy only the modified trie branches: nested-object hints cannot
           # mutate sibling context, and lookups never hash growing path strings.
           node = indexed
-          parts.each { |part| node = (node[part] = (node[part] || {}).dup) }
+          parts.each do |part|
+            # A fresh index (in particular a URL query) owns the whole trie. Do
+            # not copy a growing branch once per sibling in that same query.
+            node = hints.empty? ? (node[part] ||= {}) : (node[part] = (node[part] || {}).dup)
+          end
           previous = node[nil] || [false, false]
           node[nil] = [previous[0] || media, previous[1] || audio, previous[2] || safe, previous[3] || context, previous[4] || unsafe]
         end
@@ -618,25 +622,28 @@ module TraceAI
       end
 
       # The true end of a name=value value: a pair boundary with no bracket open, or the end of the text.
-      def pair_value_end(t, start)
-        length = t.length
-        return length if start >= length
+      #
+      # limit (the escaped-separator sweep, the sweep's linear bound): the read never scans past limit, and returns min(true end, limit). Every scan
+      # goes forward and returns limit when it reaches limit with no return; a lookahead (next_pair?) still reads the whole text.
+      # With limit = t.length (the default, and every base-pass call) the read is the read without a limit.
+      def pair_value_end(t, start, limit = t.length)
+        return limit if start >= limit
         if starts?(t, '-----BEGIN', start)
-          stop = find(t, '-----END', start)
-          return length if stop.negative?
-          close = find(t, '-----', stop + 8)
-          return close.negative? ? length : close + 5
+          stop = find(t, '-----END', start, limit)
+          return limit if stop.negative?
+          close = find(t, '-----', stop + 8, limit)
+          return close.negative? ? limit : close + 5
         end
         first = t[start]
         i = start
         if first == '"' || first == "'"
           i = start + 1
-          i += (t[i] == '\\' ? 2 : 1) while i < length && t[i] != first
-          return length if i >= length
+          i += (t[i] == '\\' ? 2 : 1) while i < limit && t[i] != first
+          return limit if i >= limit
           i += 1
         end
         depth = 0
-        while i < length
+        while i < limit
           char = t[i]
           if OPEN_BRACKETS.key?(char)
             depth += 1
@@ -648,7 +655,7 @@ module TraceAI
           end
           i += 1
         end
-        length
+        limit
       end
 
       # The width of the encoded whitespace (a percent escape or a JSON string escape) that ends at stop, or 0.
@@ -817,22 +824,43 @@ module TraceAI
         encoded_equals?(t, k) ? 3 : 0
       end
 
-      def separator_value_end(t, k, size)
+      # the last character of a JSON-escaped '=' or ':' (after its backslash run and "u003"), any hex case.
+      ESCAPED_SEPARATOR_TAILS = set_of('dDaA')
+
+      # the width of a JSON-escaped '=' or ':' that starts at i, or 0. The separator is a run of one or more backslashes
+      # (JSON escaping at any nesting depth) followed by the five characters "u003" and d, D, a or A; the width is the run and those
+      # five characters. Only the sweep reads it (sweep, run on each final exported string); separator_at, line_starts_pair?,
+      # dashes_separator?, data_uri_end and consumed_end never do. Unlike ':', an escaped ':' before "//" is a separator too (it can
+      # only over-redact).
+      def escaped_separator_width(t, i)
+        j = i
+        j += 1 while j < t.length && t[j] == '\\'
+        return 0 unless j > i && t[j] == 'u' && t[j + 1] == '0' && t[j + 2] == '0' && t[j + 3] == '3' &&
+                        ESCAPED_SEPARATOR_TAILS.key?(t[j + 4])
+        j - i + 5
+      end
+
+      # limit: see pair_value_end (min(value end, limit)).
+      def separator_value_end(t, k, size, limit = t.length)
         value = k + size
         value += 1 while value < t.length && value - k - size < 8 && t[value] == ' '
         name = k
         name -= 1 while name.positive? && k - name < NAME_CAP && PAIR_NAME_CHARS.key?(t[name - 1])
         if PAIR_LIST_HEADERS.key?(normalize(sub(t, name, k)))
-          value += 1 while value < t.length && t[value] != "\n" && t[value] != "\r"
-          return value
+          value += 1 while value < limit && t[value] != "\n" && t[value] != "\r"
+          return [value, limit].min
         end
-        pair_value_end(t, value)
+        pair_value_end(t, value, limit)
       end
 
       # No rule leaves an '=', ':' or %3D unread at the end of the text it consumed: while t[start...stop] ends at a separator
       # that is a credential or undecided pair, the replacement runs on to that pair's value end.
-      def consumed_end(t, start, stop, decide)
+      # limit (the escaped-separator sweep, the sweep's linear bound): the result is min(consumed end, limit). Once stop reaches a limit below the
+      # text's length the read stops there, and each pair end decide reads is itself bounded by limit. With limit = t.length (the
+      # default, and every base-pass call) the read is the read without a limit.
+      def consumed_end(t, start, stop, decide, limit = t.length)
         while stop > start
+          return limit if limit < t.length && stop >= limit
           if (t[stop - 1] == '=' || t[stop - 1] == ':') && separator_at(t, stop - 1).positive?
             size = 1
           elsif stop - 3 >= start && separator_at(t, stop - 3) == 3
@@ -840,7 +868,7 @@ module TraceAI
           else
             return stop
           end
-          stop_at = decide.call(stop - size, size, start, true)
+          stop_at = decide.call(stop - size, size, start, true, limit)
           return stop if stop_at <= stop
           stop = stop_at
         end
@@ -901,10 +929,11 @@ module TraceAI
         floor.positive? ? [-1, quote, close, true] : nil
       end
 
-      def json_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def json_string_end(t, start, limit = t.length)
         quote = t[start]
         i = start + 1
-        while i < t.length
+        while i < limit
           if t[i] == '\\'
             i += 2
             next
@@ -912,19 +941,28 @@ module TraceAI
           return i + 1 if t[i] == quote
           i += 1
         end
-        t.length
+        limit
       end
 
-      def json_member_boundary?(t, stop)
-        stop += 1 while stop < t.length && JAVA_SPACE.key?(t[stop])
+      # memo (the escaped-separator sweep, the sweep only): [from, stop] of the last JSON whitespace run read, so a run is read once however many
+      # values end before it.
+      def json_member_boundary?(t, stop, memo = nil)
+        if memo && memo[0] <= stop && stop <= memo[1]
+          stop = memo[1]
+        else
+          from = stop
+          stop += 1 while stop < t.length && JAVA_SPACE.key?(t[stop])
+          memo[0], memo[1] = from, stop if memo
+        end
         stop >= t.length || JSON_MEMBER_ENDS.key?(t[stop])
       end
 
-      def escaped_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def escaped_string_end(t, start, limit = t.length)
         length = t.length
         i = start + ESCAPED_QUOTE.length
         inner_escape = false
-        while i < length
+        while i < limit
           if t[i] == '\\' && i + 1 < length
             outer = t[i + 1]
             i += 2
@@ -933,50 +971,55 @@ module TraceAI
             elsif outer == '\\'
               inner_escape = true
             elsif outer == '"'
-              return i
+              return [i, limit].min
             end
           else
             i += 1
             inner_escape = false
           end
         end
-        length
+        limit
       end
 
-      def entity_string_end(t, start)
+      # limit: see pair_value_end (min(string end, limit)).
+      def entity_string_end(t, start, limit = t.length)
         size = ENTITY_QUOTE.length
         i = start + size
-        while i < t.length
+        while i < limit
           if t[i] == '\\'
             i += 1 + (starts?(t, ENTITY_QUOTE, i + 1) ? size : 1)
           elsif starts?(t, ENTITY_QUOTE, i)
-            return i + size
+            return [i + size, limit].min
           else
             i += 1
           end
         end
-        t.length
+        limit
       end
 
       # The end of the value of a quoted credential name: (a) a quoted string at its closing quote, (b) a number, true,
       # false or null before ',', '}', ']' or the end, (c) anything else to the true value end (the line end for a list header).
-      def json_value_end(t, start, list_header = false, quote = '"')
+      # limit and memo (the escaped-separator sweep, the sweep's linear bound): see pair_value_end and json_member_boundary?. A scalar run that
+      # reaches a limit below the text's length gives limit: its characters are no line break, quote, bracket, break or
+      # space, so no case can end the value before limit.
+      def json_value_end(t, start, list_header = false, quote = '"', limit = t.length, memo = nil)
         length = t.length
-        return start if start >= length
-        return entity_string_end(t, start) if quote == ENTITY_QUOTE && starts?(t, ENTITY_QUOTE, start)
-        return escaped_string_end(t, start) if quote == ESCAPED_QUOTE && starts?(t, ESCAPED_QUOTE, start)
-        return json_string_end(t, start) if t[start] == '"' || t[start] == "'"
+        return [start, limit].min if start >= length || start >= limit
+        return entity_string_end(t, start, limit) if quote == ENTITY_QUOTE && starts?(t, ENTITY_QUOTE, start)
+        return escaped_string_end(t, start, limit) if quote == ESCAPED_QUOTE && starts?(t, ESCAPED_QUOTE, start)
+        return json_string_end(t, start, limit) if t[start] == '"' || t[start] == "'"
         stop = start
-        stop += 1 while stop < length && JSON_SCALAR_CHARS.key?(t[stop])
-        if (stop >= length || JSON_SCALAR_ENDS.key?(t[stop])) && json_member_boundary?(t, stop)
+        stop += 1 while stop < limit && JSON_SCALAR_CHARS.key?(t[stop])
+        return limit if limit < length && stop >= limit
+        if (stop >= length || JSON_SCALAR_ENDS.key?(t[stop])) && json_member_boundary?(t, stop, memo)
           scalar = sub(t, start, stop)
           return stop if %w[true false null].include?(scalar) || JSON_NUMBER.match?(scalar)
         end
         if list_header
-          start += 1 while start < length && t[start] != "\n" && t[start] != "\r"
+          start += 1 while start < limit && t[start] != "\n" && t[start] != "\r"
           return start
         end
-        pair_value_end(t, start)
+        pair_value_end(t, start, limit)
       end
 
       # A credential name for the pair rule, with the command-line and bracket spellings undone first.
@@ -1058,8 +1101,37 @@ module TraceAI
       # placeholder; so does the user information of scheme://user:password@host. skip holds the spans [start, stop,
       # omission] the URL catalog replaced in a whole URL value: a pair whose value starts in a placeholder span is left as
       # the catalog wrote it; an omission span shields nothing.
+      #
+      # The pair rule is the base pass alone, as at base. The escaped separators are read by the sweep (sweep), which
+      # runs once on each final exported string after every other export step (Privacy.emit), never inside the pair rule.
       PAIR_TRIGGERS = /[:=%-]/
+      # The sweep's triggers: every backslash (a write can leave the read inside a backslash run, as the reference reads it).
+      SWEEP_TRIGGERS = /\\/
+      # The marker the sweep never writes over or splits: an omission marker ('<omitted', no colon). A sweep value that would
+      # reach one stops right before it, and one that starts at one is not written. There is no stop at the placeholder: a
+      # value that starts at or runs into '<redacted>' is replaced, the placeholder with it.
+      SWEEP_MARKERS = /<omitted/
+      # JSON whitespace, read after the close quote of the JSON string a document sweep value lies in.
+      SWEEP_JSON_SPACES = set_of(" \t\n\r")
       def pair_rule(text, skip = [])
+        pair_pass(text, skip, false)
+      end
+
+      # the sweep of one final exported string, after every base step: a JSON-escaped separator (a backslash run and
+      # u003d, u003D, u003a or u003A: escaped_separator_width) is read as a pair separator, so one pass hides the value of a
+      # credential pair written with an escaped '=' or ':'. It only replaces spans of its input with the placeholder, never
+      # touching an omission marker, so its output hides at least what its input hides. document is true when the string is
+      # the final text of a value parsed as a JSON object or array: each value then stops at the close quote of the JSON string
+      # it lies in, and a JSON string that is an object key is not written, so the document stays valid JSON with the same keys.
+      def sweep(text, document = false)
+        pair_pass(text, [], true, document)
+      end
+
+      # One pass of the pair rule. sweep is false for the base pass (pair_rule). sweep is true for the sweep (the escaped-separator sweep, see
+      # sweep): every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is
+      # a credential or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D, and
+      # its value end is read up to the sweep's end rule (sweep_bound), computed first.
+      def pair_pass(text, skip, sweep, document = false, &edit)
         t = text.chars
         length = t.length
         out = nil
@@ -1086,16 +1158,19 @@ module TraceAI
           escaped = opening >= 0 ? escaped_name(letters, plain, letters.length, 0) : nil
           [(overflow || credential.call(name) || (!escaped.nil? && (escaped[1] || credential.call(escaped[0])))) ? true : false, name]
         end
-        equals_value_end = lambda do |k, size, name|
+        # limit (the escaped-separator sweep, the sweep's linear bound; see pair_value_end): each value end below is min(value end, limit). The base
+        # pass calls them without one (limit = length), which is the read without a limit.
+        member_memo = sweep ? [-1, -1] : nil
+        equals_value_end = lambda do |k, size, name, limit = length|
           value = k + size
           value += 1 while value < length && value - k - size < 8 && t[value] == ' '
           if PAIR_LIST_HEADERS.key?(normalize(name))
-            value += 1 while value < length && t[value] != "\n" && t[value] != "\r"
-            next value
+            value += 1 while value < limit && t[value] != "\n" && t[value] != "\r"
+            next [value, limit].min
           end
-          pair_value_end(t, value)
+          pair_value_end(t, value, limit)
         end
-        decide = lambda do |k, size, floor, read_end|
+        decide = lambda do |k, size, floor, read_end, limit = length|
           quoted = json_name(t, k)
           if quoted && quoted[0] >= floor
             pair, name = quoted_pair.call(quoted)
@@ -1103,13 +1178,13 @@ module TraceAI
               next -1 unless pair
               next k unless read_end
               value = k + 1
-              value += 1 while value < length && JAVA_SPACE.key?(t[value])
-              next json_value_end(t, value, PAIR_LIST_HEADERS.key?(normalize(name)), quoted[1])
+              value += 1 while value < limit && JAVA_SPACE.key?(t[value])
+              next json_value_end(t, value, PAIR_LIST_HEADERS.key?(normalize(name)), quoted[1], limit, member_memo)
             end
-            next(read_end ? equals_value_end.call(k, size, name) : k) if pair
+            next(read_end ? equals_value_end.call(k, size, name, limit) : k) if pair
           end
           next -1 unless separator_pair(t, k, size, floor, credential)[0]
-          read_end ? separator_value_end(t, k, size) : k
+          read_end ? separator_value_end(t, k, size, limit) : k
         end
         quoted_equals = lambda do |k|
           quoted = k.positive? ? json_name(t, k) : nil
@@ -1157,19 +1232,78 @@ module TraceAI
           consumed_end(t, from, value_end, decide)
         end
 
-        # Only ':', '=', '%' and '-' start a branch; the read jumps from one to the next.
+        # The sweep's end rule, as a bound computed before any value end is read: the bound of a sweep value that
+        # starts at `from`, or -1 when nothing is written. (a) document only: the value stops at the close quote of the JSON
+        # string it lies in (the first '"' from `from` with no backslash escaping it); when that string is an object key (JSON
+        # whitespace and ':' after the close), nothing is written. (b) the value stops right before the first omission marker at
+        # or after `from` (SWEEP_MARKERS), and nothing is written when a marker starts it. (c) there is no stop at the
+        # placeholder. The value end is then read with this bound as its limit (pair_value_end), which gives min(value end,
+        # bound): the end the rule gave when it cut the whole value end back, without reading past the bound. A skipped value is
+        # not read at all.
+        #
+        # Linear: the marker positions are found once and read with a forward pointer (value starts only grow); a close quote
+        # (and whether its string is a key) found from one value start is reused for every later start up to it, so close scans
+        # are disjoint; a written value's reads stay inside [start, bound] and the read goes on after it.
+        sweep_marks = nil
+        mark_at = 0
+        close_from = close_at = -1
+        close_key = false
+        sweep_bound = lambda do |from|
+          bound = length
+          if document
+            unless close_from >= 0 && from >= close_from && from <= close_at
+              close = from
+              close += t[close] == '\\' ? 2 : 1 while close < length && t[close] != '"'
+              close_from = from
+              close_at = [close, length].min
+              close_key = false
+              if close_at < length
+                after = close_at + 1
+                after += 1 while after < length && SWEEP_JSON_SPACES.key?(t[after])
+                close_key = after < length && t[after] == ':'
+              end
+            end
+            next -1 if close_key
+            bound = close_at
+          end
+          unless sweep_marks
+            sweep_marks = []
+            if ascii
+              text.scan(SWEEP_MARKERS) { sweep_marks << $~.byteoffset(0)[0] }
+            else
+              char_index = offset_maps(text)[1]
+              text.scan(SWEEP_MARKERS) { sweep_marks << char_index[$~.byteoffset(0)[0]] }
+            end
+          end
+          mark_at += 1 while mark_at < sweep_marks.length && sweep_marks[mark_at] < from
+          if mark_at < sweep_marks.length
+            next -1 if sweep_marks[mark_at] == from
+            bound = sweep_marks[mark_at] if sweep_marks[mark_at] < bound
+          end
+          bound
+        end
+
+        # Only ':', '=', '%' and '-' start a branch; the read jumps from one to the next. In the sweep only a backslash does.
         triggers = []
+        pattern = sweep ? SWEEP_TRIGGERS : PAIR_TRIGGERS
         if ascii
-          text.scan(PAIR_TRIGGERS) { triggers << $~.byteoffset(0)[0] }
+          text.scan(pattern) { triggers << $~.byteoffset(0)[0] }
         else
           to_char = offset_maps(text)[1]
-          text.scan(PAIR_TRIGGERS) { triggers << to_char[$~.byteoffset(0)[0]] }
+          text.scan(pattern) { triggers << to_char[$~.byteoffset(0)[0]] }
         end
         trigger = 0
         while i < length
           trigger += 1 while trigger < triggers.length && triggers[trigger] < i
           break if trigger >= triggers.length
           i = triggers[trigger]
+          # The sweep reads JSON-escaped separators only. A backslash run with none is passed whole, so each run is
+          # read once. At an escaped separator the character is a backslash, so no base branch below can fire.
+          sweep_width = sweep ? escaped_separator_width(t, i) : 0
+          if sweep && sweep_width.zero?
+            i += 1 while i < length && t[i] == '\\'
+            next
+          end
           char = t[i]
           start = stop = -1
           replacement = REDACTED
@@ -1255,6 +1389,48 @@ module TraceAI
               else
                 stop = consumed_end(t, value, pair_value_end(t, value), decide)
               end
+            end
+          elsif sweep_width.positive? && quoted_equals.call(i)
+            # The sweep: an escaped '=' or ':' after a quoted name that is a credential or undecided pair, read as the
+            # quoted '=' / %3D branch reads its separator, with the escaped separator's width.
+            value = i + sweep_width
+            value += 1 while value < length && value - i - sweep_width < 8 && t[value] == ' '
+            # The sweep's end rule first (the document close quote and key skip, and never over an omission marker): a skipped
+            # value is not read, and a written one is read up to the bound only.
+            bound = sweep_bound.call(value)
+            if bound.negative?
+              i += sweep_width
+              next
+            end
+            name = quoted_pair.call(json_name(t, i))[1]
+            start = value
+            stop = equals_value_end.call(i, sweep_width, name, bound)
+            stop = consumed_end(t, value, stop, decide, bound) unless PAIR_LIST_HEADERS.key?(normalize(name))
+          elsif sweep_width.positive?
+            # The sweep: an escaped '=' or ':' read as the separator branch reads '=', ':' or %3D, with the escaped
+            # separator's width; the name is read back from the start of the backslash run.
+            pair, name, overflow = separator_pair(t, i, sweep_width, copied, credential)
+            unless pair
+              # No position inside the run or its five characters can write (a later backslash in the run has a backslash before
+              # it, so it has neither a quoted name nor a name to read back): pass them whole.
+              i += sweep_width
+              next
+            end
+            value = i + sweep_width
+            value += 1 while value < length && value - i - sweep_width < 8 && t[value] == ' '
+            # The sweep's end rule first (see the branch above): the value end is read up to the bound only.
+            bound = sweep_bound.call(value)
+            if bound.negative?
+              i += sweep_width
+              next
+            end
+            start = value
+            if !overflow && PAIR_LIST_HEADERS.key?(normalize(name))
+              stop = value
+              stop += 1 while stop < bound && t[stop] != "\n" && t[stop] != "\r"
+              stop = bound if stop > bound
+            else
+              stop = consumed_end(t, value, pair_value_end(t, value, bound), decide, bound)
             end
           elsif char == '-' && flag_dashes(t, i).positive? && (i.zero? || space?(t[i - 1]) || encoded_space_width(t, i, 0).positive?)
             # A --name, or a single-dash flag with a full credential name (never -p or a cluster that is no credential name).
@@ -1355,8 +1531,12 @@ module TraceAI
             end
           end
           if start >= copied && stop >= start
-            out ||= +''
-            out << sub(t, copied, start) << replacement
+            if edit
+              edit.call(start, stop, replacement)
+            else
+              out ||= +''
+              out << sub(t, copied, start) << replacement
+            end
             copied = stop
             i = [stop, i + 1].max
             next
@@ -1460,8 +1640,8 @@ module TraceAI
         marks.any? { |mark| query_name?(decode_component(sub(t, mark + 1, stop))) }
       end
 
-      def question_name?(raw_name)
-        return true if query_name?(decode_component(raw_name))
+      def question_name?(raw_name, decoded = decode_component(raw_name))
+        return true if query_name?(decoded)
         t = raw_name.unpack('U*').map! { |code| [code].pack('U') }
         marks = []
         t.each_with_index do |char, at|
@@ -1571,11 +1751,25 @@ module TraceAI
         out.region(segment, runs)
       end
 
+      # Queries are flat objects: index hints before scrubbing any value, keeping duplicates.
+      def query_hints(parsed, budget)
+        index_hints(parsed.filter_map { |_, equals, _, name, decoded| [name, decoded] unless equals.empty? }, '', {}, budget)
+      end
+
+      # Replacement and character offset in the *un-percent-decoded* value. Both
+      # rendering a framed URL and editing its escaped spelling use this decision.
+      def query_value_edit(raw_name, raw_value, name, decoded, hints)
+        return [0, REDACTED] if question_name?(raw_name, name)
+        replacement = media_replacement(decoded, name, false, false, hints)
+        return [0, replacement] if replacement
+        cut = second_question_cut(raw_value)
+        [cut, REDACTED] if cut >= 0
+      end
+
       # Scrub one already-framed URL: [text, spans the catalog replaced].
       def framed_url(original, budget)
         out = Rewrite.new
-        target, hashmark, fragment = original.partition('#')
-        base, question, raw_query = target.partition('?')
+        base, question, parsed, hashmark, fragment = query_parts(original)
         if (userinfo = USERINFO.match(base))
           out.keep(userinfo[1])
           out.put(REDACTED)
@@ -1584,30 +1778,15 @@ module TraceAI
         end
         path_pairs(base, out)
         out.keep(question)
-        parsed = raw_query.split('&', -1).map do |pair|
-          raw_name, equals, raw_value = pair.partition('=')
-          [raw_name, equals, raw_value, decode_component(raw_name), decode_component(raw_value)]
-        end
-        # Queries are flat objects: index every hint before scrubbing any value, keeping duplicates.
-        hints = index_hints(parsed.reject { |pair| pair[1].empty? }.map { |pair| [pair[3], pair[4]] }, '', {}, budget)
+        hints = query_hints(parsed, budget)
         parsed.each_with_index do |(raw_name, equals, raw_value, name, decoded), index|
           out.keep('&') if index.positive?
           out.keep(raw_name + equals)
           next if equals.empty?
-          if query_name?(name) || question_name?(raw_name)
-            out.put(REDACTED)
-            next
-          end
-          replacement = media_replacement(decoded, name, false, false, hints)
-          if replacement
-            # The whole value is media: its omission covers a pair after a second '?' in it too.
-            out.put(replacement, true)
-            next
-          end
-          cut = second_question_cut(raw_value)
-          if cut >= 0
-            out.keep(raw_value[0...cut])
-            out.put(REDACTED)
+          if (edit = query_value_edit(raw_name, raw_value, name, decoded, hints))
+            cut, replacement = edit
+            out.keep(raw_value[0...cut]) if cut.positive?
+            out.put(replacement, replacement != REDACTED)
           elsif (data_uri(decoded) || data_text(decoded)) != decoded
             # The decoded value with each data URI replaced; only those are spans.
             out.region(decoded)
@@ -1621,6 +1800,228 @@ module TraceAI
       end
 
       def url_value(original, budget) = framed_url(original, budget)[0]
+
+      # Only userinfo and sensitive query values own source in an escaped URL.
+      # Offsets are characters of the token, not offsets in a re-rendered URL.
+      def escaped_url_edits(token, budget)
+        base, question, parsed, = query_parts(token)
+        if (userinfo = USERINFO.match(base))
+          yield userinfo.end(1), userinfo.end(0) - 1, REDACTED
+        end
+        return if question.empty?
+        hints = query_hints(parsed, budget)
+        offset = base.length + 1
+        parsed.each do |raw_name, equals, raw_value, name, decoded|
+          path_budget(name) if equals.empty? # pairs with '=' were checked by index_hints
+          first = offset + raw_name.length + equals.length
+          last = first + raw_value.length
+          offset = last + 1
+          next unless first < last
+          edit = query_value_edit(raw_name, raw_value, name, decoded, hints)
+          yield first + edit[0], last, edit[1] if edit && first + edit[0] < last
+        end
+      end
+
+      SPELLING_MARKERS = /<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>/
+      EscapedView = Struct.new(:text, :source_at, :boundaries, :omissions, :markers)
+
+      # source_at[k] is a character offset in the original spelling. Even a
+      # surrogate pair advances the view by one; invalid escapes remain literal
+      # but fence off matches. Byte offsets are used only at the codec boundary.
+      def escaped_view(text, chars)
+        markers = {}
+        text.scan(SPELLING_MARKERS) { |marker| markers[$~.byteoffset(0).first] = marker }
+        decoded = +''
+        source_at = [0]; boundaries = []; omissions = []; source_markers = {}
+        raw = text.b
+        i = byte = 0
+        while i < chars.size
+          char = chars[i]
+          if char == '\\'
+            scalar, width = Codec.string_escape(raw, byte)
+            if scalar
+              decoded << scalar
+              i += width; byte += width
+              source_at << i
+              next
+            end
+          elsif char == '<' && (marker = markers[byte])
+            width = marker.bytesize
+            source_markers[i] = marker
+            omissions << i unless marker == REDACTED
+          else
+            decoded << char
+            byte += char.bytesize; i += 1
+            source_at << i
+            next
+          end
+          # Every source character of a boundary is ASCII and stays in the view.
+          at = source_at.length - 1
+          boundaries << [at, at + width]
+          decoded << raw.byteslice(byte, width)
+          width.times { source_at << (i += 1) }
+          byte += width
+        end
+        EscapedView.new(decoded, source_at, boundaries, omissions, source_markers)
+      end
+
+      # A literal search on bytes avoids walking a UTF-8 prefix to convert each
+      # search offset. The decoded pass also needs occurrences inside earlier hits.
+      def exact_hits(text, secret, overlap: false)
+        bytes = text.b; needle = secret.b
+        from = 0
+        while (at = bytes.index(needle, from))
+          yield at, at + needle.bytesize
+          from = at + (overlap ? 1 : needle.bytesize)
+        end
+      end
+
+      # Track only the furthest edit and replacement at each source start. A
+      # forward walk over the positions merges overlaps without sorting hits;
+      # adjacent edits remain distinct. No source index refers to edited text.
+      class SourceEdits
+        def initialize = (@at = {})
+        def add(first, last, replacement)
+          if (prev = @at[first])
+            prev[0] = last if last > prev[0]
+            prev[1] = REDACTED if replacement != prev[1]
+          else
+            @at[first] = [last, replacement]
+          end
+        end
+        def empty? = @at.empty?
+        def each_merged(length)
+          left = right = replacement = nil
+          (0..length).each do |at|
+            next unless (edit = @at[at])
+            if right && at < right
+              right = edit[0] if edit[0] > right
+              replacement = REDACTED if replacement != edit[1]
+            else
+              yield left, right, replacement if right
+              left = at; right, replacement = edit
+            end
+          end
+          yield left, right, replacement if right
+        end
+        def write(text, chars)
+          return text if empty?
+          out = +''; copied = 0
+          each_merged(chars.length) do |first, last, replacement|
+            out << Privacy.sub(chars, copied, first) << replacement
+            copied = last
+          end
+          out << Privacy.sub(chars, copied, chars.length)
+        end
+      end
+
+      def escaped_spelling_edits(view, plain, work, edits)
+        owners = view.source_at
+        to_char = nil
+        ascii = view.text.ascii_only?
+        plain.each do |secret|
+          spend(work, view.text.bytesize + secret.bytesize)
+          boundary = 0
+          exact_hits(view.text, secret, overlap: true) do |first, last|
+            spend(work, last - first)
+            unless ascii
+              to_char ||= offset_maps(view.text)[1]
+              first = to_char[first]; last = to_char[last]
+            end
+            boundary += 1 while boundary < view.boundaries.length && view.boundaries[boundary][1] <= first
+            next if boundary < view.boundaries.length && view.boundaries[boundary][0] < last
+            edits.add(owners[first], owners[last], REDACTED)
+          end
+        end
+        marker = 0
+        scan_text(TEXT, view.text, false).each do |first, last, kind, byte, stop|
+          next unless kind == :url && owners[last] - owners[first] > last - first
+          token = view.text.byteslice(byte, stop - byte)
+          token = token.delete_suffix("'") if byte.positive? && view.text.getbyte(byte - 1) == 39
+          escaped_url_edits(token, work[2]) do |start, finish, replacement|
+            left = owners[first + start]; right = owners[first + finish]
+            marker += 1 while marker < view.omissions.length && view.omissions[marker] < left
+            right = [right, view.omissions[marker]].min if marker < view.omissions.length
+            edits.add(left, right, replacement) if left < right
+          end
+        end
+      end
+
+      # Check the raw fragment matcher's view of the *planned* output. A marker
+      # is one item owning the entire source edit; omission items never match.
+      # Keeping the endpoints lets a fragment extend an edit without rendering
+      # or running the sanitizer a second time.
+      def each_marker_fragment(chars, edits, markers, plain, work)
+        spend(work, chars.length + 1)
+        items = []; ends = [0]; tokens = []; cursor = 0
+        keep = lambda do |stop|
+          while cursor < stop
+            marker = markers[cursor]
+            if marker && cursor + marker.bytesize <= stop
+              tokens << items.size if marker == REDACTED
+              items << (marker == REDACTED ? nil : :omission)
+              cursor += marker.bytesize
+            else
+              items << chars[cursor].ord
+              cursor += 1
+            end
+            ends << cursor
+          end
+        end
+        edits.each_merged(chars.length) do |first, last, replacement|
+          keep.call(first)
+          tokens << items.size if replacement == REDACTED
+          items << (replacement == REDACTED ? nil : :omission)
+          ends << last; cursor = last
+        end
+        keep.call(chars.length)
+        return if tokens.empty?
+        plain.each do |secret|
+          size = secret.length
+          spend(work, items.size + 4 * size + ((size * size) >> 6))
+          codes = secret.codepoints
+          table, full, accept = fragment_table(codes)
+          token = 0
+          items.each_with_index do |item, start|
+            token += 1 while token < tokens.size && tokens[token] < start
+            break if token == tokens.size
+            next if tokens[token] >= start + size || !(item.nil? || item == codes.first)
+            stop = match_end(items, start, table, full, accept, work, size)
+            yield ends[start], ends[stop] if stop
+          end
+        end
+      end
+
+      # On a document leaf/key pass final: false; the document (not its leaves)
+      # gets the existing document sweep after serialization. For a final scalar
+      # or map key both edit producers read the same base and it is written once.
+      # The caller owns the snapshot and catches exhaustion at the value root.
+      class EscapedBudget < PathBudget; end
+      def export_text(text, secrets, budget, final: true)
+        raise EscapedBudget if budget.work_spent?
+        return text unless text.include?('\\')
+        budget.spend(text.bytesize)
+        chars = text.chars
+        plain = normalized_secrets(secrets).plain
+        view = escaped_view(text, chars)
+        edits = SourceEdits.new
+        work = [0, 0, budget]
+        escaped_spelling_edits(view, plain, work, edits)
+        check_fragments = !edits.empty? && !plain.empty?
+        pair_pass(text, [], true) { |first, last, replacement| edits.add(first, last, replacement) } if final
+        if check_fragments
+          extra = SourceEdits.new
+          each_marker_fragment(chars, edits, view.markers, plain, work) { |first, last| extra.add(first, last, REDACTED) }
+          unless extra.empty?
+            extra.each_merged(chars.length) { |first, last, replacement| edits.add(first, last, replacement) }
+            # One closure and one verification, never a retry to a fixed point.
+            each_marker_fragment(chars, edits, view.markers, plain, work) { raise EscapedBudget }
+          end
+        end
+        edits.write(text, chars)
+      rescue Limit, MatchLimit
+        raise EscapedBudget
+      end
 
       # The runs [start, stop] (character indices) of a value shape's matches.
       def shape_runs(shape, text)
@@ -1774,10 +2175,7 @@ module TraceAI
         # index / 64 + 1 words: at most 2 * (size + size * (size - 1) / 128) words in all, which 2 * size +
         # size * size / 64 covers.
         spend(work, starts.length + size + 2 * size + ((size * size) >> 6))
-        table = Hash.new(0)
-        codes.each_with_index { |code, index| table[code] |= 1 << index }
-        full = (1 << (size + 1)) - 1
-        accept = 1 << size
+        table, full, accept = fragment_table(codes)
         output = []; cursor = 0; found = false
         starts.uniq.sort.each do |start|
           next if start < cursor
@@ -1791,6 +2189,12 @@ module TraceAI
         spend(work, (items.length - cursor) + output.length + 1) # the final copy, then map and join of the whole output
         output.concat(items[cursor..])
         output.slice_when { |a, b| a.nil? != b.nil? }.map { |run| run.first.nil? ? REDACTED * run.length : run.pack('U*') }.join
+      end
+
+      def fragment_table(codes)
+        table = Hash.new(0)
+        codes.each_with_index { |code, index| table[code] |= 1 << index }
+        [table, (1 << (codes.length + 1)) - 1, 1 << codes.length]
       end
 
       # The end of the longest match of the automaton from `start` that holds a placeholder and a literal, or nil.
@@ -1818,10 +2222,281 @@ module TraceAI
         end
         best
       end
+
+      # ---- Joined edits and the overlap union (spec README: "Joined edits", "Overlap union", "Fail closed on a rewritten URL
+      # token"; Reference.joined_edits, overlap_runs, catalog_edits, close_overlaps) ----
+      # Positions are character indices. An edit is [start, stop, replacement] on the text one step reads; one step's edits are
+      # sorted and disjoint, and writing them (apply_edits) gives exactly that step's result. clean_string records the edits of
+      # every step only for a text that holds a run of registered-secret occurrences; any other text takes the steps as before.
+      UNION_MARKER = Regexp.new('\\A(?:' + SPELLING_MARKERS.source + ')\\z')
+
+      # Write sorted, disjoint edits once; every other character keeps its original spelling.
+      def apply_edits(text, edits, chars = nil)
+        return text if edits.empty?
+        chars ||= text.chars
+        out = +''
+        copied = 0
+        edits.each do |start, stop, replacement|
+          out << sub(chars, copied, start) << replacement
+          copied = stop
+        end
+        out << sub(chars, copied, chars.length)
+      end
+
+      # Coalesce edits read in order of start: edits that overlap become one over their union, written as the placeholder
+      # unless both write the same text. Touching edits stay apart.
+      def merge_edits(edits)
+        merged = []
+        edits.each do |start, stop, replacement|
+          if !merged.empty? && start < merged[-1][1]
+            first, last, written = merged[-1]
+            merged[-1] = [first, [last, stop].max, written == replacement ? written : REDACTED]
+          else
+            merged << [start, stop, replacement]
+          end
+        end
+        merged
+      end
+
+      # The text budget charge of the joined edits and of the overlap union; exhaustion makes the whole exported value the
+      # placeholder, as for the escaped spellings.
+      def charge_text(budget, amount)
+        budget.spend(amount)
+      rescue Limit
+        raise EscapedBudget
+      end
+
+      # The character spans [start, stop] of the hits of secret in a text, left to right; overlapping hits too when overlap is
+      # true. bytes is the text's binary copy (made once per text), to_char its byte-to-character map (nil when ASCII only).
+      def char_hits(bytes, secret, overlap, to_char)
+        hits = []
+        needle = secret.b
+        from = 0
+        while (at = bytes.index(needle, from))
+          stop = at + needle.bytesize
+          hits << (to_char ? [to_char[at], to_char[stop]] : [at, stop])
+          from = at + (overlap ? 1 : needle.bytesize)
+        end
+        hits
+      end
+
+      # The source spans [start, stop] of every registered secret matched on an escaped view (escaped_view), at every position,
+      # whose source holds at least one escape. A match that holds a boundary is none.
+      def escaped_occurrences(view, plain)
+        found = []
+        owners = view.source_at
+        bytes = view.text.b
+        to_char = view.text.ascii_only? ? nil : offset_maps(view.text)[1]
+        plain.each do |secret|
+          boundary = 0
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            boundary += 1 while boundary < view.boundaries.length && view.boundaries[boundary][1] <= first
+            next if boundary < view.boundaries.length && view.boundaries[boundary][0] < last
+            found << [owners[first], owners[last]] if owners[last] - owners[first] > last - first
+          end
+        end
+        found
+      end
+
+      # The runs [start, stop] the raw secret pass replaces, by position: the secrets in the pass's order, each found left to
+      # right without overlap where the text holds no placeholder and no run of an earlier secret. Writing the placeholder over
+      # these runs gives the raw pass's result on the same text.
+      def raw_secret_runs(text, plain)
+        bytes = text.b
+        to_char = text.ascii_only? ? nil : offset_maps(text)[1]
+        taken = char_hits(bytes, REDACTED, false, to_char)
+        runs = []
+        plain.each do |secret|
+          found = []
+          cursor = 0
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            next if first < cursor
+            k = (taken.bsearch_index { |start, _| start >= last } || taken.length) - 1
+            next if k >= 0 && taken[k][1] > first
+            found << [first, last]
+            cursor = last
+          end
+          next if found.empty?
+          runs.concat(found)
+          taken = (taken + found).sort
+        end
+        runs.sort
+      end
+
+      # Every registered-secret occurrence of text grouped into maximal runs of overlapping occurrences, sorted:
+      # [start, stop, raw, count]. Raw occurrences are found at every position (self-overlapping ones included); one that holds a
+      # character of a placeholder already in the text is none. With view (the escaped view of the same text) the escaped
+      # occurrences are added by their source spans. raw: the run holds a raw occurrence; count: its occurrences. Runs that only
+      # touch stay apart.
+      def overlap_occurrences(text, plain, view)
+        bytes = text.b
+        to_char = text.ascii_only? ? nil : offset_maps(text)[1]
+        held = char_hits(bytes, REDACTED, false, to_char).map(&:first)
+        size = REDACTED.length
+        spans = []
+        plain.each do |secret|
+          char_hits(bytes, secret, true, to_char).each do |first, last|
+            k = held.bsearch_index { |at| at >= first - size + 1 }
+            spans << [first, last, 1] if k.nil? || held[k] >= last
+          end
+        end
+        escaped_occurrences(view, plain).each { |first, last| spans << [first, last, 0] } if view
+        runs = []
+        spans.sort.each do |first, last, raw|
+          if !runs.empty? && first < runs[-1][1]
+            run = runs[-1]
+            run[1] = last if last > run[1]
+            run[2] ||= raw == 1
+            run[3] += 1
+          else
+            runs << [first, last, raw == 1, 1]
+          end
+        end
+        runs
+      end
+
+      # The runs the overlap union closes: those that hold a raw occurrence (a run of escaped occurrences alone is left to the
+      # escaped spellings, as before). The read is charged to the text budget (the text's bytes, as the escaped read is)
+      # once, exactly when one of these runs holds two or more occurrences.
+      def overlap_runs(text, plain, budget, view)
+        return [] if plain.empty?
+        runs = overlap_occurrences(text, plain, view).select { |run| run[2] }
+        charge_text(budget, text.bytesize) if runs.any? { |run| run[3] >= 2 }
+        runs
+      end
+
+      # The joined edits of a text before its raw steps (not a whole URL value, not a JSON document): an escaped spelling of a
+      # registered secret that a raw replacement overlaps is replaced whole, together with that replacement, as one placeholder.
+      # Three sets are read on this same text: the escaped occurrences (overlapping ones coalesced), the runs the raw secret pass
+      # replaces, and the URL catalog's userinfo and sensitive query value edits of each URL token an escaped occurrence
+      # overlaps (an enclosing closing quote outside the token, an edit cut before an omission marker). They merge by position
+      # (overlap joins, touching stays apart); each merged group that holds an escaped occurrence and one of the others is
+      # returned as one placeholder edit, and nothing else.
+      def joined_edits(text, chars, view, plain)
+        escaped = []
+        escaped_occurrences(view, plain).sort.each do |first, last|
+          if !escaped.empty? && first < escaped[-1][1]
+            escaped[-1][1] = last if last > escaped[-1][1]
+          else
+            escaped << [first, last]
+          end
+        end
+        return [] if escaped.empty?
+        raw = raw_secret_runs(text, plain)
+        scan_text(TEXT, text, false).each do |start, stop, kind|
+          next unless kind == :url && escaped.any? { |first, last| first < stop && start < last }
+          stop -= 1 if start.positive? && chars[start - 1] == "'" && chars[stop - 1] == "'"
+          escaped_url_edits(sub(chars, start, stop), Budget.new) do |first, last, _replacement|
+            next unless first < last
+            left = start + first
+            right = start + last
+            marker = view.omissions.find { |at| left <= at && at < right }
+            right = marker if marker
+            raw << [left, right] if right > left
+          end
+        end
+        merged = []
+        (escaped.map { |first, last| [first, last, 1] } + raw.map { |first, last| [first, last, 0] }).sort.each do |first, last, flag|
+          if !merged.empty? && first < merged[-1][1]
+            group = merged[-1]
+            group[1] = last if last > group[1]
+            group[2] ||= flag == 1
+            group[3] ||= flag.zero?
+          else
+            merged << [first, last, flag == 1, flag.zero?]
+          end
+        end
+        merged.filter_map { |first, last, has_escaped, has_raw| [first, last, REDACTED] if has_escaped && has_raw }
+      end
+
+      # The URL and data URI catalog's rewrites of text as edits on it: [edits, opaque]. written holds each rewritten token
+      # [start, original, kind, replacement] in order. A URL token whose userinfo and sensitive query value edits
+      # (escaped_url_edits) write exactly the catalog's replacement gives those edits; a token replaced whole with the
+      # placeholder or an omission marker gives one edit over the token. Any other rewrite (a URL path or fragment pair, a data
+      # URI inside a query value, anything else not known by position) is one edit over the whole token, listed in opaque too.
+      # An enclosing closing single quote stays outside a URL token.
+      def catalog_edits(text, written)
+        chars = text.chars
+        edits = []
+        opaque = []
+        written.each do |start, original, kind, replacement|
+          closing = kind == :url && start.positive? && chars[start - 1] == "'" && original.end_with?("'") ? 1 : 0
+          stop = start + original.length - closing
+          replacement = replacement[0, replacement.length - closing]
+          if kind == :url
+            core = original[0, original.length - closing]
+            fine = []
+            escaped_url_edits(core, Budget.new) { |first, last, piece| fine << [first, last, piece] if first < last }
+            fine = merge_edits(fine.sort_by { |first, last, _| [first, last] })
+            if apply_edits(core, fine) == replacement
+              fine.each { |first, last, piece| edits << [start + first, start + last, piece] }
+              next
+            end
+          end
+          edits << [start, stop, replacement]
+          opaque << [start, stop] unless UNION_MARKER.match?(replacement)
+        end
+        [edits, opaque]
+      end
+
+      # The image of each span [start, stop] of a text in the text that sorted, disjoint edits write from it: the smallest span
+      # that holds every character the span's characters became. A span end inside an edit moves to that edit's written start
+      # (a start) or written end (an end); any other position moves by the length change of the edits before it. An edit that
+      # writes without reading (start == stop) is inside an image only when the span holds the characters on both sides of it.
+      def map_spans(spans, edits)
+        return spans if edits.empty?
+        starts = edits.map(&:first)
+        shifts = [0]
+        edits.each { |start, stop, replacement| shifts << shifts[-1] + replacement.length - (stop - start) }
+        image = lambda do |position, is_end|
+          character = is_end ? position - 1 : position
+          k = (starts.bsearch_index { |at| at > character } || starts.length) - 1
+          if k >= 0 && character < edits[k][1]
+            edits[k][0] + shifts[k] + (is_end ? edits[k][2].length : 0)
+          else
+            character + shifts[k + 1] + (is_end ? 1 : 0)
+          end
+        end
+        spans.map { |start, stop| [image.call(start, false), image.call(stop, true)] }
+      end
+
+      # The overlap union, after every step: each run of overlapping registered-secret occurrences (overlap_runs, on the text
+      # clean_string received) becomes ONE placeholder in value. steps holds each step's [edits, opaque] in order; each run is
+      # carried through every step by position, so its image holds exactly what its characters became. A run is not written
+      # when one edit of some step held the whole run (it is inside that edit's placeholder, omission marker or quoted
+      # placeholder), except that a run meeting an opaque catalog edit never counts as held there: its image then widens to the
+      # whole written token, which becomes one placeholder with the rest of the run. Images that overlap are written as one
+      # placeholder; images that touch stay apart. Nothing outside the images changes.
+      def close_overlaps(value, runs, steps)
+        spans = runs.map { |run| [run[0], run[1]] }
+        keep = Array.new(spans.length, false)
+        steps.each do |edits, opaque|
+          starts = edits.map(&:first)
+          spans.each_with_index do |(start, stop), index|
+            next if keep[index] || opaque.any? { |first, last| first < stop && start < last }
+            k = (starts.bsearch_index { |at| at > start } || starts.length) - 1
+            keep[index] = true if k >= 0 && edits[k][0] <= start && stop <= edits[k][1]
+          end
+          spans = map_spans(spans, edits)
+        end
+        writes = []
+        spans.each_with_index do |(start, stop), index|
+          next if keep[index] || start >= stop
+          if !writes.empty? && start < writes[-1][1]
+            writes[-1][1] = stop if stop > writes[-1][1]
+          else
+            writes << [start, stop]
+          end
+        end
+        return value if writes.empty?
+        chars = value.chars
+        apply_edits(value, writes.filter_map { |start, stop| [start, stop, REDACTED] unless sub(chars, start, stop) == REDACTED }, chars)
+      end
+
       # Every exported string: the URL catalog and data URIs, then known secrets, then value shapes, then the pair rule.
       # structured: the text is the re-dumped JSON of a structured string, whose leaf strings already went through the pair
       # rule one by one; it is not read again. A whole URL value at a framed site keeps, by position, the spans the catalog
-      # replaced; the pair rule skips only those.
+      # replaced; the pair rule skips only those. The result is BASE's; Privacy.emit sweeps each final exported string after the export (sweep).
       def clean_string(value, secrets, budget = Budget.new, framed = true, structured = false)
         budget.spend(value.bytesize)
         # The span has used all the matching work it may: nothing more of it is read.
@@ -1829,8 +2504,10 @@ module TraceAI
         text = value.encode('UTF-8', invalid: :replace, undef: :replace)
         replacement = media_replacement(text, '', false, false, {}, framed)
         return replacement if replacement
-        # Secrets one at a time, longest first (the caller's order), none matching across a placeholder; after the pair
-        # rule, whatever of an overlapping secret the first pass left beside a placeholder (see close_fragments).
+        # Secrets one at a time, longest first (the caller's order), none matching across a placeholder. After the pair rule
+        # the overlap union (close_overlaps) writes each run of overlapping registered-secret occurrences of the text as one
+        # placeholder, by position; then whatever of a secret is left beside a placeholder that was already in the text is
+        # closed (see close_fragments).
         # Secrets are read as the registry reads them (invalid bytes become U+FFFD), never skipped for their bytes.
         plain = if secrets.instance_of?(NormalizedSecrets)
                   secrets.plain
@@ -1838,44 +2515,107 @@ module TraceAI
                   normalize_secrets(secrets).select { |secret| secret != REDACTED && !secret.include?(REDACTED) }
                 end
         if framed && url_value?(text)
+          # A whole URL value: no joined edits and no escaped occurrences. The catalog's rewrite of the value is one token at 0.
+          source = text
+          runs = overlap_runs(source, plain, budget, nil)
           text, spans = framed_url(text, budget)
+          steps = runs.empty? ? nil : [catalog_edits(source, text == source ? [] : [[0, source, :url, text]])]
           plain.each do |secret|
-            runs = []
+            found = []
             offset = 0
             text.split(REDACTED, -1).each do |part|
-              found = part.index(secret)
-              while found
-                runs << [offset + found, offset + found + secret.length]
-                found = part.index(secret, found + secret.length)
+              to_char = nil
+              exact_hits(part, secret) do |first, last|
+                unless part.ascii_only?
+                  to_char ||= offset_maps(part)[1]
+                  first = to_char[first]; last = to_char[last]
+                end
+                found << [offset + first, offset + last]
               end
               offset += part.length + REDACTED.length
             end
-            text, spans = replace_runs(text, runs, spans)
+            text, spans = replace_runs(text, found, spans)
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
           end
-          VALUE_SHAPES.each { |shape| text, spans = replace_runs(text, shape_runs(shape, text), spans) }
-          # The pair rule reads the text the secrets left, one secret at a time; whatever of an overlapping secret is left
-          # beside a placeholder is closed after it (close_fragments only adds redaction).
-          return close_fragments(pair_rule(text, spans), plain, [0, 0, budget])
-        end
-        original_text = text
-        text = substitute(TEXT, text, false) do |original, kind, _start, byte_start|
-          if kind == :data
-            data_text(original)
+          VALUE_SHAPES.each do |shape|
+            found = shape_runs(shape, text)
+            text, spans = replace_runs(text, found, spans)
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
+          end
+          # The pair rule reads the text the secrets left, one secret at a time; the overlap union is written after it.
+          if steps
+            edits = []
+            pair_pass(text, spans, false) { |first, last, piece| edits << [first, last, piece] }
+            steps << [edits, []]
+            text = close_overlaps(apply_edits(text, edits), runs, steps)
           else
-            # Retain enclosing single quotes in prose without treating internal apostrophes as delimiters.
-            closing_quote = ''
-            if byte_start.positive? && original_text.byteslice(byte_start - 1, 1) == "'" && original.end_with?("'")
-              original = original[0...-1]
-              closing_quote = "'"
-            end
-            url_value(original, budget) + closing_quote
+            text = pair_rule(text, spans)
+          end
+          return close_fragments(text, plain, [0, 0, budget])
+        end
+        source = text
+        view = nil
+        joined = []
+        if !structured && !plain.empty? && text.include?('\\')
+          # Joined edits, read on the original text before the raw steps; charged before the escaped view is built.
+          charge_text(budget, text.bytesize)
+          chars = text.chars
+          view = escaped_view(text, chars)
+          joined = joined_edits(text, chars, view, plain)
+          text = apply_edits(text, joined, chars)
+        end
+        # The runs of the text as received (the escaped occurrences on the view the joined edits read). Each step below
+        # records its edits only when there is a run to close.
+        runs = overlap_runs(source, plain, budget, view)
+        steps = runs.empty? ? nil : [[joined, []]]
+        written = steps ? [] : nil
+        original_text = text
+        text = substitute(TEXT, text, false) do |original, kind, start, byte_start|
+          replaced = if kind == :data
+                       data_text(original)
+                     else
+                       # Retain enclosing single quotes in prose without treating internal apostrophes as delimiters.
+                       token = original
+                       closing_quote = ''
+                       if byte_start.positive? && original_text.byteslice(byte_start - 1, 1) == "'" && token.end_with?("'")
+                         token = token[0...-1]
+                         closing_quote = "'"
+                       end
+                       url_value(token, budget) + closing_quote
+                     end
+          written << [start, original, kind, replaced] if written && replaced != original
+          replaced
+        end
+        if steps
+          steps << catalog_edits(original_text, written)
+          edits = raw_secret_runs(text, plain).map { |first, last| [first, last, REDACTED] }
+          text = apply_edits(text, edits)
+          steps << [edits, []]
+        else
+          plain.each do |secret|
+            text = text.split(REDACTED, -1).map { |part| part.gsub(secret, REDACTED) }.join(REDACTED)
           end
         end
-        plain.each do |secret|
-          text = text.split(REDACTED, -1).map { |part| part.gsub(secret, REDACTED) }.join(REDACTED)
+        VALUE_SHAPES.each do |shape|
+          if steps
+            edits = shape_runs(shape, text).map { |first, last| [first, last, REDACTED] }
+            text = apply_edits(text, edits)
+            steps << [edits, []]
+          else
+            text = shape_gsub(shape, text)
+          end
         end
-        VALUE_SHAPES.each { |shape| text = shape_gsub(shape, text) }
-        text = pair_rule(text) unless structured
+        unless structured
+          if steps
+            edits = []
+            pair_pass(text, [], false) { |first, last, piece| edits << [first, last, piece] }
+            text = apply_edits(text, edits)
+            steps << [edits, []]
+          else
+            text = pair_rule(text)
+          end
+        end
+        text = close_overlaps(text, runs, steps) if steps
         close_fragments(text, plain, [0, 0, budget])
       end
     end

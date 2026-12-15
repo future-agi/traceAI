@@ -48,6 +48,9 @@ _METHODS = {
 # Plain request parameters worth recording; content-bearing ones are handled separately.
 _PARAMETERS = ("size", "from_", "min_score", "search_type", "track_total_hits", "routing", "preference",
                "terminate_after", "timeout", "refresh", "pipeline")
+# Caller-supplied values that commonly carry a user, tenant, session or document key: recorded only while
+# the input settings allow input content.
+_INPUT_PARAMETERS = frozenset({"routing", "preference"})
 
 # True while a traced client call runs, so a nested public call does not create a duplicate span.
 _INSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar("traceai_elasticsearch_inside", default=False)
@@ -194,7 +197,8 @@ def _start(tracer: Any, config: TraceConfig, method: str, wrapped: Any, args: tu
         attrs["db.namespace"] = index
         attrs["db.vector.index.name"] = index
     capture = _capture_input(config)
-    params = {n: arguments[n] for n in _PARAMETERS if arguments.get(n) is not None and _simple(arguments[n])}
+    params = {n: arguments[n] for n in _PARAMETERS if arguments.get(n) is not None and _simple(arguments[n])
+              and (capture or n not in _INPUT_PARAMETERS)}
     if method in ("search", "knn_search"):
         knn = arguments.get("knn")
         knn_requests = [k for k in (knn if isinstance(knn, (list, tuple)) else [knn]) if isinstance(k, dict)]
@@ -222,15 +226,16 @@ def _start(tracer: Any, config: TraceConfig, method: str, wrapped: Any, args: tu
         if capture and documents:
             attrs[A.INPUT_VALUE] = _dump(list(islice(documents, _MAX_DOCUMENTS)), _LIMIT)
             attrs[A.INPUT_MIME_TYPE] = "application/json"
-    elif method == "index":
-        document = arguments.get("document") if arguments.get("document") is not None else arguments.get("body")
-        if isinstance(arguments.get("id"), str):
+    elif method in ("index", "delete"):
+        # The document id is supplied by the caller and can identify the content, so the input settings
+        # cover it as they cover the document body.
+        if capture and isinstance(arguments.get("id"), str):
             attrs["elasticsearch.document_id"] = arguments["id"]
-        if capture and isinstance(document, dict):
-            attrs[A.INPUT_VALUE] = _dump(document, _LIMIT)
-            attrs[A.INPUT_MIME_TYPE] = "application/json"
-    elif method == "delete" and isinstance(arguments.get("id"), str):
-        attrs["elasticsearch.document_id"] = arguments["id"]
+        if method == "index":
+            document = arguments.get("document") if arguments.get("document") is not None else arguments.get("body")
+            if capture and isinstance(document, dict):
+                attrs[A.INPUT_VALUE] = _dump(document, _LIMIT)
+                attrs[A.INPUT_MIME_TYPE] = "application/json"
     if params:
         attrs[A.GEN_AI_REQUEST_PARAMETERS] = json.dumps(params, default=str, sort_keys=True)
     return tracer.start_span(f"elasticsearch.{method}", kind=SpanKind.CLIENT, attributes=attrs,

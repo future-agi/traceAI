@@ -1740,11 +1740,12 @@ class PairRule1eR2Tests(unittest.TestCase):
                 if not line.startswith("#")]
         rows = [(inputs, expected, json.loads(name)) for inputs, expected, name in rows]
         base = {name: (inputs, expected) for inputs, expected, name in rows}
-        self.assertEqual((7569, 7887, 7887), (len(base), len(self.rows), len(self.bundle)), "rows, and no duplicate name")
+        # the escaped-separator sweep appends its cases after these 7887 (PairRuleEscapedSepTests guards them).
+        self.assertEqual((7569, len(self.rows)), (len(base), len(self.bundle)), "rows, and no duplicate name")
         self.assertEqual(("3b0746756525b422c3243db4dde258a29b62e567", 7569, 7887), (diff["base"], diff["base_case_count"], diff["case_count"]))
         names = list(self.bundle)
         self.assertEqual([name for _, _, name in rows], names[:7569], "base cases keep their order and none is removed")
-        self.assertEqual(diff["added"], names[7569:])
+        self.assertEqual(diff["added"], names[7569:7887])
         self.assertEqual(diff["added"], [case["name"] for case in self.data["new_cases"]])
         self.assertEqual(diff["added"], targets["added"])
         changed_inputs = [name for name, (inputs, _) in base.items()
@@ -1805,6 +1806,317 @@ class PairRule1eR2Tests(unittest.TestCase):
             if self.reference.scrub(case["value"], case["path"], framed=case["site"] != "free_text_urls") != case["expected"]:
                 mismatched.append(case["name"] + " (reference)")
         self.assertEqual(([], []), (missing[:5], mismatched[:5]), f"{len(missing)} missing, {len(mismatched)} mismatched")
+
+
+class PairRuleEscapedSepTests(unittest.TestCase):
+    """a JSON-escaped '=' or ':' in prose (a run of one or more backslashes and u003d, u003D, u003a or u003A) is a pair
+    separator, read by a sweep (Reference.sweep) that runs once on each final exported string after every other step, so that one
+    pass hides the value. The pair rule itself is the base pass alone. The sweep only replaces spans of the text every other step
+    wrote: the result never hides less than without it. Literal texts throughout, built from a backslash constant (BS below)
+    and plain text; notes/pair-rule-escaped-sep-cases-1205.json holds every added case with its expected value, each text written as
+    parts that are joined with nothing between them."""
+    NOTES = SPEC / "notes"
+    R = "<redacted>"
+    BS = "\\"
+    ESCAPED = BS + '"'
+    EQ, EQ_UPPER, CO, CO_UPPER = BS + "u003d", BS + "u003D", BS + "u003a", BS + "u003A"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = json.loads((SPEC / "privacy.json").read_text())
+        cls.reference = generator.Reference(cls.catalog)
+        cls.rows = json.loads((SPEC / "privacy-fixtures.json").read_text())["cases"]
+        cls.bundle = {case["name"]: case for case in cls.rows}
+        cls.data = json.loads((cls.NOTES / "pair-rule-escaped-sep-cases-1205.json").read_text(encoding="utf-8"))
+        cls.diff = json.loads((cls.NOTES / "pair-rule-escaped-sep-bundle-diff-1205.json").read_text(encoding="utf-8"))
+
+    @classmethod
+    def joined(cls, value):
+        """A notes value: a text is a list of parts joined with nothing between them; a JSON site's value is {"message": text}."""
+        if isinstance(value, list):
+            return "".join(value)
+        if isinstance(value, dict):
+            return {key: cls.joined(item) for key, item in value.items()}
+        return value
+
+    def literal_rows(self):
+        """(label, text, clean) for every added row, as the generator authors them (-prose and -json each)."""
+        R, bs, escaped = self.R, self.BS, self.ESCAPED
+        eq, co = self.EQ, self.CO
+        return (
+            ("quoted-equals", "cfg " + escaped + "password" + eq + '" TAILV', "cfg " + escaped + "password" + eq + R),
+            ("quoted-equals-upper", "cfg " + escaped + "password" + self.EQ_UPPER + '" TAILV', "cfg " + escaped + "password" + self.EQ_UPPER + R),
+            ("quoted-colon", "log " + escaped + "note token" + co + '" TAILV', "log " + escaped + "note token" + co + R),
+            ("quoted-colon-upper", "log " + escaped + "note token" + self.CO_UPPER + '" TAILV', "log " + escaped + "note token" + self.CO_UPPER + R),
+            ("bare-equals", "log password" + eq + "TAILV then more", "log password" + eq + R),
+            ("bare-colon", "log api_key" + co + " TAILV then more", "log api_key" + co + " " + R),
+            ("double-backslash", "log password" + bs + eq + "TAILV then more", "log password" + bs + eq + R),
+            ("value-end", "log token" + eq + "TAILV, model=keep", "log token" + eq + R + ", model=keep"),
+            ("list-header", "log cookie" + co + " a=1; b=TAILX\nthen more", "log cookie" + co + " " + R + "\nthen more"),
+            ("quoted-name", "log " + escaped + "password" + escaped + eq + "TAILV then more", "log " + escaped + "password" + escaped + eq + R),
+            ("json-in-json", '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + bs + '" TAILV"}',
+             '{"m":"cfg ' + bs * 3 + '"password' + bs * 2 + "u003d" + R + '"}'),
+            ("fragment", "x " + escaped + "pre " + escaped + " token" + bs + eq + escaped + "TAILV end",
+             "x " + escaped + "pre " + escaped + " token" + bs + eq + R),
+            ("control-name", "log model" + eq + "keep then more", "log model" + eq + "keep then more"),
+            ("control-other-escape", "log password" + bs + "u003bTAILV then more", "log password" + bs + "u003bTAILV then more"),
+            ("control-quoted-model", "cfg " + escaped + "model" + eq + '" keep', "cfg " + escaped + "model" + eq + '" keep'))
+
+    def scrub(self, value, site):
+        return self.reference.scrub(value, "", framed=site != "free_text_urls")
+
+    def test_escaped_separator_width(self):
+        bs, width = self.BS, generator.escaped_separator_width
+        for tail in ("u003d", "u003D", "u003a", "u003A"):
+            with self.subTest(tail=tail):
+                self.assertEqual(6, width("a" + bs + tail + "x", 1))
+                self.assertEqual(7, width(bs * 2 + tail, 0))
+                self.assertEqual(8, width(bs * 3 + tail, 0))
+                # Read from a later backslash of the run, the run is shorter; the sweep never reads there (it passes the run whole).
+                self.assertEqual(6, width(bs * 2 + tail, 1))
+                self.assertEqual(0, width(tail, 0))
+                # separator_at is unchanged: a backslash is no separator.
+                self.assertEqual(0, generator.separator_at(bs + tail, 0))
+        for text in (bs + "u003b", bs + "u003", bs + "U003d", bs + "u0030", bs + "u002d", bs, "=", "", bs + " u003d"):
+            with self.subTest(text=text):
+                self.assertEqual(0, width(text, 0))
+
+    def test_one_pass_hides_the_value(self):
+        """Every added row through the reference: one scrub gives the expected text (prose and the JSON site), the base pass alone
+        reads nothing in the input, and a second scrub changes nothing."""
+        for label, text, clean in self.literal_rows():
+            with self.subTest(row=label):
+                self.assertEqual(clean, self.scrub(text, "free_text_urls"))
+                self.assertEqual({"message": clean}, self.scrub({"message": text}, "response_body"))
+                self.assertEqual(clean, self.scrub(clean, "free_text_urls"))
+                self.assertEqual({"message": clean}, self.scrub({"message": clean}, "response_body"))
+                if label != "json-in-json":
+                    # The pair rule is the base pass alone and leaves the input as it is; the sweep over its output hides the value.
+                    self.assertEqual(text, self.reference._pairs(text, (), False))
+                    self.assertEqual(text, self.reference.credential_pairs(text))
+                    self.assertEqual(clean, self.reference.sweep(self.reference.credential_pairs(text)))
+                if "control" not in label:
+                    self.assertNotIn("TAIL", clean)
+                    self.assertTrue(PairRuleTests.more_redacted(text, clean), label)
+
+    def test_sweep_never_hides_less_than_the_base_pass(self):
+        """The sweep reads the base pass's output, so a base replacement that runs past a later stop of the escaped pair is kept: in
+        this text a reader of the escaped '=' inside the base loop would stop at the ',' and leave ", user=y q\\" more" visible."""
+        R, eq, ref = self.R, self.EQ, self.reference
+        text = "password" + eq + ' abc token="x, user=y q" more'
+        base = ref._pairs(text, (), False)
+        self.assertEqual("password" + eq + " abc token=" + R, base)
+        self.assertEqual(base, ref.credential_pairs(text))
+        # The sweep's value starts after the spaces that follow the escaped separator (they are kept) and ends before the next pair.
+        self.assertEqual("password" + eq + " " + R + " token=" + R, ref.sweep(base))
+        self.assertTrue(PairRuleTests.more_redacted(base, ref.sweep(base)))
+        # The helpers that read a separator are unchanged: a line after a --name that holds an escaped '=' is no pair line, its first
+        # word is the value, as in the base pass.
+        self.assertEqual("--password\n" + R + " xyz", ref.sweep(ref.credential_pairs("--password\nabc" + eq + " xyz")))
+        # The skip spans of a whole URL value still hold for the base pass; the sweep reads on.
+        self.assertEqual("password=" + R + "&model=keep", ref.sweep(ref.credential_pairs("password=" + R + "&model=keep", [(9, 19)])))
+
+    def test_sweep_overwrites_a_placeholder_but_never_a_marker(self):
+        """there is no stop at the placeholder, so a value after an escaped separator that starts at or runs into a
+        placeholder is replaced whole and its tail is hidden. A value that starts at an omission marker writes nothing, and one that
+        runs into a marker stops before it."""
+        R, eq, ref = self.R, self.EQ, self.reference
+        # Input 1: the value starts at a placeholder.
+        text = "log password" + eq + R + " tail"
+        self.assertEqual(text, ref.credential_pairs(text))
+        self.assertEqual("log password" + eq + R, ref.sweep(text))
+        self.assertEqual("log password" + eq + R, self.scrub(text, "free_text_urls"))
+        self.assertEqual("log password" + eq + R, self.scrub("log password" + eq + R, "free_text_urls"))
+        # Input 2: a value shape writes the placeholder at the value start first; the tail after it is hidden too.
+        shaped = "log password" + eq + " sk-" + "a" * 24 + " SECRETTAIL more"
+        self.assertEqual("log password" + eq + " " + R, self.scrub(shaped, "free_text_urls"))
+        self.assertEqual("log password" + eq + " " + R, self.scrub("log password" + eq + " " + R, "free_text_urls"))
+        # The value runs into a placeholder: the placeholder and the tail after it are replaced.
+        self.assertEqual("log password" + eq + R, ref.sweep("log password" + eq + "abc " + R + " tail"))
+        # An omission marker at the value start: nothing is written.
+        for kept in ("password" + eq + " <omitted: 12 base64 chars>", "log password" + eq + "<omitted: 12 base64 chars> tail"):
+            with self.subTest(kept=kept):
+                self.assertEqual(kept, ref.sweep(kept))
+        # Input 3: the value runs into a marker and stops before it (the marker and the text after it stay, as without the sweep).
+        reaching = ref.sweep("password" + eq + " abc <omitted: 12 base64 chars> tail")
+        self.assertEqual("password" + eq + " " + R + "<omitted: 12 base64 chars> tail", reaching)
+        self.assertEqual(reaching, ref.sweep(reaching))
+
+    def test_shapes_and_secrets_match_raw_json_before_the_sweep(self):
+        """Match shapes and known secrets on the original JSON spelling, then sweep the final string without re-serializing it."""
+        R, bs, ref = self.R, self.BS, self.reference
+        key_id = "AKIA" + "EXAMPLETAILQ0000"
+        # The AWS key ID ends at a word boundary in raw JSON, but the decoded letter is not a boundary.
+        raw_json = '{"a": "' + key_id + bs + 'u00e9", "b": "log password' + bs * 2 + 'u003dTAILV"}'
+        clean = '{"a": "' + R + bs + 'u00e9", "b": "log password' + bs * 2 + 'u003d' + R + '"}'
+        self.assertEqual(clean, ref.scrub(raw_json, "note"))
+        self.assertEqual({"a": R + chr(0xE9), "b": "log password" + bs + "u003d" + R}, json.loads(clean))
+        self.assertEqual(clean, ref.scrub(clean, "note"))
+        self.assertEqual({"m": clean}, ref.scrub({"m": raw_json}, "note"))
+        # The registered secret includes the JSON punctuation between two members.
+        secret = 'SEC12345", "y": "RET67890'
+        raw_json = '{"b": "log password' + bs * 2 + 'u003dX", "x": "SEC12345", "y": "RET67890"}'
+        clean = '{"b": "log password' + bs * 2 + 'u003d' + R + '", "x": "' + R + '"}'
+        self.assertEqual(clean, ref.scrub(raw_json, "note", None, (secret,)))
+        json.loads(clean)
+        self.assertEqual(clean, ref.scrub(clean, "note", None, (secret,)))
+
+    def test_document_sweep_stays_inside_one_json_string(self):
+        """A document is swept with its JSON structure kept: a value stops at the close of its string (an escaped quote inside it is
+        stepped over), a separator in an object key is not read, and every output parses to the same keys."""
+        R, bs, ref = self.R, self.BS, self.reference
+        keyed = '{"a":"x","password' + bs * 2 + 'u003dK":1}'
+        self.assertEqual(keyed, ref.sweep(keyed, True))
+        self.assertEqual({"a", "password" + bs + "u003dK"}, set(json.loads(ref.scrub(keyed, "note"))))
+        member = '{"b":"log password' + bs * 2 + 'u003dTAILV more","model":"keep"}'
+        clean = '{"b":"log password' + bs * 2 + 'u003d' + R + '","model":"keep"}'
+        self.assertEqual(clean, ref.scrub(member, "note"))
+        self.assertEqual({"b": "log password" + bs + "u003d" + R, "model": "keep"}, json.loads(clean))
+        for label, text, expected in self.literal_rows():
+            if label == "json-in-json":
+                self.assertEqual(expected, ref.sweep(text, True))
+                json.loads(expected)
+
+    def test_media_path_reads_the_raw_key_and_only_the_exported_key_is_swept(self):
+        """The raw key ends in 'audio', so the media check omits the value before the sweep changes the exported key."""
+        R, eq, ref = self.R, self.EQ, self.reference
+        key = "z" * 140 + eq + ".audio"
+        value = {key: "call notes for Tuesday"}
+        self.assertEqual({"z" * 140 + eq + R: "<omitted: media>"}, ref.scrub(value, ""))
+        # The same object as a JSON string: the separator is in an object key, so the document keeps its keys.
+        clean = ref.scrub(json.dumps(value), "output.value")
+        self.assertNotIn("Tuesday", clean)
+        self.assertEqual({key: "<omitted: media>"}, json.loads(clean))
+
+    def linear_cases(self):
+        """Build (label, text, document, expected) rows of at least 200,000 characters to detect repeated suffix scans."""
+        R, bs, eq = self.R, self.BS, self.EQ
+        units = 10000
+        prose = ("token" + eq + "<omitted ") * units
+        cut = ("token" + eq + "X<omitted ") * units
+        document = '{"m":"' + ("token" + bs * 2 + "u003d<omitted ") * units + '"}'
+        members = "{" + ",".join('"a' + str(k) + '":"token' + bs * 2 + 'u003dx"' for k in range(units)) + "}"
+        swept = "{" + ",".join('"a' + str(k) + '":"token' + bs * 2 + "u003d" + R + '"' for k in range(units)) + "}"
+        return (("prose", prose, False, prose),
+                ("prose-cut-at-marker", cut, False, ("token" + eq + R + "<omitted ") * units),
+                ("document", document, True, document),
+                ("short-strings", members, True, swept))
+
+    def test_sweep_reads_each_value_once(self):
+        """each escaped pair's value end was read over the whole rest of the text before the end rule cut it back
+        (about length^2 / 40 characters). The bound now comes first (sweep_bound) and every value-end read stops at it. A structural
+        bound, not a clock: the characters each pair_value_end and consumed_end read (from its start to its result) add up to at most
+        the text's length."""
+        read = [0]
+        pair_value_end, consumed_end = generator.pair_value_end, generator.consumed_end
+
+        def counting_pair_value_end(text, start, limit=None):
+            end = pair_value_end(text, start, limit)
+            read[0] += max(0, end - start)
+            return end
+
+        def counting_consumed_end(text, start, stop, decide, limit=None):
+            end = consumed_end(text, start, stop, decide, limit)
+            read[0] += max(0, end - stop)
+            return end
+        for label, text, document, expected in self.linear_cases():
+            with self.subTest(case=label):
+                self.assertGreaterEqual(len(text), 200000)
+                read[0] = 0
+                with patch.object(generator, "pair_value_end", counting_pair_value_end), \
+                        patch.object(generator, "consumed_end", counting_consumed_end):
+                    self.assertEqual(expected, self.reference.sweep(text, document))
+                    self.assertLessEqual(read[0], len(text))
+                    if not document:
+                        # The exported value (the walk, then the sweep at its string exit) is the same text.
+                        read[0] = 0
+                        self.assertEqual(expected, self.reference.scrub(text, "", framed=False))
+                        self.assertLessEqual(read[0], 2 * len(text))
+
+    def test_bounded_reads_are_the_unbounded_reads_cut_at_the_limit(self):
+        """The lemma the linear sweep rests on: every value-end reader with a limit gives min(its unbounded result, limit), so the
+        sweep's output is the output of reading to the true end and then cutting back (the rows and second passes are unchanged)."""
+        bs = self.BS
+        texts = ('password=abc, token=x; y z', '"quoted \\" value" tail', "-----BEGIN KEY-----abc-----END KEY----- t",
+                 "a (b, c) d=e f", '\\"in' + bs + '\\"ner\\" x', "&quot;q\\&quot;&quot; t", "123, 4", "true  ]", "12ab rest")
+        for text in texts:
+            for start in range(len(text)):
+                full = (generator.pair_value_end(text, start), generator.json_string_end(text, start),
+                        generator.escaped_string_end(text, start), generator.entity_string_end(text, start),
+                        generator.json_value_end(text, start), generator.json_value_end(text, start, True),
+                        generator.json_value_end(text, start, False, generator.ESCAPED_QUOTE),
+                        generator.json_value_end(text, start, False, generator.ENTITY_QUOTE))
+                for limit in range(start, len(text) + 1):
+                    with self.subTest(text=text, start=start, limit=limit):
+                        bounded = (generator.pair_value_end(text, start, limit), generator.json_string_end(text, start, limit),
+                                   generator.escaped_string_end(text, start, limit), generator.entity_string_end(text, start, limit),
+                                   generator.json_value_end(text, start, False, '"', limit),
+                                   generator.json_value_end(text, start, True, '"', limit),
+                                   generator.json_value_end(text, start, False, generator.ESCAPED_QUOTE, limit),
+                                   generator.json_value_end(text, start, False, generator.ENTITY_QUOTE, limit))
+                        self.assertEqual(tuple(min(end, limit) for end in full), bounded)
+
+    def test_bundle_diff_is_the_literal_changed_set(self):
+        """The 7887 base cases (eb8e696c) keep their order, inputs, covers and expectations. Stored digests pin the first 7569;
+        literal fixtures pin the next 318. The 30 cases from notes/pair-rule-escaped-sep-cases-1205.json follow in order.
+        Every added case is its input unchanged (the controls) or its input with one or more non-empty runs replaced by the
+        placeholder, and none leaves a TAIL marker."""
+        diff = self.diff
+        self.assertEqual(("eb8e696cbe38b4d4260f50faa4397983ce4de8db", 7887, 7917), (diff["base"], diff["base_case_count"], diff["case_count"]))
+        self.assertEqual(len(self.rows), len(self.bundle), "no duplicate name")
+        prior_bundle_diff = json.loads((self.NOTES / "pair-rule-1e-r2-bundle-diff-1122.json").read_text(encoding="utf-8"))
+        prior_literal_cases = json.loads((self.NOTES / "pair-rule-1e-r2-cases-1122.json").read_text(encoding="utf-8"))
+        rows = [line.split(" ", 2) for line in (self.NOTES / "pair-rule-1e-r2-base-digests-1122.txt").read_text(encoding="utf-8").splitlines()
+                if not line.startswith("#")]
+        rows = [(inputs, expected, json.loads(name)) for inputs, expected, name in rows]
+        names = list(self.bundle)
+        self.assertEqual([name for _, _, name in rows] + prior_bundle_diff["added"], names[:7887], "base cases keep their order and none is removed")
+        self.assertEqual(diff["added"], names[7887:7917])
+        self.assertEqual(diff["added"], [case["name"] for case in self.data["new_cases"]])
+        changed = [name for inputs, expected, name in rows
+                   if PairRuleTests.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs
+                   or PairRuleTests.digest(self.bundle[name]["expected"]) != expected]
+        changed += [case["name"] for case in prior_literal_cases["new_cases"]
+                    if self.bundle[case["name"]]["input"] != {"site": case["site"], "path": case["path"], "value": case["value"]}
+                    or self.bundle[case["name"]]["expected"] != case["expected"]]
+        self.assertEqual([], changed, "the changed list is empty")
+        self.assertEqual(({}, {}), (diff["changed"], self.data["changed"]))
+        unchanged = [name for name in diff["added"] if self.bundle[name]["input"]["value"] == self.bundle[name]["expected"]]
+        self.assertEqual(diff["unchanged_added"], unchanged)
+        self.assertEqual(6, len(unchanged))
+        self.assertTrue(all("-control-" in name for name in unchanged), unchanged)
+        for name in diff["added"]:
+            if name in unchanged:
+                continue
+            with self.subTest(case=name):
+                self.assertTrue(PairRuleTests.more_redacted(self.bundle[name]["input"]["value"], self.bundle[name]["expected"]), name)
+        kept = [name for name in diff["added"] if name not in unchanged and re.search(r"TAIL[A-Z]+", json.dumps(self.bundle[name]["expected"]))]
+        self.assertEqual([], kept)
+        self.assertEqual(diff["marker_kept_added"], kept)
+
+    def test_new_cases_are_generated_with_their_literal_expectation(self):
+        new = self.data["new_cases"]
+        self.assertEqual(30, len(new))
+        authored = []
+        for label, text, clean in self.literal_rows():
+            authored.append(("pair-rule-escaped-sep-" + label + "-prose", "free_text_urls", text, clean))
+            authored.append(("pair-rule-escaped-sep-" + label + "-json", "response_body", {"message": text}, {"message": clean}))
+        self.assertEqual(authored, [(case["name"], case["site"], self.joined(case["value"]), self.joined(case["expected"])) for case in new],
+                         "the notes hold the authored rows")
+        missing, mismatched = [], []
+        for case in new:
+            value, expected = self.joined(case["value"]), self.joined(case["expected"])
+            actual = self.bundle.get(case["name"])
+            if actual is None or actual["input"] != {"site": case["site"], "path": case["path"], "value": value}:
+                missing.append(case["name"])
+            elif actual["expected"] != expected:
+                mismatched.append(case["name"])
+            once = self.reference.scrub(value, case["path"], framed=case["site"] != "free_text_urls")
+            if once != expected:
+                mismatched.append(case["name"] + " (reference)")
+            elif self.reference.scrub(once, case["path"], framed=case["site"] != "free_text_urls") != once:
+                mismatched.append(case["name"] + " (reference, second pass)")
+        self.assertEqual(([], []), (missing, mismatched))
 
 
 class SharedCopyTests(unittest.TestCase):

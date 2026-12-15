@@ -135,6 +135,15 @@
     ]
   },
   {
+    "name": "flue",
+    "package": "@traceai/flue",
+    "targets": [
+      "@flue/runtime"
+    ],
+    "manual": "Requires calling configure() from @traceai/flue before the agent runs; no import hooks are installed.",
+    "modules": []
+  },
+  {
     "name": "genkit",
     "package": "@traceai/genkit",
     "targets": [
@@ -389,6 +398,15 @@
       "@openrouter/sdk"
     ],
     "manual": "Requires createOpenRouterTracingClient() as the OpenRouter SDK HTTP client; no import hooks are installed.",
+    "modules": []
+  },
+  {
+    "name": "openrouter-agent",
+    "package": "@traceai/openrouter-agent",
+    "targets": [
+      "@openrouter/agent"
+    ],
+    "manual": "Requires passing createTraceHooks() to the OpenRouter Agent; no import hooks are installed.",
     "modules": []
   },
   {

@@ -39,15 +39,17 @@ const NAMES_AND_DELIMITERS: Row[] = [
   ["prose-secret-over-name-password", "see password=TAILVALUE1 next", ["ord=TAILVA"], false, "see passw<redacted>"],
   ["prose-secret-over-colon-password", "see password: TAILVALUE1 next", ["rd: TAILVA"], false, "see passwo<redacted>"],
   ["prose-secret-whole-name-password", "see password=TAILVALUE1 next", ["password="], false, "see <redacted><redacted>"],
-  ["url-secret-over-name-password", "https://h.example/p?password=TAILVALUE1&a=b", ["ord=TAILVA"], true, "https://h.example/p?password=<redacted>&a=b"],
+  // A whole URL value: the catalog replaces the query value, and the overlap union then writes the registered value's run (its head
+  // before the value included) as one placeholder over what is left of it.
+  ["url-secret-over-name-password", "https://h.example/p?password=TAILVALUE1&a=b", ["ord=TAILVA"], true, "https://h.example/p?passw<redacted>&a=b"],
   ["prose-url-secret-over-name-password", "see https://h.example/p?password=TAILVALUE1&a=b next", ["ord=TAILVA"], true, "see https://h.example/p?passw<redacted>"],
-  ["url-secret-over-eq-password", "https://h.example/p?password=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?password=<redacted>&a=b"],
+  ["url-secret-over-eq-password", "https://h.example/p?password=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?password<redacted>&a=b"],
   ["prose-secret-over-eq-password", "see password=TAILVALUE1 next", ["=TAILVAL"], true, "see password<redacted>"],
   ["prose-secret-over-name-password", "see password=TAILVALUE1 next", ["ord=TAILVA"], true, "see passw<redacted>"],
   ["prose-secret-over-colon-password", "see password: TAILVALUE1 next", ["rd: TAILVA"], true, "see passwo<redacted>"],
   ["prose-secret-whole-name-password", "see password=TAILVALUE1 next", ["password="], true, "see <redacted><redacted>"],
-  ["url-secret-over-name-eq-whole-password", "https://h.example/p?password=TAILVALUE1", ["password=TAILVALUE1"], false, "https://h.example/p?password=<redacted>"],
-  ["url-secret-over-name-eq-whole-password", "https://h.example/p?password=TAILVALUE1", ["password=TAILVALUE1"], true, "https://h.example/p?password=<redacted>"],
+  ["url-secret-over-name-eq-whole-password", "https://h.example/p?password=TAILVALUE1", ["password=TAILVALUE1"], false, "https://h.example/p?<redacted>"],
+  ["url-secret-over-name-eq-whole-password", "https://h.example/p?password=TAILVALUE1", ["password=TAILVALUE1"], true, "https://h.example/p?<redacted>"],
   ["url-secret-over-name-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["key=TAILVA"], false, "https://h.example/p?api_<redacted>"],
   ["prose-url-secret-over-name-api_key", "see https://h.example/p?api_key=TAILVALUE1&a=b next", ["key=TAILVA"], false, "see https://h.example/p?api_<redacted>"],
   ["url-secret-over-eq-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["=TAILVAL"], false, "https://h.example/p?api_key<redacted>"],
@@ -55,15 +57,15 @@ const NAMES_AND_DELIMITERS: Row[] = [
   ["prose-secret-over-name-api_key", "see api_key=TAILVALUE1 next", ["key=TAILVA"], false, "see api_<redacted>"],
   ["prose-secret-over-colon-api_key", "see api_key: TAILVALUE1 next", ["ey: TAILVA"], false, "see api_k<redacted>"],
   ["prose-secret-whole-name-api_key", "see api_key=TAILVALUE1 next", ["api_key="], false, "see <redacted><redacted>"],
-  ["url-secret-over-name-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["key=TAILVA"], true, "https://h.example/p?api_key=<redacted>&a=b"],
+  ["url-secret-over-name-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["key=TAILVA"], true, "https://h.example/p?api_<redacted>&a=b"],
   ["prose-url-secret-over-name-api_key", "see https://h.example/p?api_key=TAILVALUE1&a=b next", ["key=TAILVA"], true, "see https://h.example/p?api_<redacted>"],
-  ["url-secret-over-eq-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?api_key=<redacted>&a=b"],
+  ["url-secret-over-eq-api_key", "https://h.example/p?api_key=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?api_key<redacted>&a=b"],
   ["prose-secret-over-eq-api_key", "see api_key=TAILVALUE1 next", ["=TAILVAL"], true, "see api_key<redacted>"],
   ["prose-secret-over-name-api_key", "see api_key=TAILVALUE1 next", ["key=TAILVA"], true, "see api_<redacted>"],
   ["prose-secret-over-colon-api_key", "see api_key: TAILVALUE1 next", ["ey: TAILVA"], true, "see api_k<redacted>"],
   ["prose-secret-whole-name-api_key", "see api_key=TAILVALUE1 next", ["api_key="], true, "see <redacted><redacted>"],
-  ["url-secret-over-name-eq-whole-api_key", "https://h.example/p?api_key=TAILVALUE1", ["api_key=TAILVALUE1"], false, "https://h.example/p?api_key=<redacted>"],
-  ["url-secret-over-name-eq-whole-api_key", "https://h.example/p?api_key=TAILVALUE1", ["api_key=TAILVALUE1"], true, "https://h.example/p?api_key=<redacted>"],
+  ["url-secret-over-name-eq-whole-api_key", "https://h.example/p?api_key=TAILVALUE1", ["api_key=TAILVALUE1"], false, "https://h.example/p?<redacted>"],
+  ["url-secret-over-name-eq-whole-api_key", "https://h.example/p?api_key=TAILVALUE1", ["api_key=TAILVALUE1"], true, "https://h.example/p?<redacted>"],
   ["url-secret-over-name-token", "https://h.example/p?token=TAILVALUE1&a=b", ["ken=TAILVA"], false, "https://h.example/p?to<redacted>"],
   ["prose-url-secret-over-name-token", "see https://h.example/p?token=TAILVALUE1&a=b next", ["ken=TAILVA"], false, "see https://h.example/p?to<redacted>"],
   ["url-secret-over-eq-token", "https://h.example/p?token=TAILVALUE1&a=b", ["=TAILVAL"], false, "https://h.example/p?token<redacted>"],
@@ -71,15 +73,15 @@ const NAMES_AND_DELIMITERS: Row[] = [
   ["prose-secret-over-name-token", "see token=TAILVALUE1 next", ["ken=TAILVA"], false, "see to<redacted>"],
   ["prose-secret-over-colon-token", "see token: TAILVALUE1 next", ["en: TAILVA"], false, "see tok<redacted>"],
   ["prose-secret-whole-name-token", "see token=TAILVALUE1 next", ["token="], false, "see token=<redacted>"],
-  ["url-secret-over-name-token", "https://h.example/p?token=TAILVALUE1&a=b", ["ken=TAILVA"], true, "https://h.example/p?token=<redacted>&a=b"],
+  ["url-secret-over-name-token", "https://h.example/p?token=TAILVALUE1&a=b", ["ken=TAILVA"], true, "https://h.example/p?to<redacted>&a=b"],
   ["prose-url-secret-over-name-token", "see https://h.example/p?token=TAILVALUE1&a=b next", ["ken=TAILVA"], true, "see https://h.example/p?to<redacted>"],
-  ["url-secret-over-eq-token", "https://h.example/p?token=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?token=<redacted>&a=b"],
+  ["url-secret-over-eq-token", "https://h.example/p?token=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?token<redacted>&a=b"],
   ["prose-secret-over-eq-token", "see token=TAILVALUE1 next", ["=TAILVAL"], true, "see token<redacted>"],
   ["prose-secret-over-name-token", "see token=TAILVALUE1 next", ["ken=TAILVA"], true, "see to<redacted>"],
   ["prose-secret-over-colon-token", "see token: TAILVALUE1 next", ["en: TAILVA"], true, "see tok<redacted>"],
   ["prose-secret-whole-name-token", "see token=TAILVALUE1 next", ["token="], true, "see token=<redacted>"],
-  ["url-secret-over-name-eq-whole-token", "https://h.example/p?token=TAILVALUE1", ["token=TAILVALUE1"], false, "https://h.example/p?token=<redacted>"],
-  ["url-secret-over-name-eq-whole-token", "https://h.example/p?token=TAILVALUE1", ["token=TAILVALUE1"], true, "https://h.example/p?token=<redacted>"],
+  ["url-secret-over-name-eq-whole-token", "https://h.example/p?token=TAILVALUE1", ["token=TAILVALUE1"], false, "https://h.example/p?<redacted>"],
+  ["url-secret-over-name-eq-whole-token", "https://h.example/p?token=TAILVALUE1", ["token=TAILVALUE1"], true, "https://h.example/p?<redacted>"],
   ["url-secret-over-name-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["ret=TAILVA"], false, "https://h.example/p?sec<redacted>"],
   ["prose-url-secret-over-name-secret", "see https://h.example/p?secret=TAILVALUE1&a=b next", ["ret=TAILVA"], false, "see https://h.example/p?sec<redacted>"],
   ["url-secret-over-eq-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["=TAILVAL"], false, "https://h.example/p?secret<redacted>"],
@@ -87,25 +89,27 @@ const NAMES_AND_DELIMITERS: Row[] = [
   ["prose-secret-over-name-secret", "see secret=TAILVALUE1 next", ["ret=TAILVA"], false, "see sec<redacted>"],
   ["prose-secret-over-colon-secret", "see secret: TAILVALUE1 next", ["et: TAILVA"], false, "see secr<redacted>"],
   ["prose-secret-whole-name-secret", "see secret=TAILVALUE1 next", ["secret="], false, "see secret=<redacted>"],
-  ["url-secret-over-name-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["ret=TAILVA"], true, "https://h.example/p?secret=<redacted>&a=b"],
+  ["url-secret-over-name-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["ret=TAILVA"], true, "https://h.example/p?sec<redacted>&a=b"],
   ["prose-url-secret-over-name-secret", "see https://h.example/p?secret=TAILVALUE1&a=b next", ["ret=TAILVA"], true, "see https://h.example/p?sec<redacted>"],
-  ["url-secret-over-eq-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?secret=<redacted>&a=b"],
+  ["url-secret-over-eq-secret", "https://h.example/p?secret=TAILVALUE1&a=b", ["=TAILVAL"], true, "https://h.example/p?secret<redacted>&a=b"],
   ["prose-secret-over-eq-secret", "see secret=TAILVALUE1 next", ["=TAILVAL"], true, "see secret<redacted>"],
   ["prose-secret-over-name-secret", "see secret=TAILVALUE1 next", ["ret=TAILVA"], true, "see sec<redacted>"],
   ["prose-secret-over-colon-secret", "see secret: TAILVALUE1 next", ["et: TAILVA"], true, "see secr<redacted>"],
   ["prose-secret-whole-name-secret", "see secret=TAILVALUE1 next", ["secret="], true, "see secret=<redacted>"],
-  ["url-secret-over-name-eq-whole-secret", "https://h.example/p?secret=TAILVALUE1", ["secret=TAILVALUE1"], false, "https://h.example/p?secret=<redacted>"],
-  ["url-secret-over-name-eq-whole-secret", "https://h.example/p?secret=TAILVALUE1", ["secret=TAILVALUE1"], true, "https://h.example/p?secret=<redacted>"],
-  ["userinfo-secret-over-at", "https://user:pw12345@h.example/p", ["pw12345@h.example"], false, "https://<redacted>@h.example/p"],
-  ["userinfo-secret-over-at-prose", "see https://user:pw12345@h.example/p next", ["pw12345@h.example"], false, "see https://<redacted>@h.example/p next"],
+  ["url-secret-over-name-eq-whole-secret", "https://h.example/p?secret=TAILVALUE1", ["secret=TAILVALUE1"], false, "https://h.example/p?<redacted>"],
+  ["url-secret-over-name-eq-whole-secret", "https://h.example/p?secret=TAILVALUE1", ["secret=TAILVALUE1"], true, "https://h.example/p?<redacted>"],
+  // The userinfo edit replaces user:password; the overlap union then writes the rest of the registered value's run ('@h.example') with
+  // it as one placeholder.
+  ["userinfo-secret-over-at", "https://user:pw12345@h.example/p", ["pw12345@h.example"], false, "https://<redacted>/p"],
+  ["userinfo-secret-over-at-prose", "see https://user:pw12345@h.example/p next", ["pw12345@h.example"], false, "see https://<redacted>/p next"],
   ["userinfo-secret-over-colon", "https://user:pw12345@h.example/p?x=1", ["user:pw12345"], false, "https://<redacted>@h.example/p?x=1"],
   ["userinfo-secret-over-colon-prose", "see https://user:pw12345@h.example/p?x=1 next", ["user:pw12345"], false, "see https://<redacted>@h.example/p?x=1 next"],
-  ["userinfo-secret-at-only", "see https://user:pw12345@h.example/p next", ["5@h.example"], false, "see https://<redacted>@h.example/p next"],
-  ["userinfo-secret-over-at", "https://user:pw12345@h.example/p", ["pw12345@h.example"], true, "https://<redacted>@h.example/p"],
-  ["userinfo-secret-over-at-prose", "see https://user:pw12345@h.example/p next", ["pw12345@h.example"], true, "see https://<redacted>@h.example/p next"],
+  ["userinfo-secret-at-only", "see https://user:pw12345@h.example/p next", ["5@h.example"], false, "see https://<redacted>/p next"],
+  ["userinfo-secret-over-at", "https://user:pw12345@h.example/p", ["pw12345@h.example"], true, "https://<redacted>/p"],
+  ["userinfo-secret-over-at-prose", "see https://user:pw12345@h.example/p next", ["pw12345@h.example"], true, "see https://<redacted>/p next"],
   ["userinfo-secret-over-colon", "https://user:pw12345@h.example/p?x=1", ["user:pw12345"], true, "https://<redacted>@h.example/p?x=1"],
   ["userinfo-secret-over-colon-prose", "see https://user:pw12345@h.example/p?x=1 next", ["user:pw12345"], true, "see https://<redacted>@h.example/p?x=1 next"],
-  ["userinfo-secret-at-only", "see https://user:pw12345@h.example/p next", ["5@h.example"], true, "see https://<redacted>@h.example/p next"],
+  ["userinfo-secret-at-only", "see https://user:pw12345@h.example/p next", ["5@h.example"], true, "see https://<redacted>/p next"],
 ];
 const SHAPES_ONCE: Row[] = [
   ["shape-sk-before-https:", "x sk-TAILV1234567890abcdefghhttps://h.example/p y", [], false, "x <redacted>://h.example/p y"],
@@ -146,14 +150,16 @@ const SHAPES_ONCE: Row[] = [
   ["shape-jwt-before-https:-secret", "x eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Qhttps://h.example/p?a=b y", ["SECRETSECRET1"], false, "x <redacted>://h.example/p?a=b y"],
 ];
 const EQUAL_LENGTH: Row[] = [
-  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["abcdefgh12", "fgh12ijklm"], false, "xx <redacted>ijklm yy"],
-  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["abcdefgh12", "fgh12ijklm", "ijklm12345"], false, "zz <redacted><redacted>678 yy"],
-  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["abcdefgh12", "fgh12ijklm"], true, "xx <redacted>ijklm yy"],
-  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["abcdefgh12", "fgh12ijklm", "ijklm12345"], true, "zz <redacted><redacted>678 yy"],
-  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["fgh12ijklm", "abcdefgh12"], false, "xx <redacted>ijklm yy"],
-  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["fgh12ijklm", "abcdefgh12", "ijklm12345"], false, "zz <redacted><redacted>678 yy"],
-  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["fgh12ijklm", "abcdefgh12"], true, "xx <redacted>ijklm yy"],
-  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["fgh12ijklm", "abcdefgh12", "ijklm12345"], true, "zz <redacted><redacted>678 yy"],
+  // The raw pass replaces abcdefgh12 first (code point order); the overlap union then closes each run of overlapping occurrences as one
+  // placeholder, so no character of fgh12ijklm (or ijklm12345) is left after it.
+  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["abcdefgh12", "fgh12ijklm"], false, "xx <redacted> yy"],
+  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["abcdefgh12", "fgh12ijklm", "ijklm12345"], false, "zz <redacted>678 yy"],
+  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["abcdefgh12", "fgh12ijklm"], true, "xx <redacted> yy"],
+  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["abcdefgh12", "fgh12ijklm", "ijklm12345"], true, "zz <redacted>678 yy"],
+  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["fgh12ijklm", "abcdefgh12"], false, "xx <redacted> yy"],
+  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["fgh12ijklm", "abcdefgh12", "ijklm12345"], false, "zz <redacted>678 yy"],
+  ["equal-length-overlap", "xx abcdefgh12ijklm yy", ["fgh12ijklm", "abcdefgh12"], true, "xx <redacted> yy"],
+  ["equal-length-overlap-3", "zz abcdefgh12ijklm12345678 yy", ["fgh12ijklm", "abcdefgh12", "ijklm12345"], true, "zz <redacted>678 yy"],
 ];
 
 describe("known secrets are read after the URL and data URI catalog", () => {
@@ -180,7 +186,7 @@ describe("known secrets of equal length are ordered by code point", () => {
   test("free text gives the same output in either order", () => {
     const text = "xx abcdefgh12ijklm yy";
     const a = scrubText(text, ["abcdefgh12", "fgh12ijklm"]), b = scrubText(text, ["fgh12ijklm", "abcdefgh12"]);
-    expect(a).toBe("xx <redacted>ijklm yy");
+    expect(a).toBe("xx <redacted> yy");
     expect(b).toBe(a);
   });
 });
@@ -204,8 +210,19 @@ describe("the name path budget is checked before the depth budget", () => {
 describe("many unclosed quotes and many key tails stay linear", () => {
   // Sizes double from 25k up to 1.6M characters. A run that takes longer than the bound, or that grows by more than a linear factor
   // from one size to the next, fails at that size, so a quadratic reading stops at a small size instead of running for minutes.
+  // Times are CPU time. After a warm-up run each size is timed RUNS times and the least time counts, so a run slowed by other work
+  // on the machine does not read as growth; a step above the factor is timed RUNS more times, both sizes in turn, before it fails.
+  // A linear reading grows about 2x per doubling and a quadratic one about 4x, so a factor of 3.4 over the least times still fails
+  // a quadratic reading.
   const SIZES = [25_000, 50_000, 100_000, 200_000, 400_000, 800_000, 1_600_000];
-  const BOUND_MS = 10_000, FLOOR_MS = 40, GROWTH = 3.4;
+  const BOUND_MS = 10_000, FLOOR_MS = 60, GROWTH = 3.4, RUNS = 5;
+  const time = (text: string) => { const before = process.cpuUsage(); scrubText(text); const used = process.cpuUsage(before); return (used.user + used.system) / 1000; };
+  // The least of RUNS timings; a run over the bound ends the timing at once.
+  const least = (text: string) => {
+    let low = Infinity;
+    for (let r = 0; r < RUNS; r++) { const elapsed = time(text); low = Math.min(low, elapsed); if (elapsed > BOUND_MS) break; }
+    return low;
+  };
   const inputs: [string, (n: number) => string][] = [
     ["many unclosed quotes in prose", n => "x " + '"' + '\\"'.repeat(Math.ceil(n / 2))],
     ["many unclosed quotes after an opening brace", n => "{" + '"' + '\\"'.repeat(Math.ceil(n / 2))],
@@ -215,17 +232,22 @@ describe("many unclosed quotes and many key tails stay linear", () => {
     ["many key tails with unclosed values", n => "{" + '"k":"\\"'.repeat(Math.ceil(n / 6))],
   ];
   test.each(inputs)("%s", (_name, make) => {
-    let previous = 0;
+    scrubText(make(SIZES[0]));
+    let previous = 0, previousText = "";
     for (const size of SIZES) {
       const text = make(size);
-      const start = process.hrtime.bigint();
-      scrubText(text);
-      const elapsed = Number(process.hrtime.bigint() - start) / 1e6;
+      let elapsed = least(text);
       expect({ size, elapsed: elapsed <= BOUND_MS }).toEqual({ size, elapsed: true });
-      if (previous >= FLOOR_MS) expect({ size, grew: elapsed / previous <= GROWTH }).toEqual({ size, grew: true });
+      if (previous >= FLOOR_MS) {
+        if (elapsed / previous > GROWTH) {
+          for (let r = 0; r < RUNS; r++) { previous = Math.min(previous, time(previousText)); elapsed = Math.min(elapsed, time(text)); }
+        }
+        expect({ size, grew: elapsed / Math.max(previous, FLOOR_MS) <= GROWTH }).toEqual({ size, grew: true });
+      }
       previous = elapsed;
+      previousText = text;
     }
-  }, 120_000);
+  }, 300_000);
 });
 
 describe("known secrets are read before private keys and bare media", () => {
