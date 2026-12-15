@@ -175,9 +175,9 @@ test('every applied row: decision, error code, dialed target, TLS or plain, keys
 // listed by code pair in the report (TypeScript code vs the oracle's), counted below.
 const PINNED_FINDINGS = {
   '@ in the path is refused, oracle builds': 32,
-  "a caller's proxy dispatcher over TLS is refused, oracle builds": 1202,
-  'refused, under another error code': 1012,
-  'uninspectable dispatcher over TLS is refused, oracle builds': 1202,
+  "a caller's proxy dispatcher over TLS is refused, oracle builds": 2246,
+  'refused, under another error code': 2592,
+  'uninspectable dispatcher over TLS is refused, oracle builds': 2246,
 };
 const CODE_PAIRS = new Map();
 test('the refusals under another code, by code pair: TypeScript code vs the oracle code', () => {
@@ -190,8 +190,8 @@ test('the refusals under another code, by code pair: TypeScript code vs the orac
   assert.deepEqual(Object.fromEntries(CODE_PAIRS), PINNED_CODE_PAIRS);
 });
 const PINNED_CODE_PAIRS = {
-  'FI_DISPATCHER_UNKNOWN vs proxied (FI_PLAINTEXT_PROXIED)': 932,
-  'FI_HOST_MISMATCH vs insecure_self_hosted_target (FI_PLAINTEXT_NOT_ALLOWED)': 48,
+  'FI_DISPATCHER_UNKNOWN vs proxied (FI_PLAINTEXT_PROXIED)': 2496,
+  'FI_HOST_MISMATCH vs insecure_self_hosted_target (FI_PLAINTEXT_NOT_ALLOWED)': 64,
   'FI_HOST_MISMATCH vs proxied (FI_PLAINTEXT_PROXIED)': 32,
 };
 
@@ -398,12 +398,12 @@ const PINNED_GRPC_CLASSES = {
   'FI_PLAINTEXT_FI_HOST|http_scheme|host': 171,
   'FI_PLAINTEXT_FI_HOST|insecure_argument|host': 171,
   'FI_PLAINTEXT_FI_HOST|otel_insecure_env|host': 171,
-  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|s1_at_in_path': 24,
-  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|s1_at_in_path': 24,
-  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|s1_at_in_path': 24,
+  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|s1_at_in_path': 32,
+  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|s1_at_in_path': 32,
+  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|s1_at_in_path': 32,
 };
 
 test('RED: a deliberately unguarded gRPC client puts the marker key on the wire at a plaintext listener', async () => {

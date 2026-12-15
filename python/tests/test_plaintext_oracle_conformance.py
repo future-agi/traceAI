@@ -74,7 +74,7 @@ def test_every_row_is_driven_or_listed_as_not_applicable():
         skipped += not_applicable
     assert driven + skipped == len(ORACLE["rows"])
     # The exporters of grpc and the eval-config requests take no client from the caller: 2 callers x 2 transports of rows.
-    assert {t: oc.cases(ORACLE, t)[1] for t in TRANSPORTS} == {"http": 0, "grpc": 7456, "eval-config": 7406}
+    assert {t: oc.cases(ORACLE, t)[1] for t in TRANSPORTS} == {"http": 0, "grpc": 24312, "eval-config": 24182}
 
 
 # ---- the rows ----------------------------------------------------------------------------------------------------------

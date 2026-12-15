@@ -222,7 +222,7 @@ NO_PROXY_VALUES = {
     "dot_suffix": lambda host: "." + host.split(".", 1)[1] if "." in host and host.split(".", 1)[1] else "." + host,
     "star": lambda host: "*",
     "host_port": lambda host, port="{T}": f"{host}:{port}",
-    "cidr": lambda host: "10.0.0.0/8" if host.startswith("10.") else "127.0.0.0/8",
+    "cidr": lambda host: "10.0.0.0/8" if host.startswith(("10.", "0x0a.")) else "127.0.0.0/8",
 }
 
 
