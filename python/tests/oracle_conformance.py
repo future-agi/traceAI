@@ -114,6 +114,22 @@ class Sink:
         return bool(sep) and method.isalpha() and method.isupper() and method != b"PRI"
 
     @staticmethod
+    def _h2_headers_received(buf):
+        """True once an HTTP/2 buffer after the 24-byte client preface contains a complete HEADERS frame."""
+        pos = 24
+        n = len(buf)
+        while pos + 9 <= n:
+            length = int.from_bytes(buf[pos : pos + 3], "big")
+            ftype = buf[pos + 3]
+            end = pos + 9 + length
+            if end > n:
+                return False
+            if ftype == 0x01:
+                return True
+            pos = end
+        return False
+
+    @staticmethod
     def _complete(buf):
         head, sep, rest = buf.partition(b"\r\n\r\n")
         if not sep or not head.split(b" ", 1)[0].isalpha() or head.startswith(b"PRI "):
@@ -151,6 +167,10 @@ class Sink:
                     # An HTTP/2 client sends its request headers after the server's SETTINGS frame.
                     h2 = True
                     conn.sendall(b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+                if h2 and self._h2_headers_received(buf):
+                    # Client sent its request HEADERS frame (carrying auth metadata);
+                    # break immediately instead of idling on the 60 ms read timeout.
+                    break
                 # A started HTTP/1 request is read to the end: a client writes the head and the body separately, and
                 # under load the body can follow by more than a few milliseconds. Closing with it unread resets the
                 # connection. Only bytes that are not an HTTP/1 request (a TLS hello, an HTTP/2 preface) are cut
