@@ -1,10 +1,10 @@
 import logging
 from abc import ABC
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Tuple
 
 import opentelemetry.context as context_api
-from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import TraceConfig, get_attributes_from_context
 from fi_instrumentation.fi_types import SpanAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
@@ -20,11 +20,38 @@ from traceai_huggingface._response_attributes_extractor import (
     _FeatureExtractionResponseAttributesExtractor,
     _TextGenerationResponseAttributesExtractor,
 )
-from traceai_huggingface._utils import _finish_tracing, _to_dict
+from traceai_huggingface._stream import _AsyncStream, _Stream, _StreamState
+from traceai_huggingface._utils import _finish_tracing, _hides_input, _response_view
 from traceai_huggingface._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+
+def _private_request_attributes(attributes, config):
+    """Avoid raw input copies outside FITracer's semantic privacy keys."""
+    # huggingface.tools / tool_choice are guarded by the request extractor (hide_inputs).
+    for key, value in attributes:
+        if config.hide_input_text and key == SpanAttributes.INPUT_VALUE:
+            continue
+        yield key, value
+
+
+def _private_response_attributes(attributes, config, *, chat=False, request=None):
+    """FITracer masks messages, but cannot mask the raw output duplicate."""
+    hide_raw = config.hide_output_messages or config.hide_output_text
+    hide_full_text = (
+        not chat
+        and _hides_input(config)
+        and request is not None
+        and request.get("return_full_text") is True
+    )
+    for key, value in attributes:
+        if key == SpanAttributes.OUTPUT_VALUE and (hide_raw or hide_full_text):
+            continue
+        if hide_full_text and key.startswith(SpanAttributes.GEN_AI_OUTPUT_MESSAGES):
+            continue
+        yield key, value
 
 
 class _WithTracer(ABC):
@@ -33,6 +60,9 @@ class _WithTracer(ABC):
     def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+        # Use the exact FITracer config: explicit options override environment values.
+        config = getattr(tracer, "_self_config", None)
+        self._config = config if isinstance(config, TraceConfig) else TraceConfig()
 
     @contextmanager
     def _start_as_current_span(
@@ -94,11 +124,14 @@ class _TextGenerationWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -112,12 +145,21 @@ class _TextGenerationWrapper(_WithTracer):
                 return self._handle_streaming_response(span, response, request_parameters)
 
             try:
+                # The prefill is counted from the response, then left out of the
+                # whole-response output under any input hide setting.
+                view = response
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        response, request_parameters
+                    attributes=self._response_extractor.get_attributes(view),
+                    extra_attributes=_private_response_attributes(
+                        self._response_extractor.get_extra_attributes(
+                            view, request_parameters,
+                            hide_input_text=_hides_input(self._config),
+                        ),
+                        self._config,
+                        chat=False,
+                        request=request_parameters,
                     ),
                 )
             except Exception:
@@ -128,51 +170,13 @@ class _TextGenerationWrapper(_WithTracer):
     def _handle_streaming_response(
         self, span: _WithSpan, response: Any, request_parameters: Dict[str, Any]
     ):
-        """Handle streaming response."""
-        content_parts: List[str] = []
-
-        def streaming_wrapper():
-            try:
-                for chunk in response:
-                    if hasattr(chunk, "token") and chunk.token:
-                        text = chunk.token.text if hasattr(chunk.token, "text") else str(chunk.token)
-                        content_parts.append(text)
-                    elif isinstance(chunk, str):
-                        content_parts.append(chunk)
-                    yield chunk
-
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
-            else:
-                try:
-                    full_text = "".join(content_parts)
-                    span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, full_text)
-                    span._span.set_attribute(
-                        f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message.role", "assistant"
-                    )
-                    span._span.set_attribute(
-                        f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message.content", full_text
-                    )
-                    _finish_tracing(
-                        status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                        with_span=span,
-                        attributes=iter([]),
-                        extra_attributes=iter([]),
-                    )
-                except Exception:
-                    logger.exception("Failed to finalize streaming response")
-                    span.finish_tracing()
-            finally:
-                if span._span.is_recording():
-                    span.finish_tracing()
-
-        return streaming_wrapper()
+        return _Stream(
+            response,
+            _StreamState(
+                span, self._response_extractor, request_parameters,
+                chat=False, config=self._config,
+            ),
+        )
 
 
 class _AsyncTextGenerationWrapper(_WithTracer):
@@ -206,11 +210,14 @@ class _AsyncTextGenerationWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -219,13 +226,31 @@ class _AsyncTextGenerationWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if kwargs.get("stream", False):
+                return _AsyncStream(
+                    response,
+                    _StreamState(
+                span, self._response_extractor, request_parameters,
+                chat=False, config=self._config,
+            ),
+                )
+
             try:
+                # The prefill is counted from the response, then left out of the
+                # whole-response output under any input hide setting.
+                view = response
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        response, request_parameters
+                    attributes=self._response_extractor.get_attributes(view),
+                    extra_attributes=_private_response_attributes(
+                        self._response_extractor.get_extra_attributes(
+                            view, request_parameters,
+                            hide_input_text=_hides_input(self._config),
+                        ),
+                        self._config,
+                        chat=False,
+                        request=request_parameters,
                     ),
                 )
             except Exception:
@@ -239,8 +264,8 @@ class _ChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     def __call__(
         self,
@@ -265,11 +290,14 @@ class _ChatCompletionWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -283,12 +311,17 @@ class _ChatCompletionWrapper(_WithTracer):
                 return self._handle_streaming_response(span, response, request_parameters)
 
             try:
+                # Under any input hide setting, only the response-side fields are read.
+                view = _response_view(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        response, request_parameters
+                    attributes=self._response_extractor.get_attributes(view),
+                    extra_attributes=_private_response_attributes(
+                        self._response_extractor.get_extra_attributes(view, request_parameters),
+                        self._config,
+                        chat=True,
+                        request=request_parameters,
                     ),
                 )
             except Exception:
@@ -299,59 +332,13 @@ class _ChatCompletionWrapper(_WithTracer):
     def _handle_streaming_response(
         self, span: _WithSpan, response: Any, request_parameters: Dict[str, Any]
     ):
-        """Handle streaming response."""
-        content_parts: List[str] = []
-        tool_calls: List[Dict[str, Any]] = []
-
-        def streaming_wrapper():
-            try:
-                for chunk in response:
-                    # Extract content from streaming chunk
-                    if hasattr(chunk, "choices") and chunk.choices:
-                        for choice in chunk.choices:
-                            delta = choice.delta if hasattr(choice, "delta") else None
-                            if delta:
-                                if hasattr(delta, "content") and delta.content:
-                                    content_parts.append(delta.content)
-                                if hasattr(delta, "tool_calls") and delta.tool_calls:
-                                    for tc in delta.tool_calls:
-                                        tool_calls.append(_to_dict(tc))
-                    yield chunk
-
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
-            else:
-                try:
-                    full_content = "".join(content_parts)
-                    span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, full_content)
-                    span._span.set_attribute(
-                        f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message.role", "assistant"
-                    )
-                    span._span.set_attribute(
-                        f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message.content", full_content
-                    )
-                    if tool_calls:
-                        span._span.set_attribute("huggingface.tool_calls", safe_json_dumps(tool_calls))
-                    _finish_tracing(
-                        status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                        with_span=span,
-                        attributes=iter([]),
-                        extra_attributes=iter([]),
-                    )
-                except Exception:
-                    logger.exception("Failed to finalize streaming response")
-                    span.finish_tracing()
-            finally:
-                if span._span.is_recording():
-                    span.finish_tracing()
-
-        return streaming_wrapper()
+        return _Stream(
+            response,
+            _StreamState(
+                span, self._response_extractor, request_parameters,
+                chat=True, config=self._config,
+            ),
+        )
 
 
 class _AsyncChatCompletionWrapper(_WithTracer):
@@ -359,8 +346,8 @@ class _AsyncChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     async def __call__(
         self,
@@ -385,11 +372,14 @@ class _AsyncChatCompletionWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -398,13 +388,27 @@ class _AsyncChatCompletionWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if kwargs.get("stream", False):
+                return _AsyncStream(
+                    response,
+                    _StreamState(
+                span, self._response_extractor, request_parameters,
+                chat=True, config=self._config,
+            ),
+                )
+
             try:
+                # Under any input hide setting, only the response-side fields are read.
+                view = _response_view(response, self._tracer)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        response, request_parameters
+                    attributes=self._response_extractor.get_attributes(view),
+                    extra_attributes=_private_response_attributes(
+                        self._response_extractor.get_extra_attributes(view, request_parameters),
+                        self._config,
+                        chat=True,
+                        request=request_parameters,
                     ),
                 )
             except Exception:
@@ -444,11 +448,14 @@ class _FeatureExtractionWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -503,11 +510,14 @@ class _AsyncFeatureExtractionWrapper(_WithTracer):
             span_name=span_name,
             attributes=self._request_extractor.get_attributes_from_request(request_parameters),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=_private_request_attributes(
+                self._request_extractor.get_extra_attributes_from_request(request_parameters),
+                self._config,
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,

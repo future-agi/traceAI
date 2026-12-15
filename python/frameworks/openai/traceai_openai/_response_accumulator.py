@@ -35,6 +35,7 @@ __all__ = (
     "_CompletionAccumulator",
     "_ChatCompletionAccumulator",
     "_ResponsesAccumulator",
+    "_TranscriptionAccumulator",
 )
 
 
@@ -66,6 +67,38 @@ def _raw_response_status(body: Any) -> Status:
     return Status(StatusCode.UNSET)
 
 
+class _TranscriptionAccumulator:
+    """Keep only the terminal transcript, never uploaded audio or every delta."""
+
+    def __init__(
+        self,
+        request_parameters: Mapping[str, Any],
+        response_attributes_extractor: _CanGetAttributesFromResponse,
+    ) -> None:
+        self._request_parameters = request_parameters
+        self._response_attributes_extractor = response_attributes_extractor
+        self._done: Any = None
+
+    def process_chunk(self, chunk: Any) -> None:
+        if getattr(chunk, "type", None) == "transcript.text.done":
+            self._done = chunk
+
+    def get_status(self) -> Optional[trace_api.Status]:
+        return None
+
+    def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
+        if isinstance(text := getattr(self._done, "text", None), str):
+            yield SpanAttributes.OUTPUT_VALUE, text
+            yield SpanAttributes.OUTPUT_MIME_TYPE, FiMimeTypeValues.TEXT.value
+
+    def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
+        if self._done is not None:
+            yield from self._response_attributes_extractor.get_attributes_from_response(
+                response=self._done,
+                request_parameters=self._request_parameters,
+            )
+
+
 class _ResponsesAccumulator:
     __slots__ = (
         "_config",
@@ -75,6 +108,8 @@ class _ResponsesAccumulator:
         "_request_parameters",
         "_response_attributes_extractor",
         "_chat_completion_type",
+        "_on_completed",
+        "_project_output",
     )
 
     def __init__(
@@ -91,6 +126,12 @@ class _ResponsesAccumulator:
         self._is_null = True
         self._cached_result: Optional[Dict[str, Any]] = None
         self._values: Optional["ResponseStreamEvent"] = None
+        self._on_completed: Optional[Callable[[Any], Any]] = None
+        self._project_output: Optional[Callable[[Any], Any]] = None
+
+    def observe_media(self, on_completed: Callable[[Any], Any], project_output: Callable[[Any], Any]) -> None:
+        """Attachment hooks: capture from the consumed terminal event, project telemetry output."""
+        self._on_completed, self._project_output = on_completed, project_output
 
     def process_chunk(self, chunk: Any) -> None:
         if getattr(chunk, "type", None) in {
@@ -99,6 +140,11 @@ class _ResponsesAccumulator:
             self._is_null = False
             self._cached_result = None
             self._values = chunk
+            if self._on_completed is not None and chunk.type == "response.completed":
+                try:
+                    self._on_completed(getattr(chunk, "response", None))
+                except Exception:
+                    pass
 
     def _result(self) -> Any:
         if self._is_null:
@@ -144,6 +190,8 @@ class _ResponsesAccumulator:
             # Keep response-owned data, never echoed request fields, and lead
             # with the answer just as non-streaming Responses previews do.
             output = response_output(result, self._config)
+            if self._project_output is not None:
+                output = self._project_output(output)
             if output_content:
                 output = {"output_text": output_content, **output}
             yield from _as_output_attributes(_io_value_and_type(output))
@@ -217,7 +265,8 @@ class _ChatCompletionAccumulator:
         # requested-model convention for streams; only aggregate message fields.
         self._values += {
             "choices": [
-                {"index": choice["index"], "message": choice.get("delta") or {}}
+                {"index": choice["index"], "message": choice.get("delta") or {},
+                 "finish_reason": choice.get("finish_reason")}
                 for choice in raw_chunk.get("choices", [])
                 if choice.get("index") is not None
             ]
@@ -256,6 +305,14 @@ class _ChatCompletionAccumulator:
                     yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, prompt_tokens
                 if completion_tokens is not None:
                     yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, completion_tokens
+                prompt_details = usage.get("prompt_tokens_details")
+                if isinstance(prompt_details, Mapping):
+                    if (cached_tokens := prompt_details.get("cached_tokens")) is not None:
+                        yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS_CACHE_READ, cached_tokens
+                completion_details = usage.get("completion_tokens_details")
+                if isinstance(completion_details, Mapping):
+                    if (reasoning_tokens := completion_details.get("reasoning_tokens")) is not None:
+                        yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, reasoning_tokens
 
         # A tool-only completion has no text, but still has useful output.
         if not output_value and (result := self._result()):
@@ -270,7 +327,28 @@ class _ChatCompletionAccumulator:
                 output_value = safe_json_dumps(messages)
         yield SpanAttributes.OUTPUT_VALUE, output_value
 
-    def get_status(self) -> Optional[trace_api.Status]:
+    def get_status(self, *, exhausted: bool = False) -> Optional[trace_api.Status]:
+        # Closing early is a normal caller action. Only judge a server-ended
+        # stream when at least one choice proves the provider emits finish reasons.
+        if not exhausted:
+            return None
+        choices = (self._result() or {}).get("choices", [])
+        finished = {
+            choice["index"] for choice in choices
+            if choice.get("finish_reason") is not None
+        }
+        if not finished:
+            return None
+        expected = self._request_parameters.get("n", 1)
+        if not isinstance(expected, int) or expected < 1:
+            expected = 1
+        # Check requested indices, not the count of returned choices. The indexed
+        # accumulator retains reasons across null deltas and usage-only chunks.
+        if any(index not in finished for index in range(expected)):
+            return trace_api.Status(
+                trace_api.StatusCode.ERROR,
+                "Stream ended before all choices finished",
+            )
         return None
 
     def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:

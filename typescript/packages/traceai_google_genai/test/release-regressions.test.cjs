@@ -130,6 +130,23 @@ for (const hidden of [undefined, 'hideInputs', 'hideInputText', 'hideInputMessag
   });
 }
 
+test('batch embedding text keeps every text part of every request', async () => {
+  await fixture({}, async (instrumentation, model) => {
+    instrumentation.manuallyInstrument(google);
+    const request = { requests: [
+      { content: { role: 'user', parts: [{ text: 'FIRST_PART' }, { text: 'SECOND_PART' }] } },
+      { content: { role: 'user', parts: [{ text: 'OTHER_REQUEST' }] } },
+    ] };
+    await model.batchEmbedContents(request);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(bodies[0].requests.map(r => r.content.parts.map(p => p.text)),
+      [['FIRST_PART', 'SECOND_PART'], ['OTHER_REQUEST']], 'the SDK request is unchanged');
+    const [span] = memory.getFinishedSpans();
+    assert.equal(span.attributes['embedding.embeddings.0.embedding.text'], 'FIRST_PARTSECOND_PART');
+    assert.equal(span.attributes['embedding.embeddings.1.embedding.text'], 'OTHER_REQUEST');
+  });
+});
+
 for (const operation of ['generateContent', 'embedContent', 'batchEmbedContents']) {
   test(`${operation} real SDK errors preserve rejection but never export keys`, async () => {
     for (const traceConfig of [{}, { hideInputs: true }, { hideErrorDetails: false }]) {
@@ -434,7 +451,13 @@ for (const option of ['hideInputs', 'hideInputText', 'hideInputMessages', 'hideI
             assert.doesNotMatch(JSON.stringify(exportedPayloads), /INPUT_SENTINEL|SYSTEM_PRIVATE_SENTINEL|STOP_PRIVATE_SENTINEL/);
           } else {
             assert.doesNotMatch(JSON.stringify(exportedPayloads), /OUTPUT_SENTINEL/);
-            assert.deepEqual(JSON.parse(attributes['gen_ai.request.parameters']), bodies[0].generationConfig);
+            // fi-core 1.2.0 projects request metadata for either input or output
+            // hiding. Only canonical configuration keys survive; provider-specific
+            // topP and content-bearing stopSequences remain fail-closed.
+            assert.deepEqual(JSON.parse(attributes['gen_ai.request.parameters']), {
+              temperature: 0.73, topP: '__REDACTED__', stopSequences: '__REDACTED__',
+            });
+            assert.doesNotMatch(attributes['gen_ai.request.parameters'], /STOP_PRIVATE_SENTINEL/);
           }
         });
       } finally {
@@ -457,14 +480,21 @@ function toolModel() {
   });
 }
 const effectiveKeys = ['generationConfig', 'safetySettings', 'tools', 'toolConfig', 'cachedContent'];
-function assertEffectiveInput(attributes, wire) {
-  for (const key of ['raw.input', 'input.value']) {
+function assertEffectiveInput(attributes, wire, hideToolMetadata = false, rawRecorded = true) {
+  // The raw request is not recorded while any hide setting is on.
+  if (!rawRecorded) assert.equal(attributes['raw.input'], undefined);
+  for (const key of rawRecorded ? ['raw.input', 'input.value'] : ['input.value']) {
     const captured = JSON.parse(attributes[key]);
     for (const field of effectiveKeys) assert.deepEqual(captured[field], wire[field], `${key}.${field}`);
   }
   const declarations = wire.tools?.flatMap(tool => tool.functionDeclarations || []);
+  // The shared metadata projection keeps tool identity, not descriptions/schemas,
+  // whenever either direction is hidden. Raw input still follows input hiding.
+  const expected = hideToolMetadata ? declarations?.map(tool => ({
+    name: tool.name, description: '__REDACTED__', parameters: '__REDACTED__',
+  })) : declarations;
   assert.deepEqual(attributes['gen_ai.tool.definitions'] && JSON.parse(attributes['gen_ai.tool.definitions']),
-    declarations?.length ? declarations : undefined);
+    expected?.length ? expected : undefined);
 }
 
 for (const [name, input] of [['string', 'INPUT_SENTINEL'], ['strings', ['INPUT_SENTINEL']],
@@ -601,7 +631,7 @@ for (const option of ['hideInputs', 'hideInputText', 'hideInputMessages', 'hideI
           assert.equal(attributes['raw.output'], undefined);
           assert.equal(attributes['gen_ai.output.messages'], undefined);
           assert.deepEqual(JSON.parse(attributes['gen_ai.input.messages']), expectedHistory);
-          assertEffectiveInput(attributes, bodies[1]);
+          assertEffectiveInput(attributes, bodies[1], true, false);
         }
       });
     } finally {

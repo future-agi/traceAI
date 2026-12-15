@@ -241,8 +241,8 @@ class TestMistralAIInstrumentor:
                     names_called = []
                     for actual_call in mock_wrap.call_args_list:
                         args, kwargs = actual_call
-                        modules_called.append(kwargs.get("module"))
-                        names_called.append(kwargs.get("name"))
+                        modules_called.append(args[0] if args else kwargs.get("module"))
+                        names_called.append(args[1] if len(args) > 1 else kwargs.get("name"))
                     
                     # Verify modules
                     assert "mistralai.chat" in modules_called
@@ -715,11 +715,11 @@ class TestIntegrationScenarios:
                     instrumentor._instrument(tracer_provider=tracer_provider)
                     
                     # Verify both Chat and Agents methods are wrapped
-                    wrapped_modules = [call[1]["module"] for call in mock_wrap.call_args_list]
+                    wrapped_modules = [call[0][0] if call[0] else call[1]["module"] for call in mock_wrap.call_args_list]
                     assert "mistralai.chat" in wrapped_modules
                     assert "mistralai.agents" in wrapped_modules
                     
-                    wrapped_names = [call[1]["name"] for call in mock_wrap.call_args_list]
+                    wrapped_names = [call[0][1] if len(call[0]) > 1 else call[1]["name"] for call in mock_wrap.call_args_list]
                     # Chat methods
                     assert "Chat.complete" in wrapped_names
                     assert "Chat.stream" in wrapped_names

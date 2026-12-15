@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "traceAI-openai"
-version = "0.1.12"
+version = "0.1.16"
 description = "OpenTelemetry instrumentation for OpenAI"
 authors = ["Future AGI <no-reply@futureagi.com>"]
 readme = "README.md"
@@ -19,6 +19,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Framework :: OpenTelemetry",
     "Framework :: OpenTelemetry :: Instrumentations",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -26,7 +28,7 @@ classifiers = [
 ]
 
 [tool.poetry.dependencies]
-python = ">=3.10,<3.14"
+python = ">=3.10,<3.16"
 fi-instrumentation-otel = ">=1.2.3"
 openai = ">=1.69.0"
 

@@ -207,7 +207,7 @@ async function streamChat(message: string) {
 Streamed chat and generation retain the native SDK's `abort()` method when it is
 available. Call `stream.abort()` to cancel one request, or `ollama.abort()` to
 cancel that client's active requests. Handle an abort rejection if a read is in
-progress. Ollama SDK 0.4.x does not expose transport cancellation.
+progress. Per-stream `stream.abort()` requires `ollama` >= 0.5.2; on `ollama` 0.4.9 through 0.5.1, use client-wide `ollama.abort()`.
 
 Exiting a `for await` loop with `break`, calling the iterator's `return()`, or
 aborting closes the span with the output received so far. These cancellation
