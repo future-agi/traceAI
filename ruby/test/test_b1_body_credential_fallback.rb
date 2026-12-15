@@ -287,52 +287,55 @@ class B1BodyCredentialFallbackTest < Minitest::Test
   def test_raw_discovery_bounds_work_and_prevents_registry_eviction_on_large_repetitive_bodies
     prev_cfg = A.instance_variable_get(:@config)
     A.instance_variable_set(:@config, A::Config.new({}, env: {}))
+    local_registry = A::SecretRegistry.new
     canary = "CANARY-KEEP-#{SecureRandom.hex(8)}"
-    A.register_secret(canary)
+    local_registry.register(canary)
     resp = {status: 200, headers: {'content-type' => 'application/json'}, body: '{"id":"ok"}', size: 11}
 
-    # 1. 4.5 MiB over-limit JSON chat body with repeated api_key= and " api_key: " must stay fast and keep canary.
-    ['api_key=', ' api_key: '].each do |pattern|
-      payload = '{"model":"gpt-4o","messages":[{"role":"user","content":"' + (pattern * ((4_500_000 / pattern.bytesize) + 1)) + '"}]}'
+    A.stub(:register_secret, ->(val) { local_registry.register(val) }) do
+      # 1. 4.5 MiB over-limit JSON chat body with repeated api_key= and " api_key: " must stay fast and keep canary.
+      ['api_key=', ' api_key: '].each do |pattern|
+        payload = '{"model":"gpt-4o","messages":[{"role":"user","content":"' + (pattern * ((4_500_000 / pattern.bytesize) + 1)) + '"}]}'
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        cap = A::Capture.new('POST', 'https://api.openai.com/v1/chat/completions', {'content-type' => 'application/json'}, payload)
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+        assert_equal true, cap.request[:truncated]
+        assert_operator elapsed, :<, 2.0, "expected over-limit #{pattern.inspect} scan < 2.0s, took #{elapsed.round(3)}s"
+        assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", local_registry.snapshot),
+                     "canary evicted by #{pattern.inspect} body"
+      end
+
+      # 2. Multi-MiB LF-only text/plain body with repeated password: lines must stay fast and keep canary.
+      lf_body = (0...120_000).map { |i| "password: val_#{i}_#{i.to_s(16).rjust(8, '0')}" }.join("\n")
+      assert_operator lf_body.bytesize, :>, 3_000_000
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      cap = A::Capture.new('POST', 'https://api.openai.com/v1/chat/completions', {'content-type' => 'application/json'}, payload)
+      A::Wire.build(
+        {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: lf_body},
+        resp,
+        limit: 4_194_304
+      )
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-      assert_equal true, cap.request[:truncated]
-      assert_operator elapsed, :<, 2.0, "expected over-limit #{pattern.inspect} scan < 2.0s, took #{elapsed.round(3)}s"
-      assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", A::SECRET_REGISTRY.snapshot),
-                   "canary evicted by #{pattern.inspect} body"
+      assert_operator elapsed, :<, 2.0, "expected multi-MiB LF-only password: scan < 2.0s, took #{elapsed.round(3)}s"
+      assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", local_registry.snapshot)
+
+      # 3. 1100 password: <v> lines in a 34 KB text/plain body must not evict canary from 1024-entry LRU.
+      evict_body = (0...1100).map { |i| "password: evict_val_#{i}_#{SecureRandom.hex(4)}" }.join("\n")
+      A::Wire.build(
+        {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: evict_body},
+        resp,
+        limit: 65_536
+      )
+      assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", local_registry.snapshot)
+
+      # 4. Unquoted colon-pair scan reads one token (not multi-word prose).
+      prose = 'please summarise the release notes'
+      A::Wire.build(
+        {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: "token: #{prose}\n"},
+        resp,
+        limit: 4096
+      )
+      assert_equal "echo #{prose}", A::Privacy.scrub("echo #{prose}", local_registry.snapshot)
     end
-
-    # 2. Multi-MiB LF-only text/plain body with repeated password: lines must stay fast and keep canary.
-    lf_body = (0...120_000).map { |i| "password: val_#{i}_#{i.to_s(16).rjust(8, '0')}" }.join("\n")
-    assert_operator lf_body.bytesize, :>, 3_000_000
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    A::Wire.build(
-      {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: lf_body},
-      resp,
-      limit: 4_194_304
-    )
-    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-    assert_operator elapsed, :<, 2.0, "expected multi-MiB LF-only password: scan < 2.0s, took #{elapsed.round(3)}s"
-    assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", A::SECRET_REGISTRY.snapshot)
-
-    # 3. 1100 password: <v> lines in a 34 KB text/plain body must not evict canary from 1024-entry LRU.
-    evict_body = (0...1100).map { |i| "password: evict_val_#{i}_#{SecureRandom.hex(4)}" }.join("\n")
-    A::Wire.build(
-      {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: evict_body},
-      resp,
-      limit: 65_536
-    )
-    assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{canary}", A::SECRET_REGISTRY.snapshot)
-
-    # 4. Unquoted colon-pair scan reads one token (not multi-word prose).
-    prose = 'please summarise the release notes'
-    A::Wire.build(
-      {method: 'POST', url: 'https://api.openai.com/v1/chat/completions', headers: {'content-type' => 'text/plain'}, body: "token: #{prose}\n"},
-      resp,
-      limit: 4096
-    )
-    assert_equal "echo #{prose}", A::Privacy.scrub("echo #{prose}", A::SECRET_REGISTRY.snapshot)
   ensure
     A.instance_variable_set(:@config, prev_cfg)
   end
