@@ -23,7 +23,7 @@ jobs:
         include:
           - flue: '2.2.2'
             node: '22.19.0'
-          - flue: '2.3.0'
+          - flue: '2.3.1'
             node: '22.23.4'
     defaults:
       run:

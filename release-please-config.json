@@ -1488,6 +1488,11 @@
       "release-type": "node",
       "component": "npm-traceai-openrouter-agent",
       "package-name": "@traceai/openrouter-agent"
+    },
+    "typescript/packages/traceai_flue": {
+      "release-type": "node",
+      "component": "npm-traceai-flue",
+      "package-name": "@traceai/flue"
     }
   }
 }

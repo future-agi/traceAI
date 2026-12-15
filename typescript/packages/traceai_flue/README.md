@@ -4,10 +4,10 @@ Send Flue's native agent, model and tool spans to a Future AGI Observe project w
 
 ## Install
 
-Use Node.js 22.19 or later and matching Flue runtime and OpenTelemetry packages. Supported Flue versions are 2.2.2 through 2.3.x.
+Use Node.js 22.19 or later and matching Flue runtime and OpenTelemetry packages. Supported Flue versions are 2.2.2 through 2.3.x. On 2.3, use 2.3.1: a fresh install of Flue 2.3.0 picks up an `@earendil-works/pi-ai` release that Flue 2.3.0 cannot load.
 
 ```bash
-npm install @traceai/flue @flue/runtime@2.3.0 @flue/opentelemetry@2.3.0
+npm install @traceai/flue @flue/runtime@2.3.1 @flue/opentelemetry@2.3.1
 ```
 
 ## Configure

@@ -175,5 +175,6 @@
   "ruby/roast": "0.1.0",
   "typescript/packages/traceai_n8n": "0.1.1",
   "python/frameworks/harbor": "0.1.0",
-  "typescript/packages/traceai_openrouter_agent": "0.1.0"
+  "typescript/packages/traceai_openrouter_agent": "0.1.0",
+  "typescript/packages/traceai_flue": "0.1.0"
 }
