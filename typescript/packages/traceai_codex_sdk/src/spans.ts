@@ -596,7 +596,11 @@ export class TurnTracer {
       attributes[C.ITEM_ID] = item.id;
       if (spec.tool) attributes[S.TOOL_CALL_ID] = item.id;
     }
-    if (this.threadId && !this.appSetSession) attributes[S.SESSION_ID] = this.threadId;
+    if (this.threadId) {
+      // The turn's conversation id, also when an app session sets session.id.
+      attributes[S.CONVERSATION_ID] = this.threadId;
+      if (!this.appSetSession) attributes[S.SESSION_ID] = this.threadId;
+    }
     if (spec.tool) {
       const toolName = type === "mcp_tool_call" && typeof item.tool === "string" && item.tool ? item.tool : type;
       attributes[S.TOOL_NAME] = toolName;
