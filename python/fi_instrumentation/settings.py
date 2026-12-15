@@ -1,12 +1,13 @@
 import logging
 import os
+import secrets
 import urllib
-import uuid
 from re import compile
 from typing import Any, Dict, List, Optional
 
 import requests
 from opentelemetry.sdk.trace.id_generator import IdGenerator
+from opentelemetry.trace import INVALID_SPAN_ID, INVALID_TRACE_ID
 
 logger = logging.getLogger(__name__)
 
@@ -111,15 +112,25 @@ def parse_env_headers(s: str) -> Dict[str, str]:
 
 
 class UuidIdGenerator(IdGenerator):
+    """Generate non-zero uniformly random 128-bit trace IDs and 64-bit span IDs.
+
+    RFC 4122 UUIDv4 strings pin bits 62..63 of the low 64 bits to ``0b10``
+    (nibble ``0x8..0xb``), placing every trace ID's ratio in ``[0.500, 0.750)``
+    and breaking OpenTelemetry ``TraceIdRatioBased`` sampling. Drawing full
+    random bit widths via ``secrets.randbits`` keeps the low 64 bits uniformly
+    distributed across ``[0, 2^64)`` while remaining compatible with 128-bit
+    UUID formatting helpers.
+    """
+
     def generate_trace_id(self) -> int:
-        # Generate a 32-character UUID trace ID (128-bit hexadecimal string)
-        uuid_trace_id = uuid.uuid4().hex
-        return int(uuid_trace_id, 16)
+        while (trace_id := secrets.randbits(128)) == INVALID_TRACE_ID:
+            continue
+        return trace_id
 
     def generate_span_id(self) -> int:
-        # Generate a 16-character span ID (64-bit hexadecimal string)
-        uuid_span_id = uuid.uuid4().hex[:16]
-        return int(uuid_span_id, 16)
+        while (span_id := secrets.randbits(64)) == INVALID_SPAN_ID:
+            continue
+        return span_id
 
 
 def get_custom_eval_template(
