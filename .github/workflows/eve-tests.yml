@@ -1,0 +1,77 @@
+name: Eve destination tests
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'typescript/packages/traceai_vercel/**'
+      - 'typescript/packages/fi-core/**'
+      - 'typescript/packages/fi-semantic-conventions/**'
+      - 'typescript/tsconfig*'
+      - 'typescript/pnpm-lock.yaml'
+      - '.github/workflows/eve-tests.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'typescript/packages/traceai_vercel/**'
+      - '.github/workflows/eve-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
+jobs:
+  native-destination:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        eve: ['0.80.0', '1.0.0-rc.1']
+        otel: ['1', '2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      - name: Install and build workspace package
+        working-directory: typescript
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile --ignore-scripts --filter '@traceai/vercel...'
+          corepack pnpm --filter '@traceai/vercel...' --workspace-concurrency=1 run build
+      - name: Install isolated pinned Eve and OTel test dependencies
+        env:
+          EVE_VERSION: ${{ matrix.eve }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/eve" --ignore-scripts --no-audit --no-fund \
+            typescript@5.9.3 @types/node@22.15.29 \
+            @opentelemetry/api@1.9.0 @opentelemetry/core@1.30.1 \
+            @opentelemetry/sdk-trace-base@1.30.1 @opentelemetry/resources@1.30.1 \
+            @opentelemetry/exporter-trace-otlp-http@0.57.2 \
+            otel2@npm:@opentelemetry/sdk-trace-base@2.6.1 \
+            resources2@npm:@opentelemetry/resources@2.6.1 \
+            otlp2@npm:@opentelemetry/exporter-trace-otlp-http@0.216.0 "eve@$EVE_VERSION"
+      - name: Verify ESM export and Eve type declarations
+        run: |
+          PKG="$GITHUB_WORKSPACE/typescript/packages/traceai_vercel"
+          node --input-type=module -e "import {createEveDestination} from './typescript/packages/traceai_vercel/dist/esm/index.js'; if(typeof createEveDestination !== 'function') process.exit(1)"
+          sed "s|'../dist/src/index.js'|'$PKG/dist/src/index.js'|g" "$PKG/test/eve-types.mts" > "$RUNNER_TEMP/eve/eve-types.mts"
+          "$RUNNER_TEMP/eve/node_modules/.bin/tsc" "$RUNNER_TEMP/eve/eve-types.mts" --noEmit --target ES2022 --module nodenext --strict --skipLibCheck
+      - name: Test with networking restricted to loopback
+        env:
+          OTEL_MAJOR: ${{ matrix.otel }}
+        run: |
+          PKG="$GITHUB_WORKSPACE/typescript/packages/traceai_vercel"
+          cp "$PKG/test/eve-native.mjs" "$RUNNER_TEMP/eve/eve-native.mjs"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            "$4" "$2/../../node_modules/jest/bin/jest.js" --config "$2/jest.config.js" --runInBand --runTestsByPath "$2/src/__tests__/eve.test.ts"
+            "$4" "$1/eve-native.mjs" "$1/node_modules/eve" "$2/dist/src/eve.js" "$3"
+          ' bash "$RUNNER_TEMP/eve" "$PKG" "$OTEL_MAJOR" "$(command -v node)"

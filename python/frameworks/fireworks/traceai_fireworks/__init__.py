@@ -32,6 +32,11 @@ Example usage:
     )
 """
 
+
+# Declared for the core's registry, which reads it from the source without importing this package: this package
+# defers to the shared OpenAI instrumentor for calls it also traces, so both can be on without a double span.
+DEFERS_TO_SHARED_OPENAI = True
+
 import logging
 import warnings
 from importlib import import_module
@@ -105,17 +110,17 @@ class FireworksInstrumentor(BaseInstrumentor):
         # Wrap synchronous completions
         self._original_completions_create = Completions.create
         wrap_function_wrapper(
-            module="openai.resources.chat",
-            name="Completions.create",
-            wrapper=_CompletionsWrapper(tracer=self._tracer),
+            "openai.resources.chat",
+            "Completions.create",
+            _CompletionsWrapper(tracer=self._tracer, config=config),
         )
 
         # Wrap asynchronous completions
         self._original_async_completions_create = AsyncCompletions.create
         wrap_function_wrapper(
-            module="openai.resources.chat",
-            name="AsyncCompletions.create",
-            wrapper=_AsyncCompletionsWrapper(tracer=self._tracer),
+            "openai.resources.chat",
+            "AsyncCompletions.create",
+            _AsyncCompletionsWrapper(tracer=self._tracer, config=config),
         )
 
     def _uninstrument(self, **kwargs: Any) -> None:

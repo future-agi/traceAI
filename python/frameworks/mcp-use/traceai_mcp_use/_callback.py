@@ -40,7 +40,6 @@ from traceai_mcp_use._text import (
     MAX_VALUE_BYTES,
     KnownTexts,
     Secrets,
-    cap,
     clean,
 )
 from traceai_mcp_use.version import __version__
@@ -66,6 +65,10 @@ INPUT_TOKENS = SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS
 OUTPUT_TOKENS = SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
 TOTAL_TOKENS = SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS
 CACHE_READ_TOKENS = SpanAttributes.GEN_AI_USAGE_CACHE_READ_TOKENS
+CACHE_WRITE_TOKENS = SpanAttributes.GEN_AI_USAGE_CACHE_WRITE_TOKENS
+# Provider-specific billing tiers are not part of the shared semantic attributes.
+CACHE_WRITE_5M_TOKENS = "mcp_use.llm.cache_creation.ephemeral_5m_input_tokens"
+CACHE_WRITE_1H_TOKENS = "mcp_use.llm.cache_creation.ephemeral_1h_input_tokens"
 TOOL_NAME = SpanAttributes.GEN_AI_TOOL_NAME
 TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID
 TOOL_ARGUMENTS = SpanAttributes.GEN_AI_TOOL_CALL_ARGUMENTS
@@ -137,6 +140,8 @@ class _Run:
     chunks: int = 0
     # A tool run's name as LangChain reported it (not capped or redacted).
     tool_name: Optional[str] = None
+    # The tool call id LangChain reported, when it is a safe token.
+    tool_call_id: Optional[str] = None
 
 
 def _describe(error: BaseException) -> str:
@@ -326,6 +331,13 @@ class FutureAGICallback(BaseCallbackHandler):
         redact: secret strings to remove from everything written (for
             example an LLM key or an MCP server header the environment does
             not hold).
+        attachments: the shared attachment manager for tool media (images,
+            audio and inline resource blobs an MCP tool returned). Defaults
+            to ``tracer_provider.attachment_manager``. Capture is off unless
+            that manager is enabled; ``config`` hide flags and PII redaction
+            deny it.
+        attachment_capture: a ``fi_instrumentation.attachments.CapturePolicy``
+            that can only add restrictions.
     """
 
     raise_error = False
@@ -342,6 +354,8 @@ class FutureAGICallback(BaseCallbackHandler):
         tracer_provider: Optional[trace_api.TracerProvider] = None,
         config: Optional[TraceConfig] = None,
         redact: Iterable[str] = (),
+        attachments: Any = None,
+        attachment_capture: Any = None,
     ) -> None:
         super().__init__()
         if config is None:
@@ -370,6 +384,11 @@ class FutureAGICallback(BaseCallbackHandler):
         self._hide_outputs = bool(config.hide_outputs)
         self._pii = bool(config.pii_redaction)
         self._secrets = Secrets(secrets)
+        self._config = config
+        self._attachments = (
+            attachments if attachments is not None else getattr(provider, "attachment_manager", None)
+        )
+        self._attachment_capture = attachment_capture
         self._lock = threading.RLock()
         self._runs: Dict[UUID, _Run] = {}
         self._roots: "OrderedDict[UUID, _Root]" = OrderedDict()
@@ -392,10 +411,10 @@ class FutureAGICallback(BaseCallbackHandler):
         return clean(text, self._secrets, limit, self._pii, self._scrubs(root))
 
     def _name(self, text: Any) -> Optional[str]:
-        """An identifier (model, tool name, id): secrets removed, 256-byte cap."""
+        """An identifier: secrets and local identity removed before the byte cap."""
         if not isinstance(text, str) or not text:
             return None
-        return cap(self._secrets.redact(text), MAX_NAME_BYTES)
+        return self._clean(text, None, MAX_NAME_BYTES)
 
     def _remember(self, root: Optional[_Root], texts: Iterable[Optional[str]], output: bool) -> None:
         if root is None:
@@ -955,6 +974,19 @@ class FutureAGICallback(BaseCallbackHandler):
             details = usage.get("input_token_details")
             if isinstance(details, Mapping):
                 self._set(span, CACHE_READ_TOKENS, _int(details.get("cache_read")))
+                short = _int(details.get("ephemeral_5m_input_tokens"))
+                long = _int(details.get("ephemeral_1h_input_tokens"))
+                self._set(span, CACHE_WRITE_5M_TOKENS, short)
+                self._set(span, CACHE_WRITE_1H_TOKENS, long)
+                # ChatAnthropic reports cache_creation=0 when it supplies the
+                # TTL breakdown. Prefer the tiers (including explicit zeros),
+                # but do not add them to LangChain's inclusive input/total.
+                writes = (
+                    (short or 0) + (long or 0)
+                    if short is not None or long is not None
+                    else _int(details.get("cache_creation"))
+                )
+                self._set(span, CACHE_WRITE_TOKENS, writes)
         elif isinstance(llm_output, Mapping) and isinstance(llm_output.get("token_usage"), Mapping):
             token_usage = llm_output["token_usage"]
             self._set(span, INPUT_TOKENS, _int(token_usage.get("prompt_tokens")))
@@ -1026,6 +1058,9 @@ class FutureAGICallback(BaseCallbackHandler):
                 return
             if isinstance(raw_name, str):
                 run.tool_name = raw_name
+            raw_call_id = kwargs.get("tool_call_id")
+            if isinstance(raw_call_id, str):
+                run.tool_call_id = raw_call_id
             if run.span is None:
                 return
             arguments = _json(inputs) if isinstance(inputs, Mapping) else input_str
@@ -1076,6 +1111,8 @@ class FutureAGICallback(BaseCallbackHandler):
                     )
             except Exception:
                 logger.debug("Could not classify the tool result", exc_info=True)
+            if run.span is not None and self._attachments is not None:
+                self._capture_tool_media(run, output, failure is not None)
             text = _tool_output_text(output)
             self._remember(root, [text], output=True)
             if failure is not None and root is not None:
@@ -1098,6 +1135,16 @@ class FutureAGICallback(BaseCallbackHandler):
             self._end(span)
         except Exception:
             logger.debug("mcp-use callback on_tool_end failed", exc_info=True)
+
+    def _capture_tool_media(self, run: _Run, output: Any, failed: bool) -> None:
+        """Upload the typed inline media blocks a tool returned (never URLs or paths)."""
+        try:
+            from traceai_mcp_use._attachments import capture_tool_blocks
+        except ImportError:
+            return
+        content = getattr(output, "content", output)
+        capture_tool_blocks(self._attachments, run.span, content, trace_config=self._config,
+                            capture=self._attachment_capture, tool_call_id=run.tool_call_id, error=failed)
 
     def on_tool_error(
         self,

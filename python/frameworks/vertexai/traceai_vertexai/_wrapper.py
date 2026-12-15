@@ -25,7 +25,8 @@ from typing import (
 
 import proto
 import wrapt
-from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     FiLLMProviderValues,
@@ -40,7 +41,6 @@ from fi_instrumentation.fi_types import (
 from google.cloud import aiplatform_v1 as v1
 from google.cloud import aiplatform_v1beta1 as v1beta1
 from google.cloud.aiplatform_v1.types.prediction_service import (
-    GenerateContentRequest,
     PredictRequest,
     PredictResponse,
 )
@@ -112,9 +112,9 @@ class _Wrapper:
     variable `_instrumentation_status._IS_INSTRUMENTED` to False or True, respectively.
     """
 
-    def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, tracer: trace_api.Tracer, config: Optional[TraceConfig] = None) -> None:
         self._tracer = tracer
+        self._config = config if config is not None else TraceConfig()
 
     @wrapt.decorator  # type: ignore[misc]
     def __call__(
@@ -137,27 +137,38 @@ class _Wrapper:
         span = self._tracer.start_span(name=span_name, attributes=attributes)
         span.set_attribute(GEN_AI_SPAN_KIND, LLM)
 
-        if isinstance(request, proto.Message):
-            input = request.__class__.to_dict(request)
-            span.set_attribute(INPUT_VALUE, safe_json_dumps(input))
-            extracted_data = _extract_image_data(input.get("contents", []))
-
-            if input_data := extracted_data.get("filtered_messages"):
-                span.set_attribute(INPUT_VALUE, safe_json_dumps(input_data))
-                span.set_attribute(INPUT_MIME_TYPE, JSON)
-                span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
-            if input_images := extracted_data.get("input_images"):
-                span.set_attribute(INPUT_IMAGES, safe_json_dumps(input_images))
-            if eval_input := extracted_data.get("eval_input"):
-                span.set_attribute(INPUT_VALUE, safe_json_dumps(eval_input))
-            if query := extracted_data.get("query"):
-                span.set_attribute(INPUT_VALUE, safe_json_dumps(query))
-
-        else:
-            span.set_attribute(INPUT_VALUE, safe_json_dumps(request))
-            span.set_attribute(INPUT_VALUE, str(request))
+        if isinstance(request, proto.Message) and not isinstance(
+            request, (v1.PredictRequest, v1beta1.PredictRequest)
+        ):
+            try:
+                data = request.__class__.to_dict(request)
+                extracted = _extract_image_data(data.get("contents", []))
+                if extracted:
+                    if extracted.get("filtered_messages"):
+                        span.set_attribute(INPUT_MIME_TYPE, JSON)
+                        span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
+                    if images := _filter_input_images(extracted.get("input_images"), self._config):
+                        span.set_attribute(INPUT_IMAGES, safe_json_dumps(images))
+                    # Older cores do not mask the opaque value for all input flags.
+                    if not (
+                        self._config.hide_inputs
+                        or self._config.hide_input_messages
+                        or self._config.hide_input_text
+                        or self._config.hide_input_images
+                    ):
+                        if value := extracted["eval_input"]:
+                            span.set_attribute(INPUT_VALUE, safe_json_dumps(value))
+                        elif _has_only_image_parts(data.get("contents", [])):
+                            # Image-only spans historically use the SDK's request JSON.
+                            span.set_attribute(INPUT_VALUE, safe_json_dumps(data))
+            except Exception:
+                # Instrumentation must not replace the SDK result or export a raw fallback.
+                logger.debug("Could not extract Vertex request attributes")
         try:
-            _update_span(request, span)
+            if isinstance(request, (v1.PredictRequest, v1beta1.PredictRequest)):
+                _update_predict_request(request, span, self._config)
+            else:
+                _update_span(request, span, self._config)
         except BaseException:
             pass
         try:
@@ -319,52 +330,55 @@ def _use_span(span: Span) -> Callable[[], ContextManager[Span]]:
 
 
 def _finish(span: Span, result: Any) -> None:
-    if isinstance(result, BaseException):
-        span.record_exception(result)
-        span.set_status(Status(StatusCode.ERROR, f"{type(result).__name__}: {result}"))
-        span.end()
-        return
-
-    if isinstance(result, proto.Message):
-        raw_output = result.__class__.to_dict(result)
-        span.set_attribute(OUTPUT_VALUE, safe_json_dumps(raw_output))
-
-        if isinstance(result, v1.CountTokensResponse):
-            output = result.total_tokens
-        elif isinstance(result, v1.GenerateContentResponse):
-            output = result.candidates[0].content.parts[0].text
-            output = safe_json_dumps(output)
-        else:
-            output = result.__class__.to_dict(result)
-
-            predictions = output.get("predictions", [])
-            for idx, prediction in enumerate(predictions):
-                if (
-                    isinstance(prediction, dict)
-                    and "embeddings" in prediction
-                    and isinstance(prediction["embeddings"], dict)
-                ):
-                    output = prediction["embeddings"]
-                    vector = output.get("values")
-                    span.set_attribute(GEN_AI_SPAN_KIND, EMBEDDING)
-                    span.set_attribute(EMBEDDING_EMBEDDINGS, safe_json_dumps(output))
-                    span.set_attribute(
-                        f"{EMBEDDING_EMBEDDINGS}.{idx}.{EMBEDDING_VECTOR}",
-                        safe_json_dumps(vector),
-                    )
-
-        span.set_attribute(OUTPUT_VALUE, safe_json_dumps(output))
-        span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-
-    elif result is not None:
-        span.set_attribute(OUTPUT_VALUE, safe_json_dumps(result))
-        span.set_attribute(OUTPUT_VALUE, safe_json_dumps(result))
     try:
+        if isinstance(result, BaseException):
+            span.record_exception(result)
+            span.set_status(Status(StatusCode.ERROR, f"{type(result).__name__}: {result}"))
+            return
+
+        # The RPC succeeded even if response attribute extraction fails.
+        span.set_status(Status(StatusCode.OK))
+        if isinstance(result, proto.Message):
+            raw_output = result.__class__.to_dict(result)
+            span.set_attribute(OUTPUT_VALUE, safe_json_dumps(raw_output))
+            output = raw_output
+
+            if isinstance(result, v1.CountTokensResponse):
+                output = result.total_tokens
+            elif isinstance(result, v1.GenerateContentResponse):
+                # Safety blocks may omit candidates or parts. Keep the raw
+                # response for these cases and for non-text (e.g. tool) parts.
+                if result.candidates:
+                    parts = result.candidates[0].content.parts
+                    if parts and parts[0].text:
+                        output = safe_json_dumps(parts[0].text)
+            else:
+                predictions = output.get("predictions", [])
+                for idx, prediction in enumerate(predictions):
+                    if (
+                        isinstance(prediction, dict)
+                        and "embeddings" in prediction
+                        and isinstance(prediction["embeddings"], dict)
+                    ):
+                        output = prediction["embeddings"]
+                        vector = output.get("values")
+                        span.set_attribute(GEN_AI_SPAN_KIND, EMBEDDING)
+                        span.set_attribute(EMBEDDING_EMBEDDINGS, safe_json_dumps(output))
+                        span.set_attribute(
+                            f"{EMBEDDING_EMBEDDINGS}.{idx}.{EMBEDDING_VECTOR}",
+                            safe_json_dumps(vector),
+                        )
+
+            span.set_attribute(OUTPUT_VALUE, safe_json_dumps(output))
+            span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+
+        elif result is not None:
+            span.set_attribute(OUTPUT_VALUE, safe_json_dumps(result))
         _update_span(result, span)
     except BaseException as exc:
         logger.exception(str(exc))
-    span.set_status(Status(StatusCode.OK))
-    span.end()
+    finally:
+        span.end()
 
 
 def _get_prediction_service_request(args: Iterable[Any]) -> Optional[proto.Message]:
@@ -375,12 +389,12 @@ def _get_prediction_service_request(args: Iterable[Any]) -> Optional[proto.Messa
 
 
 @singledispatch
-def _update_span(obj: Any, span: Span) -> None: ...
+def _update_span(obj: Any, span: Span, config: Optional[TraceConfig] = None) -> None: ...
 
 
 @_update_span.register(v1.GenerateContentRequest)
 @_update_span.register(v1beta1.GenerateContentRequest)
-def _(req: GenerateContentRequest, span: Span) -> None:
+def _(req: GenerateContentRequest, span: Span, config: Optional[TraceConfig] = None) -> None:
     span.set_attribute(GEN_AI_REQUEST_MODEL, req.model)
     span.set_attribute(
         GEN_AI_REQUEST_PARAMETERS,
@@ -396,18 +410,18 @@ def _(req: GenerateContentRequest, span: Span) -> None:
     if (system_instruction := req.system_instruction).parts:
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system"):
+        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system", config=config):
             span.set_attribute(k, v)
     for content in cast(Iterable[Content], req.contents):
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(content, prefix):
+        for k, v in _parse_content(content, prefix, config=config):
             span.set_attribute(k, v)
 
 
 @_update_span.register(v1.GenerateContentResponse)
 @_update_span.register(v1beta1.GenerateContentResponse)
-def _(resp: GenerateContentResponse, span: Span) -> None:
+def _(resp: GenerateContentResponse, span: Span, config: Optional[TraceConfig] = None) -> None:
     for k, v in _parse_usage_metadata(resp.usage_metadata):
         span.set_attribute(k, v)
     for candidate in cast(Iterable[Candidate], resp.candidates):
@@ -416,30 +430,31 @@ def _(resp: GenerateContentResponse, span: Span) -> None:
             span.set_attribute(k, v)
 
 
-@_update_span.register(v1.PredictRequest)
-def _(req: PredictRequest, span: Span) -> None:
-    """
-    Extract and set attributes from PredictRequest onto the span.
-
-    Args:
-        req: a PredictRequest proto.Message
-        span: the OpenTelemetry span to update with attributes
-    """
+def _update_predict_request(
+    req: Union[PredictRequest, v1beta1.PredictRequest], span: Span, config: TraceConfig
+) -> None:
+    """Record only the typed prompts recognized by the legacy prediction API."""
     if req.endpoint:
         span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
         span.set_attribute("prediction.endpoint", req.endpoint)
 
-    if req.instances:
-        for idx, instance in enumerate(req.instances):
-            if prompt := instance.get("prompt"):
-                span.set_attribute(
-                    f"{GEN_AI_INPUT_MESSAGES}.{idx}.{MESSAGE_CONTENT}",
-                    safe_json_dumps(prompt),
-                )
-                span.set_attribute(
-                    f"{GEN_AI_INPUT_MESSAGES}.{idx}.{MESSAGE_ROLE}",
-                    "user",
-                )
+    prompts = []
+    for idx, instance in enumerate(req.instances):
+        if not isinstance(instance, Mapping):
+            continue
+        # Text generation and embedding models use content instead of prompt.
+        prompt = instance.get("prompt" if "prompt" in instance else "content")
+        if not isinstance(prompt, str) or not prompt:
+            continue
+        prefix = f"{GEN_AI_INPUT_MESSAGES}.{idx}"
+        span.set_attribute(f"{prefix}.{MESSAGE_CONTENT}", safe_json_dumps(prompt))
+        span.set_attribute(f"{prefix}.{MESSAGE_ROLE}", "user")
+        prompts.append(prompt)
+
+    if prompts and not (config.hide_input_messages or config.hide_input_text):
+        # The span applies the installed core's hide_inputs value and MIME policy.
+        span.set_attribute(INPUT_VALUE, "\n".join(prompts))
+        span.set_attribute(INPUT_MIME_TYPE, "text/plain")
 
 
 @_update_span.register(v1.PredictResponse)
@@ -498,6 +513,7 @@ def _parse_content(
     content: Content,
     prefix: str = "",
     role_override: Optional[str] = None,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -527,7 +543,7 @@ def _parse_content(
                 f"{prefix}{MESSAGE_CONTENT}",
                 safe_json_dumps(function_response.get("response") or {}),
             )
-    yield from _parse_parts(parts, prefix)
+    yield from _parse_parts(parts, prefix, config=config)
     yield from _parse_tool_calls(parts, prefix)
 
 
@@ -566,6 +582,7 @@ def _parse_tool_calls(
 def _parse_parts(
     parts: Iterable[Part],
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -580,14 +597,37 @@ def _parse_parts(
     """
     for j, part in enumerate(parts):
         inner_prefix = f"{prefix}{MESSAGE_CONTENTS}.{j}."
-        for k, v in _parse_part(part, inner_prefix):
+        for k, v in _parse_part(part, inner_prefix, config=config):
             yield k, v
+
+
+def _filter_input_images(
+    images: Optional[List[Any]],
+    config: Optional[TraceConfig],
+) -> Optional[List[Any]]:
+    if not images:
+        return None
+    if config is not None and (
+        config.hide_inputs or config.hide_input_messages or config.hide_input_images
+    ):
+        return None
+    max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+    if max_len is None:
+        return images
+    out = []
+    for img in images:
+        if isinstance(img, str) and img.startswith("data:image") and len(img) > max_len:
+            out.append(REDACTED_VALUE)
+        else:
+            out.append(img)
+    return out
 
 
 @stop_on_exception
 def _parse_part(
     part: Part,
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -605,14 +645,23 @@ def _parse_part(
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", part.text
     elif part.inline_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield (
-            f"{prefix}{MESSAGE_CONTENT_IMAGE}",
-            f"data:{part.inline_data.mime_type};"
-            f"base64,{base64.b64encode(part.inline_data.data).decode()}",
-        )
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            data_uri = (
+                f"data:{part.inline_data.mime_type};"
+                f"base64,{base64.b64encode(part.inline_data.data).decode()}"
+            )
+            max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+            if max_len is not None and len(data_uri) > max_len:
+                data_uri = REDACTED_VALUE
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", data_uri
     elif part.file_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
     elif part.file_data.mime_type.startswith("audio"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "audio"
         yield f"{prefix}{MESSAGE_CONTENT_AUDIO}", part.file_data.file_uri
@@ -636,65 +685,84 @@ def _role(role: str) -> str:
     return role
 
 
+def _has_only_image_parts(contents):
+    if not contents:
+        return False
+    for content in contents:
+        parts = content.get("parts")
+        if not parts:
+            return False
+        for part in parts:
+            file = part.get("file_data") or {}
+            inline = part.get("inline_data") or {}
+            if not (
+                (
+                    file.get("file_uri")
+                    and file.get("mime_type", "").startswith("image/")
+                )
+                or (
+                    inline.get("data")
+                    and inline.get("mime_type", "").startswith("image/")
+                )
+            ):
+                return False
+    return True
+
+
 def _extract_image_data(messages):
     try:
         input_images = []
         filtered_messages = []
         eval_input = []
-        query = ""
 
-        if isinstance(messages, list):
-            for message in messages:
-                filtered_parts = []
-                content = message.get("parts", [])
+        if not isinstance(messages, list):
+            return {}
+        for message in messages:
+            filtered_parts = []
+            content = message.get("parts", [])
 
-                # Handle both string and list content
-                if isinstance(content, str):
-                    filtered_messages.append(message)
-                    eval_input.append(content)
-                    continue
+            # Handle both string and list content
+            if isinstance(content, str):
+                filtered_messages.append(message)
+                eval_input.append(content)
+                continue
 
-                elif isinstance(content, list):
-                    for item in content:
-                        if isinstance(item, dict):
-                            if "text" in item:
-                                filtered_parts.append(item)
-                                if item.get("text"):
-                                    eval_input.append(str(item.get("text")))
-                            if "file_data" in item:
-                                if (
-                                    item.get("file_data", {}).get("mime_type")
-                                    == "image/jpeg"
-                                ):
-                                    input_images.append(
-                                        item.get("file_data", {}).get("file_uri")
-                                    )
+            elif isinstance(content, list):
+                for item in content:
+                    if not isinstance(item, dict):
+                        return {}
+                    if "text" in item:
+                        filtered_parts.append(item)
+                        if item.get("text"):
+                            eval_input.append(str(item.get("text")))
+                    if "file_data" in item:
+                        if (
+                            item.get("file_data", {}).get("mime_type")
+                            == "image/jpeg"
+                        ):
+                            input_images.append(
+                                item.get("file_data", {}).get("file_uri")
+                            )
 
-                # Create new message with only parts
-                if filtered_parts:
-                    filtered_message = {
-                        "role": message.get("role"),
-                        "parts": filtered_parts,
-                    }
-                    filtered_messages.append(filtered_message)
+            else:
+                return {}
 
-        if eval_input and len(eval_input) > 0:
-            query = eval_input[0]
+            # Create new message with only parts
+            if filtered_parts:
+                filtered_message = {
+                    "role": message.get("role"),
+                    "parts": filtered_parts,
+                }
+                filtered_messages.append(filtered_message)
 
         return {
             "input_images": input_images if input_images else None,
             "filtered_messages": filtered_messages if filtered_messages else None,
             "eval_input": " | ".join(eval_input),
-            "query": query,
         }
-    except Exception as e:
-        print(f"Error in _extract_image_data: {e}")
-        return {
-            "input_images": input_images,
-            "filtered_messages": messages,
-            "eval_input": "",
-            "query": query,
-        }
+    except Exception:
+        # Do not substitute the original messages for a failed extraction.
+        return {}
 
 
 IMAGE_URL = ImageAttributes.IMAGE_URL
