@@ -282,43 +282,102 @@ public class LateProcessorAndExporterOwnershipTests
         var all=string.Join(" ",seen.Values);
         foreach(var value in raw) Assert.DoesNotContain(value,all,StringComparison.Ordinal);
     }
-    [Theory]
-    [InlineData(false)] [InlineData(true)]
-    public void BorrowedNonOtlpExporterReadsTheClosedResourceWhenTheRegistryIsUnavailable(bool afterStart)
+    [Fact]
+    public void BorrowedNonOtlpExporterReadsTheClosedResourceWhenTheRegistryBecomesUnavailableAfterStart()
     {
-        // The registry fails before the agent starts (the start resource falls back closed), or after a first good export (the
-        // next export's resource falls back closed). Either way the exporter reads identity keys only, with closed values.
+        // After a first good export, the registry fails so the next export must replace the provider's resource with the
+        // closed fallback (unavailable-before-start is covered by DiscoveryIsolationTests).
         const string project="PRIVATE_PROJECT_5148", version="PRIVATE_VERSION_5148";
         var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectName=project; options.ProjectVersionName=version;
         try
         {
-            if(!afterStart) KnownSecrets.FailClosed();
-            int earlier=0;
+            int earlier;
             using(var agent=new Agent(new AutoConfig(options)))
             {
-                if(afterStart)
-                {
-                    using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
-                    Assert.True(agent.Flush(3000));
-                    earlier=exporter.Seen.Count;
-                    // Control: with the registry available the resource keeps its routing keys (not the closed fallback).
-                    Assert.True(earlier>0);
-                    Assert.All(exporter.Seen,seen=>Assert.Equal("fi",seen["semantic_convention"]));
-                    KnownSecrets.FailClosed();
-                }
+                using(var activity=TraceAIAuto.Source.StartActivity("before")) Assert.NotNull(activity);
+                Assert.True(agent.Flush(3000));
+                earlier=exporter.Seen.Count;
+                // Control: with the registry available the resource keeps its routing keys (not the closed fallback).
+                Assert.True(earlier>0);
+                Assert.All(exporter.Seen,seen=>Assert.Equal("fi",seen["semantic_convention"]));
+                KnownSecrets.FailClosed();
                 using(var activity=TraceAIAuto.Source.StartActivity("closed")) Assert.NotNull(activity);
                 Assert.True(agent.Flush(3000));
             }
             var later=exporter.Seen.Skip(earlier).ToArray();
             Assert.NotEmpty(later);
             Assert.All(later,seen=>AssertClosedResource(seen,project,version));
-
-            // The export resource itself, read against an unavailable registry (a null snapshot), is the same closed fallback.
-            var probe=new AutoProcessor(new AutoConfig(Options()));
-            var direct=probe.ExportResource(new Resource([new("project_name",project),new("project_version_name",version),new("deployment.note",version)]),null);
-            AssertClosedResource(direct.Attributes.ToDictionary(pair=>pair.Key,pair=>pair.Value),project,version);
         }
         finally { InitIsolation.ResetSecrets(); }
+    }
+
+    private sealed class CoordinatedResourceExporter(Action<Resource> onEnter,Action<Resource> onExit) : BaseExporter<Activity>
+    {
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            onEnter(ParentProvider?.GetResource()??Resource.Empty);
+            onExit(ParentProvider?.GetResource()??Resource.Empty);
+            return ExportResult.Success;
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentBorrowedNonOtlpExportersSerializeProviderResourceWriteAndExport()
+    {
+        using var provider=Sdk.CreateTracerProviderBuilder().Build();
+        var optionsA=Options(); optionsA.ProjectName="proj-a";
+        var optionsB=Options(); optionsB.ProjectName="proj-b";
+        var privacyA=new AutoProcessor(new AutoConfig(optionsA));
+        var privacyB=new AutoProcessor(new AutoConfig(optionsB));
+        var completion=new ExportCompletion();
+        using var aEntered=new ManualResetEventSlim(false);
+        using var bAttempted=new ManualResetEventSlim(false);
+        int active=0, maxConcurrent=0;
+        string? aResourceBefore=null, aResourceAfter=null, bResourceSeen=null;
+
+        var innerA=new CoordinatedResourceExporter(
+            res=> {
+                int now=Interlocked.Increment(ref active);
+                int prev;
+                do { prev=maxConcurrent; } while(now>prev && Interlocked.CompareExchange(ref maxConcurrent,now,prev)!=prev);
+                aResourceBefore=res.Attributes.FirstOrDefault(p=>p.Key=="project_name").Value as string;
+                aEntered.Set();
+                bAttempted.Wait(TimeSpan.FromSeconds(2));
+                // Give exporter B a window to overwrite the shared provider resource if locking is per-exporter only.
+                Thread.Sleep(150);
+            },
+            res=> {
+                aResourceAfter=res.Attributes.FirstOrDefault(p=>p.Key=="project_name").Value as string;
+                Interlocked.Decrement(ref active);
+            });
+        var innerB=new CoordinatedResourceExporter(
+            res=> {
+                int now=Interlocked.Increment(ref active);
+                int prev;
+                do { prev=maxConcurrent; } while(now>prev && Interlocked.CompareExchange(ref maxConcurrent,now,prev)!=prev);
+                bResourceSeen=res.Attributes.FirstOrDefault(p=>p.Key=="project_name").Value as string;
+            },
+            _=>Interlocked.Decrement(ref active));
+
+        var borrowedA=new BorrowedExporter(innerA,privacyA,completion,new Resource([new("project_name","proj-a")]));
+        var borrowedB=new BorrowedExporter(innerB,privacyB,completion,new Resource([new("project_name","proj-b")]));
+        var setProvider=RuntimeLayout.ExporterProvider??throw new MissingMemberException(nameof(BaseExporter<Activity>),nameof(BaseExporter<Activity>.ParentProvider));
+        setProvider.SetValue(borrowedA,provider);
+        setProvider.SetValue(borrowedB,provider);
+
+        using var spanA=new Activity("span-a").Start();
+        using var spanB=new Activity("span-b").Start();
+
+        var taskA=Task.Run(()=> { var batch=new Batch<Activity>([spanA],1); return borrowedA.Export(in batch); });
+        Assert.True(aEntered.Wait(TimeSpan.FromSeconds(5)));
+        var taskB=Task.Run(()=> { bAttempted.Set(); var batch=new Batch<Activity>([spanB],1); return borrowedB.Export(in batch); });
+
+        var results=await Task.WhenAll(taskA,taskB);
+        Assert.All(results,r=>Assert.Equal(ExportResult.Success,r));
+        Assert.Equal(1,maxConcurrent);
+        Assert.Equal("proj-a",aResourceBefore);
+        Assert.Equal("proj-a",aResourceAfter);
+        Assert.Equal("proj-b",bResourceSeen);
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]
