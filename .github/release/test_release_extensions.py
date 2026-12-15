@@ -54,9 +54,12 @@ class ExtensionTests(unittest.TestCase):
         roast_version = re.search(r'''^\s*VERSION\s*=\s*["']([^"']+)["']''',
                                   (root / 'ruby/roast/lib/traceai/roast/version.rb').read_text(), re.M).group(1)
         gems = [p for p in release_plan.other_packages(root) if p['ecosystem'] == 'ruby']
+        openai_version = re.search(r"^\s*spec\.version\s*=\s*['\"]([^'\"]+)['\"]",
+                                   (root / 'ruby/traceai-openai/traceai-openai.gemspec').read_text(), re.M).group(1)
         self.assertEqual([(p['name'], p['version'], p['dir'], p['tag']) for p in gems], [
             ('traceai-auto', auto_version, 'ruby', f'ruby-traceai-auto-v{auto_version}'),
             ('traceai-roast', roast_version, 'ruby/roast', f'ruby-traceai-roast-v{roast_version}'),
+            ('traceai-openai', openai_version, 'ruby/traceai-openai', f'ruby-traceai-openai-v{openai_version}'),
         ])
 
     def test_ruby_auto_has_release_please_version_file_and_manifest_entry(self):
@@ -110,11 +113,11 @@ class ExtensionTests(unittest.TestCase):
     def test_both_ruby_gems_are_planned_in_the_ruby_ecosystem_without_holds(self):
         gems = [p for p in release_plan.other_packages() if p['ecosystem'] == 'ruby']
         planned = release_plan.plan(gems, {**release_plan.load_config(), 'skip': {}}, offline=True)
-        self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-roast'])
+        self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-openai', 'traceai-roast'])
         self.assertEqual(planned['skipped'], [])
         # The release config holds both gems by their ruby-scoped names, so no other registry is affected.
         held = release_plan.plan(gems, release_plan.load_config(), offline=True)
-        self.assertEqual(held['ruby'], [])
+        self.assertEqual([p['name'] for p in held['ruby']], ['traceai-openai'])
         self.assertEqual([p['name'] for p in held['skipped']], ['traceai-auto', 'traceai-roast'])
 
     def test_ruby_registry_versions_use_the_public_versions_api(self):

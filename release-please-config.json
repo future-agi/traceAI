@@ -1487,6 +1487,15 @@
       "release-type": "node",
       "component": "npm-traceai-flue",
       "package-name": "@traceai/flue"
+    },
+    "ruby/traceai-openai": {
+      "release-type": "simple",
+      "component": "ruby-traceai-openai",
+      "package-name": "traceai-openai",
+      "extra-files": [
+        "traceai-openai.gemspec",
+        "lib/traceai/openai.rb"
+      ]
     }
   }
 }

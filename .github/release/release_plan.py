@@ -273,6 +273,23 @@ def other_packages(root: Path = REPO_ROOT) -> list[dict]:
         out.append({"ecosystem": "ruby", "name": "traceai-roast", "version": version,
                     "dir": "ruby/roast", "tag": f"ruby-traceai-roast-v{version}",
                     "core": False, "changelog": None})
+    ruby_openai_gemspec = root / "ruby/traceai-openai/traceai-openai.gemspec"
+    if ruby_openai_gemspec.is_file():
+        text = ruby_openai_gemspec.read_text()
+        name_match = re.search(r"^\s*spec\.name\s*=\s*['\"]([^'\"]+)['\"]", text, re.M)
+        version_match = re.search(r"^\s*spec\.version\s*=\s*['\"]([^'\"]+)['\"]", text, re.M)
+        if not name_match or not version_match:
+            raise ValueError(f"{ruby_openai_gemspec}: missing Ruby gem name or version")
+        name, version = name_match.group(1), version_match.group(1)
+        declared = {ruby_openai_gemspec.name: version}
+        source = ruby_openai_gemspec.parent / "lib/traceai/openai.rb"
+        if source.is_file():
+            runtime = re.search(r"^\s*VERSION\s*=\s*['\"]([^'\"]+)['\"]", source.read_text(), re.M)
+            if runtime:
+                declared[str(source.relative_to(ruby_openai_gemspec.parent))] = runtime.group(1)
+        out.append({"ecosystem": "ruby", "name": name, "version": version,
+                    "dir": "ruby/traceai-openai", "tag": f"ruby-{name}-v{version}",
+                    "core": False, "changelog": "ruby/traceai-openai/CHANGELOG.md", "declared": declared})
     return out
 
 
