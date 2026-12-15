@@ -135,6 +135,15 @@
     ]
   },
   {
+    "name": "flue",
+    "package": "@traceai/flue",
+    "targets": [
+      "@flue/runtime"
+    ],
+    "manual": "Requires calling configure() from @traceai/flue before the agent runs; no import hooks are installed.",
+    "modules": []
+  },
+  {
     "name": "genkit",
     "package": "@traceai/genkit",
     "targets": [
