@@ -1496,6 +1496,13 @@
         "traceai-openai.gemspec",
         "lib/traceai/openai.rb"
       ]
+    },
+    "go/genkit": {
+      "release-type": "go",
+      "component": "go/genkit",
+      "package-name": "github.com/future-agi/traceAI/go/genkit",
+      "tag-separator": "/",
+      "initial-version": "0.1.0"
     }
   }
 }
