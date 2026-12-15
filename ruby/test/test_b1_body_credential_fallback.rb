@@ -284,7 +284,7 @@ class B1BodyCredentialFallbackTest < Minitest::Test
   end
 
 
-  def test_raw_discovery_bounds_work_and_prevents_registry_eviction_on_hostile_bodies
+  def test_raw_discovery_bounds_work_and_prevents_registry_eviction_on_large_repetitive_bodies
     prev_cfg = A.instance_variable_get(:@config)
     A.instance_variable_set(:@config, A::Config.new({}, env: {}))
     canary = "CANARY-KEEP-#{SecureRandom.hex(8)}"
