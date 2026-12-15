@@ -10,8 +10,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tarfile
 import time
 
 from release_plan import REPO_ROOT, typescript_packages
@@ -64,6 +66,24 @@ def tarball(dist: Path, package: dict) -> Path:
     return files[0].resolve()
 
 
+FORBIDDEN_TARBALL_PATH = re.compile(
+    r"(?:^|/)(?:__tests__|__mocks__|vectors)(?:/|$)|\.test\.[A-Za-z0-9]+$",
+    re.IGNORECASE,
+)
+
+
+def validate_tarball_contents(archive: Path) -> None:
+    """Reject npm tarballs that accidentally package test files or vector fixtures."""
+    with tarfile.open(archive, "r:gz") as tf:
+        members = [m.name for m in tf.getmembers() if m.isfile()]
+    offenders = [name for name in members if FORBIDDEN_TARBALL_PATH.search(name)]
+    if offenders:
+        preview = ", ".join(offenders[:10])
+        raise ValueError(
+            f"Staged tarball {archive.name} contains forbidden test/fixture files: {preview}"
+        )
+
+
 def stage(root: Path, packages: list[dict], dist: Path) -> None:
     closure = dependency_closure(packages, typescript_packages(root))
     filters = [arg for p in packages for arg in ("--filter", p["name"] + "...")]
@@ -73,7 +93,31 @@ def stage(root: Path, packages: list[dict], dist: Path) -> None:
         dest.mkdir(parents=True, exist_ok=False)
         subprocess.run(["pnpm", "--filter", package["name"], "pack", "--pack-destination", str(dest)],
                        cwd=root / "typescript", check=True)
-        tarball(dist, package)
+        validate_tarball_contents(tarball(dist, package))
+
+
+def has_commonjs_entry(manifest: dict) -> bool:
+    """Whether require() of the package root is part of its published contract.
+
+    ESM-only packages ("type": "module" with only an "import" export, such as
+    plugins loaded by hosts that use ES modules) are valid and are checked with
+    import() alone; every other package must also load with require().
+    """
+    commonjs = manifest.get("type", "commonjs") != "module"
+    exports = manifest.get("exports")
+    if exports is None:
+        return commonjs or str(manifest.get("main", "")).endswith(".cjs")
+    root = exports.get(".", exports) if isinstance(exports, dict) else exports
+    if isinstance(root, str):
+        return commonjs or root.endswith(".cjs")
+    if isinstance(root, dict):
+        if "require" in root:
+            return True
+        if "node" in root and isinstance(root["node"], dict) and "require" in root["node"]:
+            return True
+        default = root.get("default")
+        return isinstance(default, str) and (commonjs or default.endswith(".cjs"))
+    return commonjs
 
 
 def verify(root: Path, packages: list[dict], dist: Path, smoke: Path, *, offline: bool = False) -> None:
@@ -92,14 +136,24 @@ def verify(root: Path, packages: list[dict], dist: Path, smoke: Path, *, offline
             command.append("--offline")
         # Install all exact dependency tarballs together, not merely the target.
         # npm still checks semver ranges and installs real external dependencies.
-        subprocess.run([*command, *(str(tarball(dist, p)) for p in closure)], cwd=directory, check=True)
+        tarballs = [tarball(dist, p) for p in closure]
+        for archive in tarballs:
+            if archive.is_file():
+                validate_tarball_contents(archive)
+        subprocess.run([*command, *(str(archive) for archive in tarballs)], cwd=directory, check=True)
+        if not offline:
+            subprocess.run(["npm", "audit", "--omit=dev", "--audit-level=moderate"], cwd=directory, check=True)
         for staged in closure:
             installed = json.loads((directory / "node_modules" / staged["name"] / "package.json").read_text())
             if installed["version"] != staged["version"]:
                 raise ValueError(f"Installed {staged['name']} != staged workspace version {staged['version']}")
         env = {**os.environ, "NAME": package["name"]}
-        subprocess.run(["node", "-e", "const m = require(process.env.NAME); console.log('require ok:', Object.keys(m).length, 'exports')"],
-                       cwd=directory, env=env, check=True)
+        installed = json.loads((directory / "node_modules" / package["name"] / "package.json").read_text())
+        if has_commonjs_entry(installed):
+            subprocess.run(["node", "-e", "const m = require(process.env.NAME); console.log('require ok:', Object.keys(m).length, 'exports')"],
+                           cwd=directory, env=env, check=True)
+        else:
+            print(f"{package['name']}@{package['version']}: ESM-only package, checking import() only", flush=True)
         subprocess.run(["node", "--input-type=module", "-e", "import(process.env.NAME).then(m => console.log('import ok:', Object.keys(m).length, 'exports'))"],
                        cwd=directory, env=env, check=True)
 

@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   native-adapter:
     name: Native OTLP (${{ matrix.langchain4j }})
@@ -79,3 +83,4 @@ jobs:
             java/examples/quarkus-langchain4j-example/target/surefire-reports/
             java/examples/quarkus-langchain4j-example/target/failsafe-reports/
             java/examples/quarkus-langchain4j-example/target/packaged-application.log
+          retention-days: 1

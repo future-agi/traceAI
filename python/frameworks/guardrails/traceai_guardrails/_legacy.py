@@ -7,10 +7,15 @@ from fi_instrumentation import FITracer, TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from traceai_guardrails._wrap_guard_call import (
+    _AsyncParseCallableWrapper,
     _AsyncPromptCallableWrapper,
     _ParseCallableWrapper,
     _PostValidationWrapper,
     _PromptCallableWrapper,
+)
+from traceai_guardrails._wrap_stream import (
+    _AsyncStreamParseCallableWrapper,
+    _StreamParseCallableWrapper,
 )
 from traceai_guardrails.version import __version__
 from wrapt import ObjectProxy, wrap_function_wrapper
@@ -41,6 +46,9 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_guardrails_llm_providers_call",
         "_original_guardrails_async_llm_providers_call",
         "_original_guardrails_runner_step",
+        "_original_guardrails_async_runner_step",
+        "_original_guardrails_stream_runner_step",
+        "_original_guardrails_async_stream_runner_step",
         "_original_guardrails_validation_after_run",
     )
 
@@ -69,9 +77,32 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
             self._original_guardrails_runner_step = runner_module.Runner.step
             runner_wrapper = _ParseCallableWrapper(tracer=self._tracer)
             wrap_function_wrapper(
-                module=_RUNNER_MODULE,
-                name="Runner.step",
-                wrapper=runner_wrapper,
+                _RUNNER_MODULE,
+                "Runner.step",
+                runner_wrapper,
+            )
+            self._original_guardrails_async_runner_step = (
+                runner_module.AsyncRunner.async_step
+            )
+            wrap_function_wrapper(
+                _RUNNER_MODULE,
+                "AsyncRunner.async_step",
+                _AsyncParseCallableWrapper(tracer=self._tracer),
+            )
+
+            self._original_guardrails_stream_runner_step = runner_module.StreamRunner.step
+            wrap_function_wrapper(
+                _RUNNER_MODULE,
+                "StreamRunner.step",
+                _StreamParseCallableWrapper(tracer=self._tracer),
+            )
+            self._original_guardrails_async_stream_runner_step = (
+                runner_module.AsyncStreamRunner.async_step
+            )
+            wrap_function_wrapper(
+                _RUNNER_MODULE,
+                "AsyncStreamRunner.async_step",
+                _AsyncStreamParseCallableWrapper(tracer=self._tracer),
             )
 
             llm_providers_module = import_module(_LLM_PROVIDERS_MODULE)
@@ -80,18 +111,18 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
             )
             prompt_callable_wrapper = _PromptCallableWrapper(tracer=self._tracer)
             wrap_function_wrapper(
-                module=_LLM_PROVIDERS_MODULE,
-                name="PromptCallableBase.__call__",
-                wrapper=prompt_callable_wrapper,
+                _LLM_PROVIDERS_MODULE,
+                "PromptCallableBase.__call__",
+                prompt_callable_wrapper,
             )
 
             self._original_guardrails_async_llm_providers_call = (
                 llm_providers_module.AsyncPromptCallableBase.__call__
             )
             wrap_function_wrapper(
-                module=_LLM_PROVIDERS_MODULE,
-                name="AsyncPromptCallableBase.__call__",
-                wrapper=_AsyncPromptCallableWrapper(tracer=self._tracer),
+                _LLM_PROVIDERS_MODULE,
+                "AsyncPromptCallableBase.__call__",
+                _AsyncPromptCallableWrapper(tracer=self._tracer),
             )
 
             validation_module = import_module(_VALIDATION_MODULE)
@@ -100,9 +131,9 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
             )
             post_validator_wrapper = _PostValidationWrapper(tracer=self._tracer)
             wrap_function_wrapper(
-                module=_VALIDATION_MODULE,
-                name="ValidatorServiceBase.after_run_validator",
-                wrapper=post_validator_wrapper,
+                _VALIDATION_MODULE,
+                "ValidatorServiceBase.after_run_validator",
+                post_validator_wrapper,
             )
         except Exception as e:
             logger.exception(f"Failed to instrument Guardrails: {e}", exc_info=True)
@@ -139,6 +170,25 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
                 runner_module = import_module(_RUNNER_MODULE)
                 runner_module.Runner.step = self._original_guardrails_runner_step
                 self._original_guardrails_runner_step = None
+
+            if getattr(self, "_original_guardrails_async_runner_step", None) is not None:
+                runner_module = import_module(_RUNNER_MODULE)
+                runner_module.AsyncRunner.async_step = (
+                    self._original_guardrails_async_runner_step
+                )
+                self._original_guardrails_async_runner_step = None
+
+            if getattr(self, "_original_guardrails_stream_runner_step", None) is not None:
+                runner_module = import_module(_RUNNER_MODULE)
+                runner_module.StreamRunner.step = self._original_guardrails_stream_runner_step
+                self._original_guardrails_stream_runner_step = None
+
+            if getattr(self, "_original_guardrails_async_stream_runner_step", None) is not None:
+                runner_module = import_module(_RUNNER_MODULE)
+                runner_module.AsyncStreamRunner.async_step = (
+                    self._original_guardrails_async_stream_runner_step
+                )
+                self._original_guardrails_async_stream_runner_step = None
 
             if (
                 hasattr(self, "_original_guardrails_validation_after_run")

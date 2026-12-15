@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.debug("ai-evaluation is not installed")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -74,27 +74,27 @@ class HuggingFaceInstrumentor(BaseInstrumentor):
             if hasattr(huggingface_hub.InferenceClient, "text_generation"):
                 self._original_text_generation = huggingface_hub.InferenceClient.text_generation
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="InferenceClient.text_generation",
-                    wrapper=_TextGenerationWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "InferenceClient.text_generation",
+                    _TextGenerationWrapper(tracer=self._tracer),
                 )
 
             # Chat completion
             if hasattr(huggingface_hub.InferenceClient, "chat_completion"):
                 self._original_chat_completion = huggingface_hub.InferenceClient.chat_completion
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="InferenceClient.chat_completion",
-                    wrapper=_ChatCompletionWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "InferenceClient.chat_completion",
+                    _ChatCompletionWrapper(tracer=self._tracer),
                 )
 
             # Feature extraction (embeddings)
             if hasattr(huggingface_hub.InferenceClient, "feature_extraction"):
                 self._original_feature_extraction = huggingface_hub.InferenceClient.feature_extraction
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="InferenceClient.feature_extraction",
-                    wrapper=_FeatureExtractionWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "InferenceClient.feature_extraction",
+                    _FeatureExtractionWrapper(tracer=self._tracer),
                 )
 
         # Wrap AsyncInferenceClient methods
@@ -103,36 +103,36 @@ class HuggingFaceInstrumentor(BaseInstrumentor):
             if hasattr(huggingface_hub.AsyncInferenceClient, "text_generation"):
                 self._original_async_text_generation = huggingface_hub.AsyncInferenceClient.text_generation
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="AsyncInferenceClient.text_generation",
-                    wrapper=_AsyncTextGenerationWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "AsyncInferenceClient.text_generation",
+                    _AsyncTextGenerationWrapper(tracer=self._tracer),
                 )
 
             # Async chat completion
             if hasattr(huggingface_hub.AsyncInferenceClient, "chat_completion"):
                 self._original_async_chat_completion = huggingface_hub.AsyncInferenceClient.chat_completion
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="AsyncInferenceClient.chat_completion",
-                    wrapper=_AsyncChatCompletionWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "AsyncInferenceClient.chat_completion",
+                    _AsyncChatCompletionWrapper(tracer=self._tracer),
                 )
 
             # Async feature extraction
             if hasattr(huggingface_hub.AsyncInferenceClient, "feature_extraction"):
                 self._original_async_feature_extraction = huggingface_hub.AsyncInferenceClient.feature_extraction
                 wrap_function_wrapper(
-                    module="huggingface_hub",
-                    name="AsyncInferenceClient.feature_extraction",
-                    wrapper=_AsyncFeatureExtractionWrapper(tracer=self._tracer),
+                    "huggingface_hub",
+                    "AsyncInferenceClient.feature_extraction",
+                    _AsyncFeatureExtractionWrapper(tracer=self._tracer),
                 )
 
         # Wrap Protect if available
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None
