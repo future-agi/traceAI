@@ -1,7 +1,7 @@
-import sys
 from enum import Enum
 from functools import wraps
 from inspect import signature, isgeneratorfunction, unwrap
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -13,7 +13,7 @@ from typing import (
     Tuple,
 )
 
-from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
 from fi_instrumentation.fi_types import (
     FiMimeTypeValues,
     FiSpanKindValues,
@@ -26,6 +26,7 @@ from fi_instrumentation.fi_types import (
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
+from traceai_smolagents._stream import _trace_stream
 
 if TYPE_CHECKING:
     from smolagents.tools import Tool
@@ -135,6 +136,98 @@ class _TimeoutWrapper:
         return decorate
 
 
+class _RunIterator:
+    """Keep a run alive while isolating its producer context at every boundary."""
+
+    def __init__(self, iterator, span, producer_context, finish):
+        self._iterator = iterator
+        self._span = span
+        self._producer_context = producer_context
+        self._finish = finish
+        self._last = None
+        self._ended = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self._advance("__next__")
+
+    def send(self, value):
+        # Ordinary iterators support next/send(None), but not send(value).
+        return self._advance("__next__") if value is None else self._advance("send", value)
+
+    def throw(self, *args):
+        return self._advance("throw", *args)
+
+    def close(self):
+        return self._advance("close")
+
+    def _end(self):
+        if not self._ended:
+            self._ended = True
+            self._span.end()
+
+    def _advance(self, method, *args):
+        token = context_api.attach(self._producer_context)
+        try:
+            try:
+                if method == "close":
+                    try:
+                        close = self._iterator.close
+                    except AttributeError:
+                        # Releasing map/other ordinary iterators may finalize an
+                        # owned generator. Do so before restoring the consumer.
+                        self._iterator = iter(())
+                        result = None
+                    else:
+                        result = close()
+                else:
+                    result = getattr(self._iterator, method)(*args)
+            except StopIteration as stopped:
+                try:
+                    if not self._ended and method != "close":
+                        # Native runs yield their final answer; decorators may
+                        # instead return it as the generator's terminal value.
+                        self._finish(stopped.value if stopped.value is not None else self._last)
+                finally:
+                    self._end()
+                raise
+            except GeneratorExit:
+                self._end()
+                raise
+            except BaseException as exc:
+                if not self._ended:
+                    self._span.record_exception(exc)
+                    self._span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exc)))
+                self._end()
+                raise
+            else:
+                if method == "close":
+                    # Closing or abandoning a stream is not a successful run.
+                    self._end()
+                else:
+                    self._last = result
+                return result
+        finally:
+            self._producer_context = context_api.get_current()
+            context_api.detach(token)
+
+    def __del__(self):
+        try:
+            if not self._ended:
+                self.close()
+        except BaseException:
+            # Explicit close propagates errors; finalization cannot do so.
+            pass
+        finally:
+            token = context_api.attach(self._producer_context)
+            try:
+                self._iterator = None
+            finally:
+                context_api.detach(token)
+
+
 class _RunWrapper:
     def __init__(self, tracer: trace_api.Tracer) -> None:
         self._tracer = tracer
@@ -151,7 +244,7 @@ class _RunWrapper:
         span_name = f"{instance.__class__.__name__}.run"
         agent = instance
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes=dict(
                 _flatten(
@@ -168,8 +261,27 @@ class _RunWrapper:
                     }
                 )
             ),
-        ) as span:
-            agent_output = wrapped(*args, **kwargs)
+        )
+
+        def finish(agent_output):
+            if arguments.get("stream"):
+                # 1.20 yields FinalAnswerStep; older SDKs yield the answer itself.
+                try:
+                    from smolagents.memory import FinalAnswerStep
+                except ImportError:
+                    pass
+                else:
+                    if isinstance(agent_output, FinalAnswerStep):
+                        agent_output = agent_output.output
+            # A full run result carries the task and the model input messages (`steps`; up to
+            # smolagents 1.21 the field is `messages`): while an input hide setting is on, only its
+            # output is recorded.
+            if (
+                _hides_input(span)
+                and hasattr(agent_output, "output")
+                and (hasattr(agent_output, "steps") or hasattr(agent_output, "messages"))
+            ):
+                agent_output = agent_output.output
             span.set_attribute(OUTPUT_VALUE, _get_raw_output(agent_output))
             span.set_attribute(
                 GEN_AI_USAGE_INPUT_TOKENS, agent.monitor.total_input_token_count
@@ -184,7 +296,26 @@ class _RunWrapper:
             )
             span.set_status(trace_api.StatusCode.OK)
             span.set_attribute(OUTPUT_VALUE, str(agent_output))
-        return agent_output
+
+        token = context_api.attach(trace_api.set_span_in_context(span))
+        streaming = False
+        try:
+            # Keep SDK initialization and validation eager, including errors.
+            agent_output = wrapped(*args, **kwargs)
+            if arguments.get("stream") and isinstance(agent_output, Iterator):
+                iterator = _RunIterator(agent_output, span, context_api.get_current(), finish)
+                streaming = True
+                return iterator
+            finish(agent_output)
+            return agent_output
+        except BaseException as exc:
+            span.record_exception(exc)
+            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exc)))
+            raise
+        finally:
+            context_api.detach(token)
+            if not streaming:
+                span.end()
 
 
 class _StepWrapper:
@@ -222,91 +353,10 @@ class _StepWrapper:
         # functools.wraps preserves generator identity in __wrapped__, not in
         # the outer function's flags. Invoke the outer callable, never bypass it.
         if isgeneratorfunction(unwrap(wrapped)):
-            def stream():
-                span = self._tracer.start_span(span_name, attributes=attributes)
-                producer_context = trace_api.set_span_in_context(span)
-                iterator = advance = close = None
-                advance_args = ()
-                try:
-                    # An outer decorator executes eagerly while constructing
-                    # the iterator. It belongs to the producer's Step too.
-                    token = context_api.attach(producer_context)
-                    try:
-                        iterator = iter(wrapped(*args, **kwargs))
-                    finally:
-                        producer_context = context_api.get_current()
-                        context_api.detach(token)
-                    value, thrown = None, None
-                    while True:
-                        # Resume the producer's latest context, including any
-                        # still-open child span or attached values at its yield.
-                        # Protocol lookups belong to the producer as well.
-                        token = context_api.attach(producer_context)
-                        try:
-                            if thrown is not None:
-                                try:
-                                    advance = iterator.throw
-                                except AttributeError:
-                                    # Like yield from, an iterator without throw
-                                    # propagates the consumer's original error.
-                                    raise thrown[1]
-                                advance_args = thrown
-                            elif value is None:
-                                # Unwrapping the callable does not prove that its
-                                # decorator returned a generator. next/send(None)
-                                # must work for ordinary iterators such as map.
-                                advance, advance_args = next, (iterator,)
-                            else:
-                                advance, advance_args = iterator.send, (value,)
-                            try:
-                                item = advance(*advance_args)
-                            except StopIteration as stopped:
-                                finish(span, stopped.value)
-                                return stopped.value
-                        finally:
-                            producer_context = context_api.get_current()
-                            context_api.detach(token)
-
-                        try:
-                            value = yield item
-                        except GeneratorExit:
-                            token = context_api.attach(producer_context)
-                            try:
-                                try:
-                                    close = iterator.close
-                                except AttributeError:
-                                    pass
-                                else:
-                                    close()
-                            finally:
-                                producer_context = context_api.get_current()
-                                context_api.detach(token)
-                            raise
-                        except BaseException:
-                            thrown = sys.exc_info()
-                        else:
-                            thrown = None
-                except GeneratorExit:
-                    span.set_status(trace_api.StatusCode.OK)
-                    raise
-                except BaseException as exc:
-                    span.record_exception(exc)
-                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exc)))
-                    raise
-                finally:
-                    # Dropping an iterator (e.g. map) with no close method can
-                    # finalize its suspended generator. Release every owned
-                    # protocol reference under the producer's latest context,
-                    # not later when this proxy frame unwinds in the consumer.
-                    token = context_api.attach(producer_context)
-                    try:
-                        close = advance = None
-                        advance_args = ()
-                        iterator = None
-                    finally:
-                        context_api.detach(token)
-                        span.end()
-            return stream()
+            return _trace_stream(
+                self._tracer, span_name, attributes,
+                lambda: wrapped(*args, **kwargs), finish,
+            )
         with self._tracer.start_as_current_span(span_name, attributes=attributes) as span:
             result = wrapped(*args, **kwargs)
             finish(span, result)
@@ -418,10 +468,20 @@ def _input_value_and_mime_type(
     yield INPUT_VALUE, safe_json_dumps(arguments)
 
 
+class _Media:
+    """The shared attachment manager and its local restrictions (None manager: capture off)."""
+
+    __slots__ = ("manager", "trace_config", "capture")
+
+    def __init__(self, manager: Any = None, trace_config: Any = None, capture: Any = None) -> None:
+        self.manager, self.trace_config, self.capture = manager, trace_config, capture
+
+
 class _ModelWrapper:
-    def __init__(self, tracer: trace_api.Tracer, method_name: str = "__call__") -> None:
+    def __init__(self, tracer: trace_api.Tracer, method_name: str = "__call__", media: Any = None) -> None:
         self._tracer = tracer
         self._method_name = method_name
+        self._media = media if media is not None else _Media()
 
     def __call__(
         self,
@@ -446,7 +506,20 @@ class _ModelWrapper:
                 **dict(_get_raw_input(args, **kwargs)),
             },
         ) as span:
-            output_message = wrapped(*args, **kwargs)
+            owner_token = None
+            if self._media.manager is not None:
+                from traceai_smolagents._attachments import capture_model_images, owner_context
+
+                if capture_model_images(self._media.manager, span, arguments.get("messages"),
+                                        trace_config=self._media.trace_config, capture=self._media.capture):
+                    # These images are captured here (now or on an earlier call); a provider
+                    # adapter below must not upload them again.
+                    owner_token = context_api.attach(owner_context())
+            try:
+                output_message = wrapped(*args, **kwargs)
+            finally:
+                if owner_token is not None:
+                    context_api.detach(owner_token)
             span.set_status(trace_api.StatusCode.OK)
             span.set_attribute(OUTPUT_VALUE, _get_raw_output(output_message))
             # Modern SDKs return usage on ChatMessage; historical releases
@@ -472,9 +545,116 @@ class _ModelWrapper:
         return output_message
 
 
-class _ToolCallWrapper:
-    def __init__(self, tracer: trace_api.Tracer) -> None:
+class _ModelStreamAccumulator:
+    """Keep output fragments, not SDK response objects or transport handles."""
+
+    def __init__(self, hide_raw_output: bool = False) -> None:
+        self._hide_raw_output = hide_raw_output
+        self._content: list[str] = []
+        self._tools: dict[int, dict[str, Any]] = {}
+        self._input_tokens: Optional[int] = None
+        self._output_tokens: Optional[int] = None
+
+    def add(self, chunk: Any) -> None:
+        if isinstance(content := getattr(chunk, "content", None), str):
+            self._content.append(content)
+        # smolagents exposes incremental usage (including per-token local
+        # models), not running totals. Absence must not become a zero count.
+        usage = getattr(chunk, "token_usage", None)
+        if isinstance(count := getattr(usage, "input_tokens", None), int):
+            self._input_tokens = (self._input_tokens or 0) + count
+        if isinstance(count := getattr(usage, "output_tokens", None), int):
+            self._output_tokens = (self._output_tokens or 0) + count
+        for delta in getattr(chunk, "tool_calls", None) or []:
+            index = getattr(delta, "index", None)
+            if not isinstance(index, int):
+                continue
+            tool = self._tools.setdefault(index, {
+                "id": "", "type": "function", "function": {"name": "", "arguments": ""},
+            })
+            for field in ("id", "type"):
+                if isinstance(value := getattr(delta, field, None), str) and value:
+                    tool[field] = value
+            function = getattr(delta, "function", None)
+            # The framework treats a function name as a replacement and
+            # arguments as fragments, grouped by the provider's tool index.
+            if isinstance(name := getattr(function, "name", None), str) and name:
+                tool["function"]["name"] = name
+            if isinstance(arguments := getattr(function, "arguments", None), str):
+                tool["function"]["arguments"] += arguments
+
+    def finish(self, span: trace_api.Span) -> None:
+        output = {
+            "role": "assistant", "content": "".join(self._content),
+            "tool_calls": list(self._tools.values()),
+        }
+        message = SimpleNamespace(
+            role=output["role"], content=output["content"],
+            tool_calls=[SimpleNamespace(
+                id=tool["id"], function=SimpleNamespace(**tool["function"]),
+            ) for tool in self._tools.values()],
+        )
+        # The raw JSON duplicates message content. FITracer only masks the
+        # structured fields for granular message/text privacy settings.
+        if not self._hide_raw_output:
+            span.set_attribute(OUTPUT_VALUE, safe_json_dumps(output))
+            span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+        span.set_attributes(dict(_llm_output_messages(message)))
+        if self._input_tokens is not None:
+            span.set_attribute(GEN_AI_USAGE_INPUT_TOKENS, self._input_tokens)
+        if self._output_tokens is not None:
+            span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, self._output_tokens)
+        if self._input_tokens is not None and self._output_tokens is not None:
+            span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, self._input_tokens + self._output_tokens)
+
+
+class _ModelStreamWrapper:
+    def __init__(self, tracer: trace_api.Tracer, config: TraceConfig) -> None:
         self._tracer = tracer
+        self._config = config
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            return wrapped(*args, **kwargs)
+        arguments = _bind_arguments(wrapped, *args, **kwargs)
+        # input.value is the entire request (including text and image bytes),
+        # not just the fields FITracer masks for granular privacy flags.
+        hide_raw_input = any((
+            self._config.hide_input_messages, self._config.hide_input_text,
+            self._config.hide_input_images,
+        ))
+        attributes = {
+            GEN_AI_SPAN_KIND: LLM,
+            **({} if hide_raw_input else dict(_input_value_and_mime_type(arguments))),
+            **dict(_llm_invocation_parameters(instance, arguments)),
+            **dict(_llm_input_messages(arguments.get("messages", []))),
+            **dict(_llm_tools(arguments.get("tools_to_call_from", []))),
+            **dict(get_attributes_from_context()),
+            **({} if hide_raw_input else dict(_get_raw_input(args, **kwargs))),
+        }
+        if (model_id := getattr(instance, "model_id", None)) is not None:
+            attributes[GEN_AI_REQUEST_MODEL] = model_id
+        accumulator = _ModelStreamAccumulator(
+            hide_raw_output=self._config.hide_output_messages or self._config.hide_output_text
+        )
+        return _trace_stream(
+            self._tracer, f"{instance.__class__.__name__}.generate_stream", attributes,
+            lambda: wrapped(*args, **kwargs),
+            lambda span, result: span.set_status(trace_api.StatusCode.OK),
+            on_chunk=accumulator.add, on_end=accumulator.finish,
+        )
+
+
+class _ToolCallWrapper:
+    def __init__(self, tracer: trace_api.Tracer, media: Any = None) -> None:
+        self._tracer = tracer
+        self._media = media if media is not None else _Media()
 
     def __call__(
         self,
@@ -501,6 +681,11 @@ class _ToolCallWrapper:
             },
         ) as span:
             response = wrapped(*args, **kwargs)
+            if self._media.manager is not None:
+                from traceai_smolagents._attachments import capture_tool_image
+
+                capture_tool_image(self._media.manager, span, response,
+                                   trace_config=self._media.trace_config, capture=self._media.capture)
             span.set_attribute(OUTPUT_VALUE, _get_raw_output(response))
             span.set_status(trace_api.StatusCode.OK)
             span.set_attributes(
@@ -536,6 +721,14 @@ def _get_raw_input(args: Any, **kwargs: Any) -> Iterator[Tuple[str, Any]]:
     raw_input = safe_json_dumps({"args": _to_dict(args), **(_to_dict(kwargs) or {})})
 
     yield INPUT_VALUE, raw_input
+
+
+def _hides_input(span: Any) -> bool:
+    config = getattr(span, "_self_config", None)
+    return any(
+        getattr(config, name, False)
+        for name in ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
+    )
 
 
 def _get_raw_output(response: Any):

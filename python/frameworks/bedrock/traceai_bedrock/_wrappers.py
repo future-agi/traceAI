@@ -9,9 +9,14 @@ from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import Status, StatusCode, Tracer
 
 from traceai_bedrock._attribute_extractor import AttributeExtractor
+from traceai_bedrock._proxy import _no_err
 from traceai_bedrock._rag_wrappers import _RagEventStream
 from traceai_bedrock._response_accumulator import _ResponseAccumulator
 from traceai_bedrock.utils import _EventStream, _use_span
+from traceai_bedrock.utils._invoke_model_stream import (
+    _InvokeModelEventStream,
+    _InvokeModelStreamCallback,
+)
 from traceai_bedrock.utils.anthropic._messages import (
     _AnthropicMessagesCallback,
 )
@@ -47,25 +52,52 @@ class _InvokeModelWithResponseStream(_WithTracer):
         with self._tracer.start_as_current_span(
             self._name,
             end_on_exit=False,
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
-            response = wrapped(*args, **kwargs)
             from botocore.eventstream import EventStream
 
-            kwargs["body"] = json.loads(kwargs["body"])
+            # Do not mutate the caller's kwargs or read a file-like request body.
+            # Parsing for telemetry must not prevent a valid provider invocation.
+            body = None
+            if isinstance(raw_body := kwargs.get("body"), (str, bytes, bytearray)):
+                try:
+                    body = json.loads(raw_body)
+                except (TypeError, ValueError):
+                    pass
+            request = {**kwargs, "body": body}
+            callback: Callable[[Any], Any]
+            stream_type: type[_EventStream]
+            if isinstance(body, dict) and "anthropic_version" in body:
+                callback = _AnthropicMessagesCallback(span, request)
+                stream_type = _EventStream
+            else:
+                callback = _InvokeModelStreamCallback(span, request)
+                stream_type = _InvokeModelEventStream
+            try:
+                response = wrapped(*args, **kwargs)
+            except BaseException as exc:
+                callback(exc)
+                raise
             if isinstance(response["body"], EventStream):
-                if "anthropic_version" in kwargs["body"]:
-                    response["body"] = _EventStream(
-                        response["body"],
-                        _AnthropicMessagesCallback(span, kwargs),
-                        _use_span(span),
-                    )
-                    return response
-            span.set_attribute(GEN_AI_REQUEST_PARAMETERS, kwargs["body"])
-            span.set_attribute(INPUT_MIME_TYPE, JSON)
-            span.set_attribute(INPUT_VALUE, kwargs["body"])
-            span.set_attribute(GEN_AI_SPAN_KIND, LLM)
-            span.end()
+                response["body"] = stream_type(response["body"], callback, _use_span(span))
+            else:
+                callback(StopIteration())
             return response
+
+
+class _AgentEventStream(_EventStream):
+    """Finalize agent telemetry when the caller closes without exhausting the stream."""
+
+    def close(self) -> Any:
+        callback = _no_err(self._self_callback)
+        try:
+            result = self.__wrapped__.close()
+        except BaseException as exc:
+            callback(exc)
+            raise
+        callback(StopIteration())
+        return result
 
 
 class _InvokeAgentWithResponseStream(_WithTracer):
@@ -95,7 +127,7 @@ class _InvokeAgentWithResponseStream(_WithTracer):
             span.set_attributes({k: v for k, v in attributes.items() if v is not None})
             try:
                 response = wrapped(*args, **kwargs)
-                response["completion"] = _EventStream(
+                response["completion"] = _AgentEventStream(
                     response["completion"],
                     _ResponseAccumulator(span, self._tracer, kwargs),
                     _use_span(span),

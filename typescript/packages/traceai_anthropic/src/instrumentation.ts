@@ -17,7 +17,7 @@ import {
 } from "@opentelemetry/api";
 import { SemanticConventions, FISpanKind, LLMProvider, MimeType } from "@traceai/fi-semantic-conventions";
 import { isTracingSuppressed } from "@opentelemetry/core";
-import { FITracer, safelyJSONStringify, TraceConfigOptions } from "@traceai/fi-core";
+import { FITracer, generateTraceConfig, safelyJSONStringify, TraceConfigOptions } from "@traceai/fi-core";
 import { VERSION } from "./version";
 import {
     getAnthropicInputMessagesAttributes,
@@ -30,10 +30,39 @@ import { type MessageStreamEvent } from "@anthropic-ai/sdk/resources/messages";
 import { Stream } from "@anthropic-ai/sdk/streaming";
 
 const MODULE_NAME = "@anthropic-ai/sdk";
-let _isFIPatched = false;
+const BEDROCK_MODULE = "@anthropic-ai/bedrock-sdk";
+const VERTEX_MODULE = "@anthropic-ai/vertex-sdk";
+// Key ownership by the concrete target, not the module namespace: ESM aliases
+// can share Messages, and frozen namespaces cannot carry a fiPatched flag.
+const patchedMessages = new Map<Anthropic.Messages, {
+  owner: AnthropicInstrumentation;
+  moduleExports: typeof Anthropic;
+  create: Anthropic.Messages["create"];
+  generation: symbol;
+  /** The hosted-client module whose loader installed this patch, if any. */
+  hostedBy?: unknown;
+  /** Other modules that resolve to this Messages class and were marked as ours. */
+  sharedWith: Set<object>;
+}>();
+
+/**
+ * Marks a module whose Messages class this instrumentation already patched through another module.
+ * The automatic loader looks for a change of the module's `_fiPatched` marker to tell its own patch
+ * from an application-owned one; a second module over the same class changes nothing else.
+ */
+const SHARED_PATCH = "_fiPatched";
+function markShared(module: unknown, patch: { sharedWith: Set<object> }): void {
+  if (!module || (typeof module !== "object" && typeof module !== "function")) return;
+  try {
+    Object.defineProperty(module, SHARED_PATCH, { value: true, configurable: true, enumerable: false });
+    patch.sharedWith.add(module as object);
+  } catch {
+    // A frozen module cannot carry the marker; spans are still recorded.
+  }
+}
 
 export function isPatched() {
-  return _isFIPatched;
+  return patchedMessages.size > 0;
 }
 
 function getExecContext(span: Span) {
@@ -46,6 +75,79 @@ function getExecContext(span: Span) {
   //   diag.debug("Tracing is suppressed. Span will not be exported or set in context for children.");
   // }
   return execContext;
+}
+
+/** The cloud-hosted Anthropic clients share the base SDK's Messages class. */
+const PROVIDER_BEDROCK = "aws.bedrock";
+const PROVIDER_VERTEX = "gcp.vertex_ai";
+
+/** Which provider a Messages resource talks to, from its owning client. */
+function providerOf(messages: unknown): string {
+  const client = (messages as { _client?: object } | undefined)?._client;
+  if (!client || typeof client !== "object") return LLMProvider.ANTHROPIC;
+  const name = (client.constructor as { name?: string } | undefined)?.name;
+  if (name === "AnthropicBedrock" || (name !== "AnthropicVertex" && "awsRegion" in client)) return PROVIDER_BEDROCK;
+  if (name === "AnthropicVertex" || ("projectId" in client && "region" in client)) return PROVIDER_VERTEX;
+  return LLMProvider.ANTHROPIC;
+}
+
+/**
+ * A transport that is never used: a probe client is only built to read its Messages class, so
+ * any request it could make fails here instead of reaching the network.
+ */
+const probeFetch = async () => {
+  throw new Error("@traceai/anthropic: the probe client sends no requests");
+};
+
+/**
+ * The module object of a cloud-hosted client package, and how to build a client from it that does no
+ * I/O and reads no credentials. The Vertex client starts Google credential discovery in its
+ * constructor unless it is given an auth object, so it gets a stub whose `getClient` never rejects;
+ * the Bedrock client gets placeholder keys, so no AWS credential chain is consulted.
+ */
+function hostedClient(moduleExports: any): { className: string; probe: Record<string, unknown> } | undefined {
+  if (typeof moduleExports?.AnthropicBedrock === "function") {
+    return {
+      className: "AnthropicBedrock",
+      probe: { awsRegion: "us-east-1", awsAccessKey: "traceai-probe", awsSecretKey: "traceai-probe", maxRetries: 0, fetch: probeFetch },
+    };
+  }
+  if (typeof moduleExports?.AnthropicVertex === "function") {
+    return {
+      className: "AnthropicVertex",
+      probe: {
+        region: "us-east5", projectId: "traceai-probe", accessToken: "traceai-probe", maxRetries: 0, fetch: probeFetch,
+        googleAuth: { getClient: async () => ({}) },
+      },
+    };
+  }
+  return undefined;
+}
+
+/** What the hide settings withhold: raw objects and whole responses are held to the strictest one. */
+interface Privacy {
+  /** Any hide setting is on: the raw request and response objects are not recorded. */
+  hidesAny: boolean;
+  /** An input hide setting is on: only response-side fields are recorded as output. */
+  hidesInput: boolean;
+}
+
+function privacyOf(traceConfig?: TraceConfigOptions): Privacy {
+  const config = generateTraceConfig(traceConfig);
+  const hidesInput = !!(config.hideInputs || config.hideInputMessages || config.hideInputText || config.hideInputImages);
+  const hidesAny = hidesInput || !!(config.hideOutputs || config.hideOutputMessages || config.hideOutputText);
+  return { hidesAny, hidesInput };
+}
+
+const RESPONSE_FIELDS = ["id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "usage"] as const;
+
+/** The response-side fields of a message; anything else the object carries is left out. */
+function responseSide(message: object): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const field of RESPONSE_FIELDS) {
+    if (field in message) picked[field] = (message as Record<string, unknown>)[field];
+  }
+  return picked;
 }
 
 /**
@@ -143,21 +245,124 @@ function instrumentAPIPromise(
   return instrumented;
 }
 
-async function processInstrumentationStream(
+/** Record only events the application consumed; never drain a background tee. */
+function observeStream(span: Span, stream: Stream<MessageStreamEvent>, privacy: Privacy): Stream<MessageStreamEvent> {
+  const chunks: MessageStreamEvent[] = [];
+  let sawMessageStop = false;
+  let ended = false;
+  let pending = 0;
+  const signal = stream.controller?.signal;
+  const finish = (canceled = false, error?: unknown) => {
+    if (ended) return;
+    ended = true;
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      finishInstrumentationStream(span, chunks, sawMessageStop, canceled, privacy, error);
+    } catch {
+      // A processor/exporter failure must not replace an SDK iterator result.
+    } finally {
+      chunks.length = 0;
+    }
+  };
+  // The SDK also aborts in its generator's finally on an API error. Wait for
+  // an in-flight operation before deciding whether this was cancellation.
+  const onAbort = () => { if (!pending) finish(true); };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) finish(true);
+
+  // Legacy SDKs share this factory between Symbol.asyncIterator and tee(). It is
+  // private in the SDK's TypeScript declaration, but is a regular instance field.
+  // Observing only Symbol.asyncIterator misses tee(), which calls the factory directly.
+  const sdkStream = stream as unknown as { iterator?: () => AsyncIterator<MessageStreamEvent> };
+  const originalIterator = typeof sdkStream.iterator === "function"
+    ? sdkStream.iterator.bind(stream)
+    : stream[Symbol.asyncIterator].bind(stream);
+  let iteratorObserved = false;
+  const observeIterator = () => {
+    const iterator = originalIterator();
+    let ownsSpan = false;
+    let closed = false;
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      async next(...args: [] | [undefined]) {
+        // SDK generators claim consumption on first next(), not creation. A return
+        // or throw before that closes only this iterator, leaving the stream usable.
+        if (!closed && !iteratorObserved) {
+          iteratorObserved = true;
+          ownsSpan = true;
+        }
+        // Rejected secondary consumers cannot finish the owner's span or lose usage.
+        if (!ownsSpan) return iterator.next(...args);
+        pending++;
+        try {
+          const result = await iterator.next(...args);
+          if (result.done) {
+            finish(signal?.aborted === true);
+          } else if (!ended) {
+            chunks.push(result.value);
+            if (result.value.type === "message_stop") sawMessageStop = true;
+          }
+          return result;
+        } catch (error) {
+          const canceled = signal?.aborted === true &&
+            ["AbortError", "APIUserAbortError"].includes((error as Error)?.name);
+          finish(canceled, error);
+          throw error;
+        } finally {
+          pending--;
+          if (!pending && signal?.aborted) finish(true);
+        }
+      },
+      async return(value?: unknown) {
+        closed = true;
+        if (!ownsSpan) return iterator.return ? iterator.return(value) : { done: true as const, value };
+        pending++;
+        try {
+          return iterator.return ? await iterator.return(value) : { done: true as const, value };
+        } catch (error) {
+          finish(false, error);
+          throw error;
+        } finally {
+          pending--;
+          finish(true);
+        }
+      },
+      async throw(error?: unknown) {
+        closed = true;
+        if (!ownsSpan) {
+          if (iterator.throw) return iterator.throw(error);
+          throw error;
+        }
+        pending++;
+        try {
+          if (iterator.throw) return await iterator.throw(error);
+          throw error;
+        } finally {
+          pending--;
+          finish(true);
+        }
+      },
+    };
+  };
+  if (typeof sdkStream.iterator === "function") {
+    sdkStream.iterator = observeIterator;
+  } else {
+    // Preserve support for async iterables without the SDK's factory field.
+    stream[Symbol.asyncIterator] = observeIterator;
+  }
+  // Keep the SDK object, controller and helpers; no iterator is advanced here.
+  return stream;
+}
+
+function finishInstrumentationStream(
   span: Span,
-  receivedStream: Stream<Anthropic.MessageStreamEvent>,
-  streamForInstrumentation: AsyncIterable<MessageStreamEvent>,
+  chunks: MessageStreamEvent[],
+  sawMessageStop: boolean,
+  canceled: boolean,
+  privacy: Privacy,
+  error?: unknown,
 ) {
   try {
-    const chunks: MessageStreamEvent[] = [];
-    let sawMessageStop = false;
-    for await (const chunk of streamForInstrumentation) {
-      chunks.push(chunk);
-      if (chunk.type === "message_stop") sawMessageStop = true;
-    }
-    // The SDK ends an aborted stream quietly (no error), whether the application called
-    // stream.controller.abort() or the request signal fired. tee() shares the controller.
-    const canceled = !sawMessageStop && receivedStream.controller?.signal?.aborted === true;
     const { reconstructedMessage } = aggregateAnthropicStreamEvents(chunks);
 
     // Build output message as JSON blob
@@ -191,7 +396,8 @@ async function processInstrumentationStream(
         streamSpanAttributes[SemanticConventions.OUTPUT_VALUE] = concatenatedStreamText;
         streamSpanAttributes[SemanticConventions.OUTPUT_MIME_TYPE] = MimeType.TEXT;
     } else {
-        streamSpanAttributes[SemanticConventions.OUTPUT_VALUE] = safelyJSONStringify(reconstructedMessage) ?? "";
+        streamSpanAttributes[SemanticConventions.OUTPUT_VALUE] = safelyJSONStringify(
+          privacy.hidesInput ? responseSide(reconstructedMessage) : reconstructedMessage) ?? "";
         streamSpanAttributes[SemanticConventions.OUTPUT_MIME_TYPE] = MimeType.JSON;
     }
 
@@ -206,31 +412,26 @@ async function processInstrumentationStream(
     }
 
     if (reconstructedMessage.usage) {
-        streamSpanAttributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT] = reconstructedMessage.usage.input_tokens;
-        streamSpanAttributes[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION] = reconstructedMessage.usage.output_tokens;
-        streamSpanAttributes[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = reconstructedMessage.usage.input_tokens + reconstructedMessage.usage.output_tokens;
+        Object.assign(streamSpanAttributes, getAnthropicUsageAttributes(reconstructedMessage));
     }
 
-    span.setAttributes({
+    // The raw response is not recorded while any hide setting is on.
+    span.setAttributes(privacy.hidesAny ? streamSpanAttributes : {
         ...streamSpanAttributes,
         [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(reconstructedMessage) ?? "",
     });
-    // A cancellation is not a failure and not a completed call: leave the status unset,
-    // as the SDK's native tracing does. The attributes hold what arrived before it.
-    // A stream that ends before message_stop without a cancellation was cut short: the
-    // application sees a normal end, so only the span records the failure.
-    if (canceled) {
-      // Leave the status unset.
-    } else if (!sawMessageStop) {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: "The stream ended before message_stop." });
-    } else {
-      span.setStatus({ code: SpanStatusCode.OK });
-    }
-  } catch (streamProcessingError: unknown) {
-    diag.error("Error processing Anthropic stream for attributes", streamProcessingError);
-    span.recordException(streamProcessingError as Error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: (streamProcessingError as Error).message || "Error processing stream" });
+  } catch (attributeError: unknown) {
+    diag.error("Error recording Anthropic stream attributes", attributeError);
   } finally {
+    if (error !== undefined && !canceled) {
+      span.recordException(error as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error)?.message });
+    } else if (sawMessageStop) {
+      span.setStatus({ code: SpanStatusCode.OK });
+    } else if (!canceled) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: "The stream ended before message_stop." });
+    }
+    // Explicit cancellation is neither a completed message nor a provider error.
     span.end();
   }
 }
@@ -238,6 +439,7 @@ async function processInstrumentationStream(
 export class AnthropicInstrumentation extends InstrumentationBase{
   private fiTracer!: FITracer;
   private _traceConfig?: TraceConfigOptions;
+  private _manualModules = new Set<typeof Anthropic>();
 
   constructor({
     instrumentationConfig,
@@ -253,6 +455,16 @@ export class AnthropicInstrumentation extends InstrumentationBase{
   public override enable(): void {
     super.enable();
     this.fiTracer = new FITracer({ tracer: this.tracer, traceConfig: this._traceConfig });
+    // InstrumentationBase can call enable() before subclass fields initialize.
+    for (const module of this._manualModules ?? []) this.patch(module);
+  }
+
+  public override disable(): void {
+    super.disable();
+    // The automatic loader never sees native-ESM manual targets.
+    for (const [messagesPrototype, patch] of patchedMessages) {
+      if (patch.owner === this) this.unpatchMessages(messagesPrototype);
+    }
   }
 
   protected init(){
@@ -262,14 +474,50 @@ export class AnthropicInstrumentation extends InstrumentationBase{
       this.patch.bind(this),
       this.unpatch.bind(this),
     );
-    return module;
+    // The cloud-hosted clients build on the base SDK's Messages class but may be the only
+    // module the application loads, so each gets its own definition.
+    const hosted = (name: string) =>
+      new InstrumentationNodeModuleDefinition(name, [">=0.1.0"], this.patch.bind(this), this.unpatch.bind(this));
+    return [module, hosted(BEDROCK_MODULE), hosted(VERTEX_MODULE)];
   }
 
-  manuallyInstrument(module: typeof Anthropic) {
-    this.patch(module);
+  /** Patches the Messages class a hosted client uses, found from a probe client that does no I/O. */
+  private patchHosted(moduleExports: any, className: string, probe: Record<string, unknown>) {
+    const ClientClass = moduleExports?.[className];
+    // A client with native OpenTelemetry support traces itself.
+    if (ClientClass.prototype && "openTelemetry" in ClientClass.prototype) return moduleExports;
+    let messagesPrototype: any;
+    try {
+      // The probe carries placeholder credentials and a stub auth object, so construction reads no
+      // credential source and starts no discovery; its transport is never used.
+      messagesPrototype = Object.getPrototypeOf(new ClientClass(probe).messages);
+    } catch (error) {
+      diag.warn(`@traceai/anthropic: could not find the Messages class of ${className}`, error);
+      return moduleExports;
+    }
+    if (!messagesPrototype || typeof messagesPrototype.create !== "function") return moduleExports;
+    this.patchMessages({ Messages: { prototype: messagesPrototype } } as any, moduleExports);
+    return moduleExports;
+  }
+
+  private unpatchHosted(moduleExports: any) {
+    for (const [messagesPrototype, patch] of patchedMessages) {
+      if (patch.owner === this && patch.hostedBy === moduleExports) this.unpatchMessages(messagesPrototype);
+    }
+  }
+
+  manuallyInstrument(module: typeof Anthropic | object) {
+    this._manualModules.add(module as typeof Anthropic);
+    if (this.isEnabled()) this.patch(module as typeof Anthropic);
   }
 
   private patch(moduleExports: typeof Anthropic, moduleVersion?: string) {
+    const hosted = hostedClient(moduleExports);
+    if (hosted) return this.patchHosted(moduleExports, hosted.className, hosted.probe);
+    return this.patchMessages(moduleExports);
+  }
+
+  private patchMessages(moduleExports: typeof Anthropic, hostedBy?: unknown) {
     // Native SDK tracing owns the APIPromise, stream lifecycle and privacy options.
     // Do not wrap it, even when the client explicitly disables native telemetry.
     // Check the public capability, not just the automatic loader's version gate:
@@ -284,22 +532,26 @@ export class AnthropicInstrumentation extends InstrumentationBase{
       return moduleExports;
     }
 
-    if ((moduleExports as any).fiPatched || _isFIPatched) {
-      return moduleExports;
-    }
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const instrumentation: AnthropicInstrumentation = this;
-
-    if (!(instrumentation.fiTracer as any).tracer || (instrumentation.fiTracer as any).tracer !== instrumentation.tracer) {
-        instrumentation.fiTracer = new FITracer({ tracer: instrumentation.tracer, traceConfig: instrumentation._traceConfig });
-    }
-
     const messagesPrototype = getMessagesPrototype(moduleExports);
     if (!messagesPrototype) {
       diag.error("Anthropic.Messages.prototype not found, cannot patch messages.create.");
       return moduleExports;
     }
+    const existing = patchedMessages.get(messagesPrototype);
+    if (existing || (moduleExports as any).fiPatched) {
+      if (existing && existing.owner === this) markShared(hostedBy ?? moduleExports, existing);
+      return moduleExports;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const instrumentation: AnthropicInstrumentation = this;
 
+    if (!instrumentation.fiTracer || (instrumentation.fiTracer as any).tracer !== instrumentation.tracer) {
+        instrumentation.fiTracer = new FITracer({ tracer: instrumentation.tracer, traceConfig: instrumentation._traceConfig });
+    }
+
+    const privacy = privacyOf(instrumentation._traceConfig);
+    const previousCreate = messagesPrototype.create;
+    const generation = Symbol("messages.create");
     // Patch messages.create
     this._wrap(
       messagesPrototype,
@@ -308,20 +560,29 @@ export class AnthropicInstrumentation extends InstrumentationBase{
         // Not async: the SDK returns an APIPromise whose withResponse(), asResponse()
         // and lazy body parsing callers (including messages.stream()) depend on.
         return function patchedMessagesCreate(this: Anthropic.Messages, ...args: Parameters<Anthropic.Messages['create']>) {
+          // Retained wrappers stay inactive even after this instance is re-enabled.
+          // Unpatch removes the registration; a later patch gets a new generation.
+          if (!instrumentation.isEnabled() || patchedMessages.get(messagesPrototype)?.generation !== generation) {
+            return originalCreate.apply(this, args);
+          }
           const params = args[0] as Anthropic.MessageCreateParams;
+          // Read before the call: a hosted client rewrites the shared request body (model, stream) while building the request.
+          const streaming = params.stream === true;
           const { messages: _messages, system: _system, tools: _tools, ...invocationParameters } = params;
 
+          const provider = providerOf(this);
           const span = instrumentation.fiTracer.startSpan("Anthropic Messages Create", {
             kind: SpanKind.INTERNAL,
             attributes: {
               [SemanticConventions.FI_SPAN_KIND]: FISpanKind.LLM,
               [SemanticConventions.LLM_MODEL_NAME]: params.model,
-              [SemanticConventions.LLM_PROVIDER]: LLMProvider.ANTHROPIC,
+              [SemanticConventions.LLM_PROVIDER]: provider,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: safelyJSONStringify(invocationParameters) ?? "",
               ...getAnthropicInputMessagesAttributes(params),
               ...getAnthropicToolsAttributes(params),
-              [SemanticConventions.RAW_INPUT]: safelyJSONStringify(params) ?? "",
+              // The raw request is not recorded while any hide setting is on.
+              ...(privacy.hidesAny ? {} : { [SemanticConventions.RAW_INPUT]: safelyJSONStringify(params) ?? "" }),
             },
           });
 
@@ -338,12 +599,10 @@ export class AnthropicInstrumentation extends InstrumentationBase{
 
           const handleResult = (result: unknown) => {
             if (ended) return result;
-            if (params.stream === true) {
+            if (streaming) {
               const receivedStream = result as Stream<Anthropic.MessageStreamEvent>;
-              const [streamForInstrumentation, streamForUser] = receivedStream.tee();
               ended = true;
-              processInstrumentationStream(span, receivedStream, streamForInstrumentation);
-              return streamForUser;
+              return observeStream(span, receivedStream, privacy);
             }
             ended = true;
             const messageResponse = result as Anthropic.Message;
@@ -355,14 +614,18 @@ export class AnthropicInstrumentation extends InstrumentationBase{
                 span.setAttributes({
                   ...getAnthropicOutputMessagesAttributes(messageResponse),
                   ...getAnthropicUsageAttributes(messageResponse),
-                  [SemanticConventions.LLM_MODEL_NAME]: messageResponse.model,
+                  // A hosted client's request model is the platform's id; the response names the model itself.
+                  ...(provider === LLMProvider.ANTHROPIC ? { [SemanticConventions.LLM_MODEL_NAME]: messageResponse.model } : {}),
                   [SemanticConventions.GEN_AI_RESPONSE_MODEL]: messageResponse.model,
                   [SemanticConventions.GEN_AI_RESPONSE_ID]: messageResponse.id,
                   [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: messageResponse.stop_reason
                     ? JSON.stringify([messageResponse.stop_reason]) : "[]",
-                  [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(messageResponse) ?? "",
+                  // While an input hide setting is on only the response-side fields are recorded.
+                  [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(
+                    privacy.hidesInput ? responseSide(messageResponse) : messageResponse) ?? "",
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-                  [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(messageResponse) ?? "",
+                  // The raw response is not recorded while any hide setting is on.
+                  ...(privacy.hidesAny ? {} : { [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(messageResponse) ?? "" }),
                 });
               }
             } catch (attributeError: unknown) {
@@ -410,7 +673,15 @@ export class AnthropicInstrumentation extends InstrumentationBase{
       }
     );
 
-    _isFIPatched = true;
+    if (messagesPrototype.create === previousCreate) return moduleExports;
+    patchedMessages.set(messagesPrototype, {
+      owner: this,
+      moduleExports,
+      create: messagesPrototype.create,
+      generation,
+      hostedBy,
+      sharedWith: new Set(),
+    });
     try {
       (moduleExports as any).fiPatched = true;
     } catch (e) {
@@ -420,15 +691,29 @@ export class AnthropicInstrumentation extends InstrumentationBase{
   }
 
   private unpatch(moduleExports: typeof Anthropic & { fiPatched?: boolean }) {
+    if (hostedClient(moduleExports)) {
+      this.unpatchHosted(moduleExports);
+      return;
+    }
     const messagesPrototype = getMessagesPrototype(moduleExports);
     if (messagesPrototype) {
-      this._unwrap(messagesPrototype, "create");
+      this.unpatchMessages(messagesPrototype);
     } else {
       diag.warn("Anthropic.Messages.prototype not found during unpatch, could not unwrap messages.create.");
     }
-    _isFIPatched = false;
+  }
+
+  private unpatchMessages(messagesPrototype: Anthropic.Messages) {
+    const patch = patchedMessages.get(messagesPrototype);
+    // Loader callbacks from a different instance must not remove our wrapper.
+    if (!patch || patch.owner !== this) return;
+    if (messagesPrototype.create === patch.create) this._unwrap(messagesPrototype, "create");
+    patchedMessages.delete(messagesPrototype);
+    for (const shared of patch.sharedWith) {
+      try { delete (shared as any)[SHARED_PATCH]; } catch { /* nothing to clear */ }
+    }
     try {
-      (moduleExports as any).fiPatched = false;
+      (patch.moduleExports as any).fiPatched = false;
     } catch (e) {
       diag.warn(`Failed to unset fiPatched flag on module '${MODULE_NAME}'. This is usually not an issue. Error: ${e}`);
     }

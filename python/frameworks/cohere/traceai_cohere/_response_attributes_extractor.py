@@ -1,7 +1,7 @@
 import logging
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
-from fi_instrumentation import safe_json_dumps
+from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     MessageAttributes,
@@ -9,12 +9,17 @@ from fi_instrumentation.fi_types import (
 )
 from opentelemetry.util.types import AttributeValue
 
+from traceai_cohere._utils import _output_hidden, _to_dict
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
 class _ChatResponseAttributesExtractor:
     """Extract span attributes from Cohere chat response."""
+
+    def __init__(self, config: Optional[TraceConfig] = None) -> None:
+        self._config = config if config is not None else TraceConfig()
 
     def get_attributes(
         self,
@@ -26,20 +31,20 @@ class _ChatResponseAttributesExtractor:
             return
 
         # Token counts from meta
-        meta = response.get("meta", {})
+        meta = response.get("meta") or {}
         if "billed_units" in meta:
-            billed = meta["billed_units"]
+            billed = meta["billed_units"] or {}
             if "input_tokens" in billed:
                 yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, billed["input_tokens"]
             if "output_tokens" in billed:
                 yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, billed["output_tokens"]
 
-            total = billed.get("input_tokens", 0) + billed.get("output_tokens", 0)
+            total = (billed.get("input_tokens") or 0) + (billed.get("output_tokens") or 0)
             if total:
                 yield SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total
 
         if "tokens" in meta:
-            tokens = meta["tokens"]
+            tokens = meta["tokens"] or {}
             if "input_tokens" in tokens:
                 yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, tokens["input_tokens"]
             if "output_tokens" in tokens:
@@ -62,13 +67,19 @@ class _ChatResponseAttributesExtractor:
             yield f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}", text
             yield SpanAttributes.OUTPUT_VALUE, text
 
-        # Tool calls
+        # Tool calls. The model-generated tool names and parameters are output
+        # content under provider-prefixed keys that the core mask does not
+        # know, so they are left out here whenever any output hide setting is
+        # on. Every chat path (sync, async, sync stream, async stream) uses
+        # this extractor. The count carries no content and is kept.
         if "tool_calls" in response and response["tool_calls"]:
             tool_calls = response["tool_calls"]
             yield "cohere.tool_calls_count", len(tool_calls)
-            for i, tc in enumerate(tool_calls[:5]):  # Limit
-                yield f"cohere.tool_calls.{i}.name", tc.get("name", "")
-                yield f"cohere.tool_calls.{i}.parameters", safe_json_dumps(tc.get("parameters", {}))
+            if not _output_hidden(self._config):
+                for i, tc in enumerate(tool_calls[:5]):  # Limit
+                    tc = _to_dict(tc)
+                    yield f"cohere.tool_calls.{i}.name", tc.get("name", "")
+                    yield f"cohere.tool_calls.{i}.parameters", safe_json_dumps(tc.get("parameters", {}))
 
         # Citations
         if "citations" in response and response["citations"]:
@@ -113,6 +124,15 @@ class _EmbedResponseAttributesExtractor:
 
         # Embeddings
         embeddings = response.get("embeddings", [])
+        if isinstance(embeddings, Mapping):
+            # Typed responses use float/float_ depending on SDK version.
+            # Prefer floats when multiple representations are present; count
+            # vectors, not the number of representation keys in the mapping.
+            embeddings = next(
+                (embeddings[key] for key in ("float", "float_", "int8", "uint8", "binary", "ubinary")
+                 if embeddings.get(key) is not None),
+                [],
+            )
         if embeddings:
             yield "cohere.embeddings_count", len(embeddings)
             # First embedding info
@@ -126,6 +146,9 @@ class _EmbedResponseAttributesExtractor:
 
 class _RerankResponseAttributesExtractor:
     """Extract span attributes from Cohere rerank response."""
+
+    def __init__(self, config: Optional[TraceConfig] = None) -> None:
+        self._config = config if config is not None else TraceConfig()
 
     def get_attributes(
         self,
@@ -157,17 +180,22 @@ class _RerankResponseAttributesExtractor:
         results = response.get("results", [])
         yield "cohere.results_count", len(results)
 
-        # Extract relevance scores
-        scores = []
-        for i, result in enumerate(results[:10]):  # Limit to 10
-            index = result.get("index", i)
-            score = result.get("relevance_score", 0.0)
-            scores.append(score)
-            yield f"cohere.rerank.{i}.index", index
-            yield f"cohere.rerank.{i}.relevance_score", score
+        # Result indexes and relevance scores. These are response content under
+        # provider-prefixed keys that the core mask does not know, so they are
+        # left out whenever any output hide setting is on, matching how
+        # output.value is handled. Sync and async rerank both use this
+        # extractor. The result count carries no content and is kept.
+        if not _output_hidden(self._config):
+            scores = []
+            for i, result in enumerate(results[:10]):  # Limit to 10
+                index = result.get("index", i)
+                score = result.get("relevance_score", 0.0)
+                scores.append(score)
+                yield f"cohere.rerank.{i}.index", index
+                yield f"cohere.rerank.{i}.relevance_score", score
 
-        if scores:
-            yield "cohere.rerank.scores", safe_json_dumps(scores)
+            if scores:
+                yield "cohere.rerank.scores", safe_json_dumps(scores)
 
         yield SpanAttributes.OUTPUT_VALUE, safe_json_dumps([{"index": r.get("index"), "score": r.get("relevance_score")} for r in results[:5]])
         yield SpanAttributes.OUTPUT_VALUE, safe_json_dumps(response)

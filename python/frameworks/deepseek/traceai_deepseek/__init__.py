@@ -1,3 +1,7 @@
+# Declared for the core's registry, which reads it from the source without importing this package: this package
+# defers to the shared OpenAI instrumentor for calls it also traces, so both can be on without a double span.
+DEFERS_TO_SHARED_OPENAI = True
+
 import logging
 import warnings
 from importlib import import_module
@@ -8,7 +12,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.debug("ai-evaluation is not installed")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -92,9 +96,9 @@ class DeepSeekInstrumentor(BaseInstrumentor):
 
                 self._original_chat_create = completions.Completions.create
                 wrap_function_wrapper(
-                    module="openai.resources.chat.completions",
-                    name="Completions.create",
-                    wrapper=_ChatCompletionWrapper(tracer=self._tracer),
+                    "openai.resources.chat.completions",
+                    "Completions.create",
+                    _ChatCompletionWrapper(tracer=self._tracer),
                 )
 
             # Async client
@@ -103,9 +107,9 @@ class DeepSeekInstrumentor(BaseInstrumentor):
 
                 self._original_async_chat_create = async_completions.AsyncCompletions.create
                 wrap_function_wrapper(
-                    module="openai.resources.chat.completions",
-                    name="AsyncCompletions.create",
-                    wrapper=_AsyncChatCompletionWrapper(tracer=self._tracer),
+                    "openai.resources.chat.completions",
+                    "AsyncCompletions.create",
+                    _AsyncChatCompletionWrapper(tracer=self._tracer),
                 )
         except Exception as e:
             logger.warning(f"Failed to instrument OpenAI for DeepSeek: {e}")
@@ -114,9 +118,9 @@ class DeepSeekInstrumentor(BaseInstrumentor):
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

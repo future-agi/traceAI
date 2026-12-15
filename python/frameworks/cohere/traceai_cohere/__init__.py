@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.debug("ai-evaluation is not installed")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -17,6 +17,7 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from wrapt import wrap_function_wrapper
 
 from traceai_cohere._wrappers import (
+    _AsyncChatStreamWrapper,
     _AsyncChatWrapper,
     _AsyncEmbedWrapper,
     _AsyncRerankWrapper,
@@ -72,36 +73,36 @@ class CohereInstrumentor(BaseInstrumentor):
         if hasattr(cohere_module.Client, "chat"):
             self._original_chat = cohere_module.Client.chat
             wrap_function_wrapper(
-                module="cohere",
-                name="Client.chat",
-                wrapper=_ChatWrapper(tracer=self._tracer),
+                "cohere",
+                "Client.chat",
+                _ChatWrapper(tracer=self._tracer),
             )
 
         # Chat stream
         if hasattr(cohere_module.Client, "chat_stream"):
             self._original_chat_stream = cohere_module.Client.chat_stream
             wrap_function_wrapper(
-                module="cohere",
-                name="Client.chat_stream",
-                wrapper=_ChatStreamWrapper(tracer=self._tracer),
+                "cohere",
+                "Client.chat_stream",
+                _ChatStreamWrapper(tracer=self._tracer),
             )
 
         # Embed
         if hasattr(cohere_module.Client, "embed"):
             self._original_embed = cohere_module.Client.embed
             wrap_function_wrapper(
-                module="cohere",
-                name="Client.embed",
-                wrapper=_EmbedWrapper(tracer=self._tracer),
+                "cohere",
+                "Client.embed",
+                _EmbedWrapper(tracer=self._tracer),
             )
 
         # Rerank
         if hasattr(cohere_module.Client, "rerank"):
             self._original_rerank = cohere_module.Client.rerank
             wrap_function_wrapper(
-                module="cohere",
-                name="Client.rerank",
-                wrapper=_RerankWrapper(tracer=self._tracer),
+                "cohere",
+                "Client.rerank",
+                _RerankWrapper(tracer=self._tracer),
             )
 
         # Wrap AsyncClient methods
@@ -109,34 +110,42 @@ class CohereInstrumentor(BaseInstrumentor):
             if hasattr(cohere_module.AsyncClient, "chat"):
                 self._original_async_chat = cohere_module.AsyncClient.chat
                 wrap_function_wrapper(
-                    module="cohere",
-                    name="AsyncClient.chat",
-                    wrapper=_AsyncChatWrapper(tracer=self._tracer),
+                    "cohere",
+                    "AsyncClient.chat",
+                    _AsyncChatWrapper(tracer=self._tracer),
+                )
+
+            if hasattr(cohere_module.AsyncClient, "chat_stream"):
+                self._original_async_chat_stream = cohere_module.AsyncClient.chat_stream
+                wrap_function_wrapper(
+                    "cohere",
+                    "AsyncClient.chat_stream",
+                    _AsyncChatStreamWrapper(tracer=self._tracer),
                 )
 
             if hasattr(cohere_module.AsyncClient, "embed"):
                 self._original_async_embed = cohere_module.AsyncClient.embed
                 wrap_function_wrapper(
-                    module="cohere",
-                    name="AsyncClient.embed",
-                    wrapper=_AsyncEmbedWrapper(tracer=self._tracer),
+                    "cohere",
+                    "AsyncClient.embed",
+                    _AsyncEmbedWrapper(tracer=self._tracer),
                 )
 
             if hasattr(cohere_module.AsyncClient, "rerank"):
                 self._original_async_rerank = cohere_module.AsyncClient.rerank
                 wrap_function_wrapper(
-                    module="cohere",
-                    name="AsyncClient.rerank",
-                    wrapper=_AsyncRerankWrapper(tracer=self._tracer),
+                    "cohere",
+                    "AsyncClient.rerank",
+                    _AsyncRerankWrapper(tracer=self._tracer),
                 )
 
         # Wrap Protect if available
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None
@@ -156,6 +165,8 @@ class CohereInstrumentor(BaseInstrumentor):
         if hasattr(cohere_module, "AsyncClient"):
             if hasattr(self, "_original_async_chat"):
                 cohere_module.AsyncClient.chat = self._original_async_chat
+            if hasattr(self, "_original_async_chat_stream"):
+                cohere_module.AsyncClient.chat_stream = self._original_async_chat_stream
             if hasattr(self, "_original_async_embed"):
                 cohere_module.AsyncClient.embed = self._original_async_embed
             if hasattr(self, "_original_async_rerank"):

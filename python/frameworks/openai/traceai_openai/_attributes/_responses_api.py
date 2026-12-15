@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Tu
 from opentelemetry.util.types import AttributeValue
 from typing_extensions import assert_never
 
-from fi_instrumentation import safe_json_dumps  
+from fi_instrumentation import safe_json_dumps
+from traceai_openai._privacy import safe_tool
 from fi_instrumentation.fi_types import (
     ImageAttributes,
     MessageAttributes,
@@ -237,7 +238,7 @@ class _ResponsesApiAttributes:
         obj: responses.tool.Tool,
         prefix: str = "",
     ) -> Iterator[Tuple[str, AttributeValue]]:
-        yield (f"{prefix}{ToolAttributes.TOOL_JSON_SCHEMA}", obj.model_dump_json())
+        yield (f"{prefix}{ToolAttributes.TOOL_JSON_SCHEMA}", safe_json_dumps(safe_tool(obj.model_dump(mode="json"))))
 
     @classmethod
     @stop_on_exception
@@ -663,11 +664,7 @@ class _ResponsesApiAttributes:
         yield SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, obj.total_tokens
         yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, obj.input_tokens
         yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, obj.output_tokens
-        yield (
-            SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
-            obj.output_tokens_details.reasoning_tokens,
-        )
-        yield (
-            SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS_CACHE_READ,
-            obj.input_tokens_details.cached_tokens,
-        )
+        if (reasoning := getattr(obj.output_tokens_details, "reasoning_tokens", None)) is not None:
+            yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, reasoning
+        if (cached := getattr(obj.input_tokens_details, "cached_tokens", None)) is not None:
+            yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS_CACHE_READ, cached
