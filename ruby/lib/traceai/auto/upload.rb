@@ -98,7 +98,7 @@ module TraceAI
           @raw_window << slice.byteslice(0, take)
           if @raw_window.bytesize >= 131_072
             Privacy.observe_raw_body_credentials(@raw_window, @mime.to_s, @session_id)
-            tail_len = [@raw_window.bytesize, 2048].min
+            tail_len = [@raw_window.bytesize, 16_960].min
             @raw_window = @raw_window.byteslice(@raw_window.bytesize - tail_len, tail_len) || ''.b
           end
         end

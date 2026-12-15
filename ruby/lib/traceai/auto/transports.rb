@@ -535,7 +535,7 @@ module TraceAI
             unless batch.registrations.key?(req)
               if Wire.match(req.verb.to_s, req.uri.to_s)
                 raw = req.body.instance_variable_get(:@body)
-                body = if Auto.named_instance?(raw, 'HTTPX::Transcoder::JSON::Encoder')
+                body = if Auto.named_instance?(raw, 'HTTPX::Transcoder::JSON::Encoder') || Auto.named_instance?(raw, 'HTTPX::Transcoder::Form::Encoder')
                          raw.instance_variable_get(:@raw)
                        elsif Auto.named_instance?(raw, 'HTTPX::Transcoder::Body::Encoder') && raw.instance_variable_get(:@body).is_a?(String)
                          raw.instance_variable_get(:@body)

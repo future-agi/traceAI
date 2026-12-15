@@ -404,6 +404,7 @@ module TraceAI
             if ctype.start_with?('multipart/')
               mp_fields, = Wire.multipart(body, Wire.header(@req[:headers], 'content-type'), session_id: @req[:session_id])
               Privacy.observe_body_credentials(mp_fields, @req[:session_id]) if mp_fields && !mp_fields.empty?
+              return false
             end
             members = Wire.json_members(body)
             parsed = members ? members[0] : nil

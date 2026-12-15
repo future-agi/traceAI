@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 require 'securerandom'
 require 'stringio'
+require 'httpx'
 require_relative 'test_helper'
 require_relative '../lib/traceai/auto/agent'
 require_relative '../lib/traceai/auto/export'
@@ -170,4 +171,116 @@ class B1BodyCredentialFallbackTest < Minitest::Test
     assert_equal "echo #{bin_tok}", A::Privacy.scrub("echo #{bin_tok}", snap)
     assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{real_sec}", snap)
   end
+
+  def test_nested_credential_objects_and_wide_readings_stay_linear_and_learn_tail_credentials
+    s_nested = "B1-DEEP-NEST-OBJ-#{SecureRandom.hex(6)}"
+    s_wide_end = "B1-WIDE-530K-END-#{SecureRandom.hex(6)}"
+    s_wide_eq = "B1-WIDE-530K-EQ-#{SecureRandom.hex(6)}"
+    s_sub = "B1-SUBTREE-PAD-#{SecureRandom.hex(6)}"
+    s_rep_c = "B1-REP-COLON-#{SecureRandom.hex(6)}"
+    s_rep_e = "B1-REP-EQ-#{SecureRandom.hex(6)}"
+
+    # Deeply nested credential objects (10k levels) must complete in O(N), not O(N^2).
+    nested_body = ('{"api_key":' * 10_000) + "\"#{s_nested}\"" + ('}' * 10_000)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    A::Privacy.observe_raw_body_credentials(nested_body, 'application/json', nil)
+    elapsed_nested = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_operator elapsed_nested, :<, 5.0, "nested raw scan took #{elapsed_nested.round(2)}s"
+
+    # Wide readings past 524,288 colons must still learn tail JSON and query secrets.
+    wide_body = '{"items":[' + ('{"k":1},' * 530_000) +
+                "{\"api_key\":\"#{s_wide_end}\",\"url\":\"https://example.invalid/?token=#{s_wide_eq}\"}]}"
+    t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    A::Privacy.observe_raw_body_credentials(wide_body, 'application/json', nil)
+    elapsed_wide = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t1
+    assert_operator elapsed_wide, :<, 10.0, "wide raw scan took #{elapsed_wide.round(2)}s"
+
+    snap = A::SECRET_REGISTRY.snapshot
+    [s_nested, s_wide_end, s_wide_eq].each do |sec|
+      assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{sec}", snap), "expected #{sec} to be learned"
+    end
+
+    # A >16 KiB string inside a credential subtree must not desynchronize closing quotes, and
+    # repeated unquoted colons/equals on a single line stay linear without polluting the global registry.
+    seen = []
+    A.stub(:register_secret, ->(val) { seen << val; true }) do
+      sub_pad = "{\"api_key\":{\"pad\":\"#{'a' * 30_000}\",\"nested_secret\":\"#{s_sub}\"}}"
+      A::Privacy.observe_raw_body_credentials(sub_pad, 'application/json', nil)
+
+      t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      A::Privacy.observe_raw_body_credentials(('api_key: ' * 20_000) + "#{s_rep_c}\n", 'text/plain', nil)
+      A::Privacy.observe_raw_body_credentials(('api_key=' * 20_000) + s_rep_e, 'application/x-www-form-urlencoded', nil)
+      elapsed_rep = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t2
+      assert_operator elapsed_rep, :<, 5.0, "repeated unquoted scan took #{elapsed_rep.round(2)}s"
+    end
+    assert_includes seen, s_sub
+    assert seen.any? { |v| v.include?(s_rep_c) }
+    assert seen.any? { |v| v.include?(s_rep_e) }
+  end
+
+  def test_httpx_form_encoder_multipart_binary_skip_and_stream_boundary_secret
+    s_form = "B1-HTTPX-FORM-#{SecureRandom.hex(6)}"
+    s_bin = "B1-BIN-PART-#{SecureRandom.hex(6)}"
+    s_mp_txt = "B1-MP-TEXT-#{SecureRandom.hex(6)}"
+    s_boundary_sec = "B1-WIN-BOUND-#{SecureRandom.hex(6)}-#{'S' * 4096}"
+
+    # 1. HTTPX::Transcoder::Form::Encoder past wire_max_body_bytes observes form credentials.
+    httpx_req = HTTPX::Session.new.build_request(
+      'POST',
+      'https://api.openai.com/v1/chat/completions',
+      form: {'api_key' => s_form, 'padding' => 'p' * 512}
+    )
+    httpx_req.stub(:on, ->(*) { nil }) do
+      prev_cfg = A.instance_variable_get(:@config)
+      begin
+        A.instance_variable_set(:@config, A::Config.new({wire_max_body_bytes: 128}, env: {}))
+        A.stub(:capture_allowed?, true) do
+          A.stub(:transport_enabled?, ->(n) { n == 'httpx' }) do
+            A.stub(:emit, ->(*) { nil }) do
+              session_klass = Class.new do
+                def send_requests(*requests)
+                  requests.each { |r| send_request(r) }
+                end
+                def send_request(_req) = :ok
+              end
+              session_klass.prepend(A::HTTPXSession)
+              session_klass.new.send(:send_requests, httpx_req)
+            end
+          end
+        end
+      ensure
+        A.instance_variable_set(:@config, prev_cfg)
+      end
+    end
+
+    # 2. Non-STT multipart under body limit never scans binary attachment bytes.
+    boundary = 'b1nonsttbound'
+    mp_body = "--#{boundary}\r\nContent-Disposition: form-data; name=\"api_key\"\r\n\r\n#{s_mp_txt}\r\n" \
+              "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.mp3\"\r\n" \
+              "Content-Type: audio/mpeg\r\n\r\n{\"api_key\":\"#{s_bin}\"}\r\n--#{boundary}--\r\n"
+    resp = {status: 200, headers: {'content-type' => 'application/json'}, body: '{"id":"ok"}', size: 11}
+    A::Wire.build(
+      {method: 'POST', url: 'https://api.openai.com/v1/chat/completions',
+       headers: {'content-type' => "multipart/form-data; boundary=#{boundary}"}, body: mp_body},
+      resp,
+      limit: 4096
+    )
+
+    # 3. Streaming MultipartReader captures a 4 KiB secret straddling the 131 KiB window boundary.
+    local_registry = A::SecretRegistry.new
+    A.stub(:register_secret, ->(val) { local_registry.register(val) }) do
+      reader = A::MultipartReader.new("multipart/form-data; boundary=#{boundary}")
+      stream_field = "{\"padding\":\"#{'x' * 130_000}\",\"api_key\":\"#{s_boundary_sec}\"}"
+      stream_body = "--#{boundary}\r\nContent-Disposition: form-data; name=\"cfg\"\r\n\r\n#{stream_field}\r\n--#{boundary}--\r\n"
+      0.step(stream_body.bytesize - 1, 16_384) { |off| reader.feed(stream_body.byteslice(off, 16_384)) }
+      assert reader.complete
+    end
+    assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{s_boundary_sec}", local_registry.snapshot)
+
+    snap = A::SECRET_REGISTRY.snapshot
+    assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{s_form}", snap)
+    assert_equal 'echo <redacted>', A::Privacy.scrub("echo #{s_mp_txt}", snap)
+    assert_equal "echo #{s_bin}", A::Privacy.scrub("echo #{s_bin}", snap)
+  end
+
 end
