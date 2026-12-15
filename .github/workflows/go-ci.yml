@@ -93,9 +93,6 @@ jobs:
 
   eino-auto-import:
     name: eino/auto / one-import Eino tracing / Go ${{ matrix.go }}
-
-  genkit-privacy:
-    name: genkit / Go ${{ matrix.go }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -107,11 +104,6 @@ jobs:
         # A separate module: go/auto and go/eino never require each other. It
         # resolves both from this working tree until they are released.
         working-directory: go/eino/auto
-
-        go: ['1.25.0', stable]
-    defaults:
-      run:
-        working-directory: go/genkit
     env:
       GOWORK: 'off'
       GOTOOLCHAIN: local
@@ -207,16 +199,6 @@ jobs:
             grep -q -- "^--- PASS: $name " "$RUNNER_TEMP/span-limits.log" || { echo "$name did not run and pass"; exit 1; }
           done
 
-          cache-dependency-path: go/genkit/go.sum
-      - name: Check standalone module
-        run: |
-          test "$(go list -m)" = github.com/future-agi/traceAI/go/genkit
-          go mod tidy -diff
-      - name: Vet and test real native Genkit OTLP spans
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
-
   genai-sdk-compatibility:
     name: genai / SDK ${{ matrix.sdk }}
     runs-on: ubuntu-latest
@@ -297,3 +279,33 @@ jobs:
         run: go get github.com/tmc/langchaingo@${{ matrix.sdk }}
       - name: Test callbacks and embedding wrapper
         run: go test -race -count=1 ./...
+
+  genkit-privacy:
+    name: genkit / Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25.0', stable]
+    defaults:
+      run:
+        working-directory: go/genkit
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: go/genkit/go.sum
+      - name: Check standalone module
+        run: |
+          test "$(go list -m)" = github.com/future-agi/traceAI/go/genkit
+          go mod tidy -diff
+      - name: Vet and test real native Genkit OTLP spans
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
