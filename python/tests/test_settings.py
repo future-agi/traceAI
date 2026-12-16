@@ -221,6 +221,39 @@ class TestUuidIdGenerator:
         hex_span_id = hex(span_id)[2:]  # Remove '0x' prefix
         assert len(hex_span_id) <= 16
 
+    def test_uuid_id_generator_uniform_low64_and_uuid_formatting(self):
+        """Trace IDs span all low-64 quadrants uniformly and remain UUID-compatible."""
+        import random
+        import uuid
+
+        random.seed(0)
+        generator = UuidIdGenerator()
+        low_64_mask = (1 << 64) - 1
+        quadrants = [0, 0, 0, 0]
+        span_version_nibbles = set()
+
+        for _ in range(1000):
+            tid = generator.generate_trace_id()
+            assert 1 <= tid < (1 << 128)
+            low_64 = tid & low_64_mask
+            quadrants[low_64 >> 62] += 1
+
+            # Compatible with standard UUID formatting and round-tripping
+            formatted = uuid.UUID(int=tid)
+            assert formatted.int == tid
+            assert len(formatted.hex) == 32
+            assert uuid.UUID(str(formatted)).int == tid
+
+            sid = generator.generate_span_id()
+            assert 1 <= sid < (1 << 64)
+            span_version_nibbles.add((sid >> 12) & 0xF)
+
+        # All four top-2-bit quadrants of low 64 bits (~250 each) must be populated,
+        # unlike RFC 4122 UUIDv4 which pins 100% into quadrant 2 (0b10).
+        for count in quadrants:
+            assert 160 <= count <= 340, f"skewed low-64 quadrant counts: {quadrants}"
+        assert len(span_version_nibbles) > 1
+
 
 class TestCustomEvalTemplate:
     """Test custom eval template functionality."""
