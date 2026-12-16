@@ -5,6 +5,7 @@ on:
     branches: [dev, main]
     paths:
       - 'typescript/packages/fi-core/**'
+      - 'spec/plaintext-channel/**'
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'python/fi_instrumentation/fi_types.py'
       - 'typescript/pnpm-lock.yaml'
@@ -14,6 +15,7 @@ on:
     branches: [dev]
     paths:
       - 'typescript/packages/fi-core/**'
+      - 'spec/plaintext-channel/**'
       - 'typescript/packages/fi-semantic-conventions/**'
       - 'python/fi_instrumentation/fi_types.py'
       - 'typescript/pnpm-lock.yaml'
