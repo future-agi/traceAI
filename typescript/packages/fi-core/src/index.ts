@@ -16,3 +16,4 @@ export * from "./awsLambda";
 
 export { rememberProviderResponse } from "./privacy-runtime";
 export * from "./spanTransform";
+export { semanticContentSide, hideSemanticContent, rememberGenkitAliases } from "./genkit-content-policy";
