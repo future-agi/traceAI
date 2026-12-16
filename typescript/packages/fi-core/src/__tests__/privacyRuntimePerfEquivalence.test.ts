@@ -252,7 +252,7 @@ const BASE_RUNTIME_SHA256 = "411d30cc45c3cdc801a6a9e172ddd3cf41a6ffdc4b193861cec
 // Rebase both runtime oracles onto scalar catalog v8 (exact typed legacy and aggregate audio
 // counters). Runtime seals and all equivalence assertions are unchanged;
 // genkitContentPolicy.test.ts checks valid counts, invalid values and media hints.
-const BASE_CATALOG_SHA256 = "3551a07bf2c96db528310aae16592e2f07dffa7323aeedecf31ab295f8f3331c";
+const BASE_CATALOG_SHA256 = "7a9d3fc046ecdb8fde45d06440e892bdcdfa46117700eaabc2f49c09cb587f60";
 const source = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
 const currentCatalogSource = readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
 // Strip each additive declaration section explicitly; neither belongs to 1.2.0.

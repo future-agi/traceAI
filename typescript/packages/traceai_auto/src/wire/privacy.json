@@ -63,7 +63,10 @@
       },
       {
         "path": "genkit.usage.llm.token_count",
-        "keys": ["genkit.usage.llm.token_count.prompt_details.audio", "genkit.usage.llm.token_count.completion_details.audio"],
+        "keys": [
+          "genkit.usage.llm.token_count.prompt_details.audio",
+          "genkit.usage.llm.token_count.completion_details.audio"
+        ],
         "value_type": "nonnegative_safe_integer"
       }
     ],

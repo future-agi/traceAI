@@ -832,7 +832,7 @@ def json_value_end(text, start, list_header=False, quote='"', limit=None):
 def privacy_catalog():
     """Canonical catalog source; both privacy JSON files are generated below."""
     return {'version': 4,
-     'scalar_metrics': {'version': 6,
+     'scalar_metrics': {'version': 8,
                         'canonical_decimal': {'ruling': 'A declared canonical-decimal counter keeps a full decimal count string with '
                                                         'a safe-integer value, unless the string has base64 shape.',
                                               'regex': '^(0|[1-9][0-9]{0,15})$',
@@ -855,8 +855,11 @@ def privacy_catalog():
                                  'key. gen_ai.audio and elevenlabs.audio are metric containers only for their listed bytes counters, '
                                  'not for arbitrary audio members. Their nonnegative_safe_integer value_type grants a role to finite '
                                  'nonnegative safe-integer numbers; only gen_ai.audio.bytes additionally accepts strings under '
-                                 'canonical_decimal. gen_ai.usage.cache_read_tokens.audio also accepts only nonnegative safe-integer '
-                                 'numbers, never strings. All other inputs on these typed counters retain the role-free media '
+                                 'canonical_decimal. gen_ai.usage.cache_read_tokens.audio and the legacy '
+                                 'llm.token_count.prompt_details.audio / llm.token_count.completion_details.audio counters also '
+                                 'accept only nonnegative safe-integer numbers, never strings. The five exact genkit.usage aggregate '
+                                 'aliases have the same scalar type contracts as their corresponding canonical counters; no prefix '
+                                 'or descendant is exempt. All other inputs on these typed counters retain the role-free media '
                                  'policy. Other declared metrics keep their original number/boolean/string roles without decimal '
                                  'validation.',
                         'precedence': 'Scalar role only removes structural media classification caused by the metric spelling. '
@@ -891,7 +894,18 @@ def privacy_catalog():
                                         'keys': ['elevenlabs.audio.bytes'],
                                         'value_type': 'nonnegative_safe_integer'},
                                        {'path': 'llm.token_count',
-                                        'keys': ['llm.token_count.prompt', 'llm.token_count.completion', 'llm.token_count.total']}],
+                                        'keys': ['llm.token_count.prompt', 'llm.token_count.completion', 'llm.token_count.total']},
+                                       {'path': 'llm.token_count',
+                                        'keys': ['llm.token_count.prompt_details.audio', 'llm.token_count.completion_details.audio'],
+                                        'value_type': 'nonnegative_safe_integer'},
+                                       {'path': 'genkit.usage.gen_ai.usage',
+                                        'keys': ['genkit.usage.gen_ai.usage.input_tokens.audio', 'genkit.usage.gen_ai.usage.output_tokens.audio']},
+                                       {'path': 'genkit.usage.gen_ai.usage',
+                                        'keys': ['genkit.usage.gen_ai.usage.cache_read_tokens.audio'],
+                                        'value_type': 'nonnegative_safe_integer'},
+                                       {'path': 'genkit.usage.llm.token_count',
+                                        'keys': ['genkit.usage.llm.token_count.prompt_details.audio', 'genkit.usage.llm.token_count.completion_details.audio'],
+                                        'value_type': 'nonnegative_safe_integer'}],
                         'zero_detail_deferral': {'scope': 'Only these exact keys with numeric value zero may minimally yield to '
                                                           'canonical output and its earlier output groups. Nonzero, string-zero, '
                                                           'unknown usage, core totals and identity remain protected. Deferred '
