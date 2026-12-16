@@ -129,3 +129,46 @@ def test_import_without_optional_protect_emits_no_warning():
         env=os.environ.copy(),
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_llm_instance_and_structured_outputs_emit_no_pydantic_deprecation_warning():
+    import warnings
+
+    from llama_index.core.instrumentation.events.llm import LLMStructuredPredictEndEvent
+    from pydantic import BaseModel
+
+    class _StructuredOut(BaseModel):
+        answer: str
+        note: str = "default"
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = FITracer(provider.get_tracer("test-llamaindex"), config=TraceConfig())
+    event_handler = EventHandler(tracer=tracer, config=TraceConfig())
+    span_handler = event_handler._span_handler
+
+    llm = _SyntheticOpenAILike()
+    sig = inspect.signature(llm.complete)
+    bound = sig.bind("Say hi")
+
+    span_id = "OpenAILike.complete-warning-check"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        span = span_handler.new_span(span_id, bound, instance=llm, parent_span_id=None)
+        assert span is not None
+        span_handler.open_spans[span_id] = span
+        event_handler.handle(
+            LLMStructuredPredictEndEvent(
+                output=_StructuredOut(answer="ok"),
+                span_id=span_id,
+            )
+        )
+        span_handler.prepare_to_exit_span(span_id, bound, instance=llm, result="ok")
+        span_handler.open_spans.pop(span_id, None)
+
+    pydantic_deprecated = [
+        w for w in caught
+        if "model_dump_json" in str(w.message) or "PydanticDeprecated" in type(w.message).__name__
+    ]
+    assert not pydantic_deprecated, f"unexpected Pydantic deprecation warnings: {[str(w.message) for w in pydantic_deprecated]}"

@@ -398,7 +398,7 @@ class _Span(BaseSpan):
             self["gen_ai.provider.name"] = provider
         if metadata := instance.metadata:
             self[GEN_AI_REQUEST_MODEL] = metadata.model_name
-            self[GEN_AI_REQUEST_PARAMETERS] = metadata.json(exclude_unset=True)
+            self[GEN_AI_REQUEST_PARAMETERS] = _dump_json_unset(metadata)
 
     @process_instance.register
     def _(self, instance: BaseEmbedding) -> None:
@@ -625,9 +625,8 @@ class _Span(BaseSpan):
 
     @_process_event.register
     def _(self, event: LLMStructuredPredictEndEvent) -> None:
-        self[OUTPUT_VALUE] = event.output.json(exclude_unset=True)
+        self[OUTPUT_VALUE] = _dump_json_unset(event.output)
         self[OUTPUT_MIME_TYPE] = JSON
-        self[OUTPUT_VALUE] = event.output.json(exclude_unset=True)
 
     @_process_event.register
     def _(self, event: LLMCompletionStartEvent) -> None:
@@ -865,7 +864,7 @@ class _Span(BaseSpan):
         if isinstance(response, str):
             self[OUTPUT_VALUE] = response
         elif isinstance(response, BaseModel):
-            self[OUTPUT_VALUE] = response.json(exclude_unset=True)
+            self[OUTPUT_VALUE] = _dump_json_unset(response)
             self[OUTPUT_MIME_TYPE] = JSON
         elif isinstance(response, (Generator, AsyncGenerator)):
             pass
@@ -1471,6 +1470,13 @@ def is_iterable_of(lst: Iterable[object], tp: T) -> bool:
 
 def is_base64_url(url: str) -> bool:
     return url.startswith("data:image/") and "base64" in url
+
+
+def _dump_json_unset(model: Any) -> str:
+    """Serialize a Pydantic model without triggering v2 ``.json()`` deprecation warnings."""
+    if hasattr(model, "model_dump_json"):
+        return model.model_dump_json(exclude_unset=True)
+    return model.json(exclude_unset=True)
 
 
 def _to_dict(obj: Any) -> Any:
