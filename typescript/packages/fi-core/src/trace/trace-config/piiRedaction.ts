@@ -122,7 +122,7 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)|(?<=\\[ntr]))(?:\d[ \-]*?){13,19}\b/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\d[ \-]*?){13,19}\b/g,
     replacement: "<CREDIT_CARD>",
   },
   {
@@ -132,7 +132,7 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]|[ \t\-.()])?\d){7,14}\b|(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b)/g,
     replacement: "<PHONE_NUMBER>",
   },
 ];
@@ -192,7 +192,7 @@ const CARD_GROUP_SEPARATOR = new RegExp(`${CARD_SEPARATOR}+(?=${DECIMAL})`, "gu"
 // split between an ASCII and a non-ASCII digit: the card check always reads the
 // whole run. A JSON escape (a backslash and n, t or r in serialized text) before
 // the digits also starts a card.
-const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?<!\p{Nd})|(?<=\\[ntr]))`;
+const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?<!\p{Nd})(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
 const CARD_END = String.raw`(?![A-Za-z0-9_])(?!\p{Nd})`;
 
 // Card candidates of the run pass, not confirmed cards. Prefer a complete 17–19
@@ -209,7 +209,7 @@ const CARD_CANDIDATE = new RegExp(
 // covers any baseline card match adjacent to a non-ASCII digit; CARD_CANDIDATE
 // keeps the stricter \p{Nd} edges. A separate regex object from CARD_CANDIDATE:
 // each keeps its own forward cursor.
-const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))`;
+const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
 const RUN_END = String.raw`(?![A-Za-z0-9_])`;
 const DIGIT_RUN = new RegExp(`${RUN_START}${DECIMAL}+(?:${CARD_SEPARATOR}+${DECIMAL}+)*${RUN_END}`, "gu");
 
