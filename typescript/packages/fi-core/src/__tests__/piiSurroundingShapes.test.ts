@@ -58,4 +58,15 @@ describe("PII redaction across surrounding text shapes", () => {
       }
     }
   });
+
+  it("handles hostile non-matching international phone sequences in linear time", () => {
+    const hostile = "+1 2 3 4 5 6 7 8 9 0 1 2 3 4 5x ".repeat(200);
+    const nonMatch = "+1 2 3 4 5 6 7x ".repeat(200);
+    const t0 = Date.now();
+    redactPiiInString(hostile);
+    const outNonMatch = redactPiiInString(nonMatch);
+    const elapsedMs = Date.now() - t0;
+    expect(outNonMatch).toBe(nonMatch);
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });

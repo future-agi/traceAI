@@ -604,5 +604,11 @@
     "key": "input.value",
     "input": "2026-12-17 14:30:00 +44 7700 900077",
     "expected": "2026-12-17 14:30:00 <PHONE_NUMBER>"
+  },
+  {
+    "name": "SSN after URL-encoded space in query string",
+    "key": "input.value",
+    "input": "https://example.test/p?x=1%20123-45-6789&y=2",
+    "expected": "https://example.test/p?x=1%20<SSN>&y=2"
   }
 ]

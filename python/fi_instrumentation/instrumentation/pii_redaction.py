@@ -154,7 +154,7 @@ _CREDIT_CARD_RE = re.compile(
 # match, so a phone after a newline in serialized metadata or messages is found.
 _PHONE_RE = re.compile(
     _JSON_ESCAPE_BOUNDARY
-    + r"(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]|[ \t\-.()])?\d){7,14}\b"
+    + r"(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}\b"
     + r"|(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}\b)"
 )
 
