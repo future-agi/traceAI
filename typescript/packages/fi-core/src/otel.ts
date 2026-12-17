@@ -29,6 +29,14 @@ import {
 import { Resource, ResourceDetector, resourceFromAttributes, detectResources, defaultResource, envDetector, hostDetector, osDetector, processDetector } from "@opentelemetry/resources";
 import { privacyFilter, PrivacyOptions } from "./export-privacy";
 import { isolateGrpcExporterHeaders, isolateHttpExporterHeaders } from "./otlp-header-isolation";
+import {
+  DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
+  OTLP_HTTP_MAX_REQUEST_BYTES_ENV,
+  OtlpHttpBatchSplitter,
+  isPayloadTooLargeError,
+  resolveExporterSerializer,
+  resolveHttpMaxRequestBytes,
+} from "./otlp-http-batch-split";
 import { type OwnResponse } from "./fi-transport";
 import { channelCredentials, describeFailure, failureSuffix, guardedFetch, guardOtlpGrpcExporter, guardOtlpHttpExporter, intendedFrom, type Intended } from "./fi-send-guard";
 import { declareFiRoute, isFiRouteDeclared } from "./fi-route-registry";
@@ -483,7 +491,10 @@ function constructFullEndpoint(customEndpoint?: string): string {
 /** Standard OTLP HTTP serializer with the same S1 boundary as legacy/gRPC routes. */
 class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
-  constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string } = {}) {
+  private readonly batchSplitter: OtlpHttpBatchSplitter;
+  private isShutdown = false;
+  constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string; maxRequestBytes?: number } = {}) {
+    const maxRequestBytes = resolveHttpMaxRequestBytes(options.maxRequestBytes);
     const named = resolveTarget(options, false);
     const url = constructFullEndpoint(named);
     const { headers, fiBound } = decide({ target: url, written: named, transport: "http", headers: options.headers, declaredFi: isFiRouteDeclared(options), allowInsecureHttp: options.allowInsecureHttp });
@@ -495,10 +506,38 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     // Every send is judged on its final url and headers, after every merge the exporter performs.
     guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);
+    this.batchSplitter = new OtlpHttpBatchSplitter({
+      maxRequestBytes,
+      serialize: resolveExporterSerializer(this),
+    });
     privacyDestinations.add(this);
   }
+  get oversizeSpansDropped(): number {
+    return this.batchSplitter.oversizeSpansDropped;
+  }
   export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
-    super.export(this.sanitize(spans), callback);
+    if (this.isShutdown) {
+      diag.warn("OTLP/HTTP exporter already shut down; the batch was not sent.");
+      callback({ code: ExportResultCode.FAILED });
+      return;
+    }
+    const sanitized = this.sanitize(spans);
+    void this.batchSplitter
+      .exportBatch(
+        sanitized,
+        (chunk, cb) => super.export(chunk, cb),
+        () => this.isShutdown,
+      )
+      .then(callback, (error) => {
+        callback({
+          code: ExportResultCode.FAILED,
+          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
+        });
+      });
+  }
+  async shutdown(): Promise<void> {
+    this.isShutdown = true;
+    return super.shutdown();
   }
 }
 /** Construct a privacy-protected FI exporter without registering a provider or doing I/O. */
@@ -521,6 +560,8 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
    * travel unencrypted to it. A plaintext destination is refused while a proxy is set. gRPC does not use it.
    */
   httpsProxy?: string;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 } = {}): SpanExporter {
   // Whether the endpoint is the FI route is the SDK's own wiring (see fi-route.ts), carried by the
   // identity of the options object; no property of a caller's options can say so.
@@ -559,6 +600,8 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
    * processors (default false: no runtime processor, as before). A runtime processor
    * passed in `spanProcessors` is also an opt-in unless this is `false`. */
   runtimeAttributes?: boolean;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 }
 
 class FITracerProvider extends BasicTracerProvider {
@@ -599,7 +642,7 @@ class FITracerProvider extends BasicTracerProvider {
     let defaultProcessor: DefaultBatchSpanProcessor | DefaultSimpleSpanProcessor | undefined;
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
-      let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy, maxRequestBytes: config.maxRequestBytes });
       if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
@@ -764,6 +807,8 @@ export interface RegisterOptions extends ExportPrivacyOptions {
    * processors (default false: no runtime processor, as before). A runtime processor
    * passed in `spanProcessors` is also an opt-in unless this is `false`. */
   runtimeAttributes?: boolean;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 }
 
 function register(options: RegisterOptions = {}): FITracerProvider {
@@ -878,6 +923,7 @@ if (!projectName) {
     allowInsecureHttp: options.allowInsecureHttp,
     httpsProxy: options.httpsProxy,
     spanTransform: options.spanTransform,
+    maxRequestBytes: options.maxRequestBytes,
   });
 
   if (setGlobalTracerProvider) {
@@ -1103,7 +1149,11 @@ export {
   HTTPSpanExporter,
   GRPCSpanExporter,
   UuidIdGenerator,
-  checkCustomEvalConfigExists
+  checkCustomEvalConfigExists,
+  DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
+  OTLP_HTTP_MAX_REQUEST_BYTES_ENV,
+  resolveHttpMaxRequestBytes,
+  isPayloadTooLargeError,
 }
 
 
