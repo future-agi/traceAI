@@ -604,3 +604,201 @@ def test_grpc_exporter_is_not_wrapped():
     if not otel._GRPC_INSTALLED:
         pytest.skip("the gRPC exporter is not installed")
     assert not hasattr(otel.GRPCSpanExporter, "oversize_spans_dropped")
+
+
+# ---- reactive HTTP 413 splitting ---------------------------------------------------------------------------------------
+
+
+def test_reactive_413_splits_batch_in_order_and_succeeds(monkeypatch):
+    spans = _spans(200, 200, 200, 200)
+    attempts = []
+    delivered = []
+
+    def export(self, batch, **_kwargs):
+        attempts.append(list(batch))
+        if len(batch) > 1:
+            self._fi_record_status(413)
+            return FAILURE
+        self._fi_record_status(200)
+        delivered.extend(batch)
+        return SUCCESS
+
+    monkeypatch.setattr(otel._HTTPSpanExporter, "export", export)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=100_000)
+    try:
+        assert exporter.export(spans) == SUCCESS
+        assert _same_spans(delivered, spans)
+        assert [len(call) for call in attempts] == [4, 2, 1, 1, 2, 1, 1]
+        assert exporter.oversize_spans_dropped == 0
+    finally:
+        exporter.shutdown()
+
+
+def test_reactive_413_drops_single_oversize_span_without_retrying_and_keeps_others(monkeypatch, caplog):
+    spans = _spans(200, 300, 200)
+    oversize_span = spans[1]
+    single_reject_count = 0
+    delivered = []
+
+    def export(self, batch, **_kwargs):
+        nonlocal single_reject_count
+        if any(s is oversize_span for s in batch):
+            if len(batch) == 1:
+                single_reject_count += 1
+            self._fi_record_status(413)
+            return FAILURE
+        self._fi_record_status(200)
+        delivered.extend(batch)
+        return SUCCESS
+
+    monkeypatch.setattr(otel._HTTPSpanExporter, "export", export)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=100_000)
+    try:
+        with caplog.at_level(logging.WARNING, logger=otel.__name__):
+            assert exporter.export(spans) == FAILURE
+        assert _same_spans(delivered, [spans[0], spans[2]])
+        assert single_reject_count == 1
+        assert exporter.oversize_spans_dropped == 1
+        warnings = [r.getMessage() for r in _records(caplog) if r.levelno == logging.WARNING]
+        assert any("HTTP 413" in msg and "Dropped 1 of 3 spans" in msg for msg in warnings)
+        assert all(MARKER not in msg for msg in warnings)
+    finally:
+        exporter.shutdown()
+
+
+def test_reactive_413_respects_max_split_depth(monkeypatch):
+    spans = _spans(200, 200, 200, 200)
+    attempts = []
+
+    def export(self, batch, **_kwargs):
+        attempts.append(len(batch))
+        self._fi_record_status(413)
+        return FAILURE
+
+    monkeypatch.setattr(otel, "_DEFAULT_HTTP_MAX_SPLIT_DEPTH", 1)
+    monkeypatch.setattr(otel._HTTPSpanExporter, "export", export)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=100_000)
+    try:
+        assert exporter.export(spans) == FAILURE
+        # Depth 0 splits 4 -> (2, 2) at depth 1; depth 1 cannot split further, so stops after first 2-span chunk.
+        assert attempts == [4, 2]
+    finally:
+        exporter.shutdown()
+
+
+def test_reactive_413_stops_at_shutdown(monkeypatch):
+    spans = _spans(200, 200, 200, 200)
+    attempts = []
+
+    def export(self, batch, **_kwargs):
+        attempts.append(len(batch))
+        if len(attempts) == 1:
+            self._fi_record_status(413)
+            self._fi_shut_down = True
+            return FAILURE
+        self._fi_record_status(200)
+        return SUCCESS
+
+    monkeypatch.setattr(otel._HTTPSpanExporter, "export", export)
+    exporter = otel.HTTPSpanExporter(endpoint=STUB_ENDPOINT, max_request_bytes=100_000)
+    try:
+        assert exporter.export(spans) == FAILURE
+        assert attempts == [4]
+    finally:
+        exporter.shutdown()
+
+
+def test_reactive_413_end_to_end_against_local_http_server():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    spans = _spans(2500, 2500)
+    single_size = _size([spans[0]])
+    pair_size = _size(spans)
+    assert single_size < pair_size
+    cap_bytes = single_size + 100
+    assert cap_bytes < pair_size
+
+    statuses = []
+    received_bodies = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if len(body) > cap_bytes:
+                statuses.append(413)
+                self.send_response(413)
+                self.end_headers()
+                return
+            statuses.append(200)
+            received_bodies.append(body)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        exporter = otel.HTTPSpanExporter(
+            endpoint=f"http://127.0.0.1:{port}/v1/traces",
+            max_request_bytes=pair_size + 50_000,
+        )
+        try:
+            assert exporter.export(spans) == SUCCESS
+            assert statuses == [413, 200, 200]
+            assert exporter.oversize_spans_dropped == 0
+            assert _names(received_bodies) == [spans[0].name, spans[1].name]
+        finally:
+            exporter.shutdown()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_reactive_413_single_span_end_to_end_does_not_loop(caplog):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    spans = _spans(2500)
+    statuses = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            statuses.append(413)
+            self.send_response(413)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        exporter = otel.HTTPSpanExporter(
+            endpoint=f"http://127.0.0.1:{port}/v1/traces",
+            max_request_bytes=100_000,
+        )
+        try:
+            with caplog.at_level(logging.WARNING, logger=otel.__name__):
+                assert exporter.export(spans) == FAILURE
+            assert statuses == [413]
+            assert exporter.oversize_spans_dropped == 1
+            warnings = [r.getMessage() for r in _records(caplog) if r.levelno == logging.WARNING]
+            assert any("HTTP 413" in msg for msg in warnings)
+            assert all(MARKER not in msg for msg in warnings)
+        finally:
+            exporter.shutdown()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
