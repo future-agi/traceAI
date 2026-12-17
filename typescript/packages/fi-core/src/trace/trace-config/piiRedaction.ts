@@ -18,6 +18,7 @@ const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|
 const ASCII_DIGIT_QUICK_CHECK = /[0-9]/;
 const DECIMAL = String.raw`\p{Nd}`;
 const DECIMAL_QUICK_CHECK = new RegExp(DECIMAL, "u");
+const SECRET_REPLACEMENTS = new Set(["<API_KEY>", "Bearer <API_KEY>", "<PRIVATE_KEY>", "<JWT>"]);
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -605,7 +606,7 @@ export function redactPiiInString(text: string): string {
   const hasCardRun = hasPotentialCardRun(result);
   const hasDot = hasAsciiDigit && result.includes(".");
   for (const { regex, replacement } of PII_PATTERNS) {
-    if (replacement === "<API_KEY>" || replacement === "Bearer <API_KEY>") {
+    if (SECRET_REPLACEMENTS.has(replacement)) {
       if (!hasSecret) continue;
     } else if (replacement === "<CREDIT_CARD>") {
       if (!hasCardRun) continue;
