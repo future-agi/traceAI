@@ -15,6 +15,16 @@
     ]
   },
   {
+    "name": "apollo-graphql",
+    "package": "@traceai/apollo-graphql",
+    "targets": [
+      "@apollo/server",
+      "graphql"
+    ],
+    "manual": "Requires calling configure() from @traceai/apollo-graphql before importing Apollo Server or graphql; no import hooks are installed.",
+    "modules": []
+  },
+  {
     "name": "bedrock",
     "package": "@traceai/bedrock",
     "targets": [

@@ -101,6 +101,7 @@ The table below is generated from [`src/integrations.json`](https://github.com/f
 | Configuration name | Target library | Instrumentation package | Setup |
 | --- | --- | --- | --- |
 | `anthropic` | `@anthropic-ai/sdk`, `@anthropic-ai/bedrock-sdk`, `@anthropic-ai/vertex-sdk` | `@traceai/anthropic` | Import hook |
+| `apollo-graphql` | `@apollo/server`, `graphql` | `@traceai/apollo-graphql` | Manual |
 | `bedrock` | `@aws-sdk/client-bedrock-runtime`, `@aws-sdk/client-bedrock-agent-runtime` | `@traceai/bedrock` | Import hook |
 | `beeai` | `beeai-framework` | `@traceai/beeai` | Import hook |
 | `cerebras` | `@cerebras/cerebras_cloud_sdk` | `@traceai/cerebras` | Import hook |
