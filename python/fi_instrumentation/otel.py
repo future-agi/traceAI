@@ -2127,6 +2127,7 @@ class GRPCSpanExporter(_GRPCSpanExporter):
 # The collector refuses OTLP/HTTP bodies over 16 MiB after decompression; 15 MiB leaves headroom.
 _DEFAULT_HTTP_MAX_REQUEST_BYTES = 15 * 1024 * 1024
 _HTTP_MAX_REQUEST_BYTES_ENV = "FI_OTLP_HTTP_MAX_REQUEST_BYTES"
+_DEFAULT_HTTP_MAX_SPLIT_DEPTH = 32
 _span_encoder_warning_lock = threading.Lock()
 _span_encoder_missing_warned = False
 # One oversize-span warning per this many seconds per exporter, so SimpleSpanProcessor (one export per span) cannot
@@ -2253,6 +2254,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         self._fi_drop_warned_at: Optional[float] = None
         self._fi_drops_unreported = 0
         self._fi_shut_down = False
+        self._fi_last_status = threading.local()
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
         timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
         self._fi_timeout = timeout
@@ -2295,9 +2297,11 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         if client_obj is not None and callable(orig_client_export):
             def _logged_client_export(*c_args: Any, **c_kwargs: Any) -> Any:
                 res = orig_client_export(*c_args, **c_kwargs)
+                status_code = getattr(res, "status_code", None)
+                self._fi_record_status(status_code)
                 if not getattr(res, "success", True):
                     self._fi_log_export_failure(
-                        getattr(res, "status_code", None),
+                        status_code,
                         str(getattr(res, "error", "") or ""),
                     )
                 return res
@@ -2332,18 +2336,71 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         if not isinstance(spans, (list, tuple)) or not spans:
             return self._fi_export_request(spans, args, kwargs)
         encoder = _upstream_span_encoder()
+        limit = self._fi_request_limit()
         if encoder is None:
             _warn_span_encoder_missing()
-            return self._fi_export_request(spans, args, kwargs)
-        limit = self._fi_request_limit()
+            result = self._fi_export_request(spans, args, kwargs)
+            if result != SpanExportResult.SUCCESS and self._fi_last_export_status() == 413:
+                return self._fi_handle_413_batch(None, spans, None, limit, started, args, kwargs)
+            return result
         try:
             size = _encoded_size(encoder, spans)
         except Exception:
             # The exporter cannot encode this batch either; it reports that as it does without the size bound.
             return self._fi_export_request(spans, args, kwargs)
         if size <= limit:
-            return self._fi_export_request(spans, args, kwargs)
+            result = self._fi_export_request(spans, args, kwargs)
+            if result != SpanExportResult.SUCCESS and self._fi_last_export_status() == 413:
+                return self._fi_handle_413_batch(encoder, spans, size, limit, started, args, kwargs)
+            return result
         return self._fi_export_split(encoder, spans, size, limit, started, args, kwargs)
+
+    def _fi_status_state(self) -> threading.local:
+        state = self.__dict__.get("_fi_last_status")
+        if state is None:
+            state = threading.local()
+            self._fi_last_status = state
+        return state
+
+    def _fi_record_status(self, status_code: Optional[int]) -> None:
+        self._fi_status_state().code = status_code
+
+    def _fi_last_export_status(self) -> Optional[int]:
+        return getattr(self._fi_status_state(), "code", None)
+
+    def _fi_handle_413_batch(
+        self,
+        encoder: Any,
+        spans: Any,
+        size: Optional[int],
+        limit: int,
+        started: float,
+        args: tuple,
+        kwargs: Dict[str, Any],
+    ) -> Any:
+        total = len(spans)
+        if total <= 1:
+            single_size = size if size is not None else 0
+            self._fi_record_oversize_drops([single_size], total, limit, collector_413=True)
+            return SpanExportResult.FAILURE
+        middle = total // 2
+        logger.warning(
+            "OTLP/HTTP collector returned HTTP 413 for batch of %d spans; splitting into %d and %d spans (depth 1/%d).",
+            total,
+            middle,
+            total - middle,
+            _DEFAULT_HTTP_MAX_SPLIT_DEPTH,
+        )
+        return self._fi_send_chunks(
+            encoder,
+            [list(spans[:middle]), list(spans[middle:])],
+            total,
+            limit,
+            started,
+            args,
+            kwargs,
+            initial_depth=1,
+        )
 
     def _fi_request_limit(self) -> int:
         limit = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
@@ -2379,6 +2436,68 @@ class HTTPSpanExporter(_HTTPSpanExporter):
     def _fi_is_shut_down(self) -> bool:
         return bool(self.__dict__.get("_fi_shut_down")) or getattr(self, "_shutdown", False) is True
 
+    def _fi_record_oversize_drops(
+        self,
+        oversize: List[int],
+        total: int,
+        limit: int,
+        *,
+        collector_413: bool = False,
+    ) -> None:
+        if not oversize:
+            return
+        # Every drop is counted; only the warning is rate-limited.
+        unreported = 0
+        with self._fi_drop_lock:
+            self._fi_oversize_spans_dropped += len(oversize)
+            at = _monotonic()
+            last = self._fi_drop_warned_at
+            report = last is None or at - last >= _OVERSIZE_WARNING_INTERVAL_SECONDS
+            if report:
+                self._fi_drop_warned_at = at
+                unreported, self._fi_drops_unreported = self._fi_drops_unreported, 0
+            else:
+                self._fi_drops_unreported += len(oversize)
+        if not report:
+            return
+        if collector_413:
+            logger.warning(
+                "Dropped %d of %d spans after collector rejected single-span OTLP/HTTP request with HTTP 413 "
+                "(largest %d bytes, %d bytes in total; %d more dropped since the last such warning, which is logged "
+                "at most once a minute). Reduce span payload size or raise the collector request body limit.",
+                len(oversize),
+                total,
+                max(oversize),
+                sum(oversize),
+                unreported,
+            )
+            return
+        configured = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
+        # _fi_request_limit only goes below the configured limit for the release's own request-size limit,
+        # which our setting cannot raise, so the advice names that limit instead.
+        if limit < configured:
+            advice = (
+                "This is the installed OpenTelemetry exporter's own request size limit (_max_request_size), "
+                "which is lower than max_request_bytes."
+            )
+        else:
+            advice = (
+                f"Raise {_HTTP_MAX_REQUEST_BYTES_ENV} or register(max_request_bytes=...) if the collector "
+                "accepts larger requests."
+            )
+        # Counts and sizes only: span names, attributes and content stay out of logs.
+        logger.warning(
+            "Dropped %d of %d spans whose OTLP/HTTP request alone would exceed %d bytes (largest %d bytes, %d bytes "
+            "in total; %d more dropped since the last such warning, which is logged at most once a minute). %s",
+            len(oversize),
+            total,
+            limit,
+            max(oversize),
+            sum(oversize),
+            unreported,
+            advice,
+        )
+
     def _fi_export_split(
         self, encoder: Any, spans: Any, size: int, limit: int, started: float, args: tuple, kwargs: Dict[str, Any]
     ) -> Any:
@@ -2391,44 +2510,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         kept = [(span, n) for span, n in zip(spans, sizes) if n <= limit]
         oversize = [n for n in sizes if n > limit]
         if oversize:
-            # Every drop is counted; only the warning is rate-limited.
-            unreported = 0
-            with self._fi_drop_lock:
-                self._fi_oversize_spans_dropped += len(oversize)
-                at = _monotonic()
-                last = self._fi_drop_warned_at
-                report = last is None or at - last >= _OVERSIZE_WARNING_INTERVAL_SECONDS
-                if report:
-                    self._fi_drop_warned_at = at
-                    unreported, self._fi_drops_unreported = self._fi_drops_unreported, 0
-                else:
-                    self._fi_drops_unreported += len(oversize)
-            if report:
-                configured = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
-                # _fi_request_limit only goes below the configured limit for the release's own request-size limit,
-                # which our setting cannot raise, so the advice names that limit instead.
-                if limit < configured:
-                    advice = (
-                        "This is the installed OpenTelemetry exporter's own request size limit (_max_request_size), "
-                        "which is lower than max_request_bytes."
-                    )
-                else:
-                    advice = (
-                        f"Raise {_HTTP_MAX_REQUEST_BYTES_ENV} or register(max_request_bytes=...) if the collector "
-                        "accepts larger requests."
-                    )
-                # Counts and sizes only: span names, attributes and content stay out of logs.
-                logger.warning(
-                    "Dropped %d of %d spans whose OTLP/HTTP request alone would exceed %d bytes (largest %d bytes, %d bytes "
-                    "in total; %d more dropped since the last such warning, which is logged at most once a minute). %s",
-                    len(oversize),
-                    total,
-                    limit,
-                    max(oversize),
-                    sum(oversize),
-                    unreported,
-                    advice,
-                )
+            self._fi_record_oversize_drops(oversize, total, limit)
 
         # A request for one span repeats the resource and scope that a shared request holds once, so the sum of
         # single-span sizes bounds the size of their shared request from above; each chunk is still measured
@@ -2445,19 +2527,45 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         if current:
             chunks.append(current)
 
+        return self._fi_send_chunks(
+            encoder,
+            chunks,
+            total,
+            limit,
+            started,
+            args,
+            kwargs,
+            dropped_any=bool(oversize),
+        )
+
+    def _fi_send_chunks(
+        self,
+        encoder: Any,
+        chunks: List[List[Any]],
+        total: int,
+        limit: int,
+        started: float,
+        args: tuple,
+        kwargs: Dict[str, Any],
+        *,
+        dropped_any: bool = False,
+        initial_depth: int = 0,
+    ) -> Any:
         budget = self._fi_export_budget(kwargs)
         deadline = None if budget is None else started + budget
         pass_timeout = not args and _upstream_export_takes_timeout()
+        total_kept = sum(len(chunk) for chunk in chunks)
         sent = 0
-        pending = list(reversed(chunks))
+        pending = [(chunk, initial_depth) for chunk in reversed(chunks)]
         while pending:
-            chunk = pending.pop()
-            if len(chunk) > 1 and not self._fi_fits(encoder, chunk, limit):
+            chunk, depth = pending.pop()
+            if encoder is not None and len(chunk) > 1 and not self._fi_fits(encoder, chunk, limit):
                 middle = len(chunk) // 2
-                pending.append(chunk[middle:])
-                pending.append(chunk[:middle])
-                continue
-            unsent = len(kept) - sent
+                if 0 < middle < len(chunk) and depth < _DEFAULT_HTTP_MAX_SPLIT_DEPTH:
+                    pending.append((chunk[middle:], depth + 1))
+                    pending.append((chunk[:middle], depth + 1))
+                    continue
+            unsent = total_kept - sent
             if self._fi_is_shut_down():
                 logger.warning("OTLP/HTTP export stopped at shutdown: %d of %d spans were not sent.", unsent, total)
                 return SpanExportResult.FAILURE
@@ -2472,6 +2580,31 @@ class HTTPSpanExporter(_HTTPSpanExporter):
                 if pass_timeout:
                     call_kwargs = dict(kwargs, timeout_millis=remaining * 1000.0)
             if self._fi_export_request(chunk, args, call_kwargs, contain=True) != SpanExportResult.SUCCESS:
+                if self._fi_last_export_status() == 413:
+                    if len(chunk) > 1 and depth < _DEFAULT_HTTP_MAX_SPLIT_DEPTH:
+                        middle = len(chunk) // 2
+                        if 0 < middle < len(chunk):
+                            logger.warning(
+                                "OTLP/HTTP collector returned HTTP 413 for batch of %d spans; splitting into %d and %d "
+                                "spans (depth %d/%d).",
+                                len(chunk),
+                                middle,
+                                len(chunk) - middle,
+                                depth + 1,
+                                _DEFAULT_HTTP_MAX_SPLIT_DEPTH,
+                            )
+                            pending.append((chunk[middle:], depth + 1))
+                            pending.append((chunk[:middle], depth + 1))
+                            continue
+                    if len(chunk) == 1:
+                        dropped_any = True
+                        single_size = 0
+                        if encoder is not None:
+                            with contextlib.suppress(Exception):
+                                single_size = _encoded_size(encoder, chunk)
+                        self._fi_record_oversize_drops([single_size], total, limit, collector_413=True)
+                        sent += 1
+                        continue
                 logger.warning(
                     "OTLP/HTTP export stopped after a request for %d spans failed: %d more of %d spans were not sent.",
                     len(chunk),
@@ -2480,7 +2613,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
                 )
                 return SpanExportResult.FAILURE
             sent += len(chunk)
-        return SpanExportResult.FAILURE if oversize else SpanExportResult.SUCCESS
+        return SpanExportResult.FAILURE if dropped_any else SpanExportResult.SUCCESS
 
     @staticmethod
     def _fi_fits(encoder: Any, chunk: List[Any], limit: int) -> bool:
@@ -2521,19 +2654,24 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         parent_export = getattr(super(), "_export", None)
         if callable(parent_export):
             resp = parent_export(serialized_data, *args, **kwargs)
+            status_code = getattr(resp, "status_code", None) if resp is not None else None
+            self._fi_record_status(status_code)
             if resp is not None and not getattr(resp, "ok", True):
-                self._fi_log_export_failure(getattr(resp, "status_code", None), str(getattr(resp, "reason", "")))
+                self._fi_log_export_failure(status_code, str(getattr(resp, "reason", "")))
             return resp
         client = getattr(self, "_client", None)
         if client is not None and callable(getattr(client, "export", None)):
             res = client.export(serialized_data)
+            status_code = getattr(res, "status_code", None)
+            self._fi_record_status(status_code)
             if not getattr(res, "success", True):
-                self._fi_log_export_failure(getattr(res, "status_code", None), str(getattr(res, "error", "") or ""))
+                self._fi_log_export_failure(status_code, str(getattr(res, "error", "") or ""))
             return res
         raise AttributeError("OTLPSpanExporter has neither _export nor _client.export")
 
     def _fi_export_request(self, spans: Any, args: tuple, kwargs: Mapping[str, Any], contain: bool = False) -> Any:
         """One upstream export: one request body, sent through the session the exporter holds."""
+        self._fi_record_status(None)
         held = self.__dict__.get("_fi_sender")
         changed = (
             "Future AGI keys are not sent over a plain channel with a session that may send through a proxy, runs a hook or "
