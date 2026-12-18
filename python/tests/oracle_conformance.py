@@ -282,11 +282,25 @@ def endpoint_for(oracle, row, ports, plain):
     return authority, path
 
 
+def ambient_isolation_names(environ=None):
+    """Environment variable names that can leak runner proxy/endpoint/CGI state into conformance tests."""
+    source = os.environ if environ is None else environ
+    names = set(PROXY_NAMES) | set(OWN_NAMES) | {"REQUEST_METHOD"}
+    for name in source:
+        lower = name.lower()
+        if lower.endswith("_proxy") or name.startswith(("FI_", "OTEL_EXPORTER_OTLP_")):
+            names.add(name)
+    return names
+
+
 @contextlib.contextmanager
 def environment(updates):
-    saved = {name: os.environ.get(name) for name in updates}
+    effective = dict(updates)
+    for name in ambient_isolation_names():
+        effective.setdefault(name, None)
+    saved = {name: os.environ.get(name) for name in effective}
     try:
-        for name, value in updates.items():
+        for name, value in effective.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
