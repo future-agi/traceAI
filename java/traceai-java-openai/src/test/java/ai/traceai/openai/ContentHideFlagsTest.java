@@ -104,7 +104,7 @@ class ContentHideFlagsTest {
         try {
             switch (path) {
                 case "chat" -> c.createChatCompletion(chatParams());
-                case "stream" -> c.streamChatCompletion(chatParams());
+                case "stream" -> c.streamChatCompletion(chatParams()).forEach(ignored -> {});
                 default -> c.createEmbedding(EmbeddingCreateParams.builder()
                     .model("text-embedding-3-small").input(IN).build());
             }
