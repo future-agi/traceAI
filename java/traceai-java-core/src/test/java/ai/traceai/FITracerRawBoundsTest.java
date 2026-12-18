@@ -49,6 +49,25 @@ class FITracerRawBoundsTest {
         assertThat(attrs.get(AttributeKey.booleanKey("fi.raw_output_truncated"))).isNull();
     }
 
+    @Test
+    void legacySetRawMethodsKeepCappedStringOnOversizedPayloads() {
+        var tracer = new FITracer(otel.getOpenTelemetry().getTracer("raw-bounds"));
+        var span = tracer.startSpan("raw-legacy", FISpanKind.LLM);
+        var payload = Map.of("text", "a".repeat(40000));
+        tracer.setRawInput(span, payload);
+        tracer.setRawOutput(span, payload);
+        span.end();
+        var attrs = otel.getSpans().get(otel.getSpans().size() - 1).getAttributes();
+        String rawIn = attrs.get(AttributeKey.stringKey(SemanticConventions.RAW_INPUT));
+        String rawOut = attrs.get(AttributeKey.stringKey(SemanticConventions.RAW_OUTPUT));
+        assertThat(rawIn).endsWith("...[truncated]");
+        assertThat(rawIn.length()).isBetween(31000, 32000);
+        assertThat(rawOut).endsWith("...[truncated]");
+        assertThat(rawOut.length()).isBetween(31000, 32000);
+        assertThat(attrs.get(AttributeKey.booleanKey("fi.raw_input_truncated"))).isNull();
+        assertThat(attrs.get(AttributeKey.booleanKey("fi.raw_output_truncated"))).isNull();
+    }
+
     private void assertRawBounds(Attributes attrs, String json) {
         for (String direction : new String[] {"input", "output"}) {
             String key = "input".equals(direction) ? SemanticConventions.RAW_INPUT : SemanticConventions.RAW_OUTPUT;
@@ -68,8 +87,8 @@ class FITracerRawBoundsTest {
     private Attributes capture(Object value, TraceConfig config) {
         var tracer = new FITracer(otel.getOpenTelemetry().getTracer("raw-bounds"), config);
         var span = tracer.startSpan("raw", FISpanKind.LLM);
-        tracer.setRawInput(span, value);
-        tracer.setRawOutput(span, value);
+        tracer.setBoundedRawInput(span, value);
+        tracer.setBoundedRawOutput(span, value);
         span.end();
         return otel.getSpans().get(otel.getSpans().size() - 1).getAttributes();
     }

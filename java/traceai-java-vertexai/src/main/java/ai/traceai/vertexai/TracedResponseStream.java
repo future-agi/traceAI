@@ -133,7 +133,7 @@ final class TracedResponseStream extends ResponseStream<GenerateContentResponse>
                     tracer.setOutputValue(span, text.toString());
                     tracer.setOutputMessages(span,
                         Collections.singletonList(FITracer.message("model", text.toString())));
-                    tracer.setRawOutput(span, raw);
+                    tracer.setBoundedRawOutput(span, raw);
                 }
                 if (error != null) {
                     tracer.setError(span, error);

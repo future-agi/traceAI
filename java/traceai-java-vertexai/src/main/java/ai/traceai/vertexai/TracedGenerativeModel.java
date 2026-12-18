@@ -129,7 +129,7 @@ public class TracedGenerativeModel {
                     JsonElement json = protobufJson(content);
                     if (json != null) raw.add(json);
                 }
-                tracer.setRawInput(span, raw);
+                tracer.setBoundedRawInput(span, raw);
             }
 
             // Execute request
@@ -261,7 +261,7 @@ public class TracedGenerativeModel {
         }
 
         if (!tracer.getConfig().isHideOutputs()) {
-            tracer.setRawOutput(span, protobufJson(response));
+            tracer.setBoundedRawOutput(span, protobufJson(response));
         }
     }
 

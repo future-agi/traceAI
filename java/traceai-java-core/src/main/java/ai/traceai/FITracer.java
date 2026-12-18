@@ -142,6 +142,17 @@ public class FITracer {
      */
     public void setRawInput(Span span, Object value) {
         if (!hidesAnyContent() && value != null) {
+            setAttribute(span, SemanticConventions.RAW_INPUT, toJson(value)); // the message flags redact it too
+        }
+    }
+
+    /**
+     * Sets the raw input JSON on a span, omitting oversized payloads with a truncation marker flag.
+     * @param span the span
+     * @param value the raw input object
+     */
+    public void setBoundedRawInput(Span span, Object value) {
+        if (!hidesAnyContent() && value != null) {
             setBoundedRawJson(span, SemanticConventions.RAW_INPUT, "fi.raw_input_truncated", value);
         }
     }
@@ -153,6 +164,17 @@ public class FITracer {
      * @param value the raw output object (will be serialized to JSON)
      */
     public void setRawOutput(Span span, Object value) {
+        if (!hidesAnyContent() && value != null) {
+            setAttribute(span, SemanticConventions.RAW_OUTPUT, toJson(value)); // the message flags redact it too
+        }
+    }
+
+    /**
+     * Sets the raw output JSON on a span, omitting oversized payloads with a truncation marker flag.
+     * @param span the span
+     * @param value the raw output object
+     */
+    public void setBoundedRawOutput(Span span, Object value) {
         if (!hidesAnyContent() && value != null) {
             setBoundedRawJson(span, SemanticConventions.RAW_OUTPUT, "fi.raw_output_truncated", value);
         }
