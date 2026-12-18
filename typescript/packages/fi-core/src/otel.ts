@@ -604,6 +604,11 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
   maxRequestBytes?: number;
 }
 
+const KEEP_DEFAULT_PROCESSOR = Symbol("traceai.keepDefaultProcessor");
+type InternalFITracerProviderOptions = FITracerProviderOptions & {
+  [KEEP_DEFAULT_PROCESSOR]?: boolean;
+};
+
 class FITracerProvider extends BasicTracerProvider {
   private readonly processorRegistry: SpanProcessorRegistry;
   private shutdownPromise?: Promise<void>;
@@ -658,11 +663,14 @@ class FITracerProvider extends BasicTracerProvider {
       : config.runtimeAttributes === true
         ? suppliedRuntime ?? new FutureAGIRuntimeAttributesSpanProcessor({ traceConfig: config.traceConfig })
         : suppliedRuntime;
+    const keepDefaultProcessor = Boolean(
+      (config as InternalFITracerProviderOptions)[KEEP_DEFAULT_PROCESSOR],
+    );
     const processorRegistry = new SpanProcessorRegistry(
       runtimeProcessor
         ? (config.spanProcessors ?? []).filter(processor => !runtimeProcessorInstances.has(processor))
         : config.spanProcessors ?? [],
-      () => defaultProcessor?.disable(),
+      keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
       // A user-supplied runtime processor is moved ahead of the registry. It
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
@@ -677,7 +685,7 @@ class FITracerProvider extends BasicTracerProvider {
     super({ resource: applicationResource(config.resource), idGenerator, sampler: config.sampler,
       spanProcessors: [...runtimeProcessors, ...(defaultProcessor ? [defaultProcessor, processorRegistry] : [processorRegistry])] });
     this.processorRegistry = processorRegistry;
-    this.defaultProcessorAttached = config.spanProcessors === undefined;
+    this.defaultProcessorAttached = config.spanProcessors === undefined && !keepDefaultProcessor;
     this.batch = config.batch ?? false;
     this.verbose = verbose;
     this.endpoint = endpoint;
@@ -924,7 +932,8 @@ if (!projectName) {
     httpsProxy: options.httpsProxy,
     spanTransform: options.spanTransform,
     maxRequestBytes: options.maxRequestBytes,
-  });
+    [KEEP_DEFAULT_PROCESSOR]: true,
+  } as InternalFITracerProviderOptions);
 
   if (setGlobalTracerProvider) {
     if (trace.setGlobalTracerProvider(tracerProvider)) {
