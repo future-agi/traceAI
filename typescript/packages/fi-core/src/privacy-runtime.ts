@@ -2175,9 +2175,14 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
     const ranges: [number, number][] = [];
     credentialPairs(text, whole ? moved : [], ranges, moved);
     for (const [start, end] of ranges) {
-      // The pair's context: the spaces before its value, then its name and separator (the word before them).
+      // The pair's context: the spaces before its value, its separator, any gap before the separator, then its name.
       let context = start;
       while (context > 0 && start - context < 8 && pySpace(text[context - 1])) context--;
+      if (context > 0 && (text[context - 1] === "=" || text[context - 1] === ":")) {
+        context = gapStart(text, context - 1, 0);
+      } else if (context >= 3 && text[context - 3] === "%" && ENCODED_EQUALS.has(text.slice(context - 2, context))) {
+        context = gapStart(text, context - 3, 0);
+      }
       while (context > 0 && start - context < NAME_CAP + 16 && !pySpace(text[context - 1])) context--;
       const from = back(start, false, layers.length), to = back(end, true, layers.length), name = back(context, false, layers.length);
       if (cutIn(name, to) || crosses(name, from, to)) {
