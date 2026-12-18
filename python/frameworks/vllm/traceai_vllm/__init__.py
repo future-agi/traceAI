@@ -98,7 +98,9 @@ class VLLMInstrumentor(BaseInstrumentor):
         wrap_function_wrapper(
             "openai.resources.chat",
             "Completions.create",
-            _CompletionsWrapper(tracer=self._tracer, vllm_base_urls=self._vllm_base_urls),
+            _CompletionsWrapper(
+                tracer=self._tracer, vllm_base_urls=self._vllm_base_urls, config=config
+            ),
         )
 
         # Wrap asynchronous completions
@@ -106,7 +108,9 @@ class VLLMInstrumentor(BaseInstrumentor):
         wrap_function_wrapper(
             "openai.resources.chat",
             "AsyncCompletions.create",
-            _AsyncCompletionsWrapper(tracer=self._tracer, vllm_base_urls=self._vllm_base_urls),
+            _AsyncCompletionsWrapper(
+                tracer=self._tracer, vllm_base_urls=self._vllm_base_urls, config=config
+            ),
         )
 
     def _uninstrument(self, **kwargs: Any) -> None:
