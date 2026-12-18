@@ -1,4 +1,5 @@
 import { trace } from "@opentelemetry/api";
+import { resourceFromAttributes } from "@opentelemetry/resources";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
@@ -22,6 +23,7 @@ afterEach(() => {
 test("sequential export across two FI boundaries preserves redacted attribute under attributeValueLengthLimit", async () => {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
+    resource: resourceFromAttributes({ "service.name": "svc" }),
     spanLimits: { attributeValueLengthLimit: 27 },
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
@@ -33,7 +35,7 @@ test("sequential export across two FI boundaries preserves redacted attribute un
     expect(rawValue).toHaveLength(26);
 
     provider
-      .getTracer("two-boundary-limit")
+      .getTracer("svc")
       .startSpan("agent.step", { attributes: { "input.value": rawValue } })
       .end();
     await provider.forceFlush();
@@ -70,6 +72,7 @@ test("sequential export across two FI boundaries preserves redacted attribute un
 test("control: export marks host-truncated when attribute reaches attributeValueLengthLimit", async () => {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
+    resource: resourceFromAttributes({ "service.name": "svc" }),
     spanLimits: { attributeValueLengthLimit: 27 },
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
@@ -81,7 +84,7 @@ test("control: export marks host-truncated when attribute reaches attributeValue
     expect(overLimitValue.length).toBeGreaterThan(27);
 
     provider
-      .getTracer("two-boundary-limit-control")
+      .getTracer("svc")
       .startSpan("agent.step", { attributes: { "input.value": overLimitValue } })
       .end();
     await provider.forceFlush();
@@ -108,6 +111,7 @@ test("control: export marks host-truncated when attribute reaches attributeValue
 test("control: second boundary marks host-truncated when first-boundary output reaches attributeValueLengthLimit", async () => {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
+    resource: resourceFromAttributes({ "service.name": "svc" }),
     spanLimits: { attributeValueLengthLimit: 25 },
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
@@ -119,7 +123,7 @@ test("control: second boundary marks host-truncated when first-boundary output r
     expect(rawValue).toHaveLength(24);
 
     provider
-      .getTracer("two-boundary-limit-at-cap")
+      .getTracer("svc")
       .startSpan("agent.step", { attributes: { "input.value": rawValue } })
       .end();
     await provider.forceFlush();
