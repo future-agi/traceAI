@@ -983,11 +983,10 @@ def test_baseline_card_rule_runs_in_the_string_scan(monkeypatch):
 def test_card_checks_on_a_long_run_of_one_digit_groups_stay_bounded(monkeypatch):
     """Half a million one-digit groups joined by spaces: count the card checks.
 
-    At each digit-group start, _card_length checks the candidate once and then
-    at most one shorter whole-group prefix for each digit count from 18 down to
-    13, so at most 7 checks per start. None is a card here, so the search moves
-    to the next digit-group start. There are 500,000 group starts: at most
-    3,500,000 checks. The count is of calls only; no time is measured.
+    A candidate whose first group is shorter than 4 digits cannot pass
+    _is_card_like's grouping rule (all 4-6 digit groups, or 4-digit groups with
+    a 1-4 digit final group), so _card_length skips it without calling
+    _is_card_like at all. The count is of calls only; no time is measured.
     """
     groups = 500_000
     text = "1 " * groups
@@ -1002,6 +1001,25 @@ def test_card_checks_on_a_long_run_of_one_digit_groups_stay_bounded(monkeypatch)
     monkeypatch.setattr(pii_redaction, "_is_card_like", counting)
     redacted = redact_pii_in_string(text)
 
-    assert calls <= 7 * groups
+    assert calls == 0
     # No group run holds a card, a phone, an SSN or an IPv4 address.
+    assert redacted == text
+
+
+def test_card_checks_on_a_long_run_of_four_digit_groups_stay_bounded(monkeypatch):
+    """Four-digit non-card groups only check valid 13-19 digit prefixes (at most 1 per start)."""
+    groups = 10_000
+    text = "1234 " * groups
+    calls = 0
+    card_like = pii_redaction._is_card_like
+
+    def counting(candidate: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return card_like(candidate)
+
+    monkeypatch.setattr(pii_redaction, "_is_card_like", counting)
+    redacted = redact_pii_in_string(text)
+
+    assert calls <= groups
     assert redacted == text
