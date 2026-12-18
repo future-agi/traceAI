@@ -1503,6 +1503,11 @@
       "package-name": "github.com/future-agi/traceAI/go/genkit",
       "tag-separator": "/",
       "initial-version": "0.1.0"
+    },
+    "typescript/packages/traceai_apollo_graphql": {
+      "release-type": "node",
+      "component": "npm-traceai-apollo-graphql",
+      "package-name": "@traceai/apollo-graphql"
     }
   }
 }
