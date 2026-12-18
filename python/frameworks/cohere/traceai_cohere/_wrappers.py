@@ -1,11 +1,11 @@
 import logging
 from abc import ABC
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
+from time import perf_counter
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Tuple
 
 import opentelemetry.context as context_api
-from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
-from fi_instrumentation.fi_types import SpanAttributes
+from fi_instrumentation import TraceConfig, get_attributes_from_context
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
@@ -20,7 +20,8 @@ from traceai_cohere._response_attributes_extractor import (
     _EmbedResponseAttributesExtractor,
     _RerankResponseAttributesExtractor,
 )
-from traceai_cohere._utils import _finish_tracing, _input_hidden, _response_dict, _response_side, _to_dict
+from traceai_cohere._stream import _AsyncStream, _Stream
+from traceai_cohere._utils import _chat_response_status, _finish_tracing, _to_dict
 from traceai_cohere._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ class _ChatWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatRequestAttributesExtractor()
+        self._request_extractor = _ChatRequestAttributesExtractor(config=self._config)
         self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
@@ -105,13 +106,17 @@ class _ChatWrapper(_WithTracer):
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -121,9 +126,9 @@ class _ChatWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
-                    status=trace_api.Status(status_code=trace_api.StatusCode.OK),
+                    status=trace_api.Status(_chat_response_status(response_dict, span)),
                     with_span=span,
                     attributes=self._response_extractor.get_attributes(response_dict),
                     extra_attributes=self._response_extractor.get_extra_attributes(
@@ -131,17 +136,18 @@ class _ChatWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for Cohere chat")
                 span.finish_tracing()
+
             return response
 
 
 class _AsyncChatWrapper(_WithTracer):
-    """Async wrapper for Cohere chat."""
+    """Wrapper for async Cohere chat."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatRequestAttributesExtractor()
+        self._request_extractor = _ChatRequestAttributesExtractor(config=self._config)
         self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     async def __call__(
@@ -155,17 +161,22 @@ class _AsyncChatWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.chat"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -175,9 +186,9 @@ class _AsyncChatWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
-                    status=trace_api.Status(status_code=trace_api.StatusCode.OK),
+                    status=trace_api.Status(_chat_response_status(response_dict, span)),
                     with_span=span,
                     attributes=self._response_extractor.get_attributes(response_dict),
                     extra_attributes=self._response_extractor.get_extra_attributes(
@@ -185,17 +196,18 @@ class _AsyncChatWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for async Cohere chat")
                 span.finish_tracing()
+
             return response
 
 
 class _ChatStreamWrapper(_WithTracer):
-    """Wrapper for Cohere chat_stream."""
+    """Wrapper for Cohere streaming chat."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatRequestAttributesExtractor()
+        self._request_extractor = _ChatRequestAttributesExtractor(config=self._config)
         self._response_extractor = _ChatResponseAttributesExtractor(config=self._config)
 
     def __call__(
@@ -209,17 +221,23 @@ class _ChatStreamWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.chat_stream"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
+                started_at = perf_counter()
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -228,159 +246,31 @@ class _ChatStreamWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
-            return self._handle_streaming_response(span, response, request_parameters)
+            return self._handle_streaming_response(
+                span, response, request_parameters, started_at
+            )
 
-    def _handle_streaming_response(
-        self, span: _WithSpan, response: Any, request_parameters: Dict[str, Any]
-    ):
-        """Handle streaming response."""
-        content_parts: List[str] = []
-        raw_chunks: List[Dict[str, Any]] = []
-        final_response: Dict[str, Any] = {}
-
-        def streaming_wrapper():
-            nonlocal final_response
-            try:
-                for event in response:
-                    event_dict = _to_dict(event)
-                    raw_chunks.append(event_dict)
-
-                    event_type = event_dict.get("event_type", "")
-
-                    if event_type == "text-generation":
-                        text = event_dict.get("text", "")
-                        if text:
-                            content_parts.append(text)
-
-                    if event_type == "stream-end":
-                        final_response = event_dict.get("response", {})
-
-                    yield event
-
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
-            else:
-                try:
-                    final_response["text"] = "".join(content_parts)
-                    if _input_hidden(self._tracer):
-                        final_response = _response_side(final_response)
-                    span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, safe_json_dumps(raw_chunks[-5:]))  # Last 5 chunks
-                    span._span.set_attribute(SpanAttributes.OUTPUT_VALUE, "".join(content_parts))
-
-                    _finish_tracing(
-                        status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                        with_span=span,
-                        attributes=self._response_extractor.get_attributes(final_response, is_streaming=True),
-                        extra_attributes=self._response_extractor.get_extra_attributes(
-                            final_response, request_parameters, is_streaming=True
-                        ),
-                    )
-                except Exception:
-                    logger.exception("Failed to finalize streaming response")
-                    span.finish_tracing()
-            finally:
-                if span._span.is_recording():
-                    span.finish_tracing()
-
-        return streaming_wrapper()
+    def _handle_streaming_response(self, span, response, request_parameters, started_at):
+        return _Stream(
+            response,
+            span,
+            request_parameters,
+            config=self._config,
+            started_at=started_at,
+        )
 
 
 class _AsyncChatStreamWrapper(_ChatStreamWrapper):
-    """Preserve the SDK's lazy async iterator and close its HTTP stream."""
+    """Async SDK streams return an async iterator directly, not an awaitable."""
 
-    def __call__(
-        self,
-        wrapped: Callable[..., Any],
-        instance: Any,
-        args: Tuple[Any, ...],
-        kwargs: Mapping[str, Any],
-    ) -> Any:
-        response = wrapped(*args, **kwargs)
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return response
-        return self._handle_async_stream(response, dict(kwargs))
-
-    async def _handle_async_stream(
-        self, response: Any, request_parameters: Dict[str, Any]
-    ):
-        # Start on first consumption, not construction. Closing an unstarted
-        # stream therefore neither sends a request nor leaves an open span.
-        with self._start_as_current_span(
-            span_name="cohere.chat_stream",
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
-        ) as span:
-            pass
-        content_parts: List[str] = []
-        final_response: Dict[str, Any] = {}
-        try:
-            try:
-                iterator = response.__aiter__()
-                while True:
-                    # Never keep our context attached across a yield into
-                    # application code (or across iteration in another task).
-                    with trace_api.use_span(
-                        span._span, end_on_exit=False,
-                        record_exception=False, set_status_on_exception=False,
-                    ):
-                        try:
-                            event = await iterator.__anext__()
-                        except StopAsyncIteration:
-                            break
-                    try:
-                        event_dict = _to_dict(event)
-                        if event_dict.get("event_type") == "text-generation":
-                            if text := event_dict.get("text"):
-                                content_parts.append(text)
-                        elif event_dict.get("event_type") == "stream-end":
-                            final_response = dict(event_dict.get("response") or {})
-                    except Exception:
-                        logger.exception("Failed to extract streaming response")
-                    yield event
-            finally:
-                # Explicit close, cancellation and upstream failures must all
-                # release the actual SDK generator's HTTP context immediately.
-                with trace_api.use_span(
-                    span._span, end_on_exit=False,
-                    record_exception=False, set_status_on_exception=False,
-                ):
-                    await response.aclose()
-        except Exception as exception:
-            span.record_exception(exception)
-            span.finish_tracing(status=trace_api.Status(
-                status_code=trace_api.StatusCode.ERROR,
-                description=f"{type(exception).__name__}: {exception}",
-            ))
-            raise
-        else:
-            try:
-                final_response["text"] = "".join(content_parts)
-                if _input_hidden(self._tracer):
-                    final_response = _response_side(final_response)
-                # Provider-specific tool call fields are filtered by the
-                # response extractor under the output hide settings.
-                _finish_tracing(
-                    status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                    with_span=span,
-                    attributes=self._response_extractor.get_attributes(final_response, is_streaming=True),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        final_response, request_parameters, is_streaming=True
-                    ),
-                )
-            except Exception:
-                logger.exception("Failed to finalize streaming response")
-                span.finish_tracing()
-        finally:
-            # GeneratorExit and CancelledError also take this path. They do not
-            # claim that a partially consumed stream completed successfully.
-            span.finish_tracing()
+    def _handle_streaming_response(self, span, response, request_parameters, started_at):
+        return _AsyncStream(
+            response,
+            span,
+            request_parameters,
+            config=self._config,
+            started_at=started_at,
+        )
 
 
 class _EmbedWrapper(_WithTracer):
@@ -388,7 +278,7 @@ class _EmbedWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _EmbedRequestAttributesExtractor()
+        self._request_extractor = _EmbedRequestAttributesExtractor(config=self._config)
         self._response_extractor = _EmbedResponseAttributesExtractor()
 
     def __call__(
@@ -402,17 +292,22 @@ class _EmbedWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.embed"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -422,7 +317,7 @@ class _EmbedWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -432,17 +327,18 @@ class _EmbedWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for Cohere embed")
                 span.finish_tracing()
+
             return response
 
 
 class _AsyncEmbedWrapper(_WithTracer):
-    """Async wrapper for Cohere embed."""
+    """Wrapper for async Cohere embed."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _EmbedRequestAttributesExtractor()
+        self._request_extractor = _EmbedRequestAttributesExtractor(config=self._config)
         self._response_extractor = _EmbedResponseAttributesExtractor()
 
     async def __call__(
@@ -456,17 +352,22 @@ class _AsyncEmbedWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.embed"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -476,7 +377,7 @@ class _AsyncEmbedWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -486,8 +387,9 @@ class _AsyncEmbedWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for async Cohere embed")
                 span.finish_tracing()
+
             return response
 
 
@@ -497,7 +399,9 @@ class _RerankWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
+        self._response_extractor = _RerankResponseAttributesExtractor(
+            config=self._config
+        )
 
     def __call__(
         self,
@@ -510,17 +414,22 @@ class _RerankWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.rerank"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -530,7 +439,7 @@ class _RerankWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -540,18 +449,21 @@ class _RerankWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for Cohere rerank")
                 span.finish_tracing()
+
             return response
 
 
 class _AsyncRerankWrapper(_WithTracer):
-    """Async wrapper for Cohere rerank."""
+    """Wrapper for async Cohere rerank."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RerankRequestAttributesExtractor(config=self._config)
-        self._response_extractor = _RerankResponseAttributesExtractor(config=self._config)
+        self._response_extractor = _RerankResponseAttributesExtractor(
+            config=self._config
+        )
 
     async def __call__(
         self,
@@ -564,17 +476,22 @@ class _AsyncRerankWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = dict(kwargs)
+
         span_name = "cohere.rerank"
 
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=self._request_extractor.get_attributes_from_request(
+                request_parameters
+            ),
             context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(request_parameters),
+            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
+                request_parameters
+            ),
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -584,7 +501,7 @@ class _AsyncRerankWrapper(_WithTracer):
                 raise
 
             try:
-                response_dict = _response_dict(response, self._tracer)
+                response_dict = _to_dict(response)
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
@@ -594,6 +511,7 @@ class _AsyncRerankWrapper(_WithTracer):
                     ),
                 )
             except Exception:
-                logger.exception("Failed to finalize response")
+                logger.exception("Failed to finalize tracing for async Cohere rerank")
                 span.finish_tracing()
+
             return response
