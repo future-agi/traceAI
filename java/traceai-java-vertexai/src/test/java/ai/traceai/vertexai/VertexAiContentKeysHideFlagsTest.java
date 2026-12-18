@@ -202,7 +202,7 @@ class VertexAiContentKeysHideFlagsTest {
         traced.generateContent(IN_PROMPT);
         traced.generateContent(List.of(Content.newBuilder().setRole("user")
             .addParts(Part.newBuilder().setText(IN_CONTENT)).build()));
-        traced.generateContentStream(IN_STREAM);
+        traced.generateContentStream(IN_STREAM).stream().count();
         traced.countTokens(IN_COUNT);
         assertThat(exporter.getFinishedSpanItems()).hasSize(4);
     }

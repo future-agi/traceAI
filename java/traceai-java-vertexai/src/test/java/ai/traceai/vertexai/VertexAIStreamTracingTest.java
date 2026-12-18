@@ -1,5 +1,6 @@
 package ai.traceai.vertexai;
 
+import ai.traceai.ContentKeys;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
 import ai.traceai.TraceConfig;
@@ -256,12 +257,12 @@ class VertexAIStreamTracingTest {
     }
 
     @Test
-    void messageHideFlagDoesNotHideOutputValue() throws Exception {
+    void messageHideFlagRedactsOutputValue() throws Exception {
         service.streamChunks = List.of(lastChunk("answer"));
         model(TraceConfig.builder().hideOutputMessages(true).build()).generateContentStream("hello").stream().count();
         SpanData span = exporter.getFinishedSpanItems().get(0);
         assertThat(attr(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).isNull();
-        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("answer");
+        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo(ContentKeys.REDACTED);
     }
 
     @Test
