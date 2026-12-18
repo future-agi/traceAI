@@ -275,7 +275,7 @@ class _RawResponse(ObjectProxy):
     def close(self) -> Any:
         if any(isinstance(parsed, _AsyncStream) for parsed in self._self_parsed.values()):
             return self.aclose()
-        error = None
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             # LegacyAPIResponse has no close method. Preserve the convenience
             # close path already exposed by our raw-stream wrapper on dev.
@@ -290,7 +290,7 @@ class _RawResponse(ObjectProxy):
             _finish_on_exit(self, error)
 
     async def aclose(self) -> None:
-        error = None
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             await self.__wrapped__.http_response.aclose()
         except BaseException as exc:
@@ -409,7 +409,7 @@ class _AsyncRawResponse(_RawResponse):
         return self._trace_parsed(parsed)
 
     async def close(self) -> None:
-        error = None
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             await self.__wrapped__.close()
         except BaseException as exc:
@@ -461,7 +461,8 @@ class _Stream(ObjectProxy):  # type: ignore
             _finish_on_exit(self, exc)
 
     def close(self) -> None:
-        error = None
+        # High-level SDK contexts may close the stream while unwinding the caller.
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             self.__wrapped__.close()
         except BaseException as exc:
@@ -579,7 +580,8 @@ class _AsyncStream(ObjectProxy):
             _finish_on_exit(self, exc)
 
     async def close(self) -> None:
-        error = None
+        # High-level SDK contexts may close the stream while unwinding the caller.
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             await self.__wrapped__.close()
         except BaseException as exc:
