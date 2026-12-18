@@ -383,22 +383,66 @@ def _card_length(candidate: str) -> int:
     That is the whole candidate when it passes ``_is_card_like``, else its
     longest whole-group prefix that does.
     """
-    if _is_card_like(candidate):
-        return len(candidate)
-    # Walk the whole-group prefixes from longest to shortest, counting their
-    # digits as they shrink. Only a prefix with 13-19 digits can be a card, so
-    # longer ones are skipped and the walk stops at the first shorter one.
-    digits = sum(1 for char in candidate if char.isdecimal())
-    end = len(candidate)
-    for separator in reversed(list(_CARD_GROUP_SEPARATOR_RE.finditer(candidate))):
-        digits -= sum(1 for char in candidate[separator.start():end] if char.isdecimal())
+    # Collect whole-group prefix ends whose digit count (13-19) and grouping
+    # shape can pass ``_is_card_like``: either a single group, all 4-6 digit
+    # groups, or 4-digit groups with a 1-4 digit final group.
+    qualifying_ends: list[int] = []
+    start = 0
+    total_digits = 0
+    all_4_to_6 = True
+    all_4 = True
+    is_first_group = True
+    cand_len = len(candidate)
+
+    for separator in _CARD_GROUP_SEPARATOR_RE.finditer(candidate):
         end = separator.start()
-        if digits < 13:
+        group = candidate[start:end]
+        is_dec = group.isdecimal()
+        g_len = len(group) if is_dec else sum(1 for char in group if char.isdecimal())
+        total_digits += g_len
+        if total_digits > 19:
             break
-        if digits <= 19 and _is_card_like(candidate[:end]):
+        if is_first_group:
+            if 13 <= total_digits <= 19:
+                qualifying_ends.append(end)
+            if not is_dec:
+                break
+            all_4_to_6 = 4 <= g_len <= 6
+            all_4 = g_len == 4
+            is_first_group = False
+            if not all_4_to_6:
+                break
+        else:
+            if not is_dec:
+                break
+            prev_all_4 = all_4
+            all_4_to_6 = all_4_to_6 and (4 <= g_len <= 6)
+            all_4 = all_4 and (g_len == 4)
+            if 13 <= total_digits <= 19 and (
+                all_4_to_6 or (prev_all_4 and 1 <= g_len <= 4)
+            ):
+                qualifying_ends.append(end)
+            if not all_4_to_6:
+                break
+        start = separator.end()
+    else:
+        group = candidate[start:cand_len]
+        is_dec = group.isdecimal()
+        g_len = len(group) if is_dec else sum(1 for char in group if char.isdecimal())
+        total_digits += g_len
+        if 13 <= total_digits <= 19 and (
+            is_first_group
+            or (
+                is_dec
+                and ((all_4_to_6 and 4 <= g_len <= 6) or (all_4 and 1 <= g_len <= 4))
+            )
+        ):
+            qualifying_ends.append(cand_len)
+
+    for end in reversed(qualifying_ends):
+        if _is_card_like(candidate[:end]):
             return end
     return 0
-
 
 def _redact_credit_cards(text: str) -> str:
     """Replace the whole joined digit run around each card number.
