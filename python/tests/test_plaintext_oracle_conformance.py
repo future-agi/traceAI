@@ -30,6 +30,12 @@ def listeners():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_runner_environment(monkeypatch):
+    for name in oc.ambient_isolation_names():
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_warnings():
     otel._PLAIN_TEXT_WARNED.clear()
     yield
@@ -425,3 +431,45 @@ def test_a_session_the_opentelemetry_release_loads_itself_and_that_cannot_be_ins
     monkeypatch.setattr(trace_exporter, "_load_session_from_envvar", lambda *a, **k: Loaded())
     code, measured = _http_send(listeners, {})
     assert code == "proxied" and measured["marker_bytes"] == 0
+
+
+def test_ambient_runner_proxy_and_cgi_env_vars_do_not_leak_into_oracle_conformance(listeners, monkeypatch):
+    # Ambient runner variables that are not in the fixed-case PROXY_NAMES tuple (mixed-case *_proxy,
+    # CGI REQUEST_METHOD) alongside standard proxy vars must never change oracle or routing outcomes.
+    ambient = {
+        "ALL_PROXY": "http://127.0.0.1:9",
+        "all_proxy": "http://127.0.0.1:9",
+        "All_Proxy": "http://127.0.0.1:9",
+        "Http_Proxy": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "ambient.invalid",
+        "REQUEST_METHOD": "GET",
+    }
+    for name, value in ambient.items():
+        monkeypatch.setenv(name, value)
+
+    # 1. Unproxied caller session must still build and reach target (ambient All_Proxy must not leak).
+    code, measured = _http_send(listeners, {}, session=requests.Session())
+    assert code is None and measured["dialed"] == "target" and measured["marker_bytes"] > 0
+
+    # 2. Proxied environment must still be refused (ambient REQUEST_METHOD must not suppress HTTP_PROXY).
+    code, measured = _http_send(
+        listeners,
+        PROXIED_ENVIRONMENTS["NO_PROXY that is a network range"],
+        session=requests.Session(),
+    )
+    assert code == "proxied" and measured == {"dialed": None, "marker_bytes": 0}
+
+    # 3. A clean-environment oracle row must still match its sealed oracle outcome.
+    row = next(
+        r
+        for r in ORACLE["rows"]
+        if r["transport"] == "http"
+        and r["host"] == "self_collector"
+        and r["source"] == "http_scheme"
+        and r["opt_in"] == "unset"
+        and r["env"] == "none"
+        and r["no_proxy"] == "none"
+    )
+    outcome = oc.run_row(ORACLE, row, listeners, None, "none")
+    assert oc.problems(ORACLE, row, "http", "none", outcome) == []

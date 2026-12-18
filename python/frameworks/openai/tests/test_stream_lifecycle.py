@@ -180,19 +180,27 @@ def test_close_failure_preserves_exception_and_finishes(
     tracing, base_url, use_async, close_method, monkeypatch,
 ):
     error = RuntimeError("synthetic close failure")
-    calls = []
+    sdk_close_calls = []
+    response_close_calls = []
 
     if use_async:
         async def fail_close():
-            calls.append(True)
+            response_close_calls.append(True)
             raise error
 
         async def run():
             async with client(streaming, base_url, True) as sdk:
                 stream = await sdk.chat.completions.create(**ARGS, stream=True)
                 await stream.__anext__()
+                orig_close = stream.__wrapped__.close
+
+                async def tracked_close():
+                    sdk_close_calls.append(True)
+                    await orig_close()
+
                 with monkeypatch.context() as patch:
                     # Fail the SDK stream's own HTTP response; stream.response is a close-tracking proxy.
+                    patch.setattr(stream.__wrapped__, "close", tracked_close)
                     patch.setattr(stream.__wrapped__.response, "aclose", fail_close)
                     with pytest.raises(RuntimeError) as caught:
                         await getattr(stream, close_method)()
@@ -202,20 +210,30 @@ def test_close_failure_preserves_exception_and_finishes(
         asyncio.run(run())
     else:
         def fail_close():
-            calls.append(True)
+            response_close_calls.append(True)
             raise error
 
         with client(streaming, base_url) as sdk:
             stream = sdk.chat.completions.create(**ARGS, stream=True)
             next(stream)
+            orig_close = stream.__wrapped__.close
+
+            def tracked_close():
+                sdk_close_calls.append(True)
+                orig_close()
+
             with monkeypatch.context() as patch:
                 # Fail the SDK stream's own HTTP response; stream.response is a close-tracking proxy.
+                patch.setattr(stream.__wrapped__, "close", tracked_close)
                 patch.setattr(stream.__wrapped__.response, "close", fail_close)
                 with pytest.raises(RuntimeError) as caught:
                     stream.close()
                 assert caught.value is error
             stream.close()
-    assert calls == [True]
+    assert sdk_close_calls == [True]
+    # OpenAI >=3.73 internally retries response.aclose() when closing the paused
+    # async stream generator, so assert the response close hook ran at least once.
+    assert response_close_calls
     span = only_span(tracing, StatusCode.ERROR)
     assert sum(event.name == "exception" for event in span.events) == 1
 
