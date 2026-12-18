@@ -15,8 +15,10 @@ const SECRET_QUICK_CHECK = /(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]
 const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
 // The card step reads card digits of every script, so a decimal digit of any
 // script also admits the text.
+const ASCII_DIGIT_QUICK_CHECK = /[0-9]/;
 const DECIMAL = String.raw`\p{Nd}`;
 const DECIMAL_QUICK_CHECK = new RegExp(DECIMAL, "u");
+const SECRET_REPLACEMENTS = new Set(["<API_KEY>", "Bearer <API_KEY>", "<PRIVATE_KEY>", "<JWT>"]);
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -562,20 +564,64 @@ export function redactSecretsInValue<T>(value: T, seen?: Set<object>): T {
 /**
  * Scan `text` for PII patterns and replace each match with its entity token.
  */
+/**
+ * Fast O(N) admission check for credit-card runs (13+ decimal digits joined by
+ * spaces, tabs, or hyphens). Any non-ASCII code unit conservatively returns
+ * true so Unicode decimal digits and typographic spaces always reach the full
+ * Unicode card scanner without false negatives.
+ */
+function hasPotentialCardRun(text: string): boolean {
+  let digits = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x80) {
+      return true;
+    }
+    if (code >= 48 && code <= 57) {
+      digits++;
+      if (digits >= 13) {
+        return true;
+      }
+    } else if (code !== 32 && code !== 9 && code !== 45) {
+      digits = 0;
+    }
+  }
+  return false;
+}
+
 export function redactPiiInString(text: string): string {
-  if (!text || (!text.includes("@") && !QUICK_CHECK.test(text) && !DECIMAL_QUICK_CHECK.test(text))) {
+  if (!text) {
     return text;
   }
-  let result = redactEmailAddresses(text);
+  const hasAt = text.includes("@");
+  if (!hasAt && !QUICK_CHECK.test(text) && !DECIMAL_QUICK_CHECK.test(text)) {
+    return text;
+  }
+  let result = hasAt ? redactEmailAddresses(text) : text;
+  const hasSecret = SECRET_QUICK_CHECK.test(result);
+  const hasAsciiDigit = ASCII_DIGIT_QUICK_CHECK.test(result);
+  if (!hasSecret && !hasAsciiDigit && !DECIMAL_QUICK_CHECK.test(result)) {
+    return result;
+  }
+  const hasCardRun = hasPotentialCardRun(result);
+  const hasDot = hasAsciiDigit && result.includes(".");
   for (const { regex, replacement } of PII_PATTERNS) {
-    regex.lastIndex = 0;
-    if (replacement === "<CREDIT_CARD>") {
+    if (SECRET_REPLACEMENTS.has(replacement)) {
+      if (!hasSecret) continue;
+    } else if (replacement === "<CREDIT_CARD>") {
+      if (!hasCardRun) continue;
+      regex.lastIndex = 0;
       // The card step: the whole joined digit run around each card, then every
       // card the baseline card rule confirms in the text left over.
       result = redactBaselineCardCandidates(redactCreditCards(result), regex);
-    } else {
-      result = result.replace(regex, replacement);
+      continue;
+    } else if (replacement === "<IP_ADDRESS>") {
+      if (!hasDot) continue;
+    } else if (!hasAsciiDigit) {
+      continue;
     }
+    regex.lastIndex = 0;
+    result = result.replace(regex, replacement);
   }
   return result;
 }

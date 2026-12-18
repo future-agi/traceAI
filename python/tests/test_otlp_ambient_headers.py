@@ -637,3 +637,44 @@ def test_explicit_credentials_are_sent_without_the_environment_pair(
     assert len(seen) == 1, seen
     assert seen[0].get("x-api-key") == "caller-key"
     assert "x-secret-key" not in seen[0], seen
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        pytest.param(
+            {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=,X-Api-Key=,X-Secret-Key="},
+            id="blank-auth-and-fi-keys",
+        ),
+        pytest.param(
+            {"OTEL_EXPORTER_OTLP_TRACES_HEADERS": "Authorization=%20%20"},
+            id="whitespace-encoded-auth",
+        ),
+    ],
+)
+def test_http_exporter_drops_blank_or_whitespace_env_auth_headers(
+    monkeypatch, http_sink, env_vars
+):
+    # Blank/whitespace Authorization and FI key env headers are never sent to Future AGI.
+    base_url, seen = http_sink
+    monkeypatch.setenv("FI_API_KEY", "test-api-key")
+    monkeypatch.setenv("FI_SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("FI_BASE_URL", base_url)
+    for k, v in env_vars.items():
+        monkeypatch.setenv(k, v)
+
+    exporter = otel.HTTPSpanExporter(
+        endpoint=f"{base_url}/v1/traces",
+        allow_insecure_http=True,
+    )
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer("test").start_as_current_span("blank-auth-check"):
+        pass
+    provider.shutdown()
+
+    assert len(seen) == 1
+    headers = seen[0]
+    assert "authorization" not in headers
+    assert headers.get("x-api-key") == "test-api-key"
+    assert headers.get("x-secret-key") == "test-secret-key"
