@@ -316,3 +316,103 @@ class TestAnthropicFramework:
         assert Messages.count_tokens == original_count_tokens
         if _HAS_LEGACY_COMPLETIONS:
             assert Completions.create == original_completions_create
+
+
+class TestInputValueMultiMessage:
+    """Verify multi-turn Anthropic conversations preserve every message in input.value."""
+
+    def test_extract_image_data_joins_all_messages_in_eval_input(self):
+        from fi_instrumentation.fi_types import SpanAttributes
+        from traceai_anthropic._wrappers import _extract_image_data
+
+        messages = [
+            {"role": "user", "content": "First turn question"},
+            {"role": "assistant", "content": [{"type": "text", "text": "Second turn reply"}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Third turn follow-up"},
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "abc123"},
+                    },
+                ],
+            },
+        ]
+        extracted = _extract_image_data(messages)
+        assert "query" not in extracted
+        assert extracted["eval_input"] == (
+            "First turn question\nSecond turn reply\nThird turn follow-up\n"
+            + "{{"
+            + f"{SpanAttributes.INPUT_IMAGES}.0"
+            + "}}"
+        )
+
+    def test_content_attributes_preserves_all_messages_in_input_value(self):
+        import json
+        from fi_instrumentation.fi_types import SpanAttributes
+        from traceai_anthropic._wrappers import _content_attributes
+
+        attrs = _content_attributes(
+            {
+                "model": "claude-3-5-sonnet-20241022",
+                "messages": [
+                    {"role": "user", "content": "Turn one"},
+                    {"role": "assistant", "content": "Turn two"},
+                    {"role": "user", "content": "Turn three"},
+                ],
+            }
+        )
+        decoded = json.loads(attrs[SpanAttributes.INPUT_VALUE])
+        assert decoded == "Turn one\nTurn two\nTurn three"
+
+    def test_messages_wrapper_preserves_multi_message_input_value(self):
+        import json
+        from types import SimpleNamespace
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from fi_instrumentation import FITracer, TraceConfig
+        from fi_instrumentation.fi_types import SpanAttributes
+        from traceai_anthropic._wrappers import _MessagesWrapper
+
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = FITracer(provider.get_tracer("test-anthropic"), config=TraceConfig())
+        wrapper = _MessagesWrapper(tracer=tracer, config=TraceConfig())
+
+        fake_response = SimpleNamespace(
+            id="msg_1",
+            model="claude-3-5-sonnet-20241022",
+            role="assistant",
+            content=[SimpleNamespace(type="text", text="Final answer")],
+            stop_reason="end_turn",
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+        wrapper(
+            lambda **kwargs: fake_response,
+            None,
+            (),
+            {
+                "model": "claude-3-5-sonnet-20241022",
+                "messages": [
+                    {"role": "user", "content": "Hello from turn 1"},
+                    {"role": "assistant", "content": "Reply from turn 2"},
+                    {"role": "user", "content": "Follow-up from turn 3"},
+                ],
+            },
+        )
+        spans = exporter.get_finished_spans()
+        assert len(spans) == 1
+        decoded = json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE])
+        assert decoded == "Hello from turn 1\nReply from turn 2\nFollow-up from turn 3"
+
+    def test_empty_messages_falls_back_to_raw_input(self):
+        import json
+        from fi_instrumentation.fi_types import SpanAttributes
+        from traceai_anthropic._wrappers import _content_attributes
+
+        attrs = _content_attributes({"model": "claude-2.1", "prompt": "Legacy prompt"})
+        decoded = json.loads(attrs[SpanAttributes.INPUT_VALUE])
+        assert decoded == {"model": "claude-2.1", "prompt": "Legacy prompt"}
