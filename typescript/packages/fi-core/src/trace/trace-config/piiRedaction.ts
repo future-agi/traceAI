@@ -104,12 +104,12 @@ function redactEmailAddresses(text: string): string {
 const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   {
     regex:
-      /-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----|(?:(?<!\w)|(?<=\\[ntr]))(?:(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,256}|sk-or-v\d+-[A-Za-z0-9_-]{16,256}|sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{20,256}|gh[pousr]_[A-Za-z0-9]{36,256}|github_pat_[A-Za-z0-9_]{20,256}|xox[abprs]-[A-Za-z0-9-]{10,256}|AIza[0-9A-Za-z_-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048})(?:\b|$|(?=[\\'"\s,}\].)]))/g,
+      /-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,256}|sk-or-v\d+-[A-Za-z0-9_-]{16,256}|sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{20,256}|gh[pousr]_[A-Za-z0-9]{36,256}|github_pat_[A-Za-z0-9_]{20,256}|xox[abprs]-[A-Za-z0-9-]{10,256}|AIza[0-9A-Za-z_-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048})(?:\b|$|(?=[\\'"\s,}\].)]))/g,
     replacement: "<API_KEY>",
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16,2048}(?:\b|$|(?=[\\'"\s,}\].)]))/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16,2048}(?:\b|$|(?=[\\'"\s,}\].)]))/g,
     replacement: "Bearer <API_KEY>",
   },
 ];
@@ -119,22 +119,22 @@ const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
 const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   ...SECRET_PATTERNS,
   {
-    regex: /(?:(?<!\w)|(?<=\\[ntr]))\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/g,
+    regex: /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/g,
     replacement: "<SSN>",
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)|(?<=\\[ntr]))(?:\d[ \-]*?){13,19}\b/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\d[ \-]*?){13,19}\b/g,
     replacement: "<CREDIT_CARD>",
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
     replacement: "<IP_ADDRESS>",
   },
   {
     regex:
-      /(?:(?<!\w)|(?<=\\[ntr]))(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/g,
+      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}\b|(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b)/g,
     replacement: "<PHONE_NUMBER>",
   },
 ];
@@ -194,7 +194,7 @@ const CARD_GROUP_SEPARATOR = new RegExp(`${CARD_SEPARATOR}+(?=${DECIMAL})`, "gu"
 // split between an ASCII and a non-ASCII digit: the card check always reads the
 // whole run. A JSON escape (a backslash and n, t or r in serialized text) before
 // the digits also starts a card.
-const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?<!\p{Nd})|(?<=\\[ntr]))`;
+const CARD_START = String.raw`(?:(?<![A-Za-z0-9_])(?<!\p{Nd})(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
 const CARD_END = String.raw`(?![A-Za-z0-9_])(?!\p{Nd})`;
 
 // Card candidates of the run pass, not confirmed cards. Prefer a complete 17–19
@@ -211,7 +211,7 @@ const CARD_CANDIDATE = new RegExp(
 // covers any baseline card match adjacent to a non-ASCII digit; CARD_CANDIDATE
 // keeps the stricter \p{Nd} edges. A separate regex object from CARD_CANDIDATE:
 // each keeps its own forward cursor.
-const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))`;
+const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
 const RUN_END = String.raw`(?![A-Za-z0-9_])`;
 const DIGIT_RUN = new RegExp(`${RUN_START}${DECIMAL}+(?:${CARD_SEPARATOR}+${DECIMAL}+)*${RUN_END}`, "gu");
 
