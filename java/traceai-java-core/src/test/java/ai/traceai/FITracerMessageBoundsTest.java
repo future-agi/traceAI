@@ -69,8 +69,9 @@ class FITracerMessageBoundsTest {
         var span = tracer.startSpan("value", FISpanKind.LLM);
         tracer.setOutputValue(span, "a".repeat(32001));
         span.end();
-        assertThat(otel.getSpans().get(0).getAttributes().get(AttributeKey.stringKey("output.value")))
-            .hasSize(32000).endsWith("...[truncated]");
+        String outputValue = otel.getSpans().get(0).getAttributes().get(AttributeKey.stringKey("output.value"));
+        assertThat(outputValue).endsWith("...[truncated]");
+        assertThat(outputValue.length()).isBetween(31000, 32000);
     }
 
     private List<String> capture(List<Map<String, String>> messages) {

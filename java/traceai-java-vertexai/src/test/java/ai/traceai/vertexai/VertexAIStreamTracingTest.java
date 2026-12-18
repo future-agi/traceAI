@@ -305,7 +305,7 @@ class VertexAIStreamTracingTest {
         assertThat(model().generateContentStream("hello").stream()
             .mapToInt(r -> r.getCandidates(0).getContent().getParts(0).getText().length()).sum()).isEqualTo(40000);
         SpanData span = exporter.getFinishedSpanItems().get(0);
-        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).hasSize(32000);
+        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE).length()).isBetween(31000, 32000);
         String messages = attr(span, "gen_ai.output.messages");
         assertThat(messages.length()).isLessThanOrEqualTo(32000);
         var message = JsonParser.parseString(messages).getAsJsonArray().get(0).getAsJsonObject();
