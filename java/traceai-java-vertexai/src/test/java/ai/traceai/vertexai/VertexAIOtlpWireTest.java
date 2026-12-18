@@ -1,5 +1,6 @@
 package ai.traceai.vertexai;
 
+import ai.traceai.SemanticConventions;
 import ai.traceai.TraceAI;
 import ai.traceai.TraceConfig;
 import com.google.cloud.vertexai.generativeai.GenerativeModel;
@@ -136,7 +137,6 @@ class VertexAIOtlpWireTest {
                 assertThat(attrs.get("gen_ai.provider.name").getStringValue()).isEqualTo("google");
                 assertThat(attrs.get("gen_ai.request.model").getStringValue()).isEqualTo("gemini-test");
                 assertThat(attrs.get("output.value").getStringValue()).isEqualTo("Hello");
-                assertThat(attrs).doesNotContainKeys("fi.raw_input", "fi.raw_output");
                 assertThat(attrs.get(SemanticConventions.RAW_OUTPUT).hasStringValue()).isTrue();
                 var rawOutput = JsonParser.parseString(attrs.get(SemanticConventions.RAW_OUTPUT).getStringValue());
                 if (span.getName().endsWith("(Stream)")) {

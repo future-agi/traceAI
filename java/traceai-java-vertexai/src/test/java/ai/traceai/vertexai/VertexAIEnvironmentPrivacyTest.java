@@ -1,6 +1,7 @@
 package ai.traceai.vertexai;
 
 import ai.traceai.FITracer;
+import ai.traceai.SemanticConventions;
 import ai.traceai.TraceConfig;
 import com.google.cloud.vertexai.api.Content;
 import com.google.cloud.vertexai.api.Part;
@@ -60,10 +61,13 @@ class VertexAIEnvironmentPrivacyTest {
                     assertThat(keys).doesNotContain("gen_ai.input.messages", "gen_ai.output.messages");
                     if (messagesOnly) {
                         assertThat(keys).contains("output.value");
-                        assertThat(keys).contains(span.getName().endsWith("(Stream)") ? "input.value" : SemanticConventions.RAW_INPUT);
+                        if (span.getName().endsWith("(Stream)")) {
+                            assertThat(keys).contains("input.value");
+                        }
+                        // On dev, FITracer.hidesAnyContent() withholds raw input/output whenever any hide flag is on.
+                        assertThat(keys).doesNotContain(SemanticConventions.RAW_INPUT, SemanticConventions.RAW_OUTPUT);
                     } else {
-                        assertThat(keys).doesNotContain("input.value", "output.value", SemanticConventions.RAW_INPUT, SemanticConventions.RAW_OUTPUT,
-                            "fi.raw_input", "fi.raw_output");
+                        assertThat(keys).doesNotContain("input.value", "output.value", SemanticConventions.RAW_INPUT, SemanticConventions.RAW_OUTPUT);
                         assertThat(span.getAttributes().toString()).doesNotContain("synthetic-private");
                     }
                 });

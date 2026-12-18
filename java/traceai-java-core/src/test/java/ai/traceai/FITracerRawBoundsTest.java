@@ -51,7 +51,8 @@ class FITracerRawBoundsTest {
 
     private void assertRawBounds(Attributes attrs, String json) {
         for (String direction : new String[] {"input", "output"}) {
-            String actual = attrs.get(AttributeKey.stringKey("raw." + direction));
+            String key = "input".equals(direction) ? SemanticConventions.RAW_INPUT : SemanticConventions.RAW_OUTPUT;
+            String actual = attrs.get(AttributeKey.stringKey(key));
             Boolean truncated = attrs.get(AttributeKey.booleanKey("fi.raw_" + direction + "_truncated"));
             if (json.length() > 32000) {
                 assertThat(actual).as("oversized raw JSON must be omitted, not sliced").isNull();

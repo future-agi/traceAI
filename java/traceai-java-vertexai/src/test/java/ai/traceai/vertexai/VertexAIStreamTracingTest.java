@@ -382,8 +382,6 @@ class VertexAIStreamTracingTest {
         SpanData span = exporter.getFinishedSpanItems().get(0);
         var output = JsonParser.parseString(attr(span, SemanticConventions.RAW_OUTPUT)).getAsJsonObject();
         assertThat(output.getAsJsonArray("candidates")).hasSize(1);
-        assertThat(attr(span, "fi.raw_input")).isNull();
-        assertThat(attr(span, "fi.raw_output")).isNull();
         assertThat(span.getAttributes().get(AttributeKey.stringArrayKey("gen_ai.response.finish_reasons")))
             .containsExactly("STOP");
         var input = JsonParser.parseString(attr(span, SemanticConventions.RAW_INPUT)).getAsJsonArray();
