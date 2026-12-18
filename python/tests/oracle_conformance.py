@@ -169,7 +169,7 @@ class Sink:
                     conn.sendall(b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
                 if h2 and self._h2_headers_received(buf):
                     # Client sent its request HEADERS frame (carrying auth metadata);
-                    # break immediately instead of idling on the 60 ms read timeout.
+                    # break immediately instead of idling on the 500 ms read timeout.
                     break
                 # A started HTTP/1 request is read to the end: a client writes the head and the body separately, and
                 # under load the body can follow by more than a few milliseconds. Closing with it unread resets the
@@ -178,7 +178,7 @@ class Sink:
                 if self._http_request_started(buf):
                     conn.settimeout(1.0)
                 else:
-                    conn.settimeout(0.06 if h2 else 0.03)
+                    conn.settimeout(0.5 if h2 else 0.03)
         except (OSError, ValueError):
             pass
         try:
@@ -387,7 +387,7 @@ def send_grpc(exporter):
     import grpc
 
     try:
-        exporter._client.Export(request=exporter._translate_data([one_span()]), metadata=exporter._headers, timeout=0.4)
+        exporter._client.Export(request=exporter._translate_data([one_span()]), metadata=exporter._headers, timeout=2.0)
     except grpc.RpcError:
         pass
 
