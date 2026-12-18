@@ -8,6 +8,8 @@ import json
 import os
 
 import pytest
+
+pytest.importorskip("pipecat")
 from fi_instrumentation import TraceConfig
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider

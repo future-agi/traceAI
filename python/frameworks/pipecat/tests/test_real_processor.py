@@ -10,8 +10,10 @@ import asyncio
 import json
 import socket
 
-import httpx
 import pytest
+
+httpx = pytest.importorskip("httpx")
+pytest.importorskip("pipecat")
 from openai import AsyncOpenAI, APIConnectionError
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider

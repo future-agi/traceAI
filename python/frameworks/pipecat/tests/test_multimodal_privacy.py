@@ -8,6 +8,9 @@ import json
 import os
 
 import pytest
+
+pytest.importorskip("pipecat")
+pytest.importorskip("httpx")
 from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
