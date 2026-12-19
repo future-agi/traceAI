@@ -164,6 +164,33 @@ def _map_attributes_to_fi_conventions(
     LK_TRANSCRIPTION_DELAY = "lk.transcription_delay"
     LK_END_OF_TURN_DELAY = "lk.end_of_turn_delay"
 
+    # RPC
+    LK_RPC_METHOD = ("lk.rpc.method", "rpc.method")
+    LK_RPC_PAYLOAD = ("lk.pii.rpc.payload", "lk.rpc.payload", "rpc.payload")
+    LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response", "rpc.response")
+    LK_RPC_DESTINATION = ("lk.rpc.destination_identity", "lk.rpc.destination")
+    LK_RPC_ERROR = ("lk.rpc.error", "rpc.error")
+
+    # SIP
+    LK_SIP_CALL_ID = ("lk.sip.call_id", "sip.call_id")
+    LK_SIP_TRUNK_ID = ("lk.sip.trunk_id", "sip.trunk_id")
+    LK_SIP_CALL_STATUS = ("lk.sip.call_status", "lk.sip.status", "sip.status")
+    LK_SIP_PHONE_NUMBER = (
+        "lk.pii.sip.phone_number",
+        "lk.sip.phone_number",
+        "sip.phone_number",
+    )
+    LK_SIP_TRUNK_PHONE_NUMBER = (
+        "lk.pii.sip.trunk_phone_number",
+        "lk.sip.trunk_phone_number",
+    )
+
+    # AMD (Answering Machine Detection)
+    LK_AMD_RESULT = ("lk.amd.result", "lk.amd.category", "amd.result")
+    LK_AMD_REASON = ("lk.amd.reason", "amd.reason")
+    LK_AMD_IS_MACHINE = ("lk.amd.is_machine", "amd.is_machine")
+    LK_AMD_CONFIDENCE = ("lk.amd.confidence", "amd.confidence")
+
     # Standard OTel GenAI
     ATTR_GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
     ATTR_GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
@@ -243,6 +270,43 @@ def _map_attributes_to_fi_conventions(
     if LK_SESSION_OPTIONS in attributes and raw_input_val is None:
          raw_input_val = attributes.get(LK_SESSION_OPTIONS)
 
+    # Case F: User Turn Transcript
+    found, user_transcript = _first(attributes, LK_USER_TRANSCRIPT)
+    if found and _present(user_transcript) and raw_output_val is None:
+        output_val = user_transcript
+        raw_output_val = user_transcript
+
+    # Case G: RPC Span
+    found, rpc_payload = _first(attributes, LK_RPC_PAYLOAD)
+    if found and _present(rpc_payload) and raw_input_val is None:
+        input_val = rpc_payload
+        raw_input_val = rpc_payload
+    found, rpc_response = _first(attributes, LK_RPC_RESPONSE)
+    if found and _present(rpc_response) and raw_output_val is None:
+        output_val = rpc_response
+        raw_output_val = rpc_response
+
+    # Case H: SIP Span
+    found, sip_phone = _first(attributes, LK_SIP_PHONE_NUMBER)
+    if found and _present(sip_phone) and raw_input_val is None:
+        input_val = sip_phone
+        raw_input_val = sip_phone
+    found, sip_status = _first(attributes, LK_SIP_CALL_STATUS)
+    if found and _present(sip_status) and raw_output_val is None:
+        output_val = sip_status
+        raw_output_val = sip_status
+
+    # Case I: AMD (Answering Machine Detection) Span
+    found, amd_result = _first(attributes, LK_AMD_RESULT)
+    if found and _present(amd_result) and raw_output_val is None:
+        output_val = amd_result
+        raw_output_val = amd_result
+    elif raw_output_val is None:
+        found, amd_is_machine = _first(attributes, LK_AMD_IS_MACHINE)
+        if found and amd_is_machine is not None:
+            output_val = {"is_machine": amd_is_machine}
+            raw_output_val = output_val
+
     # --- Set Input/Output Attributes ---
     if raw_input_val is not None:
         mapped[SpanAttributes.INPUT_VALUE] = _ensure_json_string(raw_input_val)
@@ -280,10 +344,15 @@ def _map_attributes_to_fi_conventions(
     except Exception:
         pass
 
-    # 4. Tools
+    # 4. Tools & RPC
     if LK_FUNCTION_TOOL_NAME in attributes:
         mapped[SpanAttributes.GEN_AI_TOOL_NAME] = attributes.get(LK_FUNCTION_TOOL_NAME)
         mapped["tool_call.function.name"] = attributes.get(LK_FUNCTION_TOOL_NAME) # Standardize
+    else:
+        found, rpc_method = _first(attributes, LK_RPC_METHOD)
+        if found and _present(rpc_method):
+            mapped[SpanAttributes.GEN_AI_TOOL_NAME] = rpc_method
+            mapped["tool_call.function.name"] = rpc_method
 
     if LK_FUNCTION_TOOLS in attributes:
         # List of available tools provided to LLM
@@ -314,7 +383,10 @@ def _map_attributes_to_fi_conventions(
         LK_TTS_STREAMING, LK_TTS_LABEL,
         LK_EOU_DELAY, LK_EOU_LANGUAGE, LK_TRANSCRIPT_CONFIDENCE, LK_TRANSCRIPTION_DELAY, LK_END_OF_TURN_DELAY,
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
-        LK_FUNCTION_TOOL_IS_ERROR
+        LK_FUNCTION_TOOL_IS_ERROR,
+        LK_RPC_METHOD, LK_RPC_DESTINATION, LK_RPC_ERROR,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER, LK_SIP_TRUNK_PHONE_NUMBER,
+        LK_AMD_RESULT, LK_AMD_REASON, LK_AMD_IS_MACHINE, LK_AMD_CONFIDENCE,
     ]
 
     for key in metadata_keys:
@@ -347,7 +419,7 @@ def _map_attributes_to_fi_conventions(
         # Check based on attribute presence or span name (if available in attributes? No, span name is on the Span object)
         # We infer from unique attributes.
         
-        if LK_FUNCTION_TOOL_NAME in attributes:
+        if LK_FUNCTION_TOOL_NAME in attributes or _has(attributes, LK_RPC_METHOD):
             span_kind = "TOOL"
         elif _has(attributes, LK_CHAT_CTX) or ATTR_GEN_AI_REQUEST_MODEL in attributes:
             span_kind = "LLM"

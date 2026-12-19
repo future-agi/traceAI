@@ -313,7 +313,7 @@ def register(
         SEMANTIC_CONVENTION: semantic_convention.value,
     }
 
-    resource = Resource(attributes=resource_attributes)
+    resource = Resource.create(resource_attributes)
 
     # Only forward provider tuning when set, so unset -> upstream env/default.
     provider_kwargs: Dict[str, Any] = {}

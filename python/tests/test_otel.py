@@ -626,4 +626,43 @@ class TestIntegration:
             thread.join()
         
         # Just verify no major crashes occurred - threading behavior is unpredictable in tests
-        assert len(results) + len(errors) == 2  # Total should equal thread count 
+        assert len(results) + len(errors) == 2  # Total should equal thread count
+def test_register_merges_otel_resource_attributes(monkeypatch):
+    """register() merges OTEL_RESOURCE_ATTRIBUTES into its Resource."""
+    monkeypatch.setenv(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "deployment.environment=staging,fi.custom.source=unit-test",
+    )
+    provider = register(
+        project_name="resource-merge-proj",
+        project_type=ProjectType.OBSERVE,
+        set_global_tracer_provider=False,
+        verbose=False,
+    )
+    try:
+        attrs = dict(provider.resource.attributes)
+        assert attrs.get("deployment.environment") == "staging"
+        assert attrs.get("fi.custom.source") == "unit-test"
+        assert attrs.get(PROJECT_NAME) == "resource-merge-proj"
+    finally:
+        provider.shutdown()
+
+
+def test_register_explicit_project_name_overrides_otel_resource_attributes(monkeypatch):
+    """Explicit register(project_name=...) takes precedence over OTEL_RESOURCE_ATTRIBUTES."""
+    monkeypatch.setenv(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        f"{PROJECT_NAME}=from-env,service.namespace=from-env-ns",
+    )
+    provider = register(
+        project_name="explicit-project",
+        project_type=ProjectType.OBSERVE,
+        set_global_tracer_provider=False,
+        verbose=False,
+    )
+    try:
+        attrs = dict(provider.resource.attributes)
+        assert attrs.get(PROJECT_NAME) == "explicit-project"
+        assert attrs.get("service.namespace") == "from-env-ns"
+    finally:
+        provider.shutdown()

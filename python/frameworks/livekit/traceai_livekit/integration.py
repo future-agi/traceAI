@@ -12,6 +12,7 @@ import os
 import threading
 import time
 import weakref
+from collections.abc import Mapping
 from typing import Any, List, Optional
 
 from fi_instrumentation.otel import Transport
@@ -242,6 +243,56 @@ async def _flush_provider(provider: Any) -> None:
         )
 
 
+_DEFAULT_HTTP_SESSION_HEADERS = frozenset(
+    {
+        "user-agent",
+        "accept-encoding",
+        "accept",
+        "connection",
+        "content-type",
+    }
+)
+
+
+def _extract_exporter_headers(
+    exporter: Any, *, is_grpc: bool = False
+) -> dict[str, str] | None:
+    """Extract caller-configured auth/custom headers across OpenTelemetry versions.
+
+    OpenTelemetry 1.45+ HTTP OTLPSpanExporter stores headers on ``_session.headers``
+    rather than ``_headers``; gRPC exporters may store them on ``_headers`` (as a
+    mapping or sequence of pairs) or ``_metadata``.
+    """
+    raw = getattr(exporter, "_headers", None)
+    if isinstance(raw, Mapping) and raw:
+        return {str(k): str(v) for k, v in raw.items()}
+    if isinstance(raw, (list, tuple)) and raw:
+        return {str(k): str(v) for k, v in raw}
+
+    if is_grpc:
+        metadata = getattr(exporter, "_metadata", None)
+        if isinstance(metadata, Mapping) and metadata:
+            return {str(k): str(v) for k, v in metadata.items()}
+        if isinstance(metadata, (list, tuple)) and metadata:
+            return {str(k): str(v) for k, v in metadata}
+        return None
+
+    session = getattr(exporter, "_session", None)
+    if session is None:
+        client = getattr(exporter, "_client", None)
+        session = getattr(client, "_session", None) if client is not None else None
+    session_headers = getattr(session, "headers", None) if session is not None else None
+    if isinstance(session_headers, Mapping):
+        extracted = {
+            str(k): str(v)
+            for k, v in session_headers.items()
+            if str(k).lower() not in _DEFAULT_HTTP_SESSION_HEADERS
+        }
+        if extracted:
+            return extracted
+    return None
+
+
 def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
     """
     Install the mapping exporter by swapping FI's exporter instances.
@@ -291,7 +342,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
 
                 if isinstance(exporter, _FIHTTPSpanExporter):
                     endpoint = getattr(exporter, "_endpoint", None)
-                    headers = getattr(exporter, "_headers", None)
+                    headers = _extract_exporter_headers(exporter, is_grpc=False)
                     new_exporter = MappedHTTPSpanExporter(
                         endpoint=endpoint, headers=headers
                     )
@@ -320,7 +371,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
 
                 if isinstance(exporter, _FIGRPCSpanExporter):
                     endpoint = getattr(exporter, "_endpoint", None)
-                    headers = getattr(exporter, "_headers", None)
+                    headers = _extract_exporter_headers(exporter, is_grpc=True)
                     new_exporter = MappedGRPCSpanExporter(
                         endpoint=endpoint, headers=headers
                     )
