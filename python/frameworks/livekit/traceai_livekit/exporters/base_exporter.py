@@ -164,32 +164,31 @@ def _map_attributes_to_fi_conventions(
     LK_TRANSCRIPTION_DELAY = "lk.transcription_delay"
     LK_END_OF_TURN_DELAY = "lk.end_of_turn_delay"
 
-    # RPC
-    LK_RPC_METHOD = ("lk.rpc.method", "rpc.method")
-    LK_RPC_PAYLOAD = ("lk.pii.rpc.payload", "lk.rpc.payload", "rpc.payload")
-    LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response", "rpc.response")
-    LK_RPC_DESTINATION = ("lk.rpc.destination_identity", "lk.rpc.destination")
-    LK_RPC_ERROR = ("lk.rpc.error", "rpc.error")
+    # RPC (LiveKit 1.8 uses OTel rpc.method alongside lk.rpc.* co-markers)
+    LK_RPC_METHOD = "rpc.method"
+    LK_RPC_REQUEST_ID = "lk.rpc.request_id"
+    LK_RPC_CALLER_IDENTITY = "lk.rpc.caller_identity"
+    LK_RPC_DESTINATION = "lk.rpc.destination_identity"
+    LK_RPC_PAYLOAD_SIZE = "lk.rpc.payload_size"
+    LK_RPC_CO_MARKERS = (
+        LK_RPC_REQUEST_ID,
+        LK_RPC_CALLER_IDENTITY,
+        LK_RPC_DESTINATION,
+        LK_RPC_PAYLOAD_SIZE,
+    )
+    LK_RPC_PAYLOAD = ("lk.pii.rpc.payload", "lk.rpc.payload")
+    LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response")
+    LK_RPC_ERROR_CODE = "lk.rpc.error_code"
 
-    # SIP
-    LK_SIP_CALL_ID = ("lk.sip.call_id", "sip.call_id")
-    LK_SIP_TRUNK_ID = ("lk.sip.trunk_id", "sip.trunk_id")
-    LK_SIP_CALL_STATUS = ("lk.sip.call_status", "lk.sip.status", "sip.status")
-    LK_SIP_PHONE_NUMBER = (
-        "lk.pii.sip.phone_number",
-        "lk.sip.phone_number",
-        "sip.phone_number",
-    )
-    LK_SIP_TRUNK_PHONE_NUMBER = (
-        "lk.pii.sip.trunk_phone_number",
-        "lk.sip.trunk_phone_number",
-    )
+    # SIP (LiveKit 1.8 emits camelCase attributes on session spans)
+    LK_SIP_CALL_ID = "lk.sip.callID"
+    LK_SIP_TRUNK_ID = "lk.sip.trunkID"
+    LK_SIP_CALL_STATUS = "lk.sip.callStatus"
+    LK_SIP_PHONE_NUMBER = ("lk.pii.sip.phoneNumber", "lk.sip.phoneNumber")
 
     # AMD (Answering Machine Detection)
-    LK_AMD_RESULT = ("lk.amd.result", "lk.amd.category", "amd.result")
-    LK_AMD_REASON = ("lk.amd.reason", "amd.reason")
-    LK_AMD_IS_MACHINE = ("lk.amd.is_machine", "amd.is_machine")
-    LK_AMD_CONFIDENCE = ("lk.amd.confidence", "amd.confidence")
+    LK_AMD_CATEGORY = "lk.amd.category"
+    LK_AMD_REASON = "lk.amd.reason"
 
     # Standard OTel GenAI
     ATTR_GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
@@ -286,26 +285,21 @@ def _map_attributes_to_fi_conventions(
         output_val = rpc_response
         raw_output_val = rpc_response
 
-    # Case H: SIP Span
+    # Case H: SIP attributes (emitted on session spans in LiveKit 1.8)
     found, sip_phone = _first(attributes, LK_SIP_PHONE_NUMBER)
     if found and _present(sip_phone) and raw_input_val is None:
         input_val = sip_phone
         raw_input_val = sip_phone
-    found, sip_status = _first(attributes, LK_SIP_CALL_STATUS)
-    if found and _present(sip_status) and raw_output_val is None:
+    sip_status = attributes.get(LK_SIP_CALL_STATUS)
+    if _present(sip_status) and raw_output_val is None:
         output_val = sip_status
         raw_output_val = sip_status
 
-    # Case I: AMD (Answering Machine Detection) Span
-    found, amd_result = _first(attributes, LK_AMD_RESULT)
-    if found and _present(amd_result) and raw_output_val is None:
-        output_val = amd_result
-        raw_output_val = amd_result
-    elif raw_output_val is None:
-        found, amd_is_machine = _first(attributes, LK_AMD_IS_MACHINE)
-        if found and amd_is_machine is not None:
-            output_val = {"is_machine": amd_is_machine}
-            raw_output_val = output_val
+    # Case I: AMD (Answering Machine Detection)
+    amd_category = attributes.get(LK_AMD_CATEGORY)
+    if _present(amd_category) and raw_output_val is None:
+        output_val = amd_category
+        raw_output_val = amd_category
 
     # --- Set Input/Output Attributes ---
     if raw_input_val is not None:
@@ -344,13 +338,14 @@ def _map_attributes_to_fi_conventions(
     except Exception:
         pass
 
-    # 4. Tools & RPC
+    # 4. Tools & LiveKit RPC (require a LiveKit RPC co-marker so unrelated gRPC spans are not typed as TOOL)
+    is_lk_rpc = any(marker in attributes for marker in LK_RPC_CO_MARKERS)
     if LK_FUNCTION_TOOL_NAME in attributes:
         mapped[SpanAttributes.GEN_AI_TOOL_NAME] = attributes.get(LK_FUNCTION_TOOL_NAME)
         mapped["tool_call.function.name"] = attributes.get(LK_FUNCTION_TOOL_NAME) # Standardize
-    else:
-        found, rpc_method = _first(attributes, LK_RPC_METHOD)
-        if found and _present(rpc_method):
+    elif is_lk_rpc:
+        rpc_method = attributes.get(LK_RPC_METHOD)
+        if _present(rpc_method):
             mapped[SpanAttributes.GEN_AI_TOOL_NAME] = rpc_method
             mapped["tool_call.function.name"] = rpc_method
 
@@ -384,10 +379,12 @@ def _map_attributes_to_fi_conventions(
         LK_EOU_DELAY, LK_EOU_LANGUAGE, LK_TRANSCRIPT_CONFIDENCE, LK_TRANSCRIPTION_DELAY, LK_END_OF_TURN_DELAY,
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
         LK_FUNCTION_TOOL_IS_ERROR,
-        LK_RPC_METHOD, LK_RPC_DESTINATION, LK_RPC_ERROR,
-        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER, LK_SIP_TRUNK_PHONE_NUMBER,
-        LK_AMD_RESULT, LK_AMD_REASON, LK_AMD_IS_MACHINE, LK_AMD_CONFIDENCE,
+        LK_RPC_REQUEST_ID, LK_RPC_CALLER_IDENTITY, LK_RPC_DESTINATION, LK_RPC_PAYLOAD_SIZE, LK_RPC_ERROR_CODE,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER,
+        LK_AMD_CATEGORY, LK_AMD_REASON,
     ]
+    if is_lk_rpc:
+        metadata_keys.append(LK_RPC_METHOD)
 
     for key in metadata_keys:
         # A renamed key is a (new name, earlier name) tuple; each name present is recorded as is.
@@ -419,7 +416,9 @@ def _map_attributes_to_fi_conventions(
         # Check based on attribute presence or span name (if available in attributes? No, span name is on the Span object)
         # We infer from unique attributes.
         
-        if LK_FUNCTION_TOOL_NAME in attributes or _has(attributes, LK_RPC_METHOD):
+        if LK_FUNCTION_TOOL_NAME in attributes or (
+            is_lk_rpc and _present(attributes.get(LK_RPC_METHOD))
+        ):
             span_kind = "TOOL"
         elif _has(attributes, LK_CHAT_CTX) or ATTR_GEN_AI_REQUEST_MODEL in attributes:
             span_kind = "LLM"

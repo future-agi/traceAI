@@ -628,7 +628,8 @@ class TestIntegration:
         # Just verify no major crashes occurred - threading behavior is unpredictable in tests
         assert len(results) + len(errors) == 2  # Total should equal thread count
 def test_register_merges_otel_resource_attributes(monkeypatch):
-    """register() merges OTEL_RESOURCE_ATTRIBUTES into its Resource."""
+    """register() merges OTEL_RESOURCE_ATTRIBUTES without injecting default service.name or telemetry.sdk.*."""
+    monkeypatch.delenv("OTEL_SERVICE_NAME", raising=False)
     monkeypatch.setenv(
         "OTEL_RESOURCE_ATTRIBUTES",
         "deployment.environment=staging,fi.custom.source=unit-test",
@@ -644,6 +645,8 @@ def test_register_merges_otel_resource_attributes(monkeypatch):
         assert attrs.get("deployment.environment") == "staging"
         assert attrs.get("fi.custom.source") == "unit-test"
         assert attrs.get(PROJECT_NAME) == "resource-merge-proj"
+        assert "service.name" not in attrs
+        assert not any(key.startswith("telemetry.sdk.") for key in attrs)
     finally:
         provider.shutdown()
 

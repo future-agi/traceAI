@@ -627,13 +627,17 @@ def test_user_turn_transcript_maps_to_output_value():
 
 
 def test_rpc_span_maps_method_payload_and_response():
-    """LiveKit 1.8 and legacy RPC attributes map to tool name, input, output, and metadata."""
+    """LiveKit 1.8 RPC spans (rpc.method + lk.rpc.* co-marker) map to TOOL, input, output, and metadata."""
     v18 = _map_attributes_to_fi_conventions(
         {
-            "lk.rpc.method": "get_weather",
+            "rpc.method": "get_weather",
+            "lk.rpc.request_id": "req-42",
+            "lk.rpc.caller_identity": "user-1",
+            "lk.rpc.destination_identity": "agent-worker-1",
+            "lk.rpc.payload_size": 21,
             "lk.pii.rpc.payload": '{"city":"Bengaluru"}',
             "lk.pii.rpc.response": '{"temp_c":26}',
-            "lk.rpc.destination_identity": "agent-worker-1",
+            "lk.rpc.error_code": 0,
         }
     )
     assert v18[SpanAttributes.GEN_AI_TOOL_NAME] == "get_weather"
@@ -641,108 +645,146 @@ def test_rpc_span_maps_method_payload_and_response():
     assert v18[SpanAttributes.OUTPUT_VALUE] == '{"temp_c":26}'
     assert v18[SpanAttributes.GEN_AI_SPAN_KIND] == "TOOL"
     meta = json.loads(v18[SpanAttributes.METADATA])
-    assert meta["lk.rpc.method"] == "get_weather"
+    assert meta["rpc.method"] == "get_weather"
+    assert meta["lk.rpc.request_id"] == "req-42"
     assert meta["lk.rpc.destination_identity"] == "agent-worker-1"
+    assert meta["lk.rpc.error_code"] == 0
 
-    legacy = _map_attributes_to_fi_conventions(
+
+def test_plain_grpc_rpc_method_without_livekit_co_marker_is_not_typed_as_tool():
+    """Standard OTel rpc.method without a LiveKit lk.rpc.* co-marker must not be classified as TOOL."""
+    grpc_span = _map_attributes_to_fi_conventions(
         {
-            "rpc.method": "ping",
-            "rpc.payload": "hello",
-            "rpc.response": "pong",
+            "rpc.system": "grpc",
+            "rpc.service": "google.cloud.speech.v2.Speech",
+            "rpc.method": "StreamingRecognize",
         }
     )
-    assert legacy[SpanAttributes.GEN_AI_TOOL_NAME] == "ping"
-    assert json.loads(legacy[SpanAttributes.INPUT_VALUE]) == "hello"
-    assert json.loads(legacy[SpanAttributes.OUTPUT_VALUE]) == "pong"
+    assert grpc_span[SpanAttributes.GEN_AI_SPAN_KIND] != "TOOL"
+    assert SpanAttributes.GEN_AI_TOOL_NAME not in grpc_span
+    assert "tool_call.function.name" not in grpc_span
 
 
-def test_sip_span_maps_phone_status_and_metadata():
-    """LiveKit 1.8 and legacy SIP attributes map phone, call status, and metadata."""
+def test_sip_attributes_map_camel_case_livekit_18_fields():
+    """LiveKit 1.8 camelCase SIP attributes map phone, callStatus, callID, and trunkID."""
     v18 = _map_attributes_to_fi_conventions(
         {
-            "lk.sip.call_id": "sip-call-123",
-            "lk.sip.trunk_id": "trunk-9",
-            "lk.sip.call_status": "answered",
-            "lk.pii.sip.phone_number": "+15550100",
+            "lk.sip.callID": "sip-call-123",
+            "lk.sip.trunkID": "trunk-9",
+            "lk.sip.callStatus": "active",
+            "lk.pii.sip.phoneNumber": "+15550100",
         }
     )
     assert json.loads(v18[SpanAttributes.INPUT_VALUE]) == "+15550100"
-    assert json.loads(v18[SpanAttributes.OUTPUT_VALUE]) == "answered"
+    assert json.loads(v18[SpanAttributes.OUTPUT_VALUE]) == "active"
     meta = json.loads(v18[SpanAttributes.METADATA])
-    assert meta["lk.sip.call_id"] == "sip-call-123"
-    assert meta["lk.sip.trunk_id"] == "trunk-9"
-
-    legacy = _map_attributes_to_fi_conventions(
-        {"sip.phone_number": "+15550199", "sip.status": "ringing"}
-    )
-    assert json.loads(legacy[SpanAttributes.INPUT_VALUE]) == "+15550199"
-    assert json.loads(legacy[SpanAttributes.OUTPUT_VALUE]) == "ringing"
+    assert meta["lk.sip.callID"] == "sip-call-123"
+    assert meta["lk.sip.trunkID"] == "trunk-9"
+    assert meta["lk.sip.callStatus"] == "active"
+    assert meta["lk.pii.sip.phoneNumber"] == "+15550100"
 
 
-def test_amd_span_maps_result_and_metadata():
-    """LiveKit 1.8 and legacy AMD attributes map detection result to output.value and metadata."""
+def test_amd_span_maps_category_and_reason():
+    """LiveKit 1.8 AMD attributes (lk.amd.category, lk.amd.reason) map to output.value and metadata."""
     v18 = _map_attributes_to_fi_conventions(
         {
-            "lk.amd.result": "human",
+            "lk.amd.category": "human",
             "lk.amd.reason": "short_greeting",
-            "lk.amd.confidence": 0.92,
         }
     )
     assert json.loads(v18[SpanAttributes.OUTPUT_VALUE]) == "human"
     meta = json.loads(v18[SpanAttributes.METADATA])
-    assert meta["lk.amd.result"] == "human"
+    assert meta["lk.amd.category"] == "human"
     assert meta["lk.amd.reason"] == "short_greeting"
 
-    bool_only = _map_attributes_to_fi_conventions({"lk.amd.is_machine": True})
-    assert json.loads(bool_only[SpanAttributes.OUTPUT_VALUE]) == {"is_machine": True}
 
-
-def test_extract_exporter_headers_preserves_otel_145_http_session_headers():
-    """enable_http_attribute_mapping preserves headers stored on _session.headers when _headers is absent."""
+def test_extract_exporter_headers_preserves_otel_145_client_headers():
+    """HTTP header extraction reads OTel 1.45+ exporter._client._headers and drops defaults + content-encoding."""
     from types import SimpleNamespace
 
     from traceai_livekit.integration import _extract_exporter_headers
 
     otel_145_http = SimpleNamespace(
-        _headers=None,
-        _session=SimpleNamespace(
-            headers={
-                "User-Agent": "python-requests/2.32.0",
-                "Accept-Encoding": "gzip, deflate",
-                "Accept": "*/*",
-                "Connection": "keep-alive",
+        _client=SimpleNamespace(
+            _headers={
+                "User-Agent": "OTel-OTLP-Exporter-Python/1.45.0",
                 "Content-Type": "application/x-protobuf",
-                "x-api-key": "test-key-from-headers",
-                "x-secret-key": "test-secret-from-headers",
+                "content-encoding": "gzip",
+                "x-api-key": "test-key-from-client-headers",
+                "x-secret-key": "test-secret-from-client-headers",
             }
         ),
     )
     extracted = _extract_exporter_headers(otel_145_http, is_grpc=False)
     assert extracted == {
-        "x-api-key": "test-key-from-headers",
-        "x-secret-key": "test-secret-from-headers",
+        "x-api-key": "test-key-from-client-headers",
+        "x-secret-key": "test-secret-from-client-headers",
+    }
+
+    # Real FI HTTPSpanExporter (works on both OTel 1.29 _headers/_session and 1.4x _client._headers)
+    from fi_instrumentation.otel import HTTPSpanExporter
+
+    real_exporter = HTTPSpanExporter(
+        endpoint="http://127.0.0.1:4318/v1/traces",
+        headers={
+            "x-api-key": "real-exporter-key",
+            "x-secret-key": "real-exporter-secret",
+        },
+    )
+    try:
+        real_extracted = _extract_exporter_headers(real_exporter, is_grpc=False)
+        assert real_extracted is not None
+        lowered = {k.lower(): v for k, v in real_extracted.items()}
+        assert lowered.get("x-api-key") == "real-exporter-key"
+        assert lowered.get("x-secret-key") == "real-exporter-secret"
+    finally:
+        real_exporter.shutdown()
+
+    # Legacy OTel 1.29 _session.headers fallback (without invented _client._session)
+    legacy_session_http = SimpleNamespace(
+        _headers=None,
+        _session=SimpleNamespace(
+            headers={
+                "User-Agent": "python-requests/2.32.0",
+                "Content-Type": "application/x-protobuf",
+                "x-api-key": "legacy-key",
+            }
+        ),
+    )
+    assert _extract_exporter_headers(legacy_session_http, is_grpc=False) == {
+        "x-api-key": "legacy-key",
     }
 
 
-def test_extract_exporter_headers_preserves_grpc_tuple_and_metadata_headers():
-    """gRPC header extraction preserves tuple _headers and _metadata."""
+def test_extract_exporter_headers_preserves_grpc_tuple_metadata_and_binary_values():
+    """gRPC header extraction preserves tuple _headers, _metadata, and bytes values for -bin keys."""
     from types import SimpleNamespace
 
     from traceai_livekit.integration import _extract_exporter_headers
 
     grpc_tuple = SimpleNamespace(
-        _headers=(("x-api-key", "grpc-k"), ("x-secret-key", "grpc-s"))
+        _headers=(
+            ("x-api-key", "grpc-k"),
+            ("x-secret-key", "grpc-s"),
+            ("x-trace-bin", b"\x01\x02\x03"),
+        )
     )
     assert _extract_exporter_headers(grpc_tuple, is_grpc=True) == {
         "x-api-key": "grpc-k",
         "x-secret-key": "grpc-s",
+        "x-trace-bin": b"\x01\x02\x03",
     }
 
     grpc_meta = SimpleNamespace(
         _headers=None,
-        _metadata=(("x-api-key", "meta-k"), ("x-secret-key", "meta-s")),
+        _metadata=(
+            ("x-api-key", "meta-k"),
+            ("x-secret-key", "meta-s"),
+            ("x-meta-bin", b"\xaa\xbb"),
+        ),
     )
     assert _extract_exporter_headers(grpc_meta, is_grpc=True) == {
         "x-api-key": "meta-k",
         "x-secret-key": "meta-s",
+        "x-meta-bin": b"\xaa\xbb",
     }
