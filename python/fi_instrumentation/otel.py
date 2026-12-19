@@ -59,7 +59,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
     OTLPSpanExporter as _HTTPSpanExporter,
 )
-from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import SpanLimits, SpanProcessor
 from opentelemetry.sdk.trace import TracerProvider as _TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor as _BatchSpanProcessor
@@ -313,7 +313,7 @@ def register(
         SEMANTIC_CONVENTION: semantic_convention.value,
     }
 
-    resource = Resource.create(resource_attributes)
+    resource = OTELResourceDetector().detect().merge(Resource(attributes=resource_attributes))
 
     # Only forward provider tuning when set, so unset -> upstream env/default.
     provider_kwargs: Dict[str, Any] = {}
