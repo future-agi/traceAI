@@ -13,7 +13,7 @@ import threading
 import time
 import weakref
 from collections.abc import Mapping
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fi_instrumentation.otel import Transport
 from opentelemetry import trace as trace_api
@@ -256,7 +256,7 @@ _DEFAULT_HTTP_SESSION_HEADERS = frozenset(
 
 def _extract_exporter_headers(
     exporter: Any, *, is_grpc: bool = False
-) -> dict[str, str] | None:
+) -> Optional[Dict[str, str]]:
     """Extract caller-configured auth/custom headers across OpenTelemetry versions.
 
     OpenTelemetry 1.45+ HTTP OTLPSpanExporter stores headers on ``_session.headers``
