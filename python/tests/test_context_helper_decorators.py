@@ -2,6 +2,8 @@
 
 import asyncio
 import inspect
+from contextlib import closing
+from uuid import uuid4
 
 import pytest
 from opentelemetry.context import Context, attach, detach, get_current
@@ -238,6 +240,53 @@ def test_recursive_sync_decorator_restores_each_call(tracing):
         assert get_current() is prior
     for attributes in span_attributes(exporter).values():
         assert attributes[SpanAttributes.SESSION_ID] == "recursive-session"
+
+
+@pytest.mark.parametrize("ending", ["return", "throw", "close"])
+def test_sync_generator_restores_consumer_between_operations(tracing, ending):
+    tracer, exporter = tracing
+    session, consumer = str(uuid4()), str(uuid4())
+
+    @using_session(session)
+    def stream():
+        with tracer.start_as_current_span("producer"):
+            try:
+                value = yield get_current()
+                yield value
+                return value
+            finally:
+                with tracer.start_as_current_span("cleanup"):
+                    pass
+
+    with using_session(consumer), closing(stream()) as iterator:
+        prior = get_current()
+        assert next(iterator) is not prior
+        assert get_current() is prior
+        with tracer.start_as_current_span("consumer") as span:
+            current = get_current()
+            assert iterator.send(span) is span
+            assert get_current() is current
+            if ending == "return":
+                with pytest.raises(StopIteration) as stopped:
+                    next(iterator)
+                assert stopped.value.value is span
+            elif ending == "throw":
+                error = ValueError()
+                with pytest.raises(ValueError) as raised:
+                    iterator.throw(error)
+                assert raised.value is error
+            else:
+                iterator.close()
+            assert get_current() is current
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert spans["consumer"].attributes[SpanAttributes.SESSION_ID] == consumer
+    assert spans["consumer"].parent is None
+    assert spans["cleanup"].parent == spans["producer"].context
+    for name in ("producer", "cleanup"):
+        assert spans[name].attributes[SpanAttributes.SESSION_ID] == session
+        assert spans[name].attributes[SpanAttributes.GEN_AI_CONVERSATION_ID] == session
+    assert inspect.isgeneratorfunction(stream)
 
 
 def test_async_decorator_restores_context_after_cancellation(tracing):

@@ -730,9 +730,11 @@ class _Stream:
     Only the last yielded value is retained, so infinite streams are not buffered.
     """
 
-    def __init__(self, generator: Any, span: FiSpan) -> None:
+    def __init__(self, generator: Any, span: FiSpan | None = None) -> None:
         self.generator = generator
-        self.context = set_span_in_context(cast(Span, span))
+        self.context = (
+            set_span_in_context(cast(Span, span)) if span is not None else get_current()
+        )
         self.output: Any = None
 
     @contextmanager
