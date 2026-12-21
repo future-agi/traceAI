@@ -2,17 +2,28 @@ import atexit
 import collections
 import contextlib
 import inspect
+import ipaddress
 import json
 import logging
+import math
+import numbers
 import os
 import re
 import socket
+import sys
 import threading
+import time
 import uuid
 import warnings
+import weakref
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Type, Union
+from itertools import count
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Type, Union
 from urllib.parse import ParseResult, unquote, urlparse, urlsplit
+
+if TYPE_CHECKING:
+    from fi_instrumentation.attachments import AttachmentConfig
+    from fi_instrumentation.instrumentation.config import TraceConfig
 
 import requests
 from fi_instrumentation.fi_types import (
@@ -48,7 +59,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
     OTLPSpanExporter as _HTTPSpanExporter,
 )
-from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import SpanLimits, SpanProcessor
 from opentelemetry.sdk.trace import TracerProvider as _TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor as _BatchSpanProcessor
@@ -105,6 +116,71 @@ class SemanticConvention(str, Enum):
 SEMANTIC_CONVENTION = "semantic_convention"
 
 
+# Neither membership nor registration order keeps a provider alive. WeakSet
+# iteration is unordered, so retain a weak sequence index for SDK selection.
+_registered_tracer_providers: weakref.WeakSet[_TracerProvider] = weakref.WeakSet()
+_provider_registration_order: weakref.WeakKeyDictionary[_TracerProvider, int] = (
+    weakref.WeakKeyDictionary()
+)
+_provider_registration_sequence = count()
+_provider_registry_lock = threading.RLock()
+_skills_processor_lock = threading.RLock()
+_skills_processor_failure_logged = False
+
+
+def get_registered_tracer_providers() -> Tuple[_TracerProvider, ...]:
+    """Snapshot providers returned by register(), oldest to newest (latest last).
+
+    Only live providers are included, including non-global providers. The registry itself holds only weak
+    references; callers should not retain this snapshot longer than necessary.
+    Providers constructed directly, without register(), are not discoverable here.
+    """
+    with _provider_registry_lock:
+        return tuple(sorted(
+            _registered_tracer_providers,
+            key=lambda provider: _provider_registration_order[provider],
+        ))
+
+
+def is_tracer_provider_shutdown(provider: object) -> bool:
+    """Whether this traceAI provider has entered shutdown, even if still global."""
+    with _provider_registry_lock:
+        return isinstance(provider, TracerProvider) and provider._shutdown_started
+
+
+def _install_skills_processor(provider: _TracerProvider) -> None:
+    """Optionally use the SDK's processor, without making it a dependency.
+
+    The marker is shared with fi.telemetry's lazy self-installation. Install only
+    after register() has replaced the default exporter processor.
+    """
+    global _skills_processor_failure_logged
+    with _skills_processor_lock:
+        if getattr(provider, "_futureagi_skills_processor", None):
+            return
+        try:
+            from fi.telemetry._otel import mode
+            from fi.telemetry.processor import (
+                INSTALL_LOCK,
+                FutureAGISkillsSpanProcessor,
+            )
+
+            # Share the SDK's lock as well as its marker, including when its
+            # lazy installer races this explicit opt-in. Programmatic mode wins
+            # over the environment; load_only/off must not install a processor.
+            with INSTALL_LOCK:
+                if mode() == "on" and not getattr(provider, "_futureagi_skills_processor", None):
+                    processor = FutureAGISkillsSpanProcessor()
+                    provider.add_span_processor(processor)
+                    provider._futureagi_skills_processor = processor
+        except Exception:
+            # Older or absent SDKs, and bridge failures, must not break tracing.
+            # Do not log exception text: it may contain application data.
+            if not _skills_processor_failure_logged:
+                logger.debug("Optional Future AGI skills processor unavailable")
+                _skills_processor_failure_logged = True
+
+
 def register(
     *,
     project_name: Optional[str] = None,
@@ -126,6 +202,10 @@ def register(
     timeout: Optional[float] = None,
     sampler: Optional[Sampler] = None,
     span_limits: Optional[SpanLimits] = None,
+    attachment_config: Optional["AttachmentConfig"] = None,
+    trace_config: Optional["TraceConfig"] = None,
+    skills_processor: bool = False,
+    max_request_bytes: Optional[int] = None,
 ) -> _TracerProvider:
     """Configure and return a Future AGI `TracerProvider`.
 
@@ -133,7 +213,8 @@ def register(
     exporter, not in place of it. To export somewhere else instead, pass `span_exporter`.
 
     All tuning args below default to `None`, meaning the corresponding OpenTelemetry
-    environment variable / upstream default applies (no behavior change when unset).
+    environment variable / upstream default applies (no behavior change when unset);
+    `max_request_bytes` falls back to `FI_OTLP_HTTP_MAX_REQUEST_BYTES`, then 15 MiB.
 
     Args:
         project_name, project_type, project_version_name, eval_tags, metadata:
@@ -155,14 +236,34 @@ def register(
 
         Exporter tuning (used only when `span_exporter` is not provided):
         span_exporter (SpanExporter): Pre-built exporter; bypasses the default one
-            (and `timeout` below).
+            (and `timeout` and `max_request_bytes` below; `timeout` is still checked).
+            A caller-supplied exporter is used as given, with no wrapper added. One that
+            is itself an `HTTPSpanExporter`, or wraps one (e.g.
+            `StrandsSpanExporter(HTTPSpanExporter())`), splits batches with its own limit
+            and may drop oversize spans; only exporters that are not `HTTPSpanExporter`
+            (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
-            milliseconds for the batch params above).
+            milliseconds for the batch params above). Any real number other than bool
+            is read as an int or float. A value other than None that is not a finite
+            real number raises `ValueError` (code `invalid_timeout`) before
+            register() makes any request or builds any object.
+        max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
+            the default HTTP exporter sends. A larger batch is split at span boundaries.
+            Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC.
 
         Provider tuning:
         sampler (Sampler): Head sampler (e.g. `TraceIdRatioBased`) to shed volume.
         span_limits (SpanLimits): Caps on attributes/events/links per span.
+        skills_processor (bool): Opt in to installing fi.telemetry's runtime
+            attribute processor when the optional Future AGI SDK is available.
+            Defaults to False; it leaves the exporter and service.name unchanged.
+
+    The returned provider is discoverable through get_registered_tracer_providers()
+    even when it is not global. That registry does not keep providers alive.
     """
+
+    # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
+    _check_export_timeout(timeout)
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
@@ -212,7 +313,7 @@ def register(
         SEMANTIC_CONVENTION: semantic_convention.value,
     }
 
-    resource = Resource(attributes=resource_attributes)
+    resource = OTELResourceDetector().detect().merge(Resource(attributes=resource_attributes))
 
     # Only forward provider tuning when set, so unset -> upstream env/default.
     provider_kwargs: Dict[str, Any] = {}
@@ -236,6 +337,7 @@ def register(
             max_export_batch_size=max_export_batch_size,
             export_timeout_millis=export_timeout_millis,
             timeout=timeout,
+            max_request_bytes=max_request_bytes,
         )
     else:
         batch_only = {
@@ -256,10 +358,29 @@ def register(
             headers=headers,
             transport=transport,
             timeout=timeout,
+            max_request_bytes=max_request_bytes,
         )
     # Replaces the default the provider added on construction. This processor is not marked as a
     # default: a later add_span_processor() call adds next to it, as in upstream OpenTelemetry.
     tracer_provider.add_span_processor(span_processor)
+
+    # Attachment control-plane configuration is independent of OTLP. OFF returns
+    # the null object: no transport, thread, timer, fork hook or bootstrap request.
+    from fi_instrumentation.attachments import AttachmentConfig, AttachmentSpanProcessor, create_attachment_manager
+    from fi_instrumentation.instrumentation.config import TraceConfig
+
+    tracer_provider.trace_config = trace_config or TraceConfig()
+    attachment_config = attachment_config or AttachmentConfig()
+    tracer_provider.attachment_manager = create_attachment_manager(
+        config=attachment_config, trace_config=tracer_provider.trace_config,
+        project_name=project_name, project_type=project_type.value,
+        headers=_with_fi_auth_headers(headers) if attachment_config.enabled else None,
+    )
+    if tracer_provider.attachment_manager.status().state != "disabled":
+        tracer_provider.add_span_processor(AttachmentSpanProcessor(tracer_provider.attachment_manager))
+
+    if skills_processor:
+        _install_skills_processor(tracer_provider)
 
     if set_global_tracer_provider:
         trace_api.set_tracer_provider(tracer_provider)
@@ -277,6 +398,12 @@ def register(
     details = tracer_provider._tracing_details()
     if verbose:
         print(f"{details}" f"{global_provider_msg}")
+
+    with _provider_registry_lock:
+        # The global setter may already have exposed this object to shutdown.
+        if not tracer_provider._shutdown_started:
+            _provider_registration_order[tracer_provider] = next(_provider_registration_sequence)
+            _registered_tracer_providers.add(tracer_provider)
     return tracer_provider
 
 
@@ -307,6 +434,7 @@ class TracerProvider(_TracerProvider):
         transport: Transport = Transport.HTTP,
         **kwargs: Any,
     ):
+        self._shutdown_started = False
         if "shutdown_on_exit" not in kwargs:
             kwargs["shutdown_on_exit"] = True
 
@@ -411,6 +539,12 @@ class TracerProvider(_TracerProvider):
 
     def shutdown(self) -> None:
         """Override shutdown to force flush first"""
+        # Stop advertising this destination before a slow flush or shutdown.
+        # A strong reference held by the application does not imply liveness.
+        with _provider_registry_lock:
+            self._shutdown_started = True
+            _registered_tracer_providers.discard(self)
+            _provider_registration_order.pop(self, None)
         # Force flush to ensure all processors export their spans
         if hasattr(self, "force_flush"):
             try:
@@ -455,11 +589,17 @@ def _build_default_exporter(
     transport: Transport,
     headers: Optional[Dict[str, str]],
     timeout: Optional[float],
+    max_request_bytes: Optional[int] = None,
 ) -> SpanExporter:
-    """Build the default OTLP exporter for `transport` (endpoint from env)."""
+    """Build the default OTLP exporter for `transport` (endpoint from env).
+
+    `max_request_bytes` applies to the HTTP exporter only; gRPC exports are not split by size.
+    """
     if transport == Transport.HTTP:
         _, endpoint = _normalized_endpoint(get_env_traces_endpoint())
-        return HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=timeout)
+        return HTTPSpanExporter(
+            endpoint=endpoint, headers=headers, timeout=timeout, max_request_bytes=max_request_bytes
+        )
     if transport == Transport.GRPC:
         endpoint = get_env_grpc_collector_endpoint()
         return GRPCSpanExporter(endpoint=endpoint, headers=headers, timeout=timeout)
@@ -483,6 +623,8 @@ class SimpleSpanProcessor(_SimpleSpanProcessor):
             environment variable will be used.
         transport (Transport, optional): Transport (HTTP or gRPC) used for the default exporter.
         timeout (float, optional): Per-export timeout in seconds for the default exporter.
+        max_request_bytes (int, optional): Largest uncompressed request body of the default
+            HTTP exporter (see `HTTPSpanExporter`). Not used by gRPC or a `span_exporter` you pass.
     """
 
     def __init__(
@@ -491,21 +633,24 @@ class SimpleSpanProcessor(_SimpleSpanProcessor):
         headers: Optional[Dict[str, str]] = None,
         transport: Transport = Transport.HTTP,
         timeout: Optional[float] = None,
+        max_request_bytes: Optional[int] = None,
     ):
         self._active_spans = {}
         self._shutdown_lock = threading.Lock()
 
         if span_exporter is None:
-            span_exporter = _build_default_exporter(transport, headers, timeout)
+            span_exporter = _build_default_exporter(transport, headers, timeout, max_request_bytes)
 
         super().__init__(span_exporter)
 
     def on_start(self, span: Any, parent_context: Optional[Any] = None) -> None:
         """Track span when it starts"""
         if hasattr(span, "context") and hasattr(span.context, "span_id"):
-            max_active_spans_tracked = int(
-                os.getenv(FI_MAX_ACTIVE_SPANS_TRACKED, DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
-            )
+            raw_limit = os.getenv(FI_MAX_ACTIVE_SPANS_TRACKED, DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
+            try:
+                max_active_spans_tracked = max(0, int(raw_limit))
+            except (ValueError, TypeError):
+                max_active_spans_tracked = int(DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
             if len(self._active_spans) >= max_active_spans_tracked:
                 return
             self._active_spans[span.context.span_id] = span
@@ -572,6 +717,8 @@ class BatchSpanProcessor(_BatchSpanProcessor):
         max_export_batch_size (int, optional): The maximum batch size.
         export_timeout_millis (float, optional): The batch export timeout in milliseconds.
         timeout (float, optional): Per-export timeout in seconds for the default exporter.
+        max_request_bytes (int, optional): Largest uncompressed request body of the default
+            HTTP exporter (see `HTTPSpanExporter`). Not used by gRPC or a `span_exporter` you pass.
     """
 
     def __init__(
@@ -584,9 +731,10 @@ class BatchSpanProcessor(_BatchSpanProcessor):
         max_export_batch_size: Optional[int] = None,
         export_timeout_millis: Optional[float] = None,
         timeout: Optional[float] = None,
+        max_request_bytes: Optional[int] = None,
     ):
         if span_exporter is None:
-            span_exporter = _build_default_exporter(transport, headers, timeout)
+            span_exporter = _build_default_exporter(transport, headers, timeout, max_request_bytes)
 
         super().__init__(
             span_exporter,
@@ -739,12 +887,34 @@ class UnsupportedFutureAGIEndpointError(ValueError):
 
     ``code`` names the reason: ``disputed_authority``, ``empty_authority``, ``insecure_futureagi_http``,
     ``insecure_futureagi_grpc``, ``insecure_self_hosted_target``, ``proxied``, ``unverified_endpoint`` or
-    ``key_header_in_environment``. The message names no value.
+    ``key_header_in_environment``. The message names no value and ends with its code, as ``(code <code>)``.
     """
 
     def __init__(self, message: str, code: str | None = None):
+        if code and f"(code {code})" not in message:
+            message = f"{message} (code {code})"
         super().__init__(message)
         self.code = code
+
+
+def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
+    """Return an exporter timeout as a builtin int or float; raise ValueError when it is not a finite number.
+
+    Any ``numbers.Real`` other than bool is a number here (int, float, ``fractions.Fraction``, numpy
+    integer and floating types); ``decimal.Decimal`` and strings are not. The value is returned as an int
+    (for a ``numbers.Integral``) or a float, the types a socket timeout takes. None and 0 pass: OpenTelemetry
+    then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
+    """
+    if timeout is None:
+        return None
+    if isinstance(timeout, numbers.Real) and not isinstance(timeout, bool):
+        try:
+            seconds = float(timeout)
+        except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
+            seconds = math.nan
+        if math.isfinite(seconds):
+            return int(timeout) if isinstance(timeout, numbers.Integral) else seconds
+    raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
@@ -1045,8 +1215,8 @@ def _guard_future_agi_request(
     The endpoint rules of the exporters apply before any request: a Future AGI host reached over http, or in a form that
     cannot be verified, raises UnsupportedFutureAGIEndpointError (which names FI_BASE_URL) when Future AGI credentials are
     set. ``named`` marks a URL the user configured as their Future AGI base, which is then treated as self-hosted when
-    it is not a futureagi.com host. A plain http base on a host other than loopback is refused unless it is opted in
-    (see ``_authorize_plain_text``).
+    it is not a futureagi.com host. A plain http base is allowed to loopback and, by default, to a private host; any
+    other host is refused unless it is opted in (see ``_authorize_plain_text``).
     """
     # The base as written is checked first (``from_env``: it is the one the environment names), then the request URL.
     _check_future_agi_endpoint(base or url, False, named=named or from_env)
@@ -1063,7 +1233,12 @@ _SUPPORTED_OTLP_EXPORTERS = "1.29.0 to 1.45.x"
 
 
 class UnsupportedOTLPExporterError(RuntimeError):
-    """An exporter bound for Future AGI whose headers this release cannot set."""
+    """An exporter bound for Future AGI whose headers this release cannot set.
+
+    The message ends with its code, ``(code unsupported_otlp_exporter)``.
+    """
+
+    code = "unsupported_otlp_exporter"
 
 
 def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporterError:
@@ -1082,7 +1257,7 @@ def _unsupported_exporter(exporter: Any, package: str) -> UnsupportedOTLPExporte
         f"Cannot send traces to Future AGI with {type(exporter).__name__} from {package} {installed}: "
         "its header handling is not one this release can set, so headers from "
         "OTEL_EXPORTER_OTLP_HEADERS cannot be kept out of its requests. "
-        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}."
+        f"Supported versions are {_SUPPORTED_OTLP_EXPORTERS}. (code {UnsupportedOTLPExporterError.code})"
     )
 
 
@@ -1316,7 +1491,7 @@ def _written_host(endpoint: str | None) -> str | None:
     """The host of a URL or gRPC target as written, lower-cased and without brackets, before any normalisation.
 
     One trailing dot stays on the host, and forms a parser rewrites (``127.1``, ``0x7f.0.0.1``, ``2130706433``) stay as
-    written. Every loopback decision reads this host.
+    written. Every loopback and private-host decision reads this host.
     """
     if not endpoint:
         return None
@@ -1338,10 +1513,57 @@ def _is_loopback_host(host: str | None) -> bool:
     """True only for the literal forms ``localhost``, ``127.0.0.1`` and ``::1`` (``[::1]``), as written.
 
     A form a parser rewrites into loopback (``127.1``, ``0x7f.0.0.1``, ``2130706433``), a trailing dot
-    (``127.0.0.1.``, ``localhost.``) and a name that merely ends in ``.localhost`` are not loopback: they are treated
-    like any other self-hosted host.
+    (``127.0.0.1.``, ``localhost.``) and a name that merely ends in ``.localhost`` are not loopback: they are judged
+    like any other self-hosted host (see ``_is_private_host``).
     """
     return bool(host) and host.strip("[]").lower() in _LOOPBACK_FORMS
+
+
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+_PRIVATE_SUFFIXES = (".svc.cluster.local", ".internal", ".home.arpa")
+_NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
+# gRPC reads these as resolver schemes (``dns:host``, ``xds:name``), not as a host, so none of them is a private name.
+_RESOLVER_SCHEME_LABELS = frozenset({"dns", "unix", "unix-abstract", "xds", "google-c2p", "ipv4", "ipv6", "vsock"})
+
+
+def _is_name_label(label: str) -> bool:
+    return len(label) <= 63 and _HOST_LABEL.fullmatch(label) is not None
+
+
+def _is_private_host(host: str | None) -> bool:
+    """True when ``host``, as written, is a private host, judged without DNS resolution.
+
+    A private host is a literal address in ``10.0.0.0/8``, ``172.16.0.0/12``, ``192.168.0.0/16`` or ``fc00::/7``;
+    a single-label ASCII name of at most 63 characters matching ``[a-z0-9]([a-z0-9-]*[a-z0-9])?`` and not all digits
+    or ``0x[0-9a-f]*``; a name of valid labels ending in ``.svc.cluster.local``, ``.internal`` or ``.home.arpa`` with at
+    least one label before the suffix; or exactly three valid labels ending in ``.svc``.
+
+    A trailing dot, ``.local``, link-local or CGNAT address, any other literal IP, numeric shorthand, a two-label
+    ``name.svc``, IPv4-mapped IPv6 and other multi-label names are not private.
+    """
+    if not host:
+        return False
+    host = host.lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or not host.isascii() or host.endswith(".") or "%" in host or _is_futureagi_host(host):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        return any(address.version == network.version and address in network for network in _PRIVATE_NETWORKS)
+    labels = host.split(".")
+    if not all(_is_name_label(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return _NUMERIC_LABEL.fullmatch(host) is None and host not in _RESOLVER_SCHEME_LABELS
+    if len(labels) == 3 and labels[2] == "svc":
+        return True
+    return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _PRIVATE_SUFFIXES)
 
 
 def _plain_text_requested(target: tuple[str, str, int], insecure: Any) -> bool:
@@ -1365,8 +1587,8 @@ def _force_tls_for_future_agi(endpoint: str | None, insecure: Any, allow: bool =
     A futureagi.com target is reached over TLS only: a plain channel asked for by the ``insecure`` argument, by
     ``OTEL_EXPORTER_OTLP_TRACES_INSECURE`` or ``OTEL_EXPORTER_OTLP_INSECURE``, or by an ``http`` scheme raises
     UnsupportedFutureAGIEndpointError (``insecure_futureagi_grpc``). Loopback keeps the configured channel. Any other
-    host uses TLS unless the settings ask for plain text, which needs the opt-in (see ``_authorize_plain_text``);
-    with it, the configured plain channel is kept.
+    host uses TLS unless the settings ask for plain text, which is allowed to a private host by default and to any other
+    host with the opt-in (see ``_authorize_plain_text``); when allowed, the configured plain channel is kept.
     """
     target = _grpc_target(endpoint)
     if target is None or _is_loopback_host(_written_host(endpoint)):
@@ -1487,22 +1709,73 @@ def _client_may_proxy(session: Any, host: str, port: int) -> bool:
         return True
 
 
-def _authorize_plain_text(host: str, port: int, allow: bool = False, session: Any = None, grpc: bool = False) -> None:
-    """Allow Future AGI keys on a plain (not TLS) channel to ``host:port``, or raise UnsupportedFutureAGIEndpointError.
+_PRIVATE_HOSTS_TEXT = (
+    "an address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7, written as a canonical address (four "
+    "decimal octets without leading zeros, or an IPv6 literal; another spelling of an address is refused); a single-label ASCII name of at most 63 "
+    "characters matching [a-z0-9]([a-z0-9-]*[a-z0-9])? that is not all digits or 0x[0-9a-f]*; a multi-label name with "
+    "valid labels ending in .svc.cluster.local, .internal or .home.arpa, with at least one label before the suffix; or "
+    "exactly three valid labels ending in .svc (<service>.<namespace>.svc)"
+)
 
-    Loopback needs no opt-in. Any other host needs ``FI_ALLOW_INSECURE_HTTP=1`` or the ``allow_insecure_http`` option
-    (``insecure_self_hosted_target``). A ``requests`` session the caller passed that may use a proxy, or cannot be inspected,
-    is refused (``proxied``); a transport this package builds for a plain channel has proxies off (see
-    ``_without_proxies``). An allowed channel to a host other than loopback logs one warning per process that names the
-    setting and the origin (scheme, host and port), and no userinfo, path, query or key.
+
+def _plain_text_origin(host: str, port: int, grpc: bool) -> str:
+    """The origin of a plain channel for a log line: scheme, host as written (IPv6 in brackets) and port."""
+    host = host.strip("[]").lower()
+    shown = f"[{host}]" if ":" in host else host
+    return f"{'grpc' if grpc else 'http'}://{shown}:{port}"
+
+
+def _authorize_plain_text(host: str, port: int, allow: bool = False, session: Any = None, grpc: bool = False) -> None:
+    """Allow Future AGI keys on a plain channel to ``host:port``, or raise UnsupportedFutureAGIEndpointError.
+
+    The host is judged as written, with no DNS lookup, in this order:
+
+    - a futureagi.com host is refused (``insecure_futureagi_http``, or ``insecure_futureagi_grpc`` for gRPC);
+    - literal loopback (``localhost``, ``127.0.0.1``, ``::1``) is allowed with no setting;
+    - the ``allow_insecure_http`` option, or ``FI_ALLOW_INSECURE_HTTP=1`` (exactly ``1``), allows any other host;
+    - ``FI_ALLOW_INSECURE_HTTP=0`` (exactly ``0``) allows loopback only;
+    - a private host (see ``_is_private_host``) is allowed by default;
+    - any other host is refused (``insecure_self_hosted_target``).
+
+    Another value of ``FI_ALLOW_INSECURE_HTTP`` (``true``, `` 1``, empty) is read as unset. The option outranks the
+    environment, so ``allow_insecure_http=True`` allows a host under ``FI_ALLOW_INSECURE_HTTP=0`` too.
+
+    A ``requests`` session the caller passed that may use a proxy, or cannot be inspected, is refused (``proxied``); a
+    transport this package builds for a plain channel has proxies off (see ``_without_proxies``). The first allowed channel
+    to a host other than loopback logs one warning per process that names the origin (scheme, host and port) and why it was
+    allowed, and no userinfo, path, query, header value or key.
     """
-    loopback = _is_loopback_host(host)
-    if not loopback and not (allow or os.environ.get(_ALLOW_INSECURE_HTTP) == "1"):
+    if _is_futureagi_host(host):
+        code = "insecure_futureagi_grpc" if grpc else "insecure_futureagi_http"
         raise UnsupportedFutureAGIEndpointError(
-            "Future AGI keys are not sent over a plain channel to a host other than loopback. Use https (or TLS), or set "
-            f"{_ALLOW_INSECURE_HTTP}=1 (or the allow_insecure_http option) to allow it for your own self-hosted collector.",
-            "insecure_self_hosted_target",
+            "A Future AGI host is reached over TLS only, so the Future AGI credentials are not sent to it over a plain channel. "
+            "Use the https (or TLS) Future AGI endpoint, or remove the credentials.",
+            code,
         )
+    loopback = _is_loopback_host(host)
+    setting = os.environ.get(_ALLOW_INSECURE_HTTP)
+    reason = None
+    if not loopback:
+        if allow is True or setting == "1":
+            reason = f"allowed by {_ALLOW_INSECURE_HTTP} / the option"
+        elif setting == "0":
+            raise UnsupportedFutureAGIEndpointError(
+                f"{_ALLOW_INSECURE_HTTP}=0 allows loopback only (localhost, 127.0.0.1, ::1), so Future AGI keys are not sent "
+                "over a plain channel (http://, or gRPC without TLS) to this host. Use https (or TLS), unset "
+                f"{_ALLOW_INSECURE_HTTP} to allow private hosts as well, or set {_ALLOW_INSECURE_HTTP}=1 (or the "
+                "allow_insecure_http option) to allow it for your own self-hosted collector.",
+                "insecure_self_hosted_target",
+            )
+        elif _is_private_host(host):
+            reason = f"a private host, allowed by default; set {_ALLOW_INSECURE_HTTP}=0 to refuse"
+        else:
+            raise UnsupportedFutureAGIEndpointError(
+                "Future AGI keys are sent over a plain channel (http://, or gRPC without TLS) only to loopback (localhost, "
+                f"127.0.0.1, ::1) and, by default, to a private host: {_PRIVATE_HOSTS_TEXT}. This host is not one of them. "
+                f"Use https (or TLS), or set {_ALLOW_INSECURE_HTTP}=1 (or the allow_insecure_http option) to allow it for "
+                f"your own self-hosted collector. {_ALLOW_INSECURE_HTTP}=0 allows loopback only.",
+                "insecure_self_hosted_target",
+            )
     if session is not None and _client_may_proxy(session, host, port):
         raise UnsupportedFutureAGIEndpointError(
             "The requests session passed to the exporter may send through a proxy, or cannot be inspected, so Future AGI keys "
@@ -1514,10 +1787,9 @@ def _authorize_plain_text(host: str, port: int, allow: bool = False, session: An
         return
     _PLAIN_TEXT_WARNED.add(f"{host}:{port}")
     logger.warning(
-        "Future AGI keys are sent over a plain channel to http://%s:%s, allowed by %s. Use https (or TLS) to send them over TLS.",
-        host,
-        port,
-        _ALLOW_INSECURE_HTTP,
+        "Future AGI keys are sent over a plain channel to %s: %s. Use https (or TLS) to send them over TLS.",
+        _plain_text_origin(host, port, grpc),
+        reason,
     )
 
 
@@ -1702,6 +1974,7 @@ def _secure_http_transport(exporter: Any, plain: bool, caller_session: Any) -> N
 def _post_with_keys(url: str, send_keys: bool, **kwargs: Any) -> Any:
     """``requests.post`` for a request of this package. One that carries Future AGI keys follows no redirect (a redirect
     raises ``_RedirectRefused``) and, on a plain channel, reads no proxy from the environment."""
+    kwargs.setdefault("timeout", (3, 10))
     if not send_keys:
         return requests.post(url, **kwargs)
     if urlsplit(url).scheme.lower() == "http":
@@ -1776,13 +2049,17 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         headers: Headers to send when exporting. For a Future AGI endpoint, the
             `FI_API_KEY` and `FI_SECRET_KEY` environment variables are added when no
             credential header is given.
-        allow_insecure_http (bool): Allow Future AGI keys over a plain channel to a self-hosted host other
-            than loopback, like ``FI_ALLOW_INSECURE_HTTP=1``. It does not apply to a Future AGI host. A plain
+        allow_insecure_http (bool): Allow Future AGI keys over a plain channel to any self-hosted host, like
+            ``FI_ALLOW_INSECURE_HTTP=1``; loopback and private hosts are allowed without it unless
+            ``FI_ALLOW_INSECURE_HTTP=0``, which this option outranks. It does not apply to a Future AGI host. A plain
             channel this exporter builds reads no proxy (``grpc.enable_http_proxy`` is ``0``).
     """
 
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         # Read once; gRPC metadata names are lower case.
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"), lower=True)
         if "headers" in bound_args.arguments:
@@ -1847,12 +2124,101 @@ class GRPCSpanExporter(_GRPCSpanExporter):
             super().shutdown()
 
 
+# The collector refuses OTLP/HTTP bodies over 16 MiB after decompression; 15 MiB leaves headroom.
+_DEFAULT_HTTP_MAX_REQUEST_BYTES = 15 * 1024 * 1024
+_HTTP_MAX_REQUEST_BYTES_ENV = "FI_OTLP_HTTP_MAX_REQUEST_BYTES"
+_DEFAULT_HTTP_MAX_SPLIT_DEPTH = 32
+_span_encoder_warning_lock = threading.Lock()
+_span_encoder_missing_warned = False
+# One oversize-span warning per this many seconds per exporter, so SimpleSpanProcessor (one export per span) cannot
+# flood the log; the drops in between are still counted and the next warning reports them.
+_OVERSIZE_WARNING_INTERVAL_SECONDS = 60.0
+# The split path reads the clock through this name so tests can drive the shared deadline without sleeping.
+_monotonic = time.monotonic
+
+
+def _http_max_request_bytes(explicit: Optional[int]) -> int:
+    """The request limit: the keyword, else ``FI_OTLP_HTTP_MAX_REQUEST_BYTES``, else 15 MiB.
+
+    A bad keyword raises, because the caller wrote it; a bad environment value is
+    reported and the default is used, so a typo in a deployment does not stop tracing.
+    """
+    if explicit is not None:
+        if type(explicit) is not int or explicit <= 0:
+            raise ValueError("max_request_bytes must be a positive integer")
+        return explicit
+    raw = os.getenv(_HTTP_MAX_REQUEST_BYTES_ENV, "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+        logger.warning("%s must be a positive integer; using 15 MiB", _HTTP_MAX_REQUEST_BYTES_ENV)
+    return _DEFAULT_HTTP_MAX_REQUEST_BYTES
+
+
+def _upstream_span_encoder() -> Any:
+    """The function the installed OTLP/HTTP span exporter encodes a batch with, or None.
+
+    Its ``export`` looks ``encode_spans`` up in its own module globals when it runs, so reading the
+    same global here measures with the very function that builds the request body. If a release stops
+    exposing it under that name, the result is None and batches are sent whole, as before this bound, with a
+    warning once per process: any other encoder is not proven to build the body. Resolved on every export, so
+    nothing fails at import time.
+    """
+    module = sys.modules.get(_HTTPSpanExporter.__module__)
+    encoder = getattr(module, "encode_spans", None)
+    return encoder if callable(encoder) else None
+
+
+def _warn_span_encoder_missing() -> None:
+    global _span_encoder_missing_warned
+    with _span_encoder_warning_lock:
+        if _span_encoder_missing_warned:
+            return
+        _span_encoder_missing_warned = True
+    logger.warning(
+        "The OTLP span encoder could not be loaded, so HTTP span batches are sent whole, without the %s size bound.",
+        _HTTP_MAX_REQUEST_BYTES_ENV,
+    )
+
+
+def _upstream_export_takes_timeout() -> bool:
+    """Whether the installed exporter's ``export`` accepts ``timeout_millis`` (read at call time)."""
+    try:
+        return "timeout_millis" in inspect.signature(_HTTPSpanExporter.export).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _positive_seconds(value: Any) -> Optional[float]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
+
+
+def _encoded_size(encoder: Any, spans: Any) -> int:
+    # ByteSize() is the length of the serialized request body, without building the bytes.
+    return encoder(spans).ByteSize()
+
+
 class HTTPSpanExporter(_HTTPSpanExporter):
     """
     OTLP span exporter using HTTP.
 
     For more information, see:
     - `opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter`
+
+    Each export is measured before it is sent, with the encoder the OpenTelemetry exporter builds the
+    request body with. A batch whose uncompressed protobuf body is within ``max_request_bytes`` is passed
+    on unchanged, as one request. A larger batch is split at span boundaries, in span order, into requests
+    that each fit; a span that does not fit on its own is dropped with a warning that holds only counts
+    and sizes, and counted in ``oversize_spans_dropped``. The requests session is not touched. This applies
+    wherever the exporter is used, including as an exporter you pass to ``register(span_exporter=...)`` or
+    one a wrapper forwards to (e.g. ``StrandsSpanExporter(HTTPSpanExporter())``); only exporters that are not
+    ``HTTPSpanExporter`` (gRPC or other classes) are unchanged.
 
     Args:
         endpoint (str, optional): OpenTelemetry Collector receiver endpoint. If omitted or None,
@@ -1861,8 +2227,11 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         headers: Headers to send when exporting. For a Future AGI endpoint, the
             `FI_API_KEY` and `FI_SECRET_KEY` environment variables are added when no
             credential header is given.
-        allow_insecure_http (bool): Allow Future AGI keys over plain http to a self-hosted host other than
-            loopback, like ``FI_ALLOW_INSECURE_HTTP=1``. It does not apply to a Future AGI host. A plain
+        max_request_bytes (int, optional): Largest uncompressed protobuf request body, in bytes.
+            Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB, below the collector's 16 MiB.
+        allow_insecure_http (bool): Allow Future AGI keys over plain http to any self-hosted host, like
+            ``FI_ALLOW_INSECURE_HTTP=1``; loopback and private hosts are allowed without it unless
+            ``FI_ALLOW_INSECURE_HTTP=0``, which this option outranks. It does not apply to a Future AGI host. A plain
             channel with a session this exporter builds reads no proxy; a session you pass that may use a proxy,
             or cannot be inspected (a hook, a routing function of ``requests`` replaced on a class or the session), raises
             ``UnsupportedFutureAGIEndpointError`` (code ``proxied``). The exporter then sends with an isolated copy of it, made
@@ -1870,8 +2239,27 @@ class HTTPSpanExporter(_HTTPSpanExporter):
             is judged on every export: a change to it makes that export send nothing and return a failure.
     """
 
-    def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        allow_insecure_http: bool = False,
+        max_request_bytes: Optional[int] = None,
+        **kwargs: Any,
+    ):
+        # Validated before the upstream exporter builds a session, so a bad value leaves nothing open.
+        self._fi_max_request_bytes = _http_max_request_bytes(max_request_bytes)
+        self._fi_drop_lock = threading.Lock()
+        self._fi_oversize_spans_dropped = 0
+        # When the last oversize-span warning was logged (None: not yet), and the drops since then that it did not report.
+        self._fi_drop_warned_at: Optional[float] = None
+        self._fi_drops_unreported = 0
+        self._fi_shut_down = False
+        self._fi_last_status = threading.local()
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
+        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
+        self._fi_timeout = timeout
+        if timeout is not None:
+            bound_args.arguments["timeout"] = timeout
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"))
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers
@@ -1904,12 +2292,386 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         except (UnsupportedFutureAGIEndpointError, UnsupportedOTLPExporterError):
             _close_after_refusal(self, _HTTPSpanExporter)
             raise
+        client_obj = getattr(self, "_client", None)
+        orig_client_export = getattr(client_obj, "export", None) if client_obj is not None else None
+        if client_obj is not None and callable(orig_client_export):
+            def _logged_client_export(*c_args: Any, **c_kwargs: Any) -> Any:
+                res = orig_client_export(*c_args, **c_kwargs)
+                status_code = getattr(res, "status_code", None)
+                self._fi_record_status(status_code)
+                if not getattr(res, "success", True):
+                    self._fi_log_export_failure(
+                        status_code,
+                        str(getattr(res, "error", "") or ""),
+                    )
+                return res
+            client_obj.export = _logged_client_export
+
+    @property
+    def oversize_spans_dropped(self) -> int:
+        """Spans this exporter dropped because each one alone encodes to more than the request limit."""
+        with self._fi_drop_lock:
+            return self._fi_oversize_spans_dropped
 
     def export(self, spans: Any, *args: Any, **kwargs: Any) -> Any:
         """Export ``spans``. On a plain channel that carries Future AGI keys, the session that sends is judged first, as it is when
         the export runs: it must still be the isolated copy this exporter installed, with no proxy, no environment, no hook and the
         routing functions of ``requests``. Otherwise nothing is sent and the export fails with ``UnsupportedFutureAGIEndpointError``
-        code ``proxied`` logged."""
+        code ``proxied`` logged.
+
+        A batch whose encoded body exceeds ``max_request_bytes`` is sent as several requests, in span order; see the class
+        docstring. The first request that fails ends the export with ``FAILURE`` and the rest are not sent. The deadline is
+        the exporter's timeout from the start of this call, and it is checked before every request: no request starts after
+        it. When the installed release's ``export`` accepts ``timeout_millis``, each request receives what is left of it.
+        Known limit: on releases whose export takes no per-call timeout, the one chunk in flight may run up to the upstream
+        exporter's own timeout, plus its retries, past the deadline.
+
+        After ``shutdown()`` every export returns ``FAILURE`` at once: nothing is measured, counted or sent."""
+        # First, on every path: a batch handed over after shutdown is not encoded, counted as dropped or sent.
+        if self._fi_is_shut_down():
+            logger.warning("OTLP/HTTP exporter already shut down; the batch was not sent.")
+            return SpanExportResult.FAILURE
+        started = _monotonic()
+        # Only a sized sequence can be measured and then sent; an iterator would be used up by measuring it.
+        if not isinstance(spans, (list, tuple)) or not spans:
+            return self._fi_export_request(spans, args, kwargs)
+        encoder = _upstream_span_encoder()
+        limit = self._fi_request_limit()
+        if encoder is None:
+            _warn_span_encoder_missing()
+            result = self._fi_export_request(spans, args, kwargs)
+            if result != SpanExportResult.SUCCESS and self._fi_last_export_status() == 413:
+                return self._fi_handle_413_batch(None, spans, None, limit, started, args, kwargs)
+            return result
+        try:
+            size = _encoded_size(encoder, spans)
+        except Exception:
+            # The exporter cannot encode this batch either; it reports that as it does without the size bound.
+            return self._fi_export_request(spans, args, kwargs)
+        if size <= limit:
+            result = self._fi_export_request(spans, args, kwargs)
+            if result != SpanExportResult.SUCCESS and self._fi_last_export_status() == 413:
+                return self._fi_handle_413_batch(encoder, spans, size, limit, started, args, kwargs)
+            return result
+        return self._fi_export_split(encoder, spans, size, limit, started, args, kwargs)
+
+    def _fi_status_state(self) -> threading.local:
+        state = self.__dict__.get("_fi_last_status")
+        if state is None:
+            state = threading.local()
+            self._fi_last_status = state
+        return state
+
+    def _fi_record_status(self, status_code: Optional[int]) -> None:
+        self._fi_status_state().code = status_code
+
+    def _fi_last_export_status(self) -> Optional[int]:
+        return getattr(self._fi_status_state(), "code", None)
+
+    def _fi_handle_413_batch(
+        self,
+        encoder: Any,
+        spans: Any,
+        size: Optional[int],
+        limit: int,
+        started: float,
+        args: tuple,
+        kwargs: Dict[str, Any],
+    ) -> Any:
+        total = len(spans)
+        if total <= 1:
+            single_size = size if size is not None else 0
+            self._fi_record_oversize_drops([single_size], total, limit, collector_413=True)
+            return SpanExportResult.FAILURE
+        middle = total // 2
+        logger.warning(
+            "OTLP/HTTP collector returned HTTP 413 for batch of %d spans; splitting into %d and %d spans (depth 1/%d).",
+            total,
+            middle,
+            total - middle,
+            _DEFAULT_HTTP_MAX_SPLIT_DEPTH,
+        )
+        return self._fi_send_chunks(
+            encoder,
+            [list(spans[:middle]), list(spans[middle:])],
+            total,
+            limit,
+            started,
+            args,
+            kwargs,
+            initial_depth=1,
+        )
+
+    def _fi_request_limit(self) -> int:
+        limit = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
+        # A release with its own request-size check fails a body over that size, so a lower native limit wins.
+        native = getattr(self, "_max_request_size", None)
+        if type(native) is int and 0 < native < limit:
+            limit = native
+        return limit
+
+    def _fi_export_budget(self, kwargs: Mapping[str, Any]) -> Optional[float]:
+        """Seconds from the start of the export after which no request starts: the exporter's timeout, capped by a
+        ``timeout_millis`` the caller passed. See ``export`` for the request in flight at that point.
+
+        The timeout is read where the release keeps it (``_timeout`` on 1.29), else the ``timeout`` argument, else the
+        OpenTelemetry environment variables and their 10 second default, the order the exporter resolves it in."""
+        budget = _positive_seconds(getattr(self, "_timeout", None))
+        if budget is None:
+            budget = _positive_seconds(self.__dict__.get("_fi_timeout"))
+        if budget is None:
+            for name in ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT"):
+                with contextlib.suppress(ValueError):
+                    budget = _positive_seconds(float(os.environ.get(name, "")))
+                if budget is not None:
+                    break
+            else:
+                budget = 10.0
+        given = _positive_seconds(kwargs.get("timeout_millis"))
+        if given is not None:
+            given /= 1000.0
+            budget = given if budget is None else min(budget, given)
+        return budget
+
+    def _fi_is_shut_down(self) -> bool:
+        return bool(self.__dict__.get("_fi_shut_down")) or getattr(self, "_shutdown", False) is True
+
+    def _fi_record_oversize_drops(
+        self,
+        oversize: List[int],
+        total: int,
+        limit: int,
+        *,
+        collector_413: bool = False,
+    ) -> None:
+        if not oversize:
+            return
+        # Every drop is counted; only the warning is rate-limited.
+        unreported = 0
+        with self._fi_drop_lock:
+            self._fi_oversize_spans_dropped += len(oversize)
+            at = _monotonic()
+            last = self._fi_drop_warned_at
+            report = last is None or at - last >= _OVERSIZE_WARNING_INTERVAL_SECONDS
+            if report:
+                self._fi_drop_warned_at = at
+                unreported, self._fi_drops_unreported = self._fi_drops_unreported, 0
+            else:
+                self._fi_drops_unreported += len(oversize)
+        if not report:
+            return
+        if collector_413:
+            logger.warning(
+                "Dropped %d of %d spans after collector rejected single-span OTLP/HTTP request with HTTP 413 "
+                "(largest %d bytes, %d bytes in total; %d more dropped since the last such warning, which is logged "
+                "at most once a minute). Reduce span payload size or raise the collector request body limit.",
+                len(oversize),
+                total,
+                max(oversize),
+                sum(oversize),
+                unreported,
+            )
+            return
+        configured = self.__dict__.get("_fi_max_request_bytes") or _DEFAULT_HTTP_MAX_REQUEST_BYTES
+        # _fi_request_limit only goes below the configured limit for the release's own request-size limit,
+        # which our setting cannot raise, so the advice names that limit instead.
+        if limit < configured:
+            advice = (
+                "This is the installed OpenTelemetry exporter's own request size limit (_max_request_size), "
+                "which is lower than max_request_bytes."
+            )
+        else:
+            advice = (
+                f"Raise {_HTTP_MAX_REQUEST_BYTES_ENV} or register(max_request_bytes=...) if the collector "
+                "accepts larger requests."
+            )
+        # Counts and sizes only: span names, attributes and content stay out of logs.
+        logger.warning(
+            "Dropped %d of %d spans whose OTLP/HTTP request alone would exceed %d bytes (largest %d bytes, %d bytes "
+            "in total; %d more dropped since the last such warning, which is logged at most once a minute). %s",
+            len(oversize),
+            total,
+            limit,
+            max(oversize),
+            sum(oversize),
+            unreported,
+            advice,
+        )
+
+    def _fi_export_split(
+        self, encoder: Any, spans: Any, size: int, limit: int, started: float, args: tuple, kwargs: Dict[str, Any]
+    ) -> Any:
+        total = len(spans)
+        try:
+            sizes = [size] if total == 1 else [_encoded_size(encoder, [span]) for span in spans]
+        except Exception:
+            return self._fi_export_request(spans, args, kwargs)
+
+        kept = [(span, n) for span, n in zip(spans, sizes) if n <= limit]
+        oversize = [n for n in sizes if n > limit]
+        if oversize:
+            self._fi_record_oversize_drops(oversize, total, limit)
+
+        # A request for one span repeats the resource and scope that a shared request holds once, so the sum of
+        # single-span sizes bounds the size of their shared request from above; each chunk is still measured
+        # before it is sent.
+        chunks: List[List[Any]] = []
+        current: List[Any] = []
+        current_bytes = 0
+        for span, n in kept:
+            if current and current_bytes + n > limit:
+                chunks.append(current)
+                current, current_bytes = [], 0
+            current.append(span)
+            current_bytes += n
+        if current:
+            chunks.append(current)
+
+        return self._fi_send_chunks(
+            encoder,
+            chunks,
+            total,
+            limit,
+            started,
+            args,
+            kwargs,
+            dropped_any=bool(oversize),
+        )
+
+    def _fi_send_chunks(
+        self,
+        encoder: Any,
+        chunks: List[List[Any]],
+        total: int,
+        limit: int,
+        started: float,
+        args: tuple,
+        kwargs: Dict[str, Any],
+        *,
+        dropped_any: bool = False,
+        initial_depth: int = 0,
+    ) -> Any:
+        budget = self._fi_export_budget(kwargs)
+        deadline = None if budget is None else started + budget
+        pass_timeout = not args and _upstream_export_takes_timeout()
+        total_kept = sum(len(chunk) for chunk in chunks)
+        sent = 0
+        pending = [(chunk, initial_depth) for chunk in reversed(chunks)]
+        while pending:
+            chunk, depth = pending.pop()
+            if encoder is not None and len(chunk) > 1 and not self._fi_fits(encoder, chunk, limit):
+                middle = len(chunk) // 2
+                if 0 < middle < len(chunk) and depth < _DEFAULT_HTTP_MAX_SPLIT_DEPTH:
+                    pending.append((chunk[middle:], depth + 1))
+                    pending.append((chunk[:middle], depth + 1))
+                    continue
+            unsent = total_kept - sent
+            if self._fi_is_shut_down():
+                logger.warning("OTLP/HTTP export stopped at shutdown: %d of %d spans were not sent.", unsent, total)
+                return SpanExportResult.FAILURE
+            call_kwargs = kwargs
+            if deadline is not None:
+                remaining = deadline - _monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        "OTLP/HTTP export ran out of its timeout: %d of %d spans were not sent.", unsent, total
+                    )
+                    return SpanExportResult.FAILURE
+                if pass_timeout:
+                    call_kwargs = dict(kwargs, timeout_millis=remaining * 1000.0)
+            if self._fi_export_request(chunk, args, call_kwargs, contain=True) != SpanExportResult.SUCCESS:
+                if self._fi_last_export_status() == 413:
+                    if len(chunk) > 1 and depth < _DEFAULT_HTTP_MAX_SPLIT_DEPTH:
+                        middle = len(chunk) // 2
+                        if 0 < middle < len(chunk):
+                            logger.warning(
+                                "OTLP/HTTP collector returned HTTP 413 for batch of %d spans; splitting into %d and %d "
+                                "spans (depth %d/%d).",
+                                len(chunk),
+                                middle,
+                                len(chunk) - middle,
+                                depth + 1,
+                                _DEFAULT_HTTP_MAX_SPLIT_DEPTH,
+                            )
+                            pending.append((chunk[middle:], depth + 1))
+                            pending.append((chunk[:middle], depth + 1))
+                            continue
+                    if len(chunk) == 1:
+                        dropped_any = True
+                        single_size = 0
+                        if encoder is not None:
+                            with contextlib.suppress(Exception):
+                                single_size = _encoded_size(encoder, chunk)
+                        self._fi_record_oversize_drops([single_size], total, limit, collector_413=True)
+                        sent += 1
+                        continue
+                logger.warning(
+                    "OTLP/HTTP export stopped after a request for %d spans failed: %d more of %d spans were not sent.",
+                    len(chunk),
+                    unsent - len(chunk),
+                    total,
+                )
+                return SpanExportResult.FAILURE
+            sent += len(chunk)
+        return SpanExportResult.FAILURE if dropped_any else SpanExportResult.SUCCESS
+
+    @staticmethod
+    def _fi_fits(encoder: Any, chunk: List[Any], limit: int) -> bool:
+        try:
+            return _encoded_size(encoder, chunk) <= limit
+        except Exception:
+            # Every span in it was encoded on its own already; let the exporter report the failure when it sends.
+            return True
+
+    def _fi_log_export_failure(self, status_code: Optional[int], reason: str = "") -> None:
+        endpoint = getattr(self, "_endpoint", "") or ""
+        host = urlparse(endpoint).netloc or endpoint
+        if status_code in (401, 403):
+            logger.error(
+                "Failed to export spans to %s (host %s): HTTP %s %s. "
+                "Verify FI_API_KEY/FI_SECRET_KEY and check FI_BASE_URL / FI_TRACES_URL "
+                "(unset endpoints default to https://api.futureagi.com).",
+                endpoint,
+                host,
+                status_code,
+                reason,
+            )
+        elif status_code is not None:
+            logger.error(
+                "Failed to export spans to %s: HTTP %s %s.",
+                endpoint,
+                status_code,
+                reason,
+            )
+        else:
+            logger.error(
+                "Failed to export spans to %s%s.",
+                endpoint,
+                f": {reason}" if reason else "",
+            )
+
+    def _export(self, serialized_data: bytes, *args: Any, **kwargs: Any) -> Any:
+        parent_export = getattr(super(), "_export", None)
+        if callable(parent_export):
+            resp = parent_export(serialized_data, *args, **kwargs)
+            status_code = getattr(resp, "status_code", None) if resp is not None else None
+            self._fi_record_status(status_code)
+            if resp is not None and not getattr(resp, "ok", True):
+                self._fi_log_export_failure(status_code, str(getattr(resp, "reason", "")))
+            return resp
+        client = getattr(self, "_client", None)
+        if client is not None and callable(getattr(client, "export", None)):
+            res = client.export(serialized_data)
+            status_code = getattr(res, "status_code", None)
+            self._fi_record_status(status_code)
+            if not getattr(res, "success", True):
+                self._fi_log_export_failure(status_code, str(getattr(res, "error", "") or ""))
+            return res
+        raise AttributeError("OTLPSpanExporter has neither _export nor _client.export")
+
+    def _fi_export_request(self, spans: Any, args: tuple, kwargs: Mapping[str, Any], contain: bool = False) -> Any:
+        """One upstream export: one request body, sent through the session the exporter holds."""
+        self._fi_record_status(None)
         held = self.__dict__.get("_fi_sender")
         changed = (
             "Future AGI keys are not sent over a plain channel with a session that may send through a proxy, runs a hook or "
@@ -1924,10 +2686,17 @@ class HTTPSpanExporter(_HTTPSpanExporter):
             logger.error(changed)
         except _RedirectRefused:
             logger.error("A request that carries Future AGI keys was answered with a redirect, which is not followed.")
+        except Exception as error:
+            if not contain:
+                raise
+            # Part of a split batch: fail it like a refused request. Exception text can carry request data; log its type.
+            logger.error("An OTLP/HTTP request for %d spans failed (%s).", len(spans), type(error).__name__)
         return SpanExportResult.FAILURE
 
     def shutdown(self) -> None:
         """Clean up any resources before shutting down."""
+        # Set first: a split export running on another thread checks it before each request.
+        self._fi_shut_down = True
         try:
             if hasattr(self, "_session") and self._session:
                 self._session.close()

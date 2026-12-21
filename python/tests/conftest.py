@@ -15,6 +15,9 @@ def _collector_at_a_closed_local_port(monkeypatch):
     """
     monkeypatch.setenv("FI_BASE_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("FI_GRPC_URL", "http://127.0.0.1:9")
+    # FI_TRACES_URL takes precedence over FI_BASE_URL; one set in the shell would send spans
+    # elsewhere and change what tests resolve. A test that needs it sets it itself.
+    monkeypatch.delenv("FI_TRACES_URL", raising=False)
 
 
 @pytest.fixture
@@ -46,8 +49,8 @@ def clean_env():
     for var in env_vars_to_clear:
         os.environ.pop(var, None)
 
-    # FI_BASE_URL and FI_GRPC_URL are left alone: the autouse fixture
-    # _collector_at_a_closed_local_port sets them for every test.
+    # FI_BASE_URL, FI_GRPC_URL and FI_TRACES_URL are left alone: the autouse fixture
+    # _collector_at_a_closed_local_port sets or clears them for every test.
 
     yield
     

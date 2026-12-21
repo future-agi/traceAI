@@ -15,6 +15,22 @@ from opentelemetry.trace import StatusCode
 IMAGE_URL = "https://example.invalid/generated.png"
 
 
+def _image_response_has_usage_field():
+    """LiteLLM added ImageResponse(usage=...) after the declared 1.43.0 floor."""
+    import os
+
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    from litellm.types.utils import ImageResponse
+
+    return "usage" in getattr(ImageResponse, "model_fields", {})
+
+
+requires_image_usage_field = pytest.mark.skipif(
+    not _image_response_has_usage_field(),
+    reason="this LiteLLM version's ImageResponse has no usage field",
+)
+
+
 @pytest.fixture
 def litellm_module(monkeypatch):
     # LiteLLM must not fetch its model cost map during import.
@@ -84,6 +100,7 @@ def test_image_response_default_usage(image_harness, asynchronous):
     _image_span(image_harness)
 
 
+@requires_image_usage_field
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_image_response_native_usage(image_harness, asynchronous):
     """Keep the native LiteLLM image usage representation, not just a dict fake."""
@@ -177,6 +194,7 @@ def test_image_response_usage_shapes(image_harness, asynchronous, usage, expecte
             assert span.attributes[name] == value
 
 
+@requires_image_usage_field
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_image_response_without_usage(image_harness, asynchronous):
     _, _, module = image_harness

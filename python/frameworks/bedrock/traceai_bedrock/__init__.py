@@ -67,7 +67,7 @@ from fi_instrumentation.instrumentation._protect_wrapper import GuardrailProtect
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.warning("ai-evaluation is not installed, please install it to trace protect")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
     pass
 
@@ -158,10 +158,12 @@ def _client_creation_wrapper(
             client._unwrapped_retrieve_and_generate = client.retrieve_and_generate
             client.retrieve_and_generate = _retrieve_and_generate_wrapper(tracer)(client)
 
-            client._unwrapped_retrieve_and_generate_stream = client.retrieve_and_generate_stream
-            client.retrieve_and_generate_stream = _RetrieveAndGenerateStream(tracer)(
-                client.retrieve_and_generate_stream
-            )
+            # Feature-detect RetrieveAndGenerateStream so older botocore service models remain supported.
+            if hasattr(client, "retrieve_and_generate_stream"):
+                client._unwrapped_retrieve_and_generate_stream = client.retrieve_and_generate_stream
+                client.retrieve_and_generate_stream = _RetrieveAndGenerateStream(tracer)(
+                    client.retrieve_and_generate_stream
+                )
 
         if bound_arguments.arguments.get("service_name") == "bedrock-runtime":
             client = cast(InstrumentedClient, client)
@@ -383,9 +385,9 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_client_creator = boto.ClientCreator.create_client
 
         wrap_function_wrapper(
-            module=_MODULE,
-            name="ClientCreator.create_client",
-            wrapper=_client_creation_wrapper(
+            _MODULE,
+            "ClientCreator.create_client",
+            _client_creation_wrapper(
                 tracer=self._tracer, module_version=botocore.__version__
             ),
         )
@@ -393,9 +395,9 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

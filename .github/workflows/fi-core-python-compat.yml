@@ -7,6 +7,7 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
+      - 'spec/plaintext-channel/**'
       - '.github/workflows/fi-core-python-compat.yml'
   push:
     branches: [dev]
@@ -14,10 +15,15 @@ on:
       - 'python/fi_instrumentation/**'
       - 'python/pyproject.toml'
       - 'python/tests/**'
+      - 'spec/plaintext-channel/**'
       - '.github/workflows/fi-core-python-compat.yml'
 
 permissions:
   contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
 
 jobs:
   core:
@@ -80,7 +86,7 @@ jobs:
             "$py" -m pip check
             "$py" -I -c 'from fi_instrumentation import register; from importlib.metadata import version; print(version("fi-instrumentation-otel"))'
             if [[ "$extra" == *evaluation* ]]; then
-              "$py" -I -c 'import fi.evals; from importlib.metadata import version; print(version("ai-evaluation"), version("futureagi"))'
+              "$py" -I -c 'import fi; from importlib.metadata import distributions, version; assert "ai-evaluation" not in {d.metadata["Name"].lower() for d in distributions()}; print(version("futureagi"))'
             else
               "$py" -I -c 'from importlib.metadata import distributions; assert not {"ai-evaluation", "futureagi", "litellm", "fastuuid"}.intersection(d.metadata["Name"].lower() for d in distributions())'
             fi

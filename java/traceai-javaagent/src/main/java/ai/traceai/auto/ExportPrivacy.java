@@ -13,6 +13,7 @@ final class ExportPrivacy {
     @SuppressWarnings({"rawtypes", "unchecked"})
     static Attributes attributes(Attributes source, WirePrivacy privacy, AutoConfig config, boolean event, String operation, boolean contextSession) {
         AttributesBuilder result = Attributes.builder();
+        Map<String, AttributeKey<?>> emitted = new HashMap<>();
         // Only the agent's own wire-call spans carry an operation; an application span follows the shared either-direction rules.
         WireCore.Match match = contextSession ? new WireCore.Match(Map.of("operation", operation), "", "", 0, Map.of(), Map.of()) : null;
         Map<String, Object> siblings = new LinkedHashMap<>();
@@ -31,7 +32,13 @@ final class ExportPrivacy {
                 case STRING_ARRAY -> AttributeKey.stringArrayKey(name); case BOOLEAN_ARRAY -> AttributeKey.booleanArrayKey(name);
                 case LONG_ARRAY -> AttributeKey.longArrayKey(name); case DOUBLE_ARRAY -> AttributeKey.doubleArrayKey(name);
             };
-            result.put(typed, clean);
+            AttributeKey<?> previous = emitted.put(name, typed);
+            if (previous != null) {
+                result.remove(previous);
+                AttributeKey<String> collision = AttributeKey.stringKey(name);
+                result.put(collision, CredentialPairs.REDACTED);
+                emitted.put(name, collision);
+            } else result.put(typed, clean);
         });
         return result.build();
     }

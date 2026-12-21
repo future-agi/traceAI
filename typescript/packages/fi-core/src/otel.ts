@@ -3,6 +3,7 @@ import {
   context,
   createContextKey,
   diag,
+  propagation,
   TraceFlags,
   trace,
   SpanContext,
@@ -10,7 +11,8 @@ import {
   SpanStatusCode,
 } from "@opentelemetry/api";
 import { ProjectType, EvalTag, prepareEvalTags } from "./fi_types";
-import { ExportResult, ExportResultCode } from "@opentelemetry/core";
+import { SpanTransform, TransformingSpanExporter } from "./spanTransform";
+import { ExportResult, ExportResultCode, W3CTraceContextPropagator } from "@opentelemetry/core";
 import {
   ReadableSpan,
   SpanExporter,
@@ -28,6 +30,14 @@ import {
 import { Resource, ResourceDetector, resourceFromAttributes, detectResources, defaultResource, envDetector, hostDetector, osDetector, processDetector } from "@opentelemetry/resources";
 import { privacyFilter, PrivacyOptions } from "./export-privacy";
 import { isolateGrpcExporterHeaders, isolateHttpExporterHeaders } from "./otlp-header-isolation";
+import {
+  DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
+  OTLP_HTTP_MAX_REQUEST_BYTES_ENV,
+  OtlpHttpBatchSplitter,
+  isPayloadTooLargeError,
+  resolveExporterSerializer,
+  resolveHttpMaxRequestBytes,
+} from "./otlp-http-batch-split";
 import { type OwnResponse } from "./fi-transport";
 import { channelCredentials, describeFailure, failureSuffix, guardedFetch, guardOtlpGrpcExporter, guardOtlpHttpExporter, intendedFrom, type Intended } from "./fi-send-guard";
 import { declareFiRoute, isFiRouteDeclared } from "./fi-route-registry";
@@ -37,6 +47,8 @@ import { credentialSecrets } from "./privacy-runtime";
 import { seedSecrets } from "./secrets";
 import { DefaultBatchSpanProcessor, DefaultSimpleSpanProcessor, SpanProcessorRegistry } from "./spanProcessorRegistry";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances } from "./runtime-metadata";
+import { FutureAGIRuntimeAttributesSpanProcessor } from "./trace/runtimeAttributesProcessor";
 
 const privacyDestinations = new WeakSet<SpanExporter>();
 /** @internal True only for constructors in this core copy, never based on user properties. */
@@ -135,7 +147,7 @@ interface HTTPSpanExporterOptions extends ExportPrivacyOptions {
   endpoint: string; // This should be the full URL
   headers?: FIHeaders;
   verbose?: boolean;
-  /** Allows plaintext to a self-hosted collector that is not a Future AGI host; see FI_ALLOW_INSECURE_HTTP. */
+  /** Allows plaintext to any self-hosted collector that is not a Future AGI host (loopback and private hosts need no setting); see FI_ALLOW_INSECURE_HTTP. */
   allowInsecureHttp?: boolean;
   /**
    * An http:// or https:// proxy for key-carrying exports and checks to https destinations (CONNECT only, TLS verified to the destination and, for an
@@ -480,7 +492,10 @@ function constructFullEndpoint(customEndpoint?: string): string {
 /** Standard OTLP HTTP serializer with the same S1 boundary as legacy/gRPC routes. */
 class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
-  constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string } = {}) {
+  private readonly batchSplitter: OtlpHttpBatchSplitter;
+  private isShutdown = false;
+  constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string; maxRequestBytes?: number } = {}) {
+    const maxRequestBytes = resolveHttpMaxRequestBytes(options.maxRequestBytes);
     const named = resolveTarget(options, false);
     const url = constructFullEndpoint(named);
     const { headers, fiBound } = decide({ target: url, written: named, transport: "http", headers: options.headers, declaredFi: isFiRouteDeclared(options), allowInsecureHttp: options.allowInsecureHttp });
@@ -490,12 +505,40 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     super({ url, headers });
     if (fiBound) isolateHttpExporterHeaders(this, { url, headers }, headers);
     // Every send is judged on its final url and headers, after every merge the exporter performs.
-    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy);
+    guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);
+    this.batchSplitter = new OtlpHttpBatchSplitter({
+      maxRequestBytes,
+      serialize: resolveExporterSerializer(this),
+    });
     privacyDestinations.add(this);
   }
+  get oversizeSpansDropped(): number {
+    return this.batchSplitter.oversizeSpansDropped;
+  }
   export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
-    super.export(this.sanitize(spans), callback);
+    if (this.isShutdown) {
+      diag.warn("OTLP/HTTP exporter already shut down; the batch was not sent.");
+      callback({ code: ExportResultCode.FAILED });
+      return;
+    }
+    const sanitized = this.sanitize(spans);
+    void this.batchSplitter
+      .exportBatch(
+        sanitized,
+        (chunk, cb) => super.export(chunk, cb),
+        () => this.isShutdown,
+      )
+      .then(callback, (error) => {
+        callback({
+          code: ExportResultCode.FAILED,
+          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
+        });
+      });
+  }
+  async shutdown(): Promise<void> {
+    this.isShutdown = true;
+    return super.shutdown();
   }
 }
 /** Construct a privacy-protected FI exporter without registering a provider or doing I/O. */
@@ -507,8 +550,9 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
   transport?: Transport;
   verbose?: boolean;
   /**
-   * Allows FI keys to go in plaintext to a self-hosted collector that is not a Future AGI host and not loopback
-   * (the environment's FI_ALLOW_INSECURE_HTTP=1 does the same). Never applies to a Future AGI host or through a proxy.
+   * Allows FI keys to go in plaintext to a self-hosted collector that is not a Future AGI host, not loopback and not a
+   * private host (the environment's FI_ALLOW_INSECURE_HTTP=1 does the same). It outranks FI_ALLOW_INSECURE_HTTP=0, which
+   * otherwise refuses private hosts. Never applies to a Future AGI host or through a proxy.
    */
   allowInsecureHttp?: boolean;
   /**
@@ -517,6 +561,8 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
    * travel unencrypted to it. A plaintext destination is refused while a proxy is set. gRPC does not use it.
    */
   httpsProxy?: string;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 } = {}): SpanExporter {
   // Whether the endpoint is the FI route is the SDK's own wiring (see fi-route.ts), carried by the
   // identity of the options object; no property of a caller's options can say so.
@@ -530,6 +576,8 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
 
 // --- TracerProvider ---
 export interface FITracerProviderOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** Default false selects SimpleSpanProcessor; true selects BatchSpanProcessor. */
   batch?: boolean;
   resource?: Resource;
@@ -549,7 +597,18 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
    * travel unencrypted to it. A plaintext destination is refused while a proxy is set. gRPC does not use it.
    */
   httpsProxy?: string;
+  /** Opt in to stamping skill/context scope attributes before exporter and application
+   * processors (default false: no runtime processor, as before). A runtime processor
+   * passed in `spanProcessors` is also an opt-in unless this is `false`. */
+  runtimeAttributes?: boolean;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 }
+
+const KEEP_DEFAULT_PROCESSOR = Symbol("traceai.keepDefaultProcessor");
+type InternalFITracerProviderOptions = FITracerProviderOptions & {
+  [KEEP_DEFAULT_PROCESSOR]?: boolean;
+};
 
 class FITracerProvider extends BasicTracerProvider {
   private readonly processorRegistry: SpanProcessorRegistry;
@@ -589,21 +648,45 @@ class FITracerProvider extends BasicTracerProvider {
     let defaultProcessor: DefaultBatchSpanProcessor | DefaultSimpleSpanProcessor | undefined;
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
-      const exporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy });
+      let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy, maxRequestBytes: config.maxRequestBytes });
+      if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
         : new DefaultSimpleSpanProcessor(exporter);
     }
+    // Opt-in only. Omitted means no runtime processor, exactly as before;
+    // a caller-supplied runtime processor is itself an explicit opt-in.
+    const suppliedRuntime = config.spanProcessors?.find(processor => runtimeProcessorInstances.has(processor));
+    // A supplied processor masks with this provider's policy too (stricter wins),
+    // whether it is adopted ahead of the registry or left inside it.
+    if (suppliedRuntime) (suppliedRuntime as FutureAGIRuntimeAttributesSpanProcessor)[ADOPT_PROVIDER_POLICY](config.traceConfig);
+    const runtimeProcessor = config.runtimeAttributes === false ? undefined
+      : config.runtimeAttributes === true
+        ? suppliedRuntime ?? new FutureAGIRuntimeAttributesSpanProcessor({ traceConfig: config.traceConfig })
+        : suppliedRuntime;
+    const keepDefaultProcessor = Boolean(
+      (config as InternalFITracerProviderOptions)[KEEP_DEFAULT_PROCESSOR],
+    );
     const processorRegistry = new SpanProcessorRegistry(
-      config.spanProcessors ?? [],
-      () => defaultProcessor?.disable(),
+      runtimeProcessor
+        ? (config.spanProcessors ?? []).filter(processor => !runtimeProcessorInstances.has(processor))
+        : config.spanProcessors ?? [],
+      keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
+      // A user-supplied runtime processor is moved ahead of the registry. It
+      // may already have distributed setters; do not attest early observation.
+      !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
+      config.traceConfig,
     );
     // Keep the actual SDK default at the top level for native adapters that borrow
     // its exporter, and for SDK-owned flush/shutdown of its accepted batch queue.
+    // Keep scope stamping separate from the replaceable default destination.
+    // An explicit [] still creates no exporter; legacy processor replacement
+    // cannot remove the runtime processor. Never install via addSpanProcessor.
+    const runtimeProcessors = runtimeProcessor ? [runtimeProcessor] : [];
     super({ resource: applicationResource(config.resource), idGenerator, sampler: config.sampler,
-      spanProcessors: defaultProcessor ? [defaultProcessor, processorRegistry] : [processorRegistry] });
+      spanProcessors: [...runtimeProcessors, ...(defaultProcessor ? [defaultProcessor, processorRegistry] : [processorRegistry])] });
     this.processorRegistry = processorRegistry;
-    this.defaultProcessorAttached = config.spanProcessors === undefined;
+    this.defaultProcessorAttached = config.spanProcessors === undefined && !keepDefaultProcessor;
     this.batch = config.batch ?? false;
     this.verbose = verbose;
     this.endpoint = endpoint;
@@ -699,6 +782,8 @@ class BatchSpanProcessor extends OTelBatchSpanProcessor {
 }
 
 export interface RegisterOptions extends ExportPrivacyOptions {
+  /** Transform the export view without mutating SDK spans. Failures drop the batch. */
+  spanTransform?: SpanTransform;
   /** See `createSpanExporter`: plaintext to a self-hosted collector that is not a Future AGI host. */
   allowInsecureHttp?: boolean;
   /**
@@ -727,6 +812,12 @@ export interface RegisterOptions extends ExportPrivacyOptions {
   sampler?: Sampler;
   /** When provided, use these processors instead of constructing the default exporter. */
   spanProcessors?: SpanProcessor[];
+  /** Opt in to stamping skill/context scope attributes before exporter and application
+   * processors (default false: no runtime processor, as before). A runtime processor
+   * passed in `spanProcessors` is also an opt-in unless this is `false`. */
+  runtimeAttributes?: boolean;
+  /** Largest OTLP/HTTP request body in bytes before splitting at span boundaries. Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC. */
+  maxRequestBytes?: number;
 }
 
 function register(options: RegisterOptions = {}): FITracerProvider {
@@ -835,15 +926,22 @@ if (!projectName) {
     sampler: options.sampler,
     batch: options.batch ?? false,
     spanProcessors: options.spanProcessors,
+    runtimeAttributes: options.runtimeAttributes,
     traceConfig: options.traceConfig,
     resourceAttributes: options.resourceAttributes,
     allowInsecureHttp: options.allowInsecureHttp,
     httpsProxy: options.httpsProxy,
-  });
+    spanTransform: options.spanTransform,
+    maxRequestBytes: options.maxRequestBytes,
+    [KEEP_DEFAULT_PROCESSOR]: true,
+  } as InternalFITracerProviderOptions);
 
   if (setGlobalTracerProvider) {
     if (trace.setGlobalTracerProvider(tracerProvider)) {
       ensureContextManager();
+      // The OTel API refuses to replace an application-owned propagator.
+      // Install a W3C default only when no propagator has already registered.
+      propagation.setGlobalPropagator(new W3CTraceContextPropagator());
       if (verbose) diag.info("register: Installed the global FI tracer provider.");
     } else {
       diag.warn(
@@ -1064,7 +1162,11 @@ export {
   HTTPSpanExporter,
   GRPCSpanExporter,
   UuidIdGenerator,
-  checkCustomEvalConfigExists
+  checkCustomEvalConfigExists,
+  DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
+  OTLP_HTTP_MAX_REQUEST_BYTES_ENV,
+  resolveHttpMaxRequestBytes,
+  isPayloadTooLargeError,
 }
 
 

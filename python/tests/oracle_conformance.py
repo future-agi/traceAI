@@ -1,6 +1,6 @@
 """Drive the rows of the shared plain-channel oracle through this package's own exporters and request functions.
 
-The oracle (``fixtures/plaintext-rule-oracle.json.gz``) states, for every combination of transport, host, source of the
+The oracle (``spec/plaintext-channel/plaintext-rule-oracle.json.gz``, shared with TypeScript) states, for every combination of transport, host, source of the
 plain channel, opt-in, proxy environment, bypass list and caller, the decision (build or refuse), the error code, the route
 that is dialed and whether Future AGI keys may reach a sink. This module executes a row against the code and measures:
 
@@ -31,9 +31,13 @@ import requests
 from fi_instrumentation import otel as _otel
 
 HERE = pathlib.Path(__file__).resolve().parent
-ORACLE_GZ = HERE / "fixtures" / "plaintext-rule-oracle.json.gz"
-ORACLE_GZ_SHA256 = "bb75798b5c34c68e428ca9b31a17c8df33bfdede43844dd36ff728f70552d1eb"
-ORACLE_JSON_SHA256 = "c2072ae9e74dc80543e10fabaf54da26554bf12d3033c7bbe46067cf8aac4f1e"
+# One sealed oracle serves Python and TypeScript; both read it from spec/, with its sums beside it.
+ORACLE_DIR = HERE.parents[1] / "spec" / "plaintext-channel"
+ORACLE_GZ = ORACLE_DIR / "plaintext-rule-oracle.json.gz"
+ORACLE_SUMS = ORACLE_DIR / "SHA256SUMS"
+ORACLE_GZ_SHA256 = "11cfdd37b031abfd7f6d80c9480b43a0bbd08c0d09fea0852460f5af04cd33ea"
+ORACLE_JSON_SHA256 = "61fed75e841419739534eca168caec4c4afa148ab7735b0eab470581928368dc"
+ORACLE_GENERATOR_COMMIT = "7a98967c652cac7459cb44dac6f54b710207de1b"
 
 # The suite's autouse fixture replaces this function with a mock; the original is taken at import time.
 CHECK_EXISTS = _otel.check_custom_eval_config_exists
@@ -104,6 +108,28 @@ class Sink:
             threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
 
     @staticmethod
+    def _http_request_started(buf):
+        """True once ``buf`` starts like an HTTP/1 request line (a method token and a space), which is not the HTTP/2 preface."""
+        method, sep, _ = buf.partition(b" ")
+        return bool(sep) and method.isalpha() and method.isupper() and method != b"PRI"
+
+    @staticmethod
+    def _h2_headers_received(buf):
+        """True once an HTTP/2 buffer after the 24-byte client preface contains a complete HEADERS frame."""
+        pos = 24
+        n = len(buf)
+        while pos + 9 <= n:
+            length = int.from_bytes(buf[pos : pos + 3], "big")
+            ftype = buf[pos + 3]
+            end = pos + 9 + length
+            if end > n:
+                return False
+            if ftype == 0x01:
+                return True
+            pos = end
+        return False
+
+    @staticmethod
     def _complete(buf):
         head, sep, rest = buf.partition(b"\r\n\r\n")
         if not sep or not head.split(b" ", 1)[0].isalpha() or head.startswith(b"PRI "):
@@ -127,11 +153,32 @@ class Sink:
                 buf += chunk
                 if self._complete(buf):
                     break
+                if (
+                    not h2
+                    and len(buf) >= 5
+                    and buf[0] == 0x16
+                    and buf[1] == 0x03
+                    and len(buf) >= 5 + int.from_bytes(buf[3:5], "big")
+                ):
+                    # A TLS client waits for ServerHello after sending ClientHello;
+                    # break immediately instead of idling on the 30 ms read timeout.
+                    break
                 if buf.startswith(b"PRI * HTTP/2.0") and not h2:
                     # An HTTP/2 client sends its request headers after the server's SETTINGS frame.
                     h2 = True
                     conn.sendall(b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-                conn.settimeout(0.06 if h2 else 0.03)
+                if h2 and self._h2_headers_received(buf):
+                    # Client sent its request HEADERS frame (carrying auth metadata);
+                    # break immediately instead of idling on the 500 ms read timeout.
+                    break
+                # A started HTTP/1 request is read to the end: a client writes the head and the body separately, and
+                # under load the body can follow by more than a few milliseconds. Closing with it unread resets the
+                # connection. Only bytes that are not an HTTP/1 request (a TLS hello, an HTTP/2 preface) are cut
+                # short once the client goes quiet.
+                if self._http_request_started(buf):
+                    conn.settimeout(1.0)
+                else:
+                    conn.settimeout(0.5 if h2 else 0.03)
         except (OSError, ValueError):
             pass
         try:
@@ -205,7 +252,7 @@ NO_PROXY_VALUES = {
     "dot_suffix": lambda host: "." + host.split(".", 1)[1] if "." in host and host.split(".", 1)[1] else "." + host,
     "star": lambda host: "*",
     "host_port": lambda host, port="{T}": f"{host}:{port}",
-    "cidr": lambda host: "10.0.0.0/8" if host.startswith("10.") else "127.0.0.0/8",
+    "cidr": lambda host: "10.0.0.0/8" if host.startswith(("10.", "0x0a.")) else "127.0.0.0/8",
 }
 
 
@@ -235,11 +282,25 @@ def endpoint_for(oracle, row, ports, plain):
     return authority, path
 
 
+def ambient_isolation_names(environ=None):
+    """Environment variable names that can leak runner proxy/endpoint/CGI state into conformance tests."""
+    source = os.environ if environ is None else environ
+    names = set(PROXY_NAMES) | set(OWN_NAMES) | {"REQUEST_METHOD"}
+    for name in source:
+        lower = name.lower()
+        if lower.endswith("_proxy") or name.startswith(("FI_", "OTEL_EXPORTER_OTLP_")):
+            names.add(name)
+    return names
+
+
 @contextlib.contextmanager
 def environment(updates):
-    saved = {name: os.environ.get(name) for name in updates}
+    effective = dict(updates)
+    for name in ambient_isolation_names():
+        effective.setdefault(name, None)
+    saved = {name: os.environ.get(name) for name in effective}
     try:
-        for name, value in updates.items():
+        for name, value in effective.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
@@ -340,7 +401,7 @@ def send_grpc(exporter):
     import grpc
 
     try:
-        exporter._client.Export(request=exporter._translate_data([one_span()]), metadata=exporter._headers, timeout=0.4)
+        exporter._client.Export(request=exporter._translate_data([one_span()]), metadata=exporter._headers, timeout=2.0)
     except grpc.RpcError:
         pass
 
@@ -421,11 +482,11 @@ def run_row(oracle, row, listeners, opt_in, caller, unguarded=False):
 # ---- the rows to run and the comparison --------------------------------------------------------------------------------
 
 CALLERS = ("none", "client_with_proxy", "uninspectable_transport")
-# Rows of the oracle that a ruling decides, listed by host so the list is the only place a difference lives. The ruling is
-# ORACLE-S1-AT-IN-PATH-RULED-EXCEPTION-r1-FISEC.json (fi-security): a URL with an ``@`` after its authority is refused as
+# Rows of the oracle that a ruling decides, listed by host so the list is the only place a difference lives. The ruling:
+# a URL with an ``@`` after its authority is refused as
 # ``disputed_authority`` on every row of the host, whatever the oracle row says, and no key reaches any sink. These rows are
 # counted as ``ruled_exception``; every other row must match the oracle (https rows included).
-RULING = "ORACLE-S1-AT-IN-PATH-RULED-EXCEPTION-r1-FISEC.json"
+RULING = "an @ after the authority is refused as disputed_authority"
 RULED_EXCEPTION = {"s1_at_in_path": "disputed_authority"}
 # The NO_PROXY value of a row with a bypass list is not stated by the oracle; ``env_for`` reconstructs it from the host of the
 # row (see ``NO_PROXY_VALUES``). Such rows are counted as ``derived``, apart from the rows whose environment the oracle states.
@@ -487,7 +548,7 @@ def problems(oracle, row, transport, caller, outcome):
     ruled = RULED_EXCEPTION.get(row["host"])
     if ruled:
         if got[:2] != ("refuse", ruled) or outcome["marker_bytes"]:
-            return [f"the ruling {RULING} says refuse {ruled} with no marker byte, answered {got} with {outcome['marker_bytes']} bytes"]
+            return [f"the ruling ({RULING}) says refuse {ruled} with no marker byte, answered {got} with {outcome['marker_bytes']} bytes"]
         return []
     if want[2] == "unchecked":
         want, got = want[:2], got[:2]

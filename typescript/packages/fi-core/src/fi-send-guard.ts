@@ -13,7 +13,7 @@
  * What the guard refuses, with a value-free FiKeyRefusal and nothing sent:
  *   - an FI key NAME (case-insensitive, percent-decoded) in the final set that the decision did not put there, or with another value;
  *   - an FI key VALUE (FI_API_KEY / FI_SECRET_KEY, or a key value the exporter's own options carry) under any other name;
- *   - a plaintext request that carries keys when the destination rules refuse it (Future AGI host, no opt-in, ambiguous host);
+ *   - a plaintext request that carries keys when the destination rules refuse it (Future AGI host, disallowed host, ambiguous host);
  *   - a plaintext request that carries keys through a proxy, loopback included: a dispatcher that may route it (a proxy agent, an
  *     environment-reading agent, an origin-bound dispatcher whose origin is not the target's, one that cannot be inspected),
  *     NODE_USE_ENV_PROXY, --use-env-proxy;
@@ -72,7 +72,7 @@ function firstRefusal(): boolean {
  */
 export function refusalSummary(error: FiKeyRefusal): string { return `not sent (${error.code})`; }
 function reportedRefusal(error: FiKeyRefusal): FiKeyRefusal {
-  const reported = new FiKeyRefusal(error.code);
+  const reported = new FiKeyRefusal(error.code, error.messageVariant);
   Object.defineProperty(reported, "message", { value: refusalSummary(error), enumerable: false, writable: true, configurable: true });
   return reported;
 }
@@ -310,16 +310,20 @@ function retryAfterMillis(value: string | null): number | undefined {
  * send reports a failed export and logs the value-free refusal. When the installed exporter does not have the layout this relies on,
  * construction is refused.
  */
-export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, allowInsecureHttp?: unknown, httpsProxy?: unknown): void {
+export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, allowInsecureHttp?: unknown, httpsProxy?: unknown, written?: string): void {
   const transport = (exporter as any)?._delegate?._transport?._transport;
   const parameters = transport?._parameters;
   if (!transport || typeof transport.send !== "function" || !parameters || typeof parameters.headers !== "function" || typeof parameters.url !== "string") return unguardable(intended);
+  let writtenHref: string | undefined;
+  if (written) { try { writtenHref = new URL(written).href; } catch { writtenHref = undefined; } }
   transport.send = async (data: Uint8Array, timeoutMillis: number) => {
     try {
-      const outcome = guardSend({ transport: "http", target: parameters.url, entries: headerEntries(parameters.headers()), intended, allowInsecureHttp });
+      const resolvedHeaders = await parameters.headers();
+      const target = written && writtenHref === parameters.url ? written : parameters.url;
+      const outcome = guardSend({ transport: "http", target, entries: headerEntries(resolvedHeaders), intended, allowInsecureHttp });
       const dispatcher = dispatcherFor(parameters.url, outcome.tls, httpsProxy, outcome.keys);
       const url = new URL(parameters.url); url.search = ""; url.hash = ""; url.username = ""; url.password = ""; // the exporter never sent userinfo, and fetch refuses a URL that has it
-      const headers: Record<string, string> = { ...parameters.headers() };
+      const headers: Record<string, string> = { ...resolvedHeaders };
       const body = parameters.compression === "gzip" ? gzipSync(data) : data;
       if (parameters.compression === "gzip") headers["Content-Encoding"] = "gzip";
       const response = await ownFetch(url.href, { method: "POST", headers, body, dispatcher, redirect: "manual", signal: AbortSignal.timeout(timeoutMillis) });

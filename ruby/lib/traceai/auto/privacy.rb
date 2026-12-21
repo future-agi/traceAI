@@ -24,7 +24,6 @@ module TraceAI
       FALLBACK_USAGE_KEYS = %w[input_tokens output_tokens total_tokens provider_total_tokens
                                cache_read_tokens cache_write_tokens output_tokens.reasoning
                                input_tokens.audio output_tokens.audio].map { |key| 'gen_ai.usage.' + key }.freeze
-      class Limit < StandardError; end
       class Budget
         MAX_NODES = CATALOG['limits']['max_nodes']
         def initialize = (@nodes = MAX_NODES; @bytes = CATALOG['limits']['max_text_chars']; @work = 0; @work_spent = false)
@@ -118,6 +117,14 @@ module TraceAI
       # Only call for bodies/fields the wire layer has already parsed. Match the
       # codec's larger input bounds, not the export sanitizer's smaller budget:
       # every credential in an accepted body must protect unrelated later spans.
+      RAW_DISCOVERY_MAX_BYTES = 16 * 1024 * 1024
+      RAW_DISCOVERY_MAX_HITS = 4_194_304
+      RAW_DISCOVERY_MAX_KEY_BYTES = 512
+      RAW_DISCOVERY_MAX_VALUE_BYTES = 16_384
+      RAW_DISCOVERY_SUBTREE_BYTES = 65_536
+      RAW_DISCOVERY_SUBTREE_VALUES = 256
+      RAW_DISCOVERY_MAX_REGISTRATIONS = 64
+
       # `session_id` is the session id the application set through the agent
       # for this request (using_session). A body value that is exactly that id
       # is correlation data the application chose to export, so it is not
@@ -126,8 +133,401 @@ module TraceAI
       def observe_body_credentials(value, session_id = nil)
         session_id = nil unless Codec.type(session_id) == String && !session_id.empty?
         observe_credentials(value, nil, 0, [100_000, 64 * 1024 * 1024], session_id)
+        true
       rescue Limit
+        false
+      end
+
+      # B1 fallback: linear, bounded raw-body credential scan for requests whose
+      # body could not be parsed within budget (truncated over wire_max_body_bytes,
+      # malformed JSON, deep nesting, wide node budget, duplicate keys, form, or text).
+      def observe_raw_body_credentials(raw, content_type = '', session_id = nil, offset: 0)
+        return if Codec.type(raw) != String || raw.empty?
+        offset = offset.to_i
+        return if offset.negative? || offset >= raw.bytesize
+        mime = Codec.type(content_type) == String ? content_type.split(';', 2).first.to_s.strip.downcase : ''
+        return if mime.start_with?('audio/', 'video/', 'image/') || %w[application/octet-stream application/vnd.amazon.eventstream].include?(mime)
+        session_id = nil unless Codec.type(session_id) == String && !session_id.empty?
+
+        len = [raw.bytesize - offset, RAW_DISCOVERY_MAX_BYTES].min
+        buf = offset.zero? && len == raw.bytesize ? raw.b : raw.byteslice(offset, len).b
+        return if buf.nil? || buf.empty?
+
+        state = {
+          keys: {},
+          has_cr: !buf.byteindex("\r").nil?,
+          work_budget: [buf.bytesize * 2, 2 * 1024 * 1024].min,
+          registered: 0,
+          seen: {},
+        }
+        scan_raw_colon_pairs(buf, buf.bytesize, session_id, state) if buf.byteindex(':')
+        is_form = mime == 'application/x-www-form-urlencoded'
+        if state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0 && buf.byteindex('=')
+          scan_raw_equals_pairs(buf, buf.bytesize, is_form, session_id, state)
+        end
         nil
+      end
+
+      def raw_key_credential?(key, state, query: false)
+        utf8 = key.ascii_only? ? key : key.encode('UTF-8', invalid: :replace, undef: :replace)
+        return false if utf8.empty? || utf8.length > RAW_DISCOVERY_MAX_KEY_BYTES
+        cache_key = query ? "q:#{utf8}" : utf8
+        cached = state[:keys][cache_key]
+        return cached unless cached.nil?
+        decision = query ? query_credential?(utf8) : credential?(utf8)
+        state[:keys][cache_key] = decision if state[:keys].size < 8192
+        decision
+      end
+
+      def odd_backslashes?(buf, index)
+        count = 0
+        cursor = index - 1
+        while cursor >= 0 && buf.getbyte(cursor) == 92
+          count += 1
+          cursor -= 1
+        end
+        count.odd?
+      end
+
+      def unescape_json_bytes(raw_b)
+        return raw_b.force_encoding('UTF-8').scrub unless raw_b.byteindex('\\')
+        out = +''.b
+        i = 0
+        len = raw_b.bytesize
+        while i < len
+          bs = raw_b.byteindex('\\', i)
+          unless bs
+            out << raw_b.byteslice(i, len - i)
+            break
+          end
+          out << raw_b.byteslice(i, bs - i) if bs > i
+          decoded, width = Codec.string_escape(raw_b, bs)
+          if decoded
+            out << decoded.b
+            i = bs + width
+          else
+            out << raw_b.byteslice(bs, 1)
+            i = bs + 1
+          end
+        end
+        out.force_encoding('UTF-8').scrub
+      end
+
+      def remember_raw_secret(key_str, raw_val, extra_val, session_id, state)
+        return if state[:registered] >= RAW_DISCOVERY_MAX_REGISTRATIONS || state[:work_budget] <= 0
+        if extra_val.nil?
+          return if raw_val.nil? || raw_val.bytesize < 8 || state[:seen].key?(raw_val)
+        elsif (raw_val.nil? || raw_val.bytesize < 8 || state[:seen].key?(raw_val)) &&
+              (extra_val.bytesize < 8 || state[:seen].key?(extra_val))
+          return
+        end
+        is_auth = key_str.downcase.include?('authorization') && leaf(key_str).end_with?('authorization')
+        candidates = extra_val.nil? ? [raw_val] : [raw_val, extra_val]
+        candidates.uniq.each do |candidate|
+          break if state[:registered] >= RAW_DISCOVERY_MAX_REGISTRATIONS || state[:work_budget] <= 0
+          next if candidate.nil? || candidate.empty?
+          state[:work_budget] -= candidate.bytesize
+          v = candidate.ascii_only? ? candidate : candidate.encode('UTF-8', invalid: :replace, undef: :replace)
+          next if v.bytesize < 8 || v == REDACTED || OMISSION.match?(v)
+          bare = is_auth ? v.sub(/\A\S+\s+/, '') : v
+          next if session_id && (v == session_id || bare == session_id)
+          unless state[:seen].key?(v)
+            state[:seen][v] = true
+            Auto.register_secret(v)
+            state[:registered] += 1
+          end
+          if is_auth && bare != v && bare.bytesize >= 8 && bare != REDACTED && !OMISSION.match?(bare) &&
+             !state[:seen].key?(bare) && state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS
+            state[:seen][bare] = true
+            Auto.register_secret(bare)
+            state[:registered] += 1
+          end
+        end
+      end
+
+      def find_raw_line_end(buf, start_pos, end_byte, state)
+        nl = buf.byteindex("\n", start_pos) || end_byte
+        return nl unless state[:has_cr]
+        cr = buf.byteindex("\r", start_pos) || end_byte
+        nl < cr ? nl : cr
+      end
+
+      def raw_unquoted_delim?(byte)
+        byte == 44 || byte == 59 || byte == 41 || byte == 93 || byte == 125 || byte == 34 || byte == 39
+      end
+
+      def read_raw_unquoted_token(buf, v_start, v_lim, allow_auth_scheme)
+        vc = v_start
+        while vc < v_lim
+          c = buf.getbyte(vc)
+          break if raw_space_byte?(c) || raw_unquoted_delim?(c)
+          vc += 1
+        end
+        if allow_auth_scheme && vc > v_start && vc < v_lim
+          c = buf.getbyte(vc)
+          if c == 32 || c == 9
+            next_start = vc
+            next_start += 1 while next_start < v_lim && (buf.getbyte(next_start) == 32 || buf.getbyte(next_start) == 9)
+            if next_start < v_lim && !raw_unquoted_delim?(buf.getbyte(next_start))
+              vc = next_start
+              while vc < v_lim
+                c2 = buf.getbyte(vc)
+                break if raw_space_byte?(c2) || raw_unquoted_delim?(c2)
+                vc += 1
+              end
+            end
+          end
+        end
+        val = vc > v_start ? buf.byteslice(v_start, vc - v_start).force_encoding('UTF-8').scrub : ''
+        [val, vc]
+      end
+
+      def raw_token_byte?(byte)
+        return false unless byte
+        (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) ||
+          byte == 95 || byte == 46 || byte == 45 || byte == 91 || byte == 93 # _ . - [ ]
+      end
+
+      def raw_space_byte?(byte)
+        byte == 32 || byte == 9 || byte == 13 || byte == 10
+      end
+
+      def read_raw_json_string(buf, after_quote, end_byte, escaped_pair, scan_limit = nil)
+        val_cap = [after_quote + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+        limit = scan_limit ? [scan_limit, end_byte].min : val_cap
+        cursor = after_quote
+        val_end = val_cap
+        next_pos = limit
+        while cursor < limit
+          q = buf.byteindex('"', cursor)
+          break unless q && q < limit
+          if escaped_pair
+            if odd_backslashes?(buf, q)
+              val_end = [q - 1, val_cap].min
+              next_pos = q + 1
+              break
+            end
+          elsif !odd_backslashes?(buf, q)
+            val_end = [q, val_cap].min
+            next_pos = q + 1
+            break
+          end
+          cursor = q + 1
+        end
+        slice_b = val_end > after_quote ? buf.byteslice(after_quote, val_end - after_quote) : ''.b
+        raw_str = slice_b.dup.force_encoding('UTF-8').scrub
+        if slice_b.byteindex('\\')
+          decoded = unescape_json_bytes(slice_b)
+          decoded = unescape_json_bytes(decoded.b) if escaped_pair && decoded.b.byteindex('\\')
+          [[raw_str, decoded], next_pos]
+        else
+          [[raw_str, nil], next_pos]
+        end
+      end
+
+      def scan_raw_json_subtree(buf, open_pos, end_byte, escaped_pair, key_str, session_id, state)
+        limit = [open_pos + RAW_DISCOVERY_SUBTREE_BYTES, end_byte].min
+        depth = 0
+        cursor = open_pos
+        values_found = 0
+        while cursor < limit && values_found < RAW_DISCOVERY_SUBTREE_VALUES &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
+          b = buf.getbyte(cursor)
+          if b == 34 || (escaped_pair && b == 92 && buf.getbyte(cursor + 1) == 34)
+            after_q = b == 92 ? cursor + 2 : cursor + 1
+            pair, cursor = read_raw_json_string(buf, after_q, limit, escaped_pair, limit)
+            state[:work_budget] -= (cursor - after_q + 1)
+            peek = cursor
+            peek += 1 while peek < limit && raw_space_byte?(buf.getbyte(peek))
+            unless buf.getbyte(peek) == 58 # Skip object property names before ':'
+              values_found += 1
+              remember_raw_secret(key_str, pair[0], pair[1], session_id, state)
+            end
+          else
+            if b == 123 || b == 91 # { or [
+              depth += 1
+            elsif b == 125 || b == 93 # } or ]
+              depth -= 1
+              if depth <= 0
+                cursor += 1
+                break
+              end
+            end
+            cursor += 1
+          end
+        end
+        cursor
+      end
+
+      def find_raw_quoted_key(buf, k_end)
+        escaped = odd_backslashes?(buf, k_end)
+        min_pos = [k_end - RAW_DISCOVERY_MAX_KEY_BYTES, 0].max
+        cursor = escaped ? k_end - 2 : k_end - 1
+        while cursor >= min_pos
+          if buf.getbyte(cursor) == 34
+            if escaped
+              return [unescape_json_bytes(buf.byteslice(cursor + 1, k_end - 1 - cursor - 1)), true] if odd_backslashes?(buf, cursor)
+            elsif !odd_backslashes?(buf, cursor)
+              raw_k = buf.byteslice(cursor + 1, k_end - cursor - 1)
+              return [unescape_json_bytes(raw_k), false]
+            end
+          end
+          cursor -= 1
+        end
+        nil
+      end
+
+      def scan_raw_colon_pairs(buf, end_byte, session_id, state)
+        pos = 0
+        hits = 0
+        subtree_until = 0
+        line_end = -1
+        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
+          pos = buf.byteindex(':', pos)
+          break unless pos
+          hits += 1
+
+          k_end = pos - 1
+          k_end -= 1 while k_end >= 0 && raw_space_byte?(buf.getbyte(k_end))
+          if k_end < 0
+            pos += 1 while pos + 1 < end_byte && buf.getbyte(pos + 1) == 58
+            pos += 1
+            next
+          end
+
+          last_b = buf.getbyte(k_end)
+          if last_b == 34 # Quoted JSON key
+            found = find_raw_quoted_key(buf, k_end)
+            if found
+              key_str, escaped_pair = found
+              if raw_key_credential?(key_str, state)
+                v_start = pos + 1
+                v_start += 1 while v_start < end_byte && raw_space_byte?(buf.getbyte(v_start))
+                vb = buf.getbyte(v_start)
+                if vb == 34 || (escaped_pair && vb == 92 && buf.getbyte(v_start + 1) == 34)
+                  after_q = vb == 92 ? v_start + 2 : v_start + 1
+                  pair, next_pos = read_raw_json_string(buf, after_q, end_byte, escaped_pair)
+                  state[:work_budget] -= (next_pos - after_q + 1)
+                  remember_raw_secret(key_str, pair[0], pair[1], session_id, state)
+                elsif (vb == 91 || vb == 123) && v_start >= subtree_until # '[' or '{'
+                  scanned = scan_raw_json_subtree(buf, v_start, end_byte, escaped_pair, key_str, session_id, state)
+                  subtree_until = scanned if scanned > subtree_until
+                end
+              end
+            end
+          elsif raw_token_byte?(last_b) # Unquoted Header / Key: Value
+            k_start = k_end
+            k_start -= 1 while k_start.positive? && (k_end - k_start) < RAW_DISCOVERY_MAX_KEY_BYTES && raw_token_byte?(buf.getbyte(k_start - 1))
+            prev_b = k_start.positive? ? buf.getbyte(k_start - 1) : nil
+            if prev_b.nil? || raw_space_byte?(prev_b) || prev_b == 59 || prev_b == 44 || prev_b == 40 || prev_b == 123
+              token = buf.byteslice(k_start, k_end + 1 - k_start).force_encoding('UTF-8').scrub
+              if !%w[http https ftp data].include?(token.downcase) && raw_key_credential?(token, state)
+                v_start = pos + 1
+                v_start += 1 while v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
+                vb = buf.getbyte(v_start)
+                if v_start < end_byte
+                  line_end = find_raw_line_end(buf, v_start, end_byte, state) if v_start >= line_end
+                  if vb == 34 || vb == 39
+                    v_lim = [v_start + 1 + RAW_DISCOVERY_MAX_VALUE_BYTES, line_end].min
+                    q = buf.byteindex(vb.chr, v_start + 1)
+                    v_cursor = q && q < v_lim ? q : v_lim
+                    state[:work_budget] -= (v_cursor - v_start + 1)
+                    val = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
+                    remember_raw_secret(token, val, nil, session_id, state)
+                    pos = v_cursor if v_cursor > pos
+                  else
+                    v_lim = [v_start + RAW_DISCOVERY_MAX_VALUE_BYTES, line_end].min
+                    allow_auth = token.downcase.include?('authorization') && leaf(token).end_with?('authorization')
+                    val, v_cursor = read_raw_unquoted_token(buf, v_start, v_lim, allow_auth)
+                    state[:work_budget] -= (v_cursor - v_start + 8)
+                    remember_raw_secret(token, val, nil, session_id, state)
+                    if v_cursor > pos + 1
+                      pos = buf.getbyte(v_cursor - 1) == 58 ? v_cursor - 2 : v_cursor - 1
+                    end
+                  end
+                end
+              end
+            end
+          else
+            pos += 1 while pos + 1 < end_byte && buf.getbyte(pos + 1) == 58
+          end
+          pos += 1
+        end
+      end
+
+      def scan_raw_equals_pairs(buf, end_byte, is_form, session_id, state)
+        pos = 0
+        hits = 0
+        eq_delim = -1
+        eq_line_end = -1
+        while pos < end_byte && hits < RAW_DISCOVERY_MAX_HITS &&
+              state[:registered] < RAW_DISCOVERY_MAX_REGISTRATIONS && state[:work_budget] > 0
+          pos = buf.byteindex('=', pos)
+          break unless pos
+          hits += 1
+
+          k_end = pos - 1
+          k_end -= 1 while !is_form && k_end >= 0 && (buf.getbyte(k_end) == 32 || buf.getbyte(k_end) == 9)
+          if k_end < 0
+            pos += 1
+            next
+          end
+
+          k_lim = [k_end - RAW_DISCOVERY_MAX_KEY_BYTES, 0].max
+          k_start = k_end + 1
+          while k_start > k_lim
+            b = buf.getbyte(k_start - 1)
+            break if b == 38 || b == 63 || b == 35 || b == 59 || b == 44 || b == 34 || b == 39 || b == 40 || raw_space_byte?(b)
+            break unless raw_token_byte?(b) || b == 37 || b == 43 # % or +
+            k_start -= 1
+          end
+
+          if k_start <= k_end
+            boundary = k_start.positive? ? buf.getbyte(k_start - 1) : nil
+            query_delim = boundary == 63 || boundary == 38 # '?' or '&'
+            raw_k = buf.byteslice(k_start, k_end + 1 - k_start).force_encoding('UTF-8').scrub
+            decoded_k = (is_form || query_delim || raw_k.include?('%')) ? decode_component(raw_k) : raw_k
+            if raw_key_credential?(decoded_k, state, query: query_delim) || (decoded_k != raw_k && raw_key_credential?(raw_k, state, query: query_delim))
+              v_start = pos + 1
+              v_start += 1 while !is_form && v_start < end_byte && (buf.getbyte(v_start) == 32 || buf.getbyte(v_start) == 9)
+              vb = buf.getbyte(v_start)
+              if !is_form && (vb == 34 || vb == 39)
+                eq_line_end = find_raw_line_end(buf, v_start + 1, end_byte, state) if v_start + 1 >= eq_line_end
+                v_lim = [v_start + 1 + RAW_DISCOVERY_MAX_VALUE_BYTES, eq_line_end].min
+                q = buf.byteindex(vb.chr, v_start + 1)
+                v_cursor = q && q < v_lim ? q : v_lim
+                state[:work_budget] -= (v_cursor - v_start + 1)
+                raw_v = buf.byteslice(v_start + 1, v_cursor - v_start - 1).force_encoding('UTF-8').scrub
+                decoded_v = (query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id, state)
+                pos = v_cursor if v_cursor > pos
+              elsif pos + 1 < end_byte
+                vs = pos + 1
+                v_lim = [vs + RAW_DISCOVERY_MAX_VALUE_BYTES, end_byte].min
+                if vs >= eq_delim
+                  vc = vs
+                  while vc < v_lim
+                    c = buf.getbyte(vc)
+                    break if c == 38 || c == 35 || c == 34 || c == 39 || raw_space_byte?(c)
+                    break if !is_form && (c == 59 || c == 44 || c == 41 || c == 93 || c == 125)
+                    vc += 1
+                  end
+                  eq_delim = vc
+                end
+                vc = eq_delim < v_lim ? eq_delim : v_lim
+                state[:work_budget] -= (vc - vs + 1)
+                raw_v = buf.byteslice(vs, vc - vs).force_encoding('UTF-8').scrub
+                decoded_v = (is_form || query_delim || raw_v.include?('%')) ? decode_component(raw_v) : nil
+                remember_raw_secret(decoded_k, raw_v, decoded_v, session_id, state)
+                pos = vc - 1 if vc > pos + 1
+              end
+            end
+          else
+            pos += 1 while pos + 1 < end_byte && buf.getbyte(pos + 1) == 61
+          end
+          pos += 1
+        end
       end
       def observe_credentials(value, key, depth, budget, session_id = nil)
         budget[0] -= 1
@@ -156,11 +556,15 @@ module TraceAI
       # response it was given. Nested JSON strings never inherit it.
       # `hinted` says that `hints` already hold the media context of this value's own siblings, read from the attributes as
       # they came (before a hide setting replaced any of them), so the value is not indexed again.
-      def scrub(value, secrets = [], key = nil, depth = 0, budget = Budget.new, media = false, audio = false, hints = {}, framed = true, lossy: false, on_media: nil, policy: nil, hinted: false)
+      # `attributes` says that the value is a span's attribute map (or an event's or link's), read by the pair rule as such.
+      # The result is BASE's: no sweep runs here (The sweep runs once, in `emit`, on what the export hands on).
+      def scrub(value, secrets = [], key = nil, depth = 0, budget = Budget.new, media = false, audio = false, hints = {}, framed = true, lossy: false, on_media: nil, policy: nil, hinted: false, attributes: false)
         secrets = normalized_secrets(secrets) if depth.zero?
         budget.spend
         raise Limit if depth > CATALOG['limits']['max_depth']
         path = key || ''
+        # A path of more than limits.max_depth components exports the whole value as the placeholder (see the rescue).
+        path_budget(path)
         budget.spend(path.bytesize + path_parts(path).length)
         # The session id set through the agent's API (attribute key exactly
         # session.id) is correlation data, not a credential: it is exempt from
@@ -175,7 +579,9 @@ module TraceAI
           # value still meets registered secrets and credential shapes, and a
           # masked token also masks its bytes, which spell the same text.
           token = policy&.token_parents&.key?(value) ? value['token'] : nil
-          clean_token = scrub(token, secrets, nil, depth + 1, budget) if token
+          # The token's escaped spelling is read here, where its byte alias is decided: the bytes spell the token, so
+          # a token that a registered secret or a URL edit owns through one layer of JSON escapes masks them too.
+          clean_token = escaped_token(scrub(token, secrets, nil, depth + 1, budget), secrets, budget) if token
           masked_bytes = token && clean_token != token
           masked_text = policy&.masked_text&.[](value)
           masked_choice = policy&.masked_choices&.key?(value)
@@ -183,7 +589,7 @@ module TraceAI
             name = Codec.type(k) == Symbol ? k.name : safe_string(k)
             cleaned = clean_string(name, secrets, budget)
             child_path = path.empty? ? name : path + '.' + name
-            out[cleaned] =
+            item =
               if (masked_choice && name == 'logprobs') || masked_text&.key?(name) || (masked_bytes && name == 'bytes')
                 REDACTED
               elsif token && Codec.type(k) == String && k == 'token'
@@ -191,6 +597,9 @@ module TraceAI
               else
                 scrub(v, secrets, child_path, depth + 1, budget, media, audio, hints, lossy: lossy, on_media: on_media, policy: policy)
               end
+            # Keys that are one after scrubbing keep one key, in the first one's place, with the placeholder as its value.
+            # Past the span's work bound every name is the placeholder: the last value written under it is the one kept.
+            out[cleaned] = out.key?(cleaned) && !budget.work_spent? ? REDACTED : item
           end
         elsif klass == Array
           raise Limit if value.length > Budget::MAX_NODES
@@ -211,14 +620,19 @@ module TraceAI
             on_media&.call
             return replacement
           end
+          structured = false
           if value.lstrip.start_with?('{', '[')
             # Preserve S1's fail-closed policy for partial/malformed JSON strings.
-            parsed = Codec.parse(value)
+            parsed, duplicates = Codec.parse_members(value)
             context = media_context(path, media, audio, hints)
             cleaned = scrub(parsed, secrets, nil, depth + 1, budget, context[0], context[1], lossy: lossy, on_media: on_media)
-            value = Codec.generate(cleaned) unless cleaned == parsed
+            # Each leaf string went through the pair rule on its own; the re-dumped JSON is not read by it again.
+            structured = [Hash, Array].include?(Codec.type(parsed))
+            # A repeated member name: the parser kept the last member, so the earlier one and its whole value were never
+            # scrubbed. The original text is not reused then, even when nothing kept changed; the checked copy is written.
+            value = Codec.generate(cleaned) if duplicates || cleaned != parsed
           end
-          cleaned = clean_string(value, secrets, budget, framed)
+          cleaned = clean_string(value, secrets, budget, framed, structured)
           on_media&.call if cleaned != value && cleaned.include?('<omitted:')
           cleaned
         elsif [Integer, Float, TrueClass, FalseClass, NilClass].include?(klass)
@@ -232,6 +646,42 @@ module TraceAI
         else
           clean_string(Codec.type_name(value), secrets, budget)
         end
+      rescue PathBudget
+        # A name (a path, a map key, a hint, a pair name in text) of more than limits.max_depth components: the exported
+        # value as a whole is the placeholder. In an attribute map each attribute is one exported value.
+        raise unless depth.zero?
+        attributes && Codec.type(value) == Hash ? scrub_attribute_map(value, secrets, media, audio, hints, framed, lossy, on_media) : REDACTED
+      end
+      # An attribute map one of whose attributes holds a name past the depth budget: that attribute's value is the
+      # placeholder, and the other attributes are scrubbed together (their sibling hints included) as usual.
+      def scrub_attribute_map(value, secrets, media, audio, hints, framed, lossy, on_media)
+        deep = value.select do |name, item|
+          Codec.type(scrub({name => item}, secrets, nil, 0, Budget.new, media, audio, {}, framed, lossy: lossy)) != Hash
+        end
+        # A deep name that is a media hint (a MIME or type name) leaves its siblings' context unknown: fail closed.
+        deep.each_key do |name|
+          folded = leaf(Codec.type(name) == Symbol ? name.name : safe_string(name))
+          raise Limit if MIME['names'].include?(folded) || %w[type format].include?(folded)
+        end
+        out = scrub(value.reject { |name, _| deep.key?(name) }, secrets, nil, 0, Budget.new, media, audio, hints, framed, lossy: lossy, on_media: on_media)
+        raise Limit unless Codec.type(out) == Hash
+        deep.each_key do |name|
+          cleaned = begin
+            clean_string(Codec.type(name) == Symbol ? name.name : safe_string(name), secrets.select { |secret| Codec.type(secret) == String && secret.length >= 8 }.uniq.sort_by { |secret| [-secret.length, secret] })
+          rescue Limit
+            next
+          end
+          out[cleaned] = REDACTED
+        end
+        out
+      end
+      # A logprob token's escaped-spelling edits (export_text, not final: the emit step still sweeps it), charged to the
+      # response's budget. The token is the enclosing value: exhaustion makes it the placeholder, which masks its bytes.
+      def escaped_token(text, secrets, budget)
+        return text unless Codec.type(text) == String && text.include?('\\')
+        export_text(text, secrets, budget, final: false)
+      rescue EscapedBudget
+        REDACTED
       end
       ResponsePolicy = Struct.new(:token_parents, :masked_choices, :masked_text)
       def response_roots(value)
@@ -377,7 +827,9 @@ module TraceAI
       # application attributes are safe; only protected A7 families and an exact,
       # finite fractional sampling double qualify.
       # Its key Budget and value Budget are its own, apart from the snapshot's (see MATCH_SPAN_WORK).
-      def safe_metadata(attributes, secrets = nil, lossy: false)
+      # `snapshot` is the secrets the caller already read for the span (fallback_secrets; nil when the registry could not
+      # be read): it is used as given and the registry is not read again. Without it the registry is read here.
+      def safe_metadata(attributes, secrets = nil, lossy: false, snapshot: :read)
         return {} unless Codec.type(attributes) == Hash
         ratio = attributes.fetch(SamplingRatio::ATTRIBUTE, nil)
         safe_ratio = if Codec.type(ratio) == Float && SamplingRatio.fractional?(ratio)
@@ -386,9 +838,13 @@ module TraceAI
                        {}
                      end
         begin
-          known = Auto.secret_values
-          known += secrets if secret_list?(secrets)
-          known = normalize_secrets(known).uniq.sort_by { |secret| [-secret.length, secret] }
+          if snapshot == :read
+            known = Auto.secret_values
+            known += secrets if secret_list?(secrets)
+            known = normalize_secrets(known).uniq.sort_by { |secret| [-secret.length, secret] }
+          else
+            known = snapshot
+          end
         rescue StandardError
           known = nil
         end
@@ -408,10 +864,14 @@ module TraceAI
               # Numeric values cannot echo string credentials, but their keys can.
               # Keep key/value budgets separate so an oversized identity value
               # cannot erase otherwise safe drop/usage counters.
-              result[cleaned_key] = scrub(value, [], key, 0, Budget.new, false, false, hints, lossy: lossy)
+              cleaned = scrub(value, [], key, 0, Budget.new, false, false, hints, lossy: lossy)
             elsif known
-              result[cleaned_key] = scrub(value, known, key, 0, budget, false, false, hints, lossy: lossy)
+              cleaned = scrub(value, known, key, 0, budget, false, false, hints, lossy: lossy)
+            else
+              next
             end
+            # Keys that are one after scrubbing keep one key, with the placeholder as its value.
+            result[cleaned_key] = result.key?(cleaned_key) ? REDACTED : cleaned
           rescue StandardError
             next
           end
@@ -423,7 +883,7 @@ module TraceAI
         safe_ratio || {}
       end
       def scrub_attributes(attributes)
-        scrub(attributes, Auto.secret_values)
+        scrub(attributes, Auto.secret_values, attributes: true)
       rescue StandardError
         safe_metadata(attributes)
       end
@@ -537,6 +997,172 @@ module TraceAI
         return '' unless Codec.type(hash) == Hash
         scrub(hash, secrets, nil, 0, budget).map { |k, v| "#{k}=#{safe_string(v)}" }.join(',')
       end
+
+      # ---- the export's one emit step ----
+      # The sweep (sweep: a JSON-escaped '=' or ':' read as a pair separator) runs here only, once, on what the export hands
+      # on, after every export decision has read the BASE text: the media and credential-name decisions, the hide masks, the
+      # SDK's own value-length and count limits on captured text (capture keeps BASE text), the snapshot's fallbacks and the
+      # tracestate members' validity. The sweep only replaces spans of its input with the placeholder and never touches an
+      # omission marker, so what is emitted hides at least what BASE exports.
+
+      # The escaped spellings (PrivacyCatalog.export_text) are read here too, on the same final text as the sweep: exact
+      # registered secrets and the URL catalog's userinfo and sensitive query value edits, through one layer of JSON string
+      # escapes. `secrets` is the snapshot the export already took for the span (or value) and `budget` the Budget that
+      # scrubbed it: the read is charged to that budget, and the registry is never read again here. A string with no
+      # backslash is neither swept nor read. Budget exhaustion (EscapedBudget) makes the enclosing exported value the
+      # placeholder: one attribute of an attribute map, or the whole value otherwise (see emit).
+
+      # The parsed object or array when the string is a JSON document (read on the string that is emitted), else nil.
+      def parsed_document(text) = parsed_document_members(text)&.first
+
+      # The parsed object or array and whether the text repeats a member name in any object (Codec.parse_members), or nil
+      # when the string is no JSON document.
+      def parsed_document_members(text)
+        return nil unless text.lstrip.start_with?('{', '[')
+        parsed, duplicates = Codec.parse_members(text)
+        [Hash, Array].include?(Codec.type(parsed)) ? [parsed, duplicates] : nil
+      rescue StandardError
+        nil
+      end
+
+      # A string is a JSON document when it parses as an object or array (read on the string that is emitted).
+      def document?(text) = !parsed_document(text).nil?
+
+      # One emitted string. A document has each of its logical strings (leaves and keys) read for escaped spellings before
+      # it is serialized again, and is then swept as a document; any other string gets its escaped-spelling edits and the
+      # sweep on the same text, written once (export_text). Exhaustion is raised to the enclosing value; any other failure
+      # gives the placeholder for this string, as before.
+      def emit_string(text, document = nil, secrets = [], budget = Budget.new)
+        # The sweep and the escaped spellings read backslashes only: a string without one is its own result.
+        return text unless text.include?('\\')
+        found = document == false ? nil : parsed_document_members(text)
+        return export_text(text, secrets, budget) unless found
+        cleaned, changed = document_spelling(*found, text, secrets, budget)
+        # Only a document that changed or repeats a member name is serialized again: any other keeps its own spelling.
+        sweep(changed ? Codec.generate(cleaned) : text, true)
+      rescue EscapedBudget
+        raise
+      rescue StandardError
+        REDACTED
+      end
+
+      # A parsed document's logical strings read by document_strings: the cleaned value, and whether the document is
+      # serialized again. It is when anything was rewritten, or when the text repeats a member name: the parser kept the
+      # last member, so the earlier one (the discarded member) and its whole value cannot be vouched for by the parsed
+      # value, and reusing the original text would keep them. The source is never patched; the parsed value is written.
+      def document_spelling(parsed, duplicates, _text, secrets, budget)
+        changed = [false]
+        cleaned = document_strings(parsed, secrets, budget, 0, changed)
+        [cleaned, changed[0] || duplicates]
+      end
+
+      # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text, not
+      # final: the document is swept once, after serialization). A leaf that is itself a JSON document has its own leaves and
+      # keys read the same way. Keys are read before the collision check: two keys that become one keep one key, in the first
+      # one's place, with the placeholder as its value. changed[0] is set when anything is rewritten. depth is the depth
+      # inside one parsed document (Codec.parse already bounds it); a nested document starts its own.
+      def document_strings(value, secrets, budget, depth, changed)
+        raise Limit if depth > 64
+        klass = Codec.type(value)
+        if klass == String
+          return value unless value.include?('\\')
+          found = parsed_document_members(value)
+          if found
+            cleaned, nested = document_spelling(*found, value, secrets, budget)
+            return value unless nested
+            changed[0] = true
+            return Codec.generate(cleaned)
+          end
+          cleaned = export_text(value, secrets, budget, final: false)
+          changed[0] ||= cleaned != value
+          cleaned
+        elsif klass == Hash
+          value.each_with_object({}) do |(k, v), out|
+            key = Codec.type(k) == String && k.include?('\\') ? export_text(k, secrets, budget, final: false) : k
+            changed[0] ||= key != k
+            item = document_strings(v, secrets, budget, depth + 1, changed)
+            if out.key?(key)
+              changed[0] = true
+              out[key] = REDACTED
+            else
+              out[key] = item
+            end
+          end
+        elsif klass == Array
+          value.map { |item| document_strings(item, secrets, budget, depth + 1, changed) }
+        else
+          value
+        end
+      end
+
+      # The emit step over an exported value: each string through emit_string, each map key at any depth read as a final
+      # string that is no document, and a key that is one with an earlier key only after that keeps the earlier key's place
+      # with the placeholder as value. `attributes` says the value is an attribute map (a span's, an event's, a link's, a
+      # resource's or a scope's): each attribute is then one exported value, and exhaustion makes only that attribute the
+      # placeholder (its key too when the key's own read is the one that ran out). Otherwise the whole value is.
+      def emit(value, secrets = [], budget = Budget.new, depth = 0, attributes: false)
+        klass = Codec.type(value)
+        if attributes && klass == Hash
+          value.each_with_object({}) do |(k, v), out|
+            key = nil; keyed = false
+            begin
+              key = Codec.type(k) == String ? emit_string(k, false, secrets, budget) : k
+              keyed = true
+              item = emit(v, secrets, budget, depth + 1)
+            rescue EscapedBudget
+              key = REDACTED unless keyed
+              item = REDACTED
+            end
+            out[key] = out.key?(key) ? REDACTED : item
+          end
+        elsif klass == String
+          emit_string(value, nil, secrets, budget)
+        elsif klass == Hash
+          return REDACTED if depth > 64
+          value.each_with_object({}) do |(k, v), out|
+            key = Codec.type(k) == String ? emit_string(k, false, secrets, budget) : k
+            item = emit(v, secrets, budget, depth + 1)
+            out[key] = out.key?(key) ? REDACTED : item
+          end
+        elsif klass == Array
+          return REDACTED if depth > 64
+          value.map { |item| emit(item, secrets, budget, depth + 1) }
+        else
+          value
+        end
+      rescue EscapedBudget
+        raise unless depth.zero?
+        REDACTED
+      end
+
+      # The single-value export entry: the BASE walk, then the emit step, with one snapshot and one Budget for both.
+      def export_value(value, secrets = [], key = nil, depth = 0, budget = Budget.new, *arguments, **options)
+        secrets = normalized_secrets(secrets)
+        emit(scrub(value, secrets, key, depth, budget, *arguments, **options), secrets, budget, attributes: options[:attributes] == true)
+      end
+
+      # The W3C trace-context member grammar (the OpenTelemetry Tracestate.from_string checks), anchored to the whole member.
+      TRACESTATE_KEY = /\A(?:[a-z][a-z0-9_\-*\/]{0,255}|[a-z0-9][a-z0-9_\-*\/]{0,240}@[a-z][a-z0-9_\-*\/]{0,13})\z/
+      TRACESTATE_VALUE = /\A[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]\z/
+
+      # Apply the SDK's duplicate, member-count and validity decisions to the
+      # BASE list first. Removing an invalidated member must not admit a later
+      # duplicate or move a 33rd member into a slot that BASE discarded.
+      # The tracestate is one exported value: a member whose read runs out of the span's budget drops the whole list.
+      def emit_state(text, secrets = [], budget = Budget.new)
+        return text unless Codec.type(text) == String && text.include?('\\')
+        text = OpenTelemetry::Trace::Tracestate.from_string(text).to_s if defined?(OpenTelemetry::Trace::Tracestate)
+        seen = {}
+        text.split(',', -1).first(32).filter_map do |member|
+          key, separator, value = member.partition('=')
+          next if separator.empty? || !TRACESTATE_KEY.match?(key) || !TRACESTATE_VALUE.match?(value) || seen[key]
+          seen[key] = true
+          key, value = emit_string(key, false, secrets, budget), emit_string(value, false, secrets, budget)
+          "#{key}=#{value}" if TRACESTATE_KEY.match?(key) && TRACESTATE_VALUE.match?(value)
+        end.join(',')
+      rescue StandardError
+        ''
+      end
       def resource_attributes(record, resource)
         original = field(record, :resource)
         attributes = Codec.type(original) == ExportResource ? field(original, :attributes) : ivar(original, :@attributes)
@@ -559,24 +1185,39 @@ module TraceAI
       # resource identity or the span name. Each recovery has its own bounded
       # traversal; an invalid name cannot erase a safe resource (or vice versa).
       # Registry failure still forbids exporting any recovered string.
-      # The name and the resource each scrub with a Budget of their own, apart from the snapshot's (see MATCH_SPAN_WORK).
-      def recover_identity(copy, record, resource, config, secrets)
-        known = Auto.secret_values
-        known = (known + secrets).uniq if secret_list?(secrets)
+      # The name and the resource each scrub with a Budget of their own, apart from the snapshot's (see MATCH_SPAN_WORK); the
+      # emit step of each is charged to that same Budget and reads the same secrets. `known` is the span's secrets as the
+      # fallback holds them (fallback_secrets), never a new registry read; nil (the registry could not be read) recovers
+      # nothing.
+      def recover_identity(copy, record, resource, config, known)
+        return nil unless known
         begin
-          copy.name = scrub(safe_string(field(record, :name)), known)
+          name_budget = Budget.new
+          copy.name = emit(scrub(safe_string(field(record, :name)), known, nil, 0, name_budget), known, name_budget)
         rescue StandardError
           nil
         end
         begin
-          attributes = scrub(resource_attributes(record, resource), known)
+          resource_budget = Budget.new
+          attributes = scrub(resource_attributes(record, resource), known, nil, 0, resource_budget, attributes: true)
           attributes.reject! do |key, _|
             !AttributeProjection.protected_family(key) && (AttributeProjection.content_group(key, nil) || key == 'gen_ai.tool' || INVOCATION_FAMILIES.include?(key))
           end
-          copy.resource = ExportResource.new(mask(attributes, config, copy.attributes['gen_ai.operation.name']))
+          # The emit step after the selection and the masks, which read the BASE keys.
+          copy.resource = ExportResource.new(emit(mask(attributes, config, copy.attributes['gen_ai.operation.name']), known, resource_budget, attributes: true))
         rescue StandardError
           nil
         end
+        known
+      rescue StandardError
+        nil
+      end
+      # The secrets the fallback of a span reads: the registry values `known` (the span's one read) and the caller's own,
+      # normalized; nil when the registry could not be read.
+      def fallback_secrets(known, secrets)
+        return nil if known.nil?
+        known = (known + secrets).uniq if secret_list?(secrets)
+        normalized_secrets(known)
       rescue StandardError
         nil
       end
@@ -598,8 +1239,10 @@ module TraceAI
         copy.resource = ExportResource.new({}); copy.instrumentation_scope = ExportScope.new('', '', {})
         copy.status = LocalStatus.new(0, '')
         source = field(record, :attributes) || {}; lossy = false
+        # The span's snapshot of secrets and its Budget, kept for the emit step of the fallback below.
+        span_secrets = span_budget = nil; registry_read = false
         begin
-          budget = Budget.new
+          budget = span_budget = Budget.new
           admission = ivar(record, :@traceai_media) || {}
           raise Limit unless Codec.type(admission) == Hash
           event_media = admission[:events] || {}; link_media = admission[:links] || {}
@@ -620,17 +1263,18 @@ module TraceAI
           code = {0 => 1, 1 => 0, 2 => 2}.fetch(code, 0) unless Codec.type(status) == LocalStatus
           # A safe numeric status survives even when content sanitization fails.
           copy.status = LocalStatus.new([0, 1, 2].include?(code) ? code : 0, '')
+          registry_read = true
           known = Auto.secret_values
           secrets = secrets ? (known + secrets).uniq.sort_by { |value| -value.length } : known
           # Read and sorted once for the whole span.
-          secrets = normalized_secrets(secrets)
+          secrets = span_secrets = normalized_secrets(secrets)
           raise Limit if admission[:failed] || evidence.any?(&:failed)
           # Identity (name, status text, resource, scope) is scrubbed before the attributes, so a span whose attribute
           # values use up the span's matcher work (MATCH_SPAN_WORK) keeps its identity. The hide masks that need the
           # operation name read it from the attributes as they came (see below), so they do not wait for the scrub.
           name = scrub(safe_string(field(record, :name)), secrets, nil, 0, budget)
           status_text = hide_errors?(config) ? '__REDACTED__' : scrub(safe_string(description || ''), secrets, nil, 0, budget)
-          resource_scrubbed = scrub(hidden_by_name(resource_attributes(record, resource) || {}, config, operation_name(source)), secrets, nil, 0, budget)
+          resource_scrubbed = scrub(hidden_by_name(resource_attributes(record, resource) || {}, config, operation_name(source)), secrets, nil, 0, budget, attributes: true)
           scope = field(record, :instrumentation_scope)
           structured = Object.instance_method(:is_a?).bind_call(scope, Struct)
           scope_name = structured ? field(scope, :name) : ivar(scope, :@name)
@@ -638,7 +1282,7 @@ module TraceAI
           scope_attrs = Codec.type(scope) == ExportScope ? field(scope, :attributes) : ivar(scope, :@attributes)
           scope_name_scrubbed = scrub(safe_string(scope_name || ''), secrets, nil, 0, budget)
           scope_version_scrubbed = scrub(safe_string(scope_version || ''), secrets, nil, 0, budget)
-          scope_attrs_scrubbed = scrub(hidden_by_name(scope_attrs || {}, config, operation_name(source)), secrets, nil, 0, budget)
+          scope_attrs_scrubbed = scrub(hidden_by_name(scope_attrs || {}, config, operation_name(source)), secrets, nil, 0, budget, attributes: true)
           # The operation name is an identity field: it is read from the attributes as they came, so a span that passes its
           # work bound before the name still tells a spoken input from a spoken output.
           operation = operation_name(source)
@@ -647,30 +1291,47 @@ module TraceAI
           # The media context (a mime type beside a payload) is read from the same original attributes: a hide setting that
           # replaces a mime type must not take the context from the payload that sits beside it.
           hints = index_hints(source, '', {}, budget)
-          attributes = scrub(hidden_by_name(source, config, operation), secrets, nil, 0, budget, false, false, hints, lossy: lossy, hinted: true)
+          attributes = scrub(hidden_by_name(source, config, operation), secrets, nil, 0, budget, false, false, hints, lossy: lossy, hinted: true, attributes: true)
           apply_media = lambda do |attrs, decision|
             admitted = admitted_attributes(attrs, decision)
             original_hints = Codec.type(admitted) == Hash ? index_hints(admitted, '', {}, budget) : {}
-            mask(scrub(hidden_by_name(admitted, config, operation), secrets, nil, 0, budget, false, false, original_hints, lossy: lossy, hinted: true), config, operation)
+            mask(scrub(hidden_by_name(admitted, config, operation), secrets, nil, 0, budget, false, false, original_hints, lossy: lossy, hinted: true, attributes: true), config, operation)
           end
-          safe_status = LocalStatus.new(copy.status.code, status_text)
-          safe_resource = ExportResource.new(mask(resource_scrubbed, config, operation))
-          safe_scope = ExportScope.new(scope_name_scrubbed, scope_version_scrubbed, mask(scope_attrs_scrubbed, config, operation))
-          events = original_events.map do |event|
+          # Every BASE value of the span (events, links and both tracestates included) is scrubbed before any emit step
+          # runs: the emit step is charged to the same Budget, and its exhaustion must cost only the value it was reading,
+          # never a later BASE scrub (and with it the whole span).
+          base_events = original_events.map do |event|
             budget.spend
-            SafeEvent.new(scrub(safe_string(part(event, :name)), secrets, nil, 0, budget), apply_media.call(part(event, :attributes), event_media[event.object_id]), part(event, :timestamp))
+            [scrub(safe_string(part(event, :name)), secrets, nil, 0, budget), apply_media.call(part(event, :attributes), event_media[event.object_id]), part(event, :timestamp)]
           end
-          links = original_links.map do |link|
+          base_links = original_links.map do |link|
             budget.spend
             ctx = part(link, :span_context)
             link_flags = ivar(ctx, :@trace_flags)
             link_flags = ivar(link_flags, :@flags) unless Codec.type(link_flags) == Integer
             link_flags = Codec.type(link_flags) == Integer ? link_flags & 255 : 0
-            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), state(ivar(ctx, :@tracestate), secrets, budget), link_flags, ivar(ctx, :@remote) == true), apply_media.call(part(link, :attributes), link_media[link.object_id]))
+            [ctx, state(ivar(ctx, :@tracestate), secrets, budget), link_flags, apply_media.call(part(link, :attributes), link_media[link.object_id])]
           end
-          tracestate = state(field(record, :tracestate), secrets, budget)
+          base_state = state(field(record, :tracestate), secrets, budget)
+          # every surface below goes through the emit step (emit, emit_state) as it is handed on, after the masks,
+          # the media decisions and the tracestate's BASE text: no decision reads swept text. The emit step reads the
+          # span's snapshot of secrets (`secrets`, read once above) and is charged to the span's Budget; identity first.
+          safe_name = emit(name, secrets, budget)
+          safe_status = LocalStatus.new(copy.status.code, emit(status_text, secrets, budget))
+          safe_resource = ExportResource.new(emit(mask(resource_scrubbed, config, operation), secrets, budget, attributes: true))
+          safe_scope = ExportScope.new(emit(scope_name_scrubbed, secrets, budget), emit(scope_version_scrubbed, secrets, budget),
+                                       emit(mask(scope_attrs_scrubbed, config, operation), secrets, budget, attributes: true))
+          safe_attributes = emit(mask(attributes, config, operation), secrets, budget, attributes: true)
+          events = base_events.map do |event_name, event_attributes, timestamp|
+            SafeEvent.new(emit(event_name, secrets, budget), emit(event_attributes, secrets, budget, attributes: true), timestamp)
+          end
+          links = base_links.map do |ctx, link_state, link_flags, link_attributes|
+            SafeLink.new(SafeContext.new(ivar(ctx, :@trace_id), ivar(ctx, :@span_id), emit_state(link_state, secrets, budget), link_flags, ivar(ctx, :@remote) == true),
+                         emit(link_attributes, secrets, budget, attributes: true))
+          end
+          tracestate = emit_state(base_state, secrets, budget)
           # Commit only after every field succeeds: fail closed on limits/errors.
-          copy.name = name; copy.attributes = mask(attributes, config, operation); copy.status = safe_status
+          copy.name = safe_name; copy.attributes = safe_attributes; copy.status = safe_status
           copy.resource = safe_resource; copy.instrumentation_scope = safe_scope
           copy.events = events; copy.links = links; copy.tracestate = tracestate
         rescue StandardError => e
@@ -681,8 +1342,22 @@ module TraceAI
           rescue StandardError
             source
           end
-          copy.attributes = mask(safe_metadata(named, secrets, lossy: lossy), config)
-          recover_identity(copy, record, resource, config, secrets)
+          # One registry read per span: the fallback reads the span's snapshot when it was taken. It reads the registry
+          # itself, once, only when the main path failed before its own read; a read that failed is not repeated.
+          unless registry_read
+            known = begin
+              Auto.secret_values
+            rescue StandardError
+              nil
+            end
+          end
+          fallback = span_secrets || fallback_secrets(known, secrets)
+          # recover_identity reads the operation name from the BASE attributes; the emit step runs after it.
+          recovered = mask(safe_metadata(named, lossy: lossy, snapshot: fallback), config)
+          copy.attributes = recovered
+          recover_identity(copy, record, resource, config, fallback)
+          # The emit step reads the same secrets and is charged to the span's Budget.
+          copy.attributes = emit(recovered, fallback || [], span_budget || Budget.new, attributes: true)
           Auto.debug(e)
         end
         copy

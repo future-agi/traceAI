@@ -60,7 +60,7 @@
     "typescript": "^5.0.0"
   },
   "peerDependencies": {
-    "ollama": ">=0.4.0"
+    "ollama": ">=0.4.9"
   },
   "engines": {
     "node": ">=18.0.0"

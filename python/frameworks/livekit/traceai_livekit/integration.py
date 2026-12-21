@@ -12,11 +12,13 @@ import os
 import threading
 import time
 import weakref
-from typing import Any, List, Optional
+from collections.abc import Mapping
+from typing import Any, Dict, List, Optional, Union
 
 from fi_instrumentation.otel import Transport
 from opentelemetry import trace as trace_api
 
+from ._transcript import _enable_transcripts
 from .exporters import MappedGRPCSpanExporter, MappedHTTPSpanExporter
 
 logger = logging.getLogger(__name__)
@@ -241,6 +243,97 @@ async def _flush_provider(provider: Any) -> None:
         )
 
 
+_DEFAULT_HTTP_EXPORTER_HEADERS = frozenset(
+    {
+        "user-agent",
+        "accept-encoding",
+        "accept",
+        "connection",
+        "content-type",
+        "content-encoding",
+    }
+)
+
+
+def _default_http_header_names() -> frozenset:
+    try:
+        from opentelemetry.exporter.otlp.proto.http import _OTLP_HTTP_HEADERS
+    except ImportError:
+        return _DEFAULT_HTTP_EXPORTER_HEADERS
+    return _DEFAULT_HTTP_EXPORTER_HEADERS | frozenset(
+        str(k).lower() for k in _OTLP_HTTP_HEADERS
+    )
+
+
+def _coerce_header_value(value: Any, *, preserve_bytes: bool) -> Union[str, bytes]:
+    if preserve_bytes and isinstance(value, bytes):
+        return value
+    return str(value)
+
+
+def _extract_exporter_headers(
+    exporter: Any, *, is_grpc: bool = False
+) -> Optional[Dict[str, Union[str, bytes]]]:
+    """Extract caller-configured auth/custom headers across OpenTelemetry versions.
+
+    OpenTelemetry 1.4x/1.45+ HTTP OTLPSpanExporter stores headers on
+    ``exporter._client._headers`` alongside OTLP defaults and ``content-encoding``.
+    Older HTTP releases store them on ``exporter._headers`` or
+    ``exporter._session.headers``; gRPC exporters store them on ``_headers``
+    (mapping or sequence of pairs) or ``_metadata``.
+    """
+    raw = getattr(exporter, "_headers", None)
+    if isinstance(raw, Mapping) and raw:
+        return {
+            str(k): _coerce_header_value(v, preserve_bytes=is_grpc)
+            for k, v in raw.items()
+        }
+    if isinstance(raw, (list, tuple)) and raw:
+        return {
+            str(k): _coerce_header_value(v, preserve_bytes=is_grpc)
+            for k, v in raw
+        }
+
+    if is_grpc:
+        metadata = getattr(exporter, "_metadata", None)
+        if isinstance(metadata, Mapping) and metadata:
+            return {
+                str(k): _coerce_header_value(v, preserve_bytes=True)
+                for k, v in metadata.items()
+            }
+        if isinstance(metadata, (list, tuple)) and metadata:
+            return {
+                str(k): _coerce_header_value(v, preserve_bytes=True)
+                for k, v in metadata
+            }
+        return None
+
+    default_headers = _default_http_header_names()
+
+    client = getattr(exporter, "_client", None)
+    client_headers = getattr(client, "_headers", None) if client is not None else None
+    if isinstance(client_headers, Mapping):
+        extracted = {
+            str(k): str(v)
+            for k, v in client_headers.items()
+            if str(k).lower() not in default_headers
+        }
+        if extracted:
+            return extracted
+
+    session = getattr(exporter, "_session", None)
+    session_headers = getattr(session, "headers", None) if session is not None else None
+    if isinstance(session_headers, Mapping):
+        extracted = {
+            str(k): str(v)
+            for k, v in session_headers.items()
+            if str(k).lower() not in default_headers
+        }
+        if extracted:
+            return extracted
+    return None
+
+
 def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
     """
     Install the mapping exporter by swapping FI's exporter instances.
@@ -259,7 +352,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
         True if at least one exporter was swapped; False otherwise.
     """
     provider = trace_api.get_tracer_provider()
-    swapped_any = False
+    mapped_processors = []
 
     active = getattr(provider, "_active_span_processor", None)
     if not active:
@@ -290,7 +383,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
 
                 if isinstance(exporter, _FIHTTPSpanExporter):
                     endpoint = getattr(exporter, "_endpoint", None)
-                    headers = getattr(exporter, "_headers", None)
+                    headers = _extract_exporter_headers(exporter, is_grpc=False)
                     new_exporter = MappedHTTPSpanExporter(
                         endpoint=endpoint, headers=headers
                     )
@@ -309,7 +402,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
                     elif hasattr(proc, "_exporter"):
                         setattr(proc, "_exporter", new_exporter)
 
-                    swapped_any = True
+                    mapped_processors.append((proc, new_exporter))
                     logger.info("Replaced HTTP exporter with mapped LiveKit HTTP exporter")
 
             elif transport == Transport.GRPC:
@@ -319,7 +412,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
 
                 if isinstance(exporter, _FIGRPCSpanExporter):
                     endpoint = getattr(exporter, "_endpoint", None)
-                    headers = getattr(exporter, "_headers", None)
+                    headers = _extract_exporter_headers(exporter, is_grpc=True)
                     new_exporter = MappedGRPCSpanExporter(
                         endpoint=endpoint, headers=headers
                     )
@@ -335,7 +428,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
                     elif hasattr(proc, "_exporter"):
                         setattr(proc, "_exporter", new_exporter)
 
-                    swapped_any = True
+                    mapped_processors.append((proc, new_exporter))
                     logger.info("Replaced gRPC exporter with mapped LiveKit gRPC exporter")
 
         except ImportError as e:
@@ -345,7 +438,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
             logger.warning(f"Failed to replace exporter: {e}")
             continue
 
-    if not swapped_any:
+    if not mapped_processors:
         logger.warning(f"No {transport.value} exporters found to replace")
     
     # On fi-instrumentation-otel 1.1.0 and earlier, `register()` marks its own exporter as a default
@@ -359,6 +452,8 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
     try:
         from livekit.agents.telemetry import set_tracer_provider
         set_tracer_provider(provider)
+        for processor, exporter in mapped_processors:
+            _enable_transcripts(processor, exporter)
         logger.info("Automatically configured LiveKit agents tracer provider")
     except ImportError:
         logger.warning("livekit.agents.telemetry not found. Skipping set_tracer_provider.")
@@ -367,7 +462,7 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
 
     flush_on_job_shutdown(provider)
 
-    return swapped_any
+    return bool(mapped_processors)
 
 
 def enable_http_attribute_mapping() -> bool:

@@ -23,7 +23,14 @@ from ._chat_input import ChatInput, mask_chat_input
 from ._errors import is_error_detail_key
 from ._image_cap import _normalize_image_cap, cap_base64_images
 from .logging import logger
-from .pii_redaction import key_carries_free_text, redact_pii_in_value
+from .pii_redaction import (
+    key_carries_free_text,
+    redact_pii_in_value,
+    redact_secrets_in_value,
+)
+
+
+_SUPPRESSION_TOKENS: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
 
 
 class suppress_tracing:
@@ -37,11 +44,11 @@ class suppress_tracing:
     """
 
     def __init__(self) -> None:
-        self._tokens: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
+        pass
 
     def __enter__(self) -> "suppress_tracing":
         token = attach(set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
-        self._tokens.set((*self._tokens.get(), token))
+        _SUPPRESSION_TOKENS.set((*_SUPPRESSION_TOKENS.get(), token))
         return self
 
     async def __aenter__(self) -> "suppress_tracing":
@@ -53,8 +60,10 @@ class suppress_tracing:
         exc_value: Optional[BaseException],
         traceback: Optional[TracebackType],
     ) -> None:
-        tokens = self._tokens.get()
-        self._tokens.set(tokens[:-1])
+        tokens = _SUPPRESSION_TOKENS.get()
+        if not tokens:
+            return
+        _SUPPRESSION_TOKENS.set(tokens[:-1])
         detach(tokens[-1])
 
     async def __aexit__(
@@ -87,6 +96,8 @@ FI_BASE64_IMAGE_MAX_LENGTH = "FI_BASE64_IMAGE_MAX_LENGTH"
 # Limits characters of a base64 encoding of an image
 FI_PII_REDACTION = "FI_PII_REDACTION"
 # Enables regex-based PII redaction on attribute values
+FI_SECRET_REDACTION = "FI_SECRET_REDACTION"
+# Enables default-on redaction of API keys, tokens, private keys, and Bearer credentials
 FI_HIDE_ERROR_DETAILS = "FI_HIDE_ERROR_DETAILS"
 # Hides error messages, stacktraces and the ERROR status description.
 # Unset: on when any input/output hide flag is on.
@@ -181,6 +192,7 @@ DEFAULT_HIDE_OUTPUT_TEXT = False
 DEFAULT_HIDE_EMBEDDING_VECTORS = False
 DEFAULT_BASE64_IMAGE_MAX_LENGTH = 0
 DEFAULT_PII_REDACTION = False
+DEFAULT_SECRET_REDACTION = True
 DEFAULT_HIDE_ERROR_DETAILS = None
 # None means "derive from the content hide flags", see _CONTENT_HIDE_FLAGS.
 
@@ -352,6 +364,14 @@ class TraceConfig:
     FI_HIDE_ERROR_DETAILS, else None ("derive from the content hide flags"). It
     stays unresolved so that ``dataclasses.replace()`` derives it again from
     the new flags. Read the ``hide_error_details`` property instead."""
+    secret_redaction: Optional[bool] = field(
+        default=None,
+        metadata={
+            "env_var": FI_SECRET_REDACTION,
+            "default_value": DEFAULT_SECRET_REDACTION,
+        },
+    )
+    """Enables credential/API-key/Bearer-token redaction by default on attribute values."""
 
     def __init__(
         self,
@@ -368,6 +388,7 @@ class TraceConfig:
         pii_redaction: Optional[bool] = None,
         hide_error_details: Optional[bool] = None,
         *,
+        secret_redaction: Optional[bool] = None,
         _hide_error_details: Optional[bool] = None,
     ) -> None:
         # Written by hand because the public argument ``hide_error_details``
@@ -545,10 +566,10 @@ class TraceConfig:
         capped = cap_base64_images(
             value, self.base64_image_max_length, REDACTED_VALUE, image_key=image_key
         )
-        if self.pii_redaction and (
-            attribute_key is None or key_carries_free_text(attribute_key)
-        ):
+        if self.pii_redaction and (attribute_key is None or key_carries_free_text(attribute_key)):
             return redact_pii_in_value(capped)
+        if self.secret_redaction:
+            return redact_secrets_in_value(capped)
         return capped
 
     def _parse_value(

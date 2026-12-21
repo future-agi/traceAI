@@ -5,11 +5,12 @@ module TraceAI
     # 64 KiB per text field, an 8 KiB header and a boundary tail, never a file.
     class MultipartReader
       attr_reader :fields, :files, :complete
-      def initialize(content_type)
+      def initialize(content_type, session_id: nil)
         boundary = content_type[/boundary="?([^";]+)"?/i, 1]
         raise ArgumentError, 'invalid multipart boundary' unless boundary && boundary.bytesize <= 200
         @marker = "--#{boundary}".b; @delimiter = "\r\n#{@marker}".b
         @buffer = ''.b; @state = :boundary; @fields = {}; @files = []; @parts = 0; @complete = false
+        @session_id = session_id; @raw_scanned = 0; @raw_window = ''.b
       end
       def feed(chunk)
         return unless chunk.is_a?(String)
@@ -56,7 +57,7 @@ module TraceAI
             @filename = Wire.utf8(headers[/filename="([^"]*)"/i, 1], 1024)
             @mime = Wire.utf8(headers[/content-type:\s*([^\r\n;]+)/i, 1], 256)
             @file = !@filename.nil? || Wire.binary?(@mime.to_s.downcase)
-            @text = ''.b; @size = 0
+            @text = ''.b; @size = 0; @raw_window.clear
             @buffer = @buffer.byteslice((index + 4)..) || ''.b; @state = :body
           when :body
             index = @buffer.index(@delimiter)
@@ -67,6 +68,7 @@ module TraceAI
                 if @file
                   @files << {name: @name, filename: @filename, content_type: @mime, size: @size}
                 else
+                  flush_raw_window
                   @fields[@name] = @text.force_encoding('UTF-8').scrub
                 end
               end
@@ -85,8 +87,40 @@ module TraceAI
       end
       def consume(length)
         @size += length
-        return if @file || !@name || @text.bytesize >= 65_536
-        @text << @buffer.byteslice(0, [length, 65_536 - @text.bytesize].min)
+        return if @file || !@name
+        slice = @buffer.byteslice(0, length)
+        if @text.bytesize < 65_536
+          @text << slice.byteslice(0, [length, 65_536 - @text.bytesize].min)
+        end
+        if @raw_scanned < Privacy::RAW_DISCOVERY_MAX_BYTES
+          take = [length, Privacy::RAW_DISCOVERY_MAX_BYTES - @raw_scanned].min
+          @raw_scanned += take
+          @raw_window << slice.byteslice(0, take)
+          if @raw_window.bytesize >= 131_072
+            Privacy.observe_raw_body_credentials(@raw_window, @mime.to_s, @session_id)
+            tail_len = [@raw_window.bytesize, 16_960].min
+            @raw_window = @raw_window.byteslice(@raw_window.bytesize - tail_len, tail_len) || ''.b
+          end
+        end
+      end
+
+      def finish
+        return unless @state == :body && @name
+        unless @file || @buffer.empty?
+          consume(@buffer.bytesize)
+          @buffer.clear
+        end
+        unless @file
+          flush_raw_window
+          @fields[@name] = @text.force_encoding('UTF-8').scrub unless @fields.key?(@name)
+        end
+        @state = :done
+      end
+
+      def flush_raw_window
+        return if @raw_window.empty?
+        Privacy.observe_raw_body_credentials(@raw_window, @mime.to_s, @session_id) if @size > 65_536 || @raw_window.include?(':') || @raw_window.include?('=')
+        @raw_window.clear
       end
     end
     # IO.copy_stream reads native IOs without calling their Ruby #read methods.

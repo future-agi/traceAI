@@ -40,7 +40,10 @@ func CredentialValues(h http.Header, rawURL string) []string {
 
 type privacyBudget struct {
 	nodes, bytes int
+	emitNodes    int // separate traversal of the already-walked final tree
+	takeEmitText func(int) bool
 	mask         func(string) string
+	registered   []string // admitted values of mask, for mapping an already-masked piece
 	// degraded is the fail-closed media mode (see PrivacyValueFailClosed): a
 	// limit or fallback may have separated MIME/type context from its payload.
 	degraded bool
@@ -53,18 +56,16 @@ type privacyBudget struct {
 func newPrivacyBudget() *privacyBudget {
 	return &privacyBudget{nodes: privacyRules.Limits.Nodes, bytes: privacyRules.Limits.Text}
 }
-func (b *privacyBudget) text(value string, secrets []string, framed bool) string {
-	value = privacyText(value, secrets, framed, b.cutText)
-	// Mask whole registered secrets before the lexical scan can split them
-	// around punctuation. The scan preserves the resulting redaction markers.
-	if b.mask != nil {
-		value = b.mask(value)
-	}
+func (b *privacyBudget) text(value string, secrets []string, framed, structured bool) string {
+	// Registered secrets are masked whole with the listed known secrets, before
+	// the value shapes and the pair rule can split them around punctuation.
+	value = privacyText(value, secrets, framed, structured, b.cutText, b, true)
 	if b.cutText {
 		value = truncatedPrivacyText(value)
 	}
 	return value
 }
+
 func (b *privacyBudget) take(bytes, depth int) bool {
 	b.nodes--
 	b.bytes -= bytes
@@ -76,8 +77,8 @@ func (b *privacyBudget) take(bytes, depth int) bool {
 func PrivacyAttributeString(key, value string, secrets []string) string {
 	return PrivacyValue(value, key, nil, secrets).(string)
 }
-func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string) string {
-	return PrivacyValueWithMasker(value, key, nil, mask).(string)
+func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
+	return PrivacyValueWithMasker(value, key, nil, mask, registered...).(string)
 }
 
 // PrivacyString is shared by core attributes, status descriptions and OTel
@@ -180,11 +181,25 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 				start++
 			}
 			if CredentialAttributeKey(key) {
-				stop = partialValueEnd(s, start)
-				out.WriteString(s[last:start])
-				out.WriteString(`"<redacted>"`)
-				last = stop
-				i = stop - 1
+				// The pair rule reads a credential member's value to its end by
+				// the quoted-name ruling, over the whole text. It does not decode the
+				// escapes of a name, so the value of a member whose name is written
+				// with an escape is replaced here, whatever the pair rule did.
+				nameEscaped := strings.Contains(s[i:end], "\\")
+				i = end - 1
+				if nameEscaped {
+					if stop := partialValueEnd(s, start); stop > start {
+						if value := s[start:stop]; value != CredentialRedacted && value != dump(CredentialRedacted) {
+							out.WriteString(s[last:start])
+							if value[0] == '"' {
+								out.WriteString(dump(CredentialRedacted))
+							} else {
+								out.WriteString(CredentialRedacted)
+							}
+							last, i = stop, stop-1
+						}
+					}
+				}
 				continue
 			}
 			if start == len(s) || s[start] != '"' {
@@ -199,8 +214,25 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			break
 		}
 		if scrubbed := privacyWalk(token, key, secrets, budget, depth+1, mediaHint{}, nil, true).(string); scrubbed != token {
+			written := dump(scrubbed)
+			// The piece walker already hides some escaped secrets/URLs. Keep
+			// its privacy floor, but don't re-encode the whole piece just to
+			// replace userinfo (or manufacture a quote on an open piece).
+			if strings.Contains(raw, `\`) {
+				registered := budget.registered
+				if registered == nil {
+					registered = orderedSecrets(secrets)
+				}
+				edits := budget.spellingEdits(raw, registered)
+				if len(edits) > 0 {
+					mapped := applySourceEdits(raw, edits)
+					if decoded, ok := privacyStringToken(mapped, budget.cutText); ok && decoded == scrubbed {
+						written = mapped
+					}
+				}
+			}
 			out.WriteString(s[last:start])
-			out.WriteString(dump(scrubbed))
+			out.WriteString(written)
 			last = stop
 		}
 		i = stop - 1

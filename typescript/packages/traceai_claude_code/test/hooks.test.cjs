@@ -24,6 +24,10 @@ async function fixture(t, overrides = {}) {
     HOME: home,
     CLAUDE_CONFIG_DIR: home + "/.claude",
     XDG_DATA_HOME: home + "/.local/share",
+    // Pin config/state roots to the temp home so runner XDG values cannot leak state across tests.
+    XDG_CONFIG_HOME: home + "/.config",
+    XDG_STATE_HOME: home + "/.local/state",
+    FI_AGENT_CONFIG_DIR: home + "/.config/futureagi/agents",
     FI_API_KEY: "dummy-fi-api",
     FI_SECRET_KEY: "dummy-fi-secret",
     FI_PROJECT_NAME: "claude-test",

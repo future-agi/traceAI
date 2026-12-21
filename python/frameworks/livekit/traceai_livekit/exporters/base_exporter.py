@@ -23,6 +23,7 @@ from .._recording_attributes import (
     _withhold_recording_failures,
 )
 from .._recording_boundary import _copy_span, _RecordingScope
+from .._transcript import _TranscriptRoot
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,32 @@ def _map_attributes_to_fi_conventions(
     LK_TRANSCRIPTION_DELAY = "lk.transcription_delay"
     LK_END_OF_TURN_DELAY = "lk.end_of_turn_delay"
 
+    # RPC (LiveKit 1.8 uses OTel rpc.method alongside lk.rpc.* co-markers)
+    LK_RPC_METHOD = "rpc.method"
+    LK_RPC_REQUEST_ID = "lk.rpc.request_id"
+    LK_RPC_CALLER_IDENTITY = "lk.rpc.caller_identity"
+    LK_RPC_DESTINATION = "lk.rpc.destination_identity"
+    LK_RPC_PAYLOAD_SIZE = "lk.rpc.payload_size"
+    LK_RPC_CO_MARKERS = (
+        LK_RPC_REQUEST_ID,
+        LK_RPC_CALLER_IDENTITY,
+        LK_RPC_DESTINATION,
+        LK_RPC_PAYLOAD_SIZE,
+    )
+    LK_RPC_PAYLOAD = ("lk.pii.rpc.payload", "lk.rpc.payload")
+    LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response")
+    LK_RPC_ERROR_CODE = "lk.rpc.error_code"
+
+    # SIP (LiveKit 1.8 emits camelCase attributes on session spans)
+    LK_SIP_CALL_ID = "lk.sip.callID"
+    LK_SIP_TRUNK_ID = "lk.sip.trunkID"
+    LK_SIP_CALL_STATUS = "lk.sip.callStatus"
+    LK_SIP_PHONE_NUMBER = ("lk.pii.sip.phoneNumber", "lk.sip.phoneNumber")
+
+    # AMD (Answering Machine Detection)
+    LK_AMD_CATEGORY = "lk.amd.category"
+    LK_AMD_REASON = "lk.amd.reason"
+
     # Standard OTel GenAI
     ATTR_GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
     ATTR_GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
@@ -242,6 +269,38 @@ def _map_attributes_to_fi_conventions(
     if LK_SESSION_OPTIONS in attributes and raw_input_val is None:
          raw_input_val = attributes.get(LK_SESSION_OPTIONS)
 
+    # Case F: User Turn Transcript
+    found, user_transcript = _first(attributes, LK_USER_TRANSCRIPT)
+    if found and _present(user_transcript) and raw_output_val is None:
+        output_val = user_transcript
+        raw_output_val = user_transcript
+
+    # Case G: RPC Span
+    found, rpc_payload = _first(attributes, LK_RPC_PAYLOAD)
+    if found and _present(rpc_payload) and raw_input_val is None:
+        input_val = rpc_payload
+        raw_input_val = rpc_payload
+    found, rpc_response = _first(attributes, LK_RPC_RESPONSE)
+    if found and _present(rpc_response) and raw_output_val is None:
+        output_val = rpc_response
+        raw_output_val = rpc_response
+
+    # Case H: SIP attributes (emitted on session spans in LiveKit 1.8)
+    found, sip_phone = _first(attributes, LK_SIP_PHONE_NUMBER)
+    if found and _present(sip_phone) and raw_input_val is None:
+        input_val = sip_phone
+        raw_input_val = sip_phone
+    sip_status = attributes.get(LK_SIP_CALL_STATUS)
+    if _present(sip_status) and raw_output_val is None:
+        output_val = sip_status
+        raw_output_val = sip_status
+
+    # Case I: AMD (Answering Machine Detection)
+    amd_category = attributes.get(LK_AMD_CATEGORY)
+    if _present(amd_category) and raw_output_val is None:
+        output_val = amd_category
+        raw_output_val = amd_category
+
     # --- Set Input/Output Attributes ---
     if raw_input_val is not None:
         mapped[SpanAttributes.INPUT_VALUE] = _ensure_json_string(raw_input_val)
@@ -279,10 +338,16 @@ def _map_attributes_to_fi_conventions(
     except Exception:
         pass
 
-    # 4. Tools
+    # 4. Tools & LiveKit RPC (require a LiveKit RPC co-marker so unrelated gRPC spans are not typed as TOOL)
+    is_lk_rpc = any(marker in attributes for marker in LK_RPC_CO_MARKERS)
     if LK_FUNCTION_TOOL_NAME in attributes:
         mapped[SpanAttributes.GEN_AI_TOOL_NAME] = attributes.get(LK_FUNCTION_TOOL_NAME)
         mapped["tool_call.function.name"] = attributes.get(LK_FUNCTION_TOOL_NAME) # Standardize
+    elif is_lk_rpc:
+        rpc_method = attributes.get(LK_RPC_METHOD)
+        if _present(rpc_method):
+            mapped[SpanAttributes.GEN_AI_TOOL_NAME] = rpc_method
+            mapped["tool_call.function.name"] = rpc_method
 
     if LK_FUNCTION_TOOLS in attributes:
         # List of available tools provided to LLM
@@ -313,8 +378,13 @@ def _map_attributes_to_fi_conventions(
         LK_TTS_STREAMING, LK_TTS_LABEL,
         LK_EOU_DELAY, LK_EOU_LANGUAGE, LK_TRANSCRIPT_CONFIDENCE, LK_TRANSCRIPTION_DELAY, LK_END_OF_TURN_DELAY,
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
-        LK_FUNCTION_TOOL_IS_ERROR
+        LK_FUNCTION_TOOL_IS_ERROR,
+        LK_RPC_REQUEST_ID, LK_RPC_CALLER_IDENTITY, LK_RPC_DESTINATION, LK_RPC_PAYLOAD_SIZE, LK_RPC_ERROR_CODE,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER,
+        LK_AMD_CATEGORY, LK_AMD_REASON,
     ]
+    if is_lk_rpc:
+        metadata_keys.append(LK_RPC_METHOD)
 
     for key in metadata_keys:
         # A renamed key is a (new name, earlier name) tuple; each name present is recorded as is.
@@ -346,7 +416,9 @@ def _map_attributes_to_fi_conventions(
         # Check based on attribute presence or span name (if available in attributes? No, span name is on the Span object)
         # We infer from unique attributes.
         
-        if LK_FUNCTION_TOOL_NAME in attributes:
+        if LK_FUNCTION_TOOL_NAME in attributes or (
+            is_lk_rpc and _present(attributes.get(LK_RPC_METHOD))
+        ):
             span_kind = "TOOL"
         elif _has(attributes, LK_CHAT_CTX) or ATTR_GEN_AI_REQUEST_MODEL in attributes:
             span_kind = "LLM"
@@ -425,6 +497,8 @@ class BaseMappedSpanExporter(SpanExporter):
             if not original:
                 return span
             mapped = self._convert_attributes(dict(original))
+            if isinstance(span, _TranscriptRoot):
+                mapped["fi.conversation.transcript"] = span._self_transcript
             return span if mapped == original else _copy_span(span, attributes=mapped)
 
         policies = scope.recording_policies if isinstance(scope, _RecordingScope) else (TraceConfig(),)

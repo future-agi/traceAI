@@ -54,9 +54,12 @@ class ExtensionTests(unittest.TestCase):
         roast_version = re.search(r'''^\s*VERSION\s*=\s*["']([^"']+)["']''',
                                   (root / 'ruby/roast/lib/traceai/roast/version.rb').read_text(), re.M).group(1)
         gems = [p for p in release_plan.other_packages(root) if p['ecosystem'] == 'ruby']
+        openai_version = re.search(r"^\s*spec\.version\s*=\s*['\"]([^'\"]+)['\"]",
+                                   (root / 'ruby/traceai-openai/traceai-openai.gemspec').read_text(), re.M).group(1)
         self.assertEqual([(p['name'], p['version'], p['dir'], p['tag']) for p in gems], [
             ('traceai-auto', auto_version, 'ruby', f'ruby-traceai-auto-v{auto_version}'),
             ('traceai-roast', roast_version, 'ruby/roast', f'ruby-traceai-roast-v{roast_version}'),
+            ('traceai-openai', openai_version, 'ruby/traceai-openai', f'ruby-traceai-openai-v{openai_version}'),
         ])
 
     def test_ruby_auto_has_release_please_version_file_and_manifest_entry(self):
@@ -109,9 +112,13 @@ class ExtensionTests(unittest.TestCase):
 
     def test_both_ruby_gems_are_planned_in_the_ruby_ecosystem_without_holds(self):
         gems = [p for p in release_plan.other_packages() if p['ecosystem'] == 'ruby']
-        planned = release_plan.plan(gems, release_plan.load_config(), offline=True)
-        self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-roast'])
+        planned = release_plan.plan(gems, {**release_plan.load_config(), 'skip': {}}, offline=True)
+        self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-openai', 'traceai-roast'])
         self.assertEqual(planned['skipped'], [])
+        # The release config holds both gems by their ruby-scoped names, so no other registry is affected.
+        held = release_plan.plan(gems, release_plan.load_config(), offline=True)
+        self.assertEqual([p['name'] for p in held['ruby']], ['traceai-openai'])
+        self.assertEqual([p['name'] for p in held['skipped']], ['traceai-auto', 'traceai-roast'])
 
     def test_ruby_registry_versions_use_the_public_versions_api(self):
         for name in ('traceai-auto', 'traceai-roast'):
@@ -327,7 +334,7 @@ class ExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'a.whl').write_text('not the old registry wheel')
             env = {'TAG': 'tag', 'NAME': 'a', 'VERSION': '1.0.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'a' * 40, 'REGISTRY_PUBLISHED': 'true'}
-            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a', '--dist', d]), patch.object(github_release, 'release_commits', return_value=(None, None)), patch('subprocess.run', side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
                 github_release.main()
                 command = run.call_args.args[0]
                 self.assertNotIn(str(Path(d) / 'a.whl'), command)
@@ -491,7 +498,18 @@ class ExtensionTests(unittest.TestCase):
                     self.assertLess(names.index(dep), names.index(p['name']))
             workflow = (release_plan.REPO_ROOT / '.github/workflows/release-typescript.yml').read_text()
             self.assertNotIn('matrix:', workflow, 'a matrix would ignore the sorted list order')
-            self.assertIn('npm_release.py publish', workflow)
+            # The build workflow stages and verifies without credentials; one top-level job publishes.
+            self.assertIn('npm_release.py verify', workflow)
+            for forbidden in ('npm_release.py publish', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'id-token:', 'contents: write'):
+                self.assertNotIn(forbidden, workflow)
+            release = (release_plan.REPO_ROOT / '.github/workflows/release.yml').read_text()
+            publish = re.search(r'^  typescript:\n(.*?)(?=^  [\w-]+:\n|\Z)', release, re.M | re.S).group(1)
+            self.assertNotIn('matrix:', publish, 'a matrix would ignore the sorted list order')
+            self.assertIn('npm_release.py publish', publish)
+            self.assertIn('environment: npm-publish', publish)
+            self.assertIn("&& needs.typescript-build.outputs.verified == 'true'", publish)
+            self.assertEqual(release.count('secrets.NPM_TOKEN }}'), 1)
+            self.assertIn('NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}', publish)
 
     def test_real_repo_has_complete_manifest_and_runtime_markers(self):
         root = release_plan.REPO_ROOT

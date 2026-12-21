@@ -129,10 +129,14 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             if getattr(span, "_record_exception", True):
                 self.record_exception(exc_val, escaped=True)
             if getattr(span, "_set_status_on_exception", True):
+                try:
+                    exc_text = str(exc_val)
+                except Exception:
+                    exc_text = f"<unprintable {type(exc_val).__name__}>"
                 self.set_status(
                     Status(
                         status_code=StatusCode.ERROR,
-                        description=f"{type(exc_val).__name__}: {exc_val}",
+                        description=f"{type(exc_val).__name__}: {exc_text}",
                     )
                 )
         self.end()
@@ -162,10 +166,16 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             # Materialize and redact the exact strings that will be exported.
             # Even unchanged text cannot safely delegate to record_exception:
             # another formatting pass can produce new, uninspected content.
-            message = str(exception)
-            stacktrace = "".join(
-                traceback.format_exception(type(exception), exception, exception.__traceback__)
-            )
+            try:
+                message = str(exception)
+            except Exception:
+                message = f"<unprintable {type(exception).__name__}>"
+            try:
+                stacktrace = "".join(
+                    traceback.format_exception(type(exception), exception, exception.__traceback__)
+                )
+            except Exception:
+                stacktrace = f"{type(exception).__name__}: {message}"
             redacted_message = self._self_config.redact_value(message)
             redacted_stacktrace = _with_redacted_messages(
                 self._self_config.redact_value(stacktrace), exception, self._self_config
@@ -317,6 +327,20 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         if ERROR_TYPE not in existing:
             self.set_attribute(ERROR_TYPE, error_type)
 
+    def _fi_agent_source_v1(self, *, mark: bool = False) -> bool:
+        """Optional SDK writer observation, not an unwrap or a write capability.
+
+        Both public FiSpan setters apply masking before writing to the same
+        native span the processor saw. Mark only after that write completes.
+        """
+        observer = sys.modules.get("fi.telemetry._agent_name")
+        if observer is None:
+            return False
+        span = self.__wrapped__
+        if mark:
+            observer.mark_native(span)
+        return bool(observer.automatic(span))
+
     def set_attributes(self, attributes: Dict[str, AttributeValue]) -> None:
         for k, v in attributes.items():
             self.set_attribute(k, v)
@@ -372,6 +396,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         name: str,
         description: Optional[str] = None,
         parameters: Union[str, Dict[str, Any]],
+        tool_call_id: Optional[str] = None,
     ) -> None:
         if self._self_span_kind != TOOL:
             raise ValueError("Cannot set tool attributes on a non-tool span")
@@ -380,8 +405,15 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id=tool_call_id,
             )
         )
+
+    def set_tool_call_id(self, tool_call_id: str) -> None:
+        if self._self_span_kind != TOOL:
+            raise ValueError("Cannot set tool attributes on a non-tool span")
+        if isinstance(tool_call_id, str) and tool_call_id:
+            self.set_attribute(GEN_AI_TOOL_CALL_ID, tool_call_id)
 
 
 # span kinds
@@ -389,3 +421,4 @@ TOOL = FiSpanKindValues.TOOL.value
 
 # span attributes
 GEN_AI_SPAN_KIND = SpanAttributes.GEN_AI_SPAN_KIND
+GEN_AI_TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID

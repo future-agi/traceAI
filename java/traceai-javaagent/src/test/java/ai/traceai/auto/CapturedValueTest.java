@@ -310,11 +310,30 @@ class CapturedValueTest {
         inputs.put("single-quoted json names", "x': ".repeat(40_000));
         inputs.put("a long name before every colon", ("\"" + "n".repeat(120) + "\": ").repeat(1_500));
         inputs.forEach((label, value) -> {
-            String redacted = assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> CapturedValue.redactCredentialPairs(value), label + " is not linear");
+            String redacted = assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> CredentialPairs.redactCredentialPairs(value), label + " is not linear");
             assertTrue(redacted.length() <= value.length() + 64, label);
             String captured = assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> text(value), label + " (as captured) is not bounded");
             assertTrue(captured.length() <= 140_000, label + ": " + captured.length()); // the budget, doubled for the escapes of a JSON string
         });
+    }
+
+    /** The later-'@' search reads the word from i + 3 to whitespace, the end of the text or i + 1024 (i: the ':' of "://"). */
+    @Test void aLaterAtSignIsFoundOnlyInsideItsSeparatorsWord() {
+        String r = CredentialPairs.REDACTED;
+        // '@' at i + 1023 is inside the word; at i + 1024 it is not (i = 1, "u:p/" ends the first 512-character read at '/').
+        assertEquals("s://" + r + "@host", CredentialPairs.redactCredentialPairs("s://u:p/" + "x".repeat(1_016) + "@host"));
+        String outside = "s://u:p/" + "x".repeat(1_017) + "@host";
+        assertEquals(outside, CredentialPairs.redactCredentialPairs(outside));
+        // One word longer than the window, with a separator every 8 characters: the first one within 1021 characters of the '@'
+        // (at 577, the '@' at 1600) takes it.
+        String many = "x://u:p/".repeat(200) + "@h";
+        assertEquals(many.substring(0, 580) + r + "@h", CredentialPairs.redactCredentialPairs(many));
+        // An '@' before i + 3, read for an earlier separator in the same word, is not this separator's.
+        assertEquals("x://p/q@r://s:t/u", CredentialPairs.redactCredentialPairs("x://p/q@r://s:t/u"));
+        // Whitespace ends the word: the '@' after it belongs to the next separator only.
+        assertEquals("x://u:p/q y://" + r + "@h", CredentialPairs.redactCredentialPairs("x://u:p/q y://u:p/q@h"));
+        // An '@' that is the last character of the text.
+        assertEquals("x://" + r + "@", CredentialPairs.redactCredentialPairs("x://u:p/q@"));
     }
 
     // ---- authorization schemes with no name in front ------------------------------------------------------------------------
@@ -502,9 +521,10 @@ class CapturedValueTest {
         }
     }
 
-    /** The catalog's unbounded JWT pattern, run by the backtracking engine, is the reference for the linear scan. */
+    /** The catalog's unbounded JWT pattern, run by the backtracking engine with the shared reference's word boundary (Python's: a
+     *  Unicode letter or number or '_' is a word character), is the reference for the linear scan. */
     private static final String JWT_REFERENCE = "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}";
-    private static final java.util.regex.Pattern JWT_REFERENCE_PATTERN = java.util.regex.Pattern.compile(JWT_REFERENCE);
+    private static final java.util.regex.Pattern JWT_REFERENCE_PATTERN = PrivacyCatalog.pythonPattern(JWT_REFERENCE, 0);
 
     private static String reference(String input) {
         return JWT_REFERENCE_PATTERN.matcher(input).replaceAll(java.util.regex.Matcher.quoteReplacement("<redacted>"));

@@ -524,6 +524,61 @@ class TestIntegration:
         assert exporters
         assert all(exporter._endpoint.startswith("http://127.0.0.1:9/") for exporter in exporters)
 
+    @patch('fi_instrumentation.otel.check_custom_eval_config_exists', return_value=False)
+    def test_register_trace_id_ratio_sampling_distribution(self, _mock_check, clean_env):
+        """register() + TraceIdRatioBased keeps ~rate traces across 0%, 10%, 50%, 75%, 100%."""
+        import uuid
+        from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+        from opentelemetry.sdk.trace.sampling import TraceIdRatioBased
+
+        class _CountingExporter(SpanExporter):
+            def __init__(self):
+                self.trace_ids = []
+
+            def export(self, spans):
+                self.trace_ids.extend(span.context.trace_id for span in spans)
+                return SpanExportResult.SUCCESS
+
+            def shutdown(self):
+                return None
+
+        os.environ["FI_PROJECT_NAME"] = "sampling_test"
+        os.environ["FI_API_KEY"] = "test_key"
+        os.environ["FI_SECRET_KEY"] = "test_secret"
+
+        total_traces = 4000
+        expected_bounds = [
+            (0.0, 0, 0),
+            (0.10, 280, 520),
+            (0.50, 1800, 2200),
+            (0.75, 2800, 3200),
+            (1.0, total_traces, total_traces),
+        ]
+
+        for rate, min_kept, max_kept in expected_bounds:
+            exporter = _CountingExporter()
+            provider = register(
+                project_type=ProjectType.OBSERVE,
+                batch=False,
+                verbose=False,
+                sampler=TraceIdRatioBased(rate),
+                span_exporter=exporter,
+            )
+            try:
+                tracer = provider.get_tracer(__name__)
+                for i in range(total_traces):
+                    with tracer.start_as_current_span(f"op-{i}"):
+                        pass
+            finally:
+                provider.shutdown()
+
+            kept = len(exporter.trace_ids)
+            assert min_kept <= kept <= max_kept, (
+                f"rate={rate}: kept {kept}/{total_traces}, expected [{min_kept}, {max_kept}]"
+            )
+            for tid in exporter.trace_ids[:10]:
+                assert uuid.UUID(int=tid).int == tid
+
     def test_error_handling_network_failure(self, mock_requests):
         """Test error handling for network failures."""
         mock_requests['post'].side_effect = Exception("Network error")
@@ -571,4 +626,46 @@ class TestIntegration:
             thread.join()
         
         # Just verify no major crashes occurred - threading behavior is unpredictable in tests
-        assert len(results) + len(errors) == 2  # Total should equal thread count 
+        assert len(results) + len(errors) == 2  # Total should equal thread count
+def test_register_merges_otel_resource_attributes(monkeypatch):
+    """register() merges OTEL_RESOURCE_ATTRIBUTES without injecting default service.name or telemetry.sdk.*."""
+    monkeypatch.delenv("OTEL_SERVICE_NAME", raising=False)
+    monkeypatch.setenv(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "deployment.environment=staging,fi.custom.source=unit-test",
+    )
+    provider = register(
+        project_name="resource-merge-proj",
+        project_type=ProjectType.OBSERVE,
+        set_global_tracer_provider=False,
+        verbose=False,
+    )
+    try:
+        attrs = dict(provider.resource.attributes)
+        assert attrs.get("deployment.environment") == "staging"
+        assert attrs.get("fi.custom.source") == "unit-test"
+        assert attrs.get(PROJECT_NAME) == "resource-merge-proj"
+        assert "service.name" not in attrs
+        assert not any(key.startswith("telemetry.sdk.") for key in attrs)
+    finally:
+        provider.shutdown()
+
+
+def test_register_explicit_project_name_overrides_otel_resource_attributes(monkeypatch):
+    """Explicit register(project_name=...) takes precedence over OTEL_RESOURCE_ATTRIBUTES."""
+    monkeypatch.setenv(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        f"{PROJECT_NAME}=from-env,service.namespace=from-env-ns",
+    )
+    provider = register(
+        project_name="explicit-project",
+        project_type=ProjectType.OBSERVE,
+        set_global_tracer_provider=False,
+        verbose=False,
+    )
+    try:
+        attrs = dict(provider.resource.attributes)
+        assert attrs.get(PROJECT_NAME) == "explicit-project"
+        assert attrs.get("service.namespace") == "from-env-ns"
+    finally:
+        provider.shutdown()

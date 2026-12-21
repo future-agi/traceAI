@@ -25,11 +25,16 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
 
-        <!-- TraceAI Spring Boot Starter -->
+        <!-- TraceAI Spring Boot Starter + Spring AI -->
         <dependency>
             <groupId>com.futureagi</groupId>
             <artifactId>traceai-spring-boot-starter</artifactId>
-            <version>1.0.0</version>
+            <version>1.4.1</version>
+        </dependency>
+        <dependency>
+            <groupId>com.futureagi</groupId>
+            <artifactId>traceai-spring-ai</artifactId>
+            <version>1.4.1</version>
         </dependency>
 
         <!-- Spring AI OpenAI -->

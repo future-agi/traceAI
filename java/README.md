@@ -53,7 +53,7 @@ For Spring Boot auto-configuration, **add** `traceai-spring-boot-starter` alongs
 </dependency>
 ```
 
-The starter configures traceAI and Spring AI; it does not include the direct OpenAI SDK wrapper used in the quickstart. Keep both traceAI dependencies when calling `TracedOpenAIClient`.
+The starter only creates the `FITracer` bean from Spring Boot properties; it does not instrument Spring AI, the OpenAI SDK, or any other library, and it no longer brings in `traceai-spring-ai` or `spring-ai-core` transitively. Keep both traceAI dependencies when calling `TracedOpenAIClient`. If you are upgrading from `1.4.x` with Spring AI wrappers, add `com.futureagi:traceai-spring-ai` explicitly (or see [`traceai-spring-ai`](traceai-spring-ai/README.md) for native observation).
 
 ### Gradle
 
@@ -266,6 +266,8 @@ traceai:
 
 `allow-insecure-http` lets plaintext `http://` go to a host that is neither literal loopback nor a Future AGI host; it never applies to a Future AGI host and a plaintext send is never proxied. When the target, or `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, may not receive the keys, the starter fails the application context with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason). With `fail-on-refused-transport: false` the context starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either.
 
+When neither `(traceai.base-url` + `traceai.api-key)` nor `traceai.enable-console-exporter` is configured and an application `OpenTelemetry` or `TracerProvider` bean is present (such as Spring Boot's native tracing), `TraceAIAutoConfiguration` borrows that pipeline via `TraceAI.init(config, applicationSdk)` without creating or owning a second exporter or shutting down the application's SDK on context close.
+
 ## Instrumentation modules
 
 Each name below is an artifact in the Maven reactor. Provider/framework dependency versions are pinned in the module POMs and parent properties; this list is not a claim of compatibility with every upstream SDK version.
@@ -295,6 +297,7 @@ Each name below is an artifact in the Maven reactor. Provider/framework dependen
 | Retrieval | Azure AI Search (synchronous SDK 12.x; compilation floor 12.0.3, newest validated 12.1.1) | `traceai-java-azure-search-v12` |
 | Retrieval | PostgreSQL pgvector | `traceai-java-pgvector` |
 | Retrieval | Elasticsearch | `traceai-java-elasticsearch` |
+| Framework | Koog JVM (native OpenTelemetry adapter) | `traceai-java-koog` |
 | Framework | LangChain4j | `traceai-langchain4j` |
 | Framework | Spring AI | `traceai-spring-ai` |
 | Framework | Spring Boot auto-configuration | `traceai-spring-boot-starter` |
@@ -412,6 +415,12 @@ Use [Azure's native OpenTelemetry tracing](https://learn.microsoft.com/azure/dev
 The SDK 12 adapter is a separate module because Azure changed its public paging types. Do not combine the two adapters on one classpath. The 12.x adapter provides text, vector, filtered-vector, and hybrid retrieval; use `unwrap()` for Azure document operations. Existing 11.x constructors and document-operation methods remain unchanged. Use the SDK 12 artifact only after a release containing it is available, or build it locally with the reactor below.
 
 Search methods return lazy `SearchPagedIterable` results. Consume the results to execute the search. Each requested page has a completed `RETRIEVER` span under the context active when you called the search method. `azure_search.result_scope=page` identifies page-level `db.vector.results.count` and `azure_search.top_score`; these are not totals for the query. The captured FI session, user, metadata, and tags belong to the caller, even if another thread or user consumes the results. With SDK 11, reading metadata or iterating again reuses the first page and its trace. SDK 12 does not cache pages: iterating again requests them again, and count/coverage metadata is read from each `SearchPagedResponse`. Both adapters retain the underlying SDK's continuation tokens and replay behavior. Stopping early does not fetch remaining pages or leave an unfinished retrieval span. Query text, filters, and SDK 11 document lookup keys respect `hideInputs`, and error details respect `hideErrorDetails`. These settings apply to traceAI spans; configure Azure's native SDK/HTTP telemetry separately.
+
+### Legacy Azure OpenAI support
+
+`traceai-java-azure-openai` supports `com.azure:azure-ai-openai:1.0.0-beta.16`. `TracedAzureOpenAIClient` traces blocking `getChatCompletions`, `getEmbeddings`, and `getCompletions` plus incremental `getChatCompletionsStream` and `getCompletionsStream` streams; `TracedAzureOpenAIAsyncClient` traces the corresponding `OpenAIAsyncClient` `Mono` and `Flux` publishers. `unwrap()` returns the original client: calls through it do not receive the wrapper's semantic spans. Responses, audio, images, and files are outside this wrapper's coverage. Native Azure HTTP spans, when configured separately, are not a substitute for the wrapper's model, message, and usage attributes.
+
+Microsoft's [Azure OpenAI SDK maintenance notice](https://github.com/Azure/azure-sdk-for-java/blob/5bf21284d74c27d37110169721e0ef2b6de4bc83/sdk/openai/azure-ai-openai/README.md) directs new-feature development to the official OpenAI Java SDK. Keep this wrapper for existing Azure SDK applications; do not substitute `traceai-java-openai` as a drop-in migration. Client types, Azure attribution, streaming, and async behavior must be accounted for separately.
 
 ## Build and test
 

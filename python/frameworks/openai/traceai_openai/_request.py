@@ -6,7 +6,7 @@ from itertools import chain
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterable, Iterator, Mapping, Optional, Tuple
 
-from fi_instrumentation import TraceConfig, get_attributes_from_context
+from fi_instrumentation import REDACTED_VALUE, TraceConfig, get_attributes_from_context
 from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     SpanAttributes,
@@ -21,7 +21,11 @@ from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 from traceai_openai._client_provider import _get_client_provider
 from traceai_openai._deepseek import _DeepSeekChatAccumulator
-from traceai_openai._providers import provider_from_host
+from traceai_openai._providers import (
+    CLOUDFLARE_ENDPOINTS,
+    provider_from_cloudflare,
+    provider_from_host,
+)
 from traceai_openai._privacy import redact, request_credentials, response_credentials, response_output, safe_request
 from traceai_openai._request_context import capture_request_credentials
 from traceai_openai._request_attributes_extractor import _RequestAttributesExtractor
@@ -29,6 +33,7 @@ from traceai_openai._response_accumulator import (
     _ChatCompletionAccumulator,
     _CompletionAccumulator,
     _ResponsesAccumulator,
+    _TranscriptionAccumulator,
     _raw_response_status,
     _response_status,
 )
@@ -73,6 +78,7 @@ class _WithTracer(ABC):
         context_attributes: Iterable[Tuple[str, AttributeValue]],
         extra_attributes: Iterable[Tuple[str, AttributeValue]],
         secrets: Tuple[str, ...] = (),
+        prepare: Optional[Callable[[Any], Tuple[Iterable[Tuple[str, AttributeValue]], Any]]] = None,
     ) -> Iterator[_WithSpan]:
         # Keep primary attributes so finalization can restore them after optional
         # details: OTel's bounded attribute map evicts the oldest entries.
@@ -83,6 +89,17 @@ class _WithTracer(ABC):
         except Exception:
             logger.exception("Failed to start span")
             span = INVALID_SPAN
+        if prepare is not None:
+            # Attachment capture needs the emitted span, and admitted media must be
+            # projected out of content attributes, so those are set after capture.
+            try:
+                deferred, extra_attributes = prepare(span)
+                deferred = {key: redact(value, secrets) for key, value in deferred}
+                if deferred:
+                    span.set_attributes(deferred)
+                initial_attributes.update(deferred)
+            except Exception:
+                logger.exception("Failed to set request attributes")
         with trace_api.use_span(
             span,
             end_on_exit=False,
@@ -109,6 +126,7 @@ class _WithOpenAI(ABC):
         "_response_attributes_extractor",
         "_response_accumulator_factories",
         "_config",
+        "_attachments",
     )
 
     def __init__(
@@ -116,11 +134,14 @@ class _WithOpenAI(ABC):
         openai: ModuleType,
         *args: Any,
         config: Optional[TraceConfig] = None,
+        attachments: Any = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._openai = openai
         self._config = config if config is not None else TraceConfig()
+        # Provider-owned shared attachment manager, or None (no capture, no imports).
+        self._attachments = attachments
         self._stream_types = (openai.Stream, openai.AsyncStream)
         self._request_attributes_extractor = _RequestAttributesExtractor(openai=openai)
         self._response_attributes_extractor = _ResponseAttributesExtractor(
@@ -151,6 +172,54 @@ class _WithOpenAI(ABC):
             openai.types.responses.response.Response: responses_accumulator,
         }
 
+    def _request_media(self, options: Any) -> Any:
+        """Per-call attachment state for media routes; None leaves tracing unchanged."""
+        if self._attachments is None:
+            return None
+        try:
+            from traceai_openai._attachments import request_media
+
+            return request_media(self._attachments, options, self._config)
+        except Exception:
+            logger.debug("Attachment capture unavailable", exc_info=True)
+            return None
+
+    def _span_arguments(
+        self, instance: Any, cast_to: type, request_parameters: Mapping[str, Any], media: Any,
+        holder: dict,
+    ) -> dict:
+        if media is None:
+            return dict(
+                attributes=chain(
+                    self._get_attributes_from_instance(instance, request_parameters),
+                    self._get_attributes_from_request(
+                        cast_to=cast_to,
+                        request_parameters=request_parameters,
+                    ),
+                ),
+                extra_attributes=self._get_extra_attributes_from_request(
+                    cast_to=cast_to,
+                    request_parameters=request_parameters,
+                ),
+            )
+
+        def prepare(span: Any) -> Tuple[Iterable[Tuple[str, AttributeValue]], Any]:
+            projected = media.capture_input(span, request_parameters)
+            holder["request_parameters"] = projected
+            return (
+                self._get_attributes_from_request(cast_to=cast_to, request_parameters=projected),
+                self._get_extra_attributes_from_request(cast_to=cast_to, request_parameters=projected),
+            )
+
+        return dict(
+            attributes=chain(
+                self._get_attributes_from_instance(instance, request_parameters),
+                ((SpanAttributes.GEN_AI_SPAN_KIND, self._get_span_kind(cast_to=cast_to)),),
+            ),
+            extra_attributes=(),
+            prepare=prepare,
+        )
+
     def _get_span_kind(self, cast_to: type) -> str:
         return (
             FiSpanKindValues.EMBEDDING.value
@@ -169,6 +238,24 @@ class _WithOpenAI(ABC):
     def _get_attributes_from_instance(
         self, instance: Any, request_parameters: Mapping[str, Any]
     ) -> Iterator[Tuple[str, AttributeValue]]:
+        client_provider = _get_client_provider(instance)
+        base_url = getattr(instance, "base_url", None)
+        host = getattr(base_url, "host", None)
+        host = host.lower().rstrip(".") if isinstance(host, str) else None
+        if client_provider is None and host in CLOUDFLARE_ENDPOINTS:
+            # Keep the gateway distinct from the inference provider. Never export
+            # the full URL: its path/query/userinfo can contain IDs or credentials.
+            yield SpanAttributes.SERVER_ADDRESS, host
+            if (port := getattr(base_url, "port", None)) is not None:
+                yield SpanAttributes.SERVER_PORT, port
+            provider = provider_from_cloudflare(
+                host=host,
+                path=base_url.path,
+                model=request_parameters.get("model"),
+            )
+            if provider is not None:
+                yield SpanAttributes.GEN_AI_PROVIDER_NAME, provider
+            return
         yield SpanAttributes.GEN_AI_PROVIDER_NAME, self._provider_for_instance(instance)
         try:
             # Host attribution alone does not make a plain OpenAI client Azure-specific.
@@ -200,6 +287,9 @@ class _WithOpenAI(ABC):
         request_parameters: Mapping[str, Any],
     ) -> Iterator[Tuple[str, AttributeValue]]:
         yield SpanAttributes.GEN_AI_SPAN_KIND, self._get_span_kind(cast_to=cast_to)
+        extractor = getattr(self, "_response_attributes_extractor", None)
+        if extractor is not None and extractor.is_transcription_type(cast_to):
+            yield SpanAttributes.GEN_AI_OPERATION_NAME, "transcription"
         # Record the requested model up front so streamed and failed calls carry it;
         # a successful non-streamed response overwrites it with the served model.
         if isinstance(model := request_parameters.get("model"), str) and model:
@@ -231,11 +321,31 @@ class _WithOpenAI(ABC):
     ) -> Iterator[Tuple[str, AttributeValue]]:
         # Secondary attributes should be added after input and output to ensure
         # that input and output are not dropped if there are too many attributes.
+        extractor = getattr(self, "_response_attributes_extractor", None)
+        if extractor is not None and extractor.is_transcription_type(cast_to):
+            # The prompt is already input.value. Older fi-core releases do not
+            # mask invocation parameters with hide_inputs, so do not duplicate it.
+            request_parameters = {
+                key: value for key, value in request_parameters.items()
+                if key not in ("prompt", "file")
+            }
         try:
-            yield from self._request_attributes_extractor.get_attributes_from_request(
+            for key, value in self._request_attributes_extractor.get_attributes_from_request(
                 cast_to=cast_to,
                 request_parameters=request_parameters,
-            )
+            ):
+                # Older supported core releases do not mask invocation parameters
+                # with hide_inputs. extra_body may carry arbitrary private values.
+                responses_mod = getattr(self._openai.types, "responses", None)
+                responses_type = getattr(responses_mod, "Response", None)
+                if (
+                    self._config.hide_inputs
+                    and responses_type is not None
+                    and cast_to is responses_type
+                    and key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS
+                ):
+                    value = REDACTED_VALUE
+                yield key, value
         except Exception:
             logger.exception(
                 f"Failed to get extra attributes from request options of "
@@ -257,6 +367,7 @@ class _WithOpenAI(ABC):
         request_parameters: Mapping[str, Any],
         instance: Any = None,
         request_options: Any = None,
+        media: Any = None,
     ) -> Any:
         """
         Monkey-patch the response object to trace the stream, or finish tracing if the response is
@@ -295,6 +406,16 @@ class _WithOpenAI(ABC):
                     response_attributes_extractor=extractor,
                     config=self._config,
                 )
+
+        if self._response_attributes_extractor.is_transcription_type(cast_to):
+            response_accumulator = _TranscriptionAccumulator(
+                request_parameters=request_parameters,
+                response_attributes_extractor=self._response_attributes_extractor,
+            )
+
+        if media is not None and isinstance(response_accumulator, _ResponsesAccumulator):
+            # Streamed Responses: only the terminal response.completed event the application consumed.
+            response_accumulator.observe_media(media.capture_output, media.project_output)
 
         def on_parse(parsed: Any) -> Any:
             if self._is_streaming(parsed):
@@ -336,6 +457,8 @@ class _WithOpenAI(ABC):
                     except Exception:
                         body = None
                     status = _raw_response_status(body)
+            if media is not None:
+                telemetry_output = self._media_output(media, parsed, telemetry_output)
             add_io_to_span_attributes(with_span, None, telemetry_output, config=self._config)
             _finish_tracing(
                 status=status,
@@ -358,6 +481,8 @@ class _WithOpenAI(ABC):
                     _AsyncRawResponse if iscoroutinefunction(response.parse) else _RawResponse
                 )
             raw = raw_wrapper(response, with_span, response_accumulator, on_parse)
+            if media is not None and media.route == "speech":
+                raw._self_media = media
             if isinstance(response, LegacyAPIResponse):
                 # Preserve eager legacy non-stream telemetry. Stream parse caches
                 # remain SDK-owned, and every later explicit parse type is traced.
@@ -376,6 +501,20 @@ class _WithOpenAI(ABC):
                     raw._trace_parsed(parsed)
             return raw
         return on_parse(response)
+
+    def _media_output(self, media: Any, parsed: Any, telemetry_output: Any) -> Any:
+        """Capture output media; telemetry carries fi-attachment URIs only for admitted positions."""
+        try:
+            captured = media.capture_output(parsed)
+            if captured and media.route == "responses" and telemetry_output is not None:
+                body = response_output(telemetry_output, self._config)
+                output_text = getattr(telemetry_output, "output_text", None)
+                if output_text:
+                    body = {"output_text": output_text, **body}
+                return media.project_output(body)
+        except Exception:
+            logger.debug("Failed to capture response attachments", exc_info=True)
+        return telemetry_output
 
     def _raw_embeddings_json(self, response: CreateEmbeddingResponse) -> str:
         """The raw embeddings response; vectors are replaced by their dimension
@@ -414,53 +553,42 @@ class _Request(_WithTracer, _WithOpenAI):
             cast_to, request_parameters = _parse_request_args(args)
             secrets = request_credentials(instance, args[1], request_parameters)
             request_parameters = safe_request(request_parameters)
-            # Extract input data more robustly
-            input_data = (
-                request_parameters.get("messages")
-                or request_parameters.get("prompt")
-                or request_parameters.get("input")
-            )
             llm_tools = request_parameters.get("tools")
             span_name: str = cast_to.__name__.split(".")[-1]
+            media = self._request_media(args[1])
         except Exception:
             logger.exception("Failed to parse request args")
             return wrapped(*args, **kwargs)
 
-        with self._start_as_current_span(
-            span_name=span_name,
-            secrets=secrets,
-            attributes=chain(
-                self._get_attributes_from_instance(instance, request_parameters),
-                self._get_attributes_from_request(
-                    cast_to=cast_to,
-                    request_parameters=request_parameters,
-                ),
-            ),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._get_extra_attributes_from_request(
-                cast_to=cast_to,
-                request_parameters=request_parameters,
-            ),
-        ) as with_span:
-            # Add input data to span attributes before the request
-            with_span.set_attribute(
-                SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+        holder: dict = {}
+        try:
+            span_cm = self._start_as_current_span(
+                span_name=span_name,
+                secrets=secrets,
+                context_attributes=get_attributes_from_context(),
+                **self._span_arguments(instance, cast_to, request_parameters, media, holder),
             )
-            add_io_to_span_attributes(with_span, input_data, None)
+        except Exception:
+            logger.exception("Failed to initialize OpenAI tracing span; proceeding without tracing")
+            return wrapped(*args, **kwargs)
+
+        with span_cm as with_span:
+            try:
+                # Telemetry-only parameters: admitted media is replaced by fi-attachment URIs.
+                request_parameters = holder.get("request_parameters", request_parameters)
+                input_data = _input_data(request_parameters)
+                # Add input data to span attributes before the request
+                with_span.set_attribute(
+                    SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+                )
+                add_io_to_span_attributes(with_span, input_data, None)
+            except Exception:
+                logger.exception("Failed to set OpenAI request span attributes; proceeding with request")
             try:
                 with capture_request_credentials(instance, with_span):
                     response = wrapped(*args, **kwargs)
                 with_span.add_secrets(request_credentials(instance, None, {}))
                 with_span.add_secrets(response_credentials(response))
-
-                return self._finalize_response(
-                    response=response,
-                    with_span=with_span,
-                    cast_to=cast_to,
-                    request_parameters=request_parameters,
-                    instance=instance,
-                    request_options=args[1],
-                )
             except BaseException as e:
                 with_span.add_secrets(request_credentials(instance, getattr(e, "request", None), {}))
                 status = trace_api.Status(
@@ -470,6 +598,20 @@ class _Request(_WithTracer, _WithOpenAI):
                 with_span.record_exception(e)
                 with_span.finish_tracing(status=status)
                 raise
+            try:
+                return self._finalize_response(
+                    response=response,
+                    with_span=with_span,
+                    cast_to=cast_to,
+                    request_parameters=request_parameters,
+                    instance=instance,
+                    request_options=args[1],
+                    media=media,
+                )
+            except Exception:
+                logger.exception("Failed to finalize OpenAI response span; returning raw response")
+                with_span.finish_tracing()
+                return response
 
 
 class _AsyncRequest(_WithTracer, _WithOpenAI):
@@ -486,39 +628,37 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
             cast_to, request_parameters = _parse_request_args(args)
             secrets = request_credentials(instance, args[1], request_parameters)
             request_parameters = safe_request(request_parameters)
-            # Extract input data more robustly
-            input_data = (
-                request_parameters.get("messages")
-                or request_parameters.get("prompt")
-                or request_parameters.get("input")
-            )
             llm_tools = request_parameters.get("tools")
 
             span_name: str = cast_to.__name__.split(".")[-1]
+            media = self._request_media(args[1])
         except Exception:
             logger.exception("Failed to parse request args")
             return await wrapped(*args, **kwargs)
-        with self._start_as_current_span(
-            span_name=span_name,
-            secrets=secrets,
-            attributes=chain(
-                self._get_attributes_from_instance(instance, request_parameters),
-                self._get_attributes_from_request(
-                    cast_to=cast_to,
-                    request_parameters=request_parameters,
-                ),
-            ),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._get_extra_attributes_from_request(
-                cast_to=cast_to,
-                request_parameters=request_parameters,
-            ),
-        ) as with_span:
-            # Add input data to span attributes before the request
-            with_span.set_attribute(
-                SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+        holder: dict = {}
+        try:
+            span_cm = self._start_as_current_span(
+                span_name=span_name,
+                secrets=secrets,
+                context_attributes=get_attributes_from_context(),
+                **self._span_arguments(instance, cast_to, request_parameters, media, holder),
             )
-            add_io_to_span_attributes(with_span, input_data, None)
+        except Exception:
+            logger.exception("Failed to initialize async OpenAI tracing span; proceeding without tracing")
+            return await wrapped(*args, **kwargs)
+
+        with span_cm as with_span:
+            try:
+                # Telemetry-only parameters: admitted media is replaced by fi-attachment URIs.
+                request_parameters = holder.get("request_parameters", request_parameters)
+                input_data = _input_data(request_parameters)
+                # Add input data to span attributes before the request
+                with_span.set_attribute(
+                    SpanAttributes.GEN_AI_TOOL_DEFINITIONS, safe_json_dumps(llm_tools)
+                )
+                add_io_to_span_attributes(with_span, input_data, None)
+            except Exception:
+                logger.exception("Failed to set async OpenAI request span attributes; proceeding with request")
             try:
                 with capture_request_credentials(instance, with_span):
                     response = await wrapped(*args, **kwargs)
@@ -545,6 +685,7 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
                     request_parameters=request_parameters,
                     instance=instance,
                     request_options=args[1],
+                    media=media,
                 )
             except Exception:
                 logger.exception(
@@ -552,6 +693,14 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
                 )
                 with_span.finish_tracing()
         return response
+
+
+def _input_data(request_parameters: Mapping[str, Any]) -> Any:
+    return (
+        request_parameters.get("messages")
+        or request_parameters.get("prompt")
+        or request_parameters.get("input")
+    )
 
 
 def _parse_request_args(
@@ -563,17 +712,48 @@ def _parse_request_args(
     # https://github.com/openai/openai-python/blob/f1c7d714914e3321ca2e72839fe2d132a8646e7f/src/openai/_base_client.py#L846-L847  # noqa: E501
     cast_to: type = args[0]
     json_data = getattr(args[1], "json_data", None)
-    if include_extra_body and (extra_json := getattr(args[1], "extra_json", None)) is not None:
+    extra_json = getattr(args[1], "extra_json", None)
+    is_responses = False
+    try:
+        from openai.types.responses import Response
+
+        is_responses = cast_to is Response
+    except Exception:
+        pass
+    if (include_extra_body or is_responses) and isinstance(extra_json, Mapping):
         # Mirror the SDK's shallow extra_body merge without mutating its options.
-        # Opt in only for completion validation; exported metadata stays unchanged.
+        # Keep extra_body tools out of exported request metadata; _privacy.request_credentials
+        # inspects options.extra_json["tools"] directly for credential redaction.
+        extra_overlay = (
+            extra_json
+            if include_extra_body
+            else {key: value for key, value in extra_json.items() if key != "tools"}
+        )
         if json_data is None:
-            json_data = extra_json
-        elif isinstance(json_data, Mapping) and isinstance(extra_json, Mapping):
             json_data = {
-                key: value for key, value in {**json_data, **extra_json}.items()
+                key: value for key, value in extra_overlay.items()
+                if not isinstance(value, Omit)
+            }
+        elif isinstance(json_data, Mapping):
+            json_data = {
+                key: value for key, value in {**json_data, **extra_overlay}.items()
                 if not isinstance(value, Omit)
             }
     request_parameters: Mapping[str, Any] = json_data if isinstance(json_data, Mapping) else {}
+    # The SDK applies extra_body after json_data. Honor a model override so a
+    # dynamic Cloudflare route is never labelled from the superseded argument.
+    if (
+        not (include_extra_body or is_responses)
+        and isinstance(extra_json, Mapping)
+        and "model" in extra_json
+    ):
+        if isinstance(extra_json["model"], Omit):
+            request_parameters = {
+                key: value for key, value in request_parameters.items()
+                if key != "model"
+            }
+        else:
+            request_parameters = {**request_parameters, "model": extra_json["model"]}
     # FIXME: Because request parameters is just a Mapping, it can contain any value as long as it
     # serializes correctly in an HTTP request body. For example, Enum values may be present if a
     # third-party library puts them there. Enums can turn into their intended string values via

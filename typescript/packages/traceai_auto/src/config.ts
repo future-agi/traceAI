@@ -7,7 +7,7 @@ import type { PrivacyOptions as TraceConfigOptions } from "./export-privacy";
 import { compileOutgoingPolicy, type OutgoingPolicy, type OutgoingPropagationMode } from "./outgoing-policy";
 
 export interface Options {
-  /** Allows FI keys in plaintext to a self-hosted base URL that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same); never through a proxy. */
+  /** Allows FI keys in plaintext to any self-hosted base URL that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same; loopback and private hosts need no setting); outranks FI_ALLOW_INSECURE_HTTP=0; never through a proxy. */
   allowInsecureHttp?: boolean;
   /**
    * An http:// or https:// proxy for exports and checks that carry FI keys to an https destination (FI_HTTPS_PROXY does the same; this wins). The SDK opens

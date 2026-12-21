@@ -8,6 +8,10 @@ For **zero-code Node.js tracing**, start with [`@traceai/auto`](https://github.c
 
 Use **`@traceai/fi-core`** when you want to configure the provider, create custom spans or register instrumentors yourself. Do not add a second provider or duplicate instrumentation to an app already using the auto preload. Application-owned OpenTelemetry exporters keep their own privacy policies.
 
+A raw `fi.context.session_id` on a JavaScript span is not a verified Hub session receipt. Explicit attributes, including attributes forwarded by an instrumentor, remain subject to credential redaction at the FI export boundary. The TypeScript consumption client does not currently produce verified Hub session receipts. This does not change the separate typed `session.id` tracing API.
+
+Skill and context scope attributes are opt-in. Pass `runtimeAttributes: true` to `register()` (or to the provider), or put a `FutureAGIRuntimeAttributesSpanProcessor` in your own `spanProcessors`. Without either, no runtime processor is installed and spans, contexts and exports are unchanged. `FI_SKILLS_TRACING=off` or `load_only` turns stamping off on a provider that opted in.
+
 ## Overview
 
 `@traceai/fi-core` provides a comprehensive tracing solution built on OpenTelemetry that's specifically designed for AI applications. It offers custom span exporters, evaluation tags, and seamless integration with the TraceAI platform for observability and performance monitoring.
@@ -77,7 +81,7 @@ const tracerProvider = register({
 
 ### Async spans and shutdown
 
-`register()` installs the global tracer provider and a Node.js async context manager when you do not already have one. Parent spans, session context and tracing suppression then survive `await`. An existing application context manager is reused.
+`register()` installs the global tracer provider, a Node.js async context manager and W3C trace-context propagation when they are not already configured. Parent spans, session context and tracing suppression then survive `await`; incoming `traceparent` headers can be extracted. Existing application context managers and propagators are preserved.
 
 ```typescript
 import { register, ProjectType } from '@traceai/fi-core';
@@ -253,9 +257,9 @@ The evaluation system provides comprehensive AI model assessment capabilities:
 - `FI_API_KEY` / `FI_SECRET_KEY` are sent only to the Future AGI endpoint: a `futureagi.com` host, or the endpoint `FI_BASE_URL` (or the default) selects, including a self-hosted one. For any other `endpoint`, pass the headers it needs in `headers`; they are sent exactly as given. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` apply to exporters for other collectors, not to the Future AGI endpoint.
 - An exporter's target is its `endpoint` or the standard OTLP `url`; passing both is an error unless they name the same host and port. Whether a target is Future AGI is decided on the host the exporter dials. The custom eval checks (`evalTags`, `checkCustomEvalConfigExists`, `checkCustomEvalTemplateExists`) also send the keys only to a Future AGI base, and check the base `FI_BASE_URL` (or the default) selects when you pass any other endpoint.
 - Self-hosted collector without `FI_BASE_URL`: `register({ endpoint })` sends no authentication, because the endpoint is not known to be Future AGI. Set `FI_BASE_URL` to the deployment's base URL to send the FI keys there, or pass the headers it needs in `headers`.
-- Self-hosted `http://` collector: a plaintext `FI_BASE_URL` or `endpoint` that carries FI keys is refused, so no traces are exported, unless `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp: true` is set. Literal loopback (`localhost`, `127.0.0.1`, `::1`) needs no setting, and a Future AGI host (`futureagi.com`) always needs `https://`.
-- Every send that can carry FI keys is judged at the send, on the final URL and the final headers or metadata: a key header the decision did not add (a lone `x-api-key` or `x-secret-key` header or gRPC metadata entry makes a send key-carrying whatever its value, and is judged by the same destination rules as a complete pair: plaintext to a host other than literal loopback needs `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp`, a Future AGI host is refused for plaintext, and a proxy is refused), an FI key value under another header name, a plaintext request the rules refuse, a plaintext request through a proxy and a redirect answer are refused with a value-free error, and nothing is sent. Key-carrying sends use fi-core's own transport (see Transport): a `dispatcher` option is refused with `FI_DISPATCHER_UNKNOWN`.
-- A plaintext request that carries FI keys, loopback included (`FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp: true` only decide the opt-in for hosts other than loopback), is sent direct, not through a proxy: an HTTP exporter sends through fi-core's own transport, a gRPC exporter's channel is created with proxies off, and the deprecated exporter, the eval checks and the OTLP HTTP exporter send with fi-core's own undici transport. It is refused with `FI_PLAINTEXT_PROXIED` when Node's environment-proxy switch (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`) was on at process start. A request that carries FI keys does not follow a redirect.
+- Self-hosted `http://` collector: a plaintext `FI_BASE_URL` or `endpoint` that carries FI keys is allowed by default to literal loopback (`localhost`, `127.0.0.1`, `::1`) and to a private host, judged on the host as written with no DNS lookup: a literal IP in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`, a single-label name (`collector`; not a numeric spelling such as `2130706433`), a name ending in `.svc.cluster.local`, `.internal` or `.home.arpa`, or exactly `<service>.<namespace>.svc`. Any other host (`.local`, link-local and `100.64.0.0/10` addresses, a trailing dot, other names and addresses) is refused, so no traces are exported, unless `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp: true` is set. `FI_ALLOW_INSECURE_HTTP=0` is strict mode: loopback only, unless `allowInsecureHttp: true` is passed. A Future AGI host (`futureagi.com`) always needs `https://`.
+- Every send that can carry FI keys is judged at the send, on the final URL and the final headers or metadata: a key header the decision did not add (a lone `x-api-key` or `x-secret-key` header or gRPC metadata entry makes a send key-carrying whatever its value, and is judged by the same destination rules as a complete pair: plaintext to a host other than literal loopback or a private host needs `FI_ALLOW_INSECURE_HTTP=1` or `allowInsecureHttp`, a Future AGI host is refused for plaintext, and a proxy is refused), an FI key value under another header name, a plaintext request the rules refuse, a plaintext request through a proxy and a redirect answer are refused with a value-free error, and nothing is sent. Key-carrying sends use fi-core's own transport (see Transport): a `dispatcher` option is refused with `FI_DISPATCHER_UNKNOWN`.
+- A plaintext request that carries FI keys, loopback included (the private-host default, `FI_ALLOW_INSECURE_HTTP` and `allowInsecureHttp` only decide hosts other than loopback), is sent direct, not through a proxy: an HTTP exporter sends through fi-core's own transport, a gRPC exporter's channel is created with proxies off, and the deprecated exporter, the eval checks and the OTLP HTTP exporter send with fi-core's own undici transport. It is refused with `FI_PLAINTEXT_PROXIED` when Node's environment-proxy switch (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`) was on at process start. A request that carries FI keys does not follow a redirect.
 - **Transport.** Key-carrying sends use fi-core's own pinned transport: `undici` 6.29.1, a dependency of the package, with an `Agent` of its own for direct sends. An application's global dispatcher (including one a library such as `@openai/agents` installs, or one set with the `undici` package's `setGlobalDispatcher`), `globalThis.fetch` wrappers, APM wrappers of `fetch`, mocks and polyfills are not used for these sends and do not see them; the application's own requests are unaffected: loading the SDK does not change the application's own `fetch`, its global dispatcher or the undici global slot. A send that carries no key goes direct and never reads the proxy setting. TLS verification is always on: `NODE_TLS_REJECT_UNAUTHORIZED=0` and an application's `requestTls` or `connect` option do not apply to them. A `dispatcher` option passed on a key-carrying send is refused with `FI_DISPATCHER_UNKNOWN`, whatever the dispatcher is called or looks like. The OTLP HTTP exporter sends through the same transport: the package replaces the exporter's own send, keeping its retry layer, compression and timeout, so no global agent, proxy or dispatcher of the application is used. The deprecated `HTTPSpanExporter` and the eval checks send through it as well. Code that runs before the SDK loads can still tamper with modules; that is out of scope. Subscribers to undici `diagnostics_channel` events (an APM agent that subscribes to them, for example) can see the request headers of these sends, the keys included.
 - **Node's environment-proxy switch.** Node's environment-proxy switch (`NODE_USE_ENV_PROXY=1`, the flag `--use-env-proxy`, or that flag in `NODE_OPTIONS`) is read once, when the package loads, as Node reads it: only the value `1` counts (`true`, `TRUE` and `yes` do not), and a value set later in the process does not turn it on. With the switch on, `HTTPS_PROXY` and `NO_PROXY` choose the SDK's https proxy (see the proxy setup), and a plaintext request that carries keys is refused with `FI_PLAINTEXT_PROXIED`. gRPC channels that carry keys in plaintext are created with proxies off.
 - **Proxy setup.** Exporting behind an https proxy: set `FI_HTTPS_PROXY` (or the `httpsProxy` option, which wins over it) to an `http://` or `https://` proxy URL, or start Node with `NODE_USE_ENV_PROXY=1` and set `HTTPS_PROXY` (`https_proxy`, as Node reads it) and `NO_PROXY`, which are read once when the package loads, with Node's NO_PROXY rule. The SDK opens its own CONNECT tunnel, for https destinations only; the destination's certificate is always verified, and so is the proxy's own for an `https://` proxy. `FI_HTTPS_PROXY` and `httpsProxy` apply whatever `NO_PROXY` says. A proxy URL with any other scheme is refused with `FI_PROXY_UNSUPPORTED`. Credentials in the proxy URL go to the proxy as `Proxy-Authorization` and travel unencrypted to an `http://` proxy. The proxy URL and its credentials are not logged, reported or exported. A send that carries no key (an exporter for your own collector with no Future AGI key anywhere in play) goes direct with fi-core's own agent and is not subject to the proxy rules. A plaintext destination is refused with `FI_PLAINTEXT_PROXIED` while a proxy is configured, loopback included. gRPC does not use `FI_HTTPS_PROXY` or `httpsProxy`: a plaintext gRPC channel is created with proxies off, and a gRPC channel with TLS reads the proxy variables as `@grpc/grpc-js` reads them.
@@ -305,6 +309,34 @@ span.setAttributes({
 
 span.end();
 ```
+
+## TanStack AI
+
+TanStack AI creates the spans with its own `otelMiddleware`. The `@traceai/fi-core/tanstack` subpath supplies the options for that middleware and an isolated Future AGI provider, so you don't add a second instrumentation:
+
+```ts
+import { chat } from "@tanstack/ai";
+import { otelMiddleware } from "@tanstack/ai/middlewares/otel";
+import { flushTraces, registerTanStackTracing, tanStackOtelOptions } from "@traceai/fi-core/tanstack";
+
+const provider = registerTanStackTracing({ projectName: "my-chatbot" });
+const tracer = provider.getTracer("tanstack-ai");
+
+const stream = chat({
+  adapter,
+  messages,
+  threadId, // optional: an opaque conversation id
+  middleware: [otelMiddleware(tanStackOtelOptions(tracer, { threadIdAsSession: Boolean(threadId) }))],
+});
+```
+
+- **Privacy.** Messages, tool arguments and results, error text and stack traces are not exported by default. `captureContent: true` exports content and error text through your `redact` function; a redactor that throws yields `[redaction_failed]`. Stack traces are never exported.
+- **Tokens are counted once.** TanStack also writes the sum of every model call's usage onto the chat span. In the Future AGI export only, that sum moves to `tanstack.ai.root_usage.*` when the model-call spans carry usage. Other exporters on the same provider receive TanStack's spans with the Future AGI enrichment attributes, and the root keeps its usage there.
+- **Sessions.** `threadIdAsSession: true` exports the `threadId` you pass to `chat()` as `session.id`. Use an opaque id, never an email address or user name.
+- **Existing OpenTelemetry apps.** `registerTanStackTracing()` never replaces the global provider, and each chat starts a new trace unless you pass `joinActiveTrace: true`. To export through a provider you already own instead, wrap your exporter: `new TransformingSpanExporter(exporter, normalizeTanStackSpan)`.
+- **Serverless.** `await flushTraces(provider)` waits at most 2 seconds and never throws. In a long-lived server, call `shutdownTraces(provider)` when the process stops.
+
+To test against packed builds (floor `@tanstack/ai` 0.69.0 with OpenTelemetry SDK 2.0.1, and current 1.0.1 with SDK 2.12.0), prepare a fixture with `node test/install-tanstack-fixture.cjs DIR floor|current CORE_TGZ SEMCONV_TGZ`, then run `TANSTACK_FIXTURE=DIR pnpm test:tanstack`.
 
 ## Development
 
@@ -492,6 +524,36 @@ and `spanProcessors` selects an explicit SDK policy. Manual SDK owners
 must await `provider.forceFlush()` or `provider.shutdown()` before explicitly
 terminating the process; the auto agent manages its own bounded exit/signal drain.
 
+**Credential pairs in text.** Every exported string and every object key goes through the
+shared credential pair rule, after registered secrets and the catalog's value shapes. When a
+credential name is followed by `=`, `:` or `%3D`, its value is replaced with `<redacted>` (written
+bare, as in `password=<redacted>`) up to the end of the value: the next pair (`, name=`, `; name:`
+or ` name=`), the end of the line for `Cookie`, `Set-Cookie`, `Authorization` and
+`Proxy-Authorization`, or the end of the text. A credential name is a name the catalog's patterns
+match, or one whose whole name or segment is a vocabulary word: `pwd`, `pass`, `passphrase`,
+`passwd`, `passcode` or `pin` (`dbPass`, `user-pin`, `X-Pin`); this holds at every site, including
+headers, query, fragment and URL path pairs, JSON and object keys and attribute keys. The rule
+reads `name=value`, `name: value`, quoted names (`"name": value`, `'name'=value`, `\"name\"` and
+`&quot;name&quot;`), command-line flags (`--name value`, `-name value`, `-Dname=value`) and bracket
+names (`user[password]=` and its percent-encoded form). After a quoted name, a quoted string value
+ends at its closing quote, and a number, `true`, `false` or `null` ends before `,`, `}`, `]` or the
+end of the text; any other value runs to the end of the value. A name the rule cannot read in full
+is treated as a credential name and its value is replaced: a name longer than its 128-character
+window, a name after more than 8 `?` marks, or a name separated from its `=` or `:` by anything but
+up to 8 plain spaces (a tab, a line break, an encoded space such as `%20`, or a JSON escape such as
+`\t`).
+
+In URLs, a credential-named pair is replaced in the query, after the `#`, after a second `?` and in
+a path segment (`/password=…/`, `;password=…`, `%3D`). In a whole URL value the pair rule then reads
+the URL text and skips only the spans the catalog already replaced; in free text a URL is text like
+any other. URL and data URI tokens end at the shared whitespace set (U+0085 and U+001C–U+001F are
+whitespace, U+FEFF is not), and in free text a data URI's continuation line belongs to it only when
+its `=` characters are trailing base64 padding. Object keys equal after scrubbing collapse to the
+first key, in its place, with the value `<redacted>`. A path, key or pair name of more than 32
+components (`limits.max_depth`) is not read: the whole exported value becomes `<redacted>`. These
+behaviours are the shared fixtures in `spec/auto-instrumentation/privacy-fixtures.json`, which this
+package's tests run in full with no SDK-specific expectation.
+
 When an applicable `FI_HIDE_*` / `traceConfig` policy replaces a value or JSON
 member with `__REDACTED__`, that fixed marker takes precedence over catalog media
 omission markers, including during recursive JSON/array scrubbing and re-export.
@@ -537,7 +599,9 @@ plus the resumed and forked-from session ids `claude_agent.resume_session_id`,
 as application spans that `@traceai/auto` forwards, keep the credential name rule
 for these keys, so a session-named value on them is exported as `<redacted>`.
 Their values are still never registered as secrets, so an FI span with the same
-session id keeps it.
+session id keeps it. On FI tracer spans the session id also appears as
+`gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
+the span's `session.id` is exported as that `session.id` is.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,

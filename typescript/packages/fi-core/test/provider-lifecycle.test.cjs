@@ -131,6 +131,23 @@ for (const batch of [false, true]) {
   });
 }
 
+test('register installs W3C trace-context propagation for remote parents', async () => {
+  const memory = memoryProcessor();
+  setup({ spanProcessors: [memory.processor] });
+  const remote = propagation.extract(ROOT_CONTEXT, {
+    traceparent: '00-11111111111111111111111111111111-2222222222222222-01',
+  });
+  assert.equal(trace.getSpanContext(remote)?.traceId, '11111111111111111111111111111111');
+  const tracer = trace.getTracer('remote-parent');
+  await context.with(remote, async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    tracer.startSpan('remote-child').end();
+  });
+  const child = memory.exporter.getFinishedSpans()[0];
+  assert.equal(child.parentSpanContext?.spanId, '2222222222222222');
+  assert.equal(child.spanContext().traceId, '11111111111111111111111111111111');
+});
+
 test('batch:true queues spans until forceFlush, rather than exporting immediately', async () => {
   const receiver = await collector();
   const provider = setup({ endpoint: receiver.endpoint, batch: true });
@@ -141,9 +158,10 @@ test('batch:true queues spans until forceFlush, rather than exporting immediatel
   assert.deepEqual(receiver.spans().map(span => span.name), ['queued']);
 });
 
-test('legacy addSpanProcessor replaces the default and works for already-created tracers', async () => {
+test('direct FITracerProvider legacy addSpanProcessor replaces the default and works for already-created tracers', async () => {
   const receiver = await collector();
-  const provider = setup({ endpoint: receiver.endpoint });
+  const provider = new FITracerProvider({ endpoint: receiver.endpoint, headers: {} });
+  providers.push(provider);
   const tracer = provider.getTracer('legacy');
   const first = memoryProcessor();
   const second = memoryProcessor();
@@ -156,9 +174,10 @@ test('legacy addSpanProcessor replaces the default and works for already-created
   assert.equal(receiver.requests.length, 0);
 });
 
-test('replacement retains pending default batches for flush and shutdown', async () => {
+test('direct FITracerProvider replacement retains pending default batches for flush and shutdown', async () => {
   const receiver = await collector();
-  const provider = setup({ endpoint: receiver.endpoint, batch: true });
+  const provider = new FITracerProvider({ endpoint: receiver.endpoint, headers: {}, batch: true });
+  providers.push(provider);
   const tracer = provider.getTracer('replace');
   tracer.startSpan('before-replacement').end();
   const custom = memoryProcessor();
@@ -166,6 +185,18 @@ test('replacement retains pending default batches for flush and shutdown', async
   tracer.startSpan('after-replacement').end();
   await provider.shutdown();
   assert.deepEqual(receiver.spans().map(span => span.name), ['before-replacement']);
+});
+
+test('register keeps the Future AGI exporter active when addSpanProcessor is called', async () => {
+  const receiver = await collector();
+  const provider = setup({ endpoint: receiver.endpoint });
+  const tracer = provider.getTracer('additive');
+  const custom = memoryProcessor();
+  provider.addSpanProcessor(custom.processor);
+  tracer.startSpan('shared-span').end();
+  await provider.forceFlush();
+  assert.deepEqual(receiver.spans().map(span => span.name), ['shared-span']);
+  assert.deepEqual(custom.exporter.getFinishedSpans().map(span => span.name), ['shared-span']);
 });
 
 test('constructor processors compose multiple exporters without a hidden default exporter', async () => {
