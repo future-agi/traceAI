@@ -171,6 +171,29 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal "#{r}key=#{r}", export.call(once)
   end
 
+  def test_secret_ending_at_pair_separator_never_exposes_value
+    r = P::REDACTED
+    eq = '\u003d'
+    [
+      ['password=TOPSECRET', ['password='], "#{r}#{r}", false],
+      ['password=TOPSECRET', ['password'], "#{r}=#{r}", false],
+      ['password = TOPSECRET', ['password ='], r, false],
+      ['api_key_ABCDEFGH=TOPSECRET', ['ABCDEFGH'], "api_key_#{r}=#{r}", false],
+      ['cfg "password"=TOPSECRET', ['"password"='], "cfg #{r}#{r}", false],
+      ['cfg api_key%3DTOPSECRET', ['api_key%3D'], "cfg #{r}#{r}", false],
+      ['password=TOPSECRET', ['password=TOP'], r, false],
+      ['a=1 password=TOPSECRET', ['password=', 'd=TOPSEC'], "a=1 #{r}", false],
+      ["password#{eq}TOPSECRET", ['password'], "#{r}#{eq}#{r}", false],
+      ["password#{eq}TOPSECRET", ["password#{eq}"], "#{r}#{r}", false],
+      ['https://e.invalid/?q=password=TOPSECRET', ['password='], "https://e.invalid/?q=#{r}#{r}", true],
+      ['model_name=keepvalue', ['model_name='], "#{r}keepvalue", false]
+    ].each do |input, secrets, expected, framed|
+      actual = P.export_value(input, secrets, '', 0, P::Budget.new, false, false, {}, framed)
+      assert_equal expected, actual, input
+      assert_equal actual, P.export_value(actual, secrets, '', 0, P::Budget.new, false, false, {}, framed), input
+    end
+  end
+
   def test_escaped_spelling_map_key
     key = 'F\u0041BLE\/123 note'
     public_key = '<redacted> note'

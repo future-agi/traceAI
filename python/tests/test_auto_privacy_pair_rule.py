@@ -947,3 +947,31 @@ def test_a_run_of_one_occurrence_is_not_charged(monkeypatch):
     monkeypatch.setattr(_privacy._catalog(), 'max_text', len(value))
     # The walk charges the string only: the overlap-union read of a run that holds one occurrence is not charged.
     assert _privacy.scrub(value, secrets=(_LONG, _SHORT), framed=False) == R + ' x'
+
+
+@pytest.mark.parametrize('value, framed, secrets, expected', [
+    ('password=TOPSECRET', False, ('password=',), R + R),
+    ('password=TOPSECRET', False, ('password',), R + '=' + R),
+    ('password = TOPSECRET', False, ('password =',), R + ' ' + R),
+    ('password = TOPSECRET', False, ('password',), R + ' = ' + R),
+    ('api_key_x=TOPSECRET', False, ('api_key_x=',), R + R),
+    ('api_key_ABCDEFGH=TOPSECRET', False, ('ABCDEFGH',), 'api_key_' + R + '=' + R),
+    ('cfg api_key: TOPSECRET', False, ('api_key:',), 'cfg ' + R + ' ' + R),
+    ('cfg "password"=TOPSECRET', False, ('"password"=',), 'cfg ' + R + R),
+    ('cfg "password": "TOPSECRET" end', False, ('"password":',), 'cfg ' + R + ' "' + R + '" end'),
+    ('cfg "password": "TOPSECRET" end', False, ('"password": "TOP',), 'cfg ' + R + ' end'),
+    ('cfg --password TOPSECRET end', False, ('--password',), 'cfg ' + R + ' ' + R + ' end'),
+    ('cfg api_key%3DTOPSECRET', False, ('api_key%3D',), 'cfg ' + R + R),
+    ('password=TOPSECRET', False, ('password=TOP',), R),
+    ('a=1 password=TOPSECRET', False, ('password=', 'd=TOPSEC'), 'a=1 ' + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password',), R + EQ + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password' + EQ,), R + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password=',), R + R),
+    ('note ' + BS + 'u0078_password=TOPSECRET', False, ('x_password=', '_password='), 'note ' + R + R),
+    ('https://e.invalid/?q=password=TOPSECRET', True, ('password=',), 'https://e.invalid/?q=' + R + R),
+    ('api_key=SECRET1, token=SECRET2', False, ('SECRET1, token=',), 'api_key=' + R),
+    ('model_name=keepvalue', False, ('model_name=',), R + 'keepvalue'),
+])
+def test_secret_ending_at_pair_separator_never_exposes_value(value, framed, secrets, expected):
+    _check(value, '', framed, secrets, expected)
+    _check({'message': value}, '', True, secrets, {'message': expected})

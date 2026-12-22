@@ -174,6 +174,33 @@ class PrivacyCatalogTest {
         assertEquals(twice, export(secrets, twice, false));
     }
 
+    @Test void secretEndingAtPairSeparatorNeverExposesValue() {
+        String eq = "\\u003d";
+        Object[][] cases = {
+            {List.of("password="), "password=TOPSECRET", R + R, false},
+            {List.of("password"), "password=TOPSECRET", R + "=" + R, false},
+            {List.of("password ="), "password = TOPSECRET", R + " " + R, false},
+            {List.of("ABCDEFGH"), "api_key_ABCDEFGH=TOPSECRET", "api_key_" + R + "=" + R, false},
+            {List.of("\"password\"="), "cfg \"password\"=TOPSECRET", "cfg " + R + R, false},
+            {List.of("api_key%3D"), "cfg api_key%3DTOPSECRET", "cfg " + R + R, false},
+            {List.of("password=TOP"), "password=TOPSECRET", R, false},
+            {List.of("password=", "d=TOPSEC"), "a=1 password=TOPSECRET", "a=1 " + R, false},
+            {List.of("password"), "password" + eq + "TOPSECRET", R + eq + R, false},
+            {List.of("password" + eq), "password" + eq + "TOPSECRET", R + R, false},
+            {List.of("password="), "https://e.invalid/?q=password=TOPSECRET", "https://e.invalid/?q=" + R + R, true},
+            {List.of("model_name="), "model_name=keepvalue", R + "keepvalue", false},
+        };
+        for (Object[] tc : cases) {
+            @SuppressWarnings("unchecked")
+            List<String> secrets = (List<String>) tc[0];
+            String input = (String) tc[1], expected = (String) tc[2];
+            boolean framed = (Boolean) tc[3];
+            Object once = export(secrets, input, framed);
+            assertEquals(expected, once, input);
+            assertEquals(expected, export(secrets, once, framed), input);
+        }
+    }
+
     @Test void shortEscapesAreExactAndMalformedEscapesAreNotSecretCharacters() {
         checkExports("FABLE\b\f\n\r\t123", "xFABLE\\b\\f\\n\\r\\t123y", "x" + R + "y", false);
         String broken = "FABLE\\/12\\qtail";

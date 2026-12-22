@@ -485,8 +485,54 @@ internal static partial class PrivacyCatalog
     /// whose value starts inside one is left as the catalog wrote it. An omission span shields nothing.
     /// This is the base pass alone. JSON-escaped separators are read by Sweep, which runs once on each final exported
     /// string after every other step, never inside this rule.</summary>
-    internal static string CredentialPairs(string text,IReadOnlyList<Span>? skipSpans=null,List<(int Start,int End,int Written)>? rewrites=null)
-        =>Pairs(text,skipSpans,rewrites,false);
+    internal static string CredentialPairs(string text,IReadOnlyList<Span>? skipSpans=null,List<(int Start,int End,int Written)>? rewrites=null,List<SourceEdit>? edits=null)
+        =>Pairs(text,skipSpans,rewrites,false,edits:edits);
+    internal static List<SourceEdit> SweepEdits(string text)
+    {
+        var edits=new List<SourceEdit>();
+        if(text.IndexOf('\\')>=0) Pairs(text,null,null,true,edits:edits);
+        return edits;
+    }
+    internal static int PairNameEnd(string text,int valStart,bool escaped)
+    {
+        int pos=valStart;
+        if(escaped)
+        {
+            while(pos>0&&valStart-pos<8&&text[pos-1]==' ') pos--;
+            if(pos>=6&&text[pos-6]=='\\'&&text[pos-5]=='u'&&text[pos-4]=='0'&&text[pos-3]=='0'&&text[pos-2]=='3'
+                &&(text[pos-1]=='d'||text[pos-1]=='D'||text[pos-1]=='a'||text[pos-1]=='A'))
+            {
+                pos-=5;
+                while(pos>0&&text[pos-1]=='\\') pos--;
+                return GapStart(text,pos,0);
+            }
+            return pos;
+        }
+        while(pos>0)
+        {
+            if(Space(text[pos-1])) { pos--; continue; }
+            int w=EncodedSpaceWidth(text,pos,0);
+            if(w==0) break;
+            pos-=w;
+        }
+        if(pos>0&&(text[pos-1]=='='||text[pos-1]==':')) return GapStart(text,pos-1,0);
+        if(pos>=3&&text[pos-3]=='%'&&EncodedEquals(text,pos-2)) return GapStart(text,pos-3,0);
+        return pos;
+    }
+    internal static List<SourceEdit> SeparatorTouchedPairs(string text,List<SourceEdit> pairEdits,IReadOnlyList<(int Start,int End)> secretSpans,bool escaped)
+    {
+        var kept=new List<SourceEdit>();
+        if(pairEdits.Count==0||secretSpans.Count==0) return kept;
+        int j=0,count=secretSpans.Count;
+        foreach(var edit in pairEdits)
+        {
+            if(edit.Start>=edit.End) continue;
+            int nameEnd=PairNameEnd(text,edit.Start,escaped);
+            while(j<count&&secretSpans[j].End<nameEnd) j++;
+            if(j<count&&secretSpans[j].Start<edit.End) kept.Add(edit);
+        }
+        return kept;
+    }
     /// <summary>hide the value of a credential pair written with a JSON-escaped '=' or ':' (EscapedSeparatorWidth). It runs
     /// once on each final exported string, after every other step, so every step before it reads exactly the text it reads without
     /// it, and it only replaces spans of its input with the placeholder: the result never hides less than without it. At each escaped
@@ -506,7 +552,7 @@ internal static partial class PrivacyCatalog
     private const string OmittedMark="<omitted";
     /// <summary>One pass of the pair rule. sweep is false for the base pass (CredentialPairs) and true for the sweep (Sweep);
     /// document is read by the sweep only.</summary>
-    private static string Pairs(string text,IReadOnlyList<Span>? skipSpans,List<(int Start,int End,int Written)>? rewrites,bool sweep,bool document=false,Action<int>? window=null,Action<int>? work=null)
+    private static string Pairs(string text,IReadOnlyList<Span>? skipSpans,List<(int Start,int End,int Written)>? rewrites,bool sweep,bool document=false,Action<int>? window=null,Action<int>? work=null,List<SourceEdit>? edits=null)
     {
         int length=text.Length,copied=0,i=0,dashesColon=-1;
         var output=new StringBuilder(); bool wrote=false;
@@ -818,6 +864,7 @@ internal static partial class PrivacyCatalog
             {
                 output.Append(text,copied,start-copied).Append(replacement);
                 rewrites?.Add((start,stop,replacement.Length));
+                edits?.Add(new(start,stop,replacement));
                 wrote=true; copied=stop; i=Math.Max(stop,i+1);
                 continue;
             }

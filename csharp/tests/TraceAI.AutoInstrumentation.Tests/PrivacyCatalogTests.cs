@@ -242,6 +242,24 @@ public class PrivacyCatalogTests : InitIsolation
         Assert.Equal(Mask+"key="+Mask,twice);
         Assert.Equal(twice,ExportProse(twice,secrets));
     }
+    [Theory]
+    [InlineData("password=TOPSECRET",new[]{"password="},Mask+Mask)]
+    [InlineData("password=TOPSECRET",new[]{"password"},Mask+"="+Mask)]
+    [InlineData("password = TOPSECRET",new[]{"password ="},Mask+" "+Mask)]
+    [InlineData("api_key_ABCDEFGH=TOPSECRET",new[]{"ABCDEFGH"},"api_key_"+Mask+"="+Mask)]
+    [InlineData("cfg \"password\"=TOPSECRET",new[]{"\"password\"="},"cfg "+Mask+Mask)]
+    [InlineData("cfg api_key%3DTOPSECRET",new[]{"api_key%3D"},"cfg "+Mask+Mask)]
+    [InlineData("password=TOPSECRET",new[]{"password=TOP"},Mask)]
+    [InlineData("a=1 password=TOPSECRET",new[]{"password=","d=TOPSEC"},"a=1 "+Mask)]
+    [InlineData(@"password\u003dTOPSECRET",new[]{"password"},Mask+@"\u003d"+Mask)]
+    [InlineData(@"password\u003dTOPSECRET",new[]{@"password\u003d"},Mask+Mask)]
+    [InlineData("model_name=keepvalue",new[]{"model_name="},Mask+"keepvalue")]
+    public void SecretEndingAtPairSeparatorNeverExposesValue(string input,string[] secrets,string expected)
+    {
+        string once=ExportProse(input,secrets);
+        Assert.Equal(expected,once);
+        Assert.Equal(once,ExportProse(once,secrets));
+    }
     [Fact]
     public void OverlapUnionIsChargedOnceWhenARunHoldsTwoOccurrences()
     {

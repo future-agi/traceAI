@@ -303,13 +303,27 @@ final class WirePrivacy {
      */
     private String wholeUrl(String text) {
         List<int[]> runs = overlapRuns(text, null);
-        List<EscapedSpellings.Step> steps = runs.isEmpty() ? null : new ArrayList<>();
         PrivacyCatalog.Framed framed = CATALOG.framedUrl(text);
-        if (steps != null) {
-            String written = framed.text.toString();
-            List<PrivacyCatalog.Rewritten> rewrite = written.equals(text) ? List.of() : List.of(new PrivacyCatalog.Rewritten(0, text.length(), true, written));
-            steps.add(EscapedSpellings.catalogStep(text, rewrite, written));
+        String preSecret = framed.text.toString();
+        List<int[]> rawSpans = readable(preSecret) ? secrets.rawRuns(preSecret) : List.of();
+        List<EscapedSpellings.Edit> prePairs = List.of();
+        if (!rawSpans.isEmpty() && CredentialPairs.active()) {
+            int count = 0;
+            for (int[] span : framed.spans) if (span[2] == 0) count++;
+            int[] starts = new int[count], ends = new int[count];
+            int k = 0;
+            for (int[] span : framed.spans) if (span[2] == 0) { starts[k] = span[0]; ends[k++] = span[1]; }
+            List<EscapedSpellings.Edit> pp = new ArrayList<>();
+            CredentialPairs.redactCredentialPairs(preSecret, starts, ends, pp);
+            prePairs = CredentialPairs.separatorTouchedPairs(preSecret, pp, rawSpans, false);
         }
+        boolean track = !runs.isEmpty() || !prePairs.isEmpty();
+        List<EscapedSpellings.Step> steps = track ? new ArrayList<>() : null;
+        if (!runs.isEmpty()) {
+            List<PrivacyCatalog.Rewritten> rewrite = preSecret.equals(text) ? List.of() : List.of(new PrivacyCatalog.Rewritten(0, text.length(), true, preSecret));
+            steps.add(EscapedSpellings.catalogStep(text, rewrite, preSecret));
+        }
+        int pairStepStart = steps == null ? 0 : steps.size();
         if (!secrets.scrub(framed, steps)) return "<redacted>";
         CATALOG.replaceValueShapes(framed, steps);
         String value = framed.text.toString();
@@ -324,7 +338,13 @@ final class WirePrivacy {
             value = CredentialPairs.redactCredentialPairs(value, starts, ends, pairs);
             if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
         }
-        return steps == null ? value : EscapedSpellings.close(value, runs, steps);
+        if (steps == null) return value;
+        List<EscapedSpellings.Edit> closeWrites = new ArrayList<>();
+        String beforeClose = value;
+        value = EscapedSpellings.close(value, runs, steps, closeWrites);
+        if (!closeWrites.isEmpty()) steps.add(new EscapedSpellings.Step(beforeClose, closeWrites, value));
+        if (!prePairs.isEmpty()) value = EscapedSpellings.closePairEdits(value, prePairs, steps, pairStepStart, null, null);
+        return value;
     }
     /**
      * A text value or map key that is not a whole URL value, in the shared reference's order: the joined edits (not for a JSON
@@ -346,15 +366,41 @@ final class WirePrivacy {
             value = EscapedSpellings.apply(source, joined);
         }
         List<int[]> runs = overlapRuns(source, view);
-        List<EscapedSpellings.Step> steps = runs.isEmpty() ? null : new ArrayList<>();
+        List<EscapedSpellings.Edit> joinedPairs = List.of();
+        if (!structured && !joined.isEmpty() && CredentialPairs.active()) {
+            List<int[]> uSpans = new ArrayList<>();
+            CATALOG.urlTokens(source, (start, end, tokenEnd) -> uSpans.add(new int[]{start, end}));
+            int[] uStarts = new int[uSpans.size()], uEnds = new int[uSpans.size()];
+            for (int idx = 0; idx < uSpans.size(); idx++) { uStarts[idx] = uSpans.get(idx)[0]; uEnds[idx] = uSpans.get(idx)[1]; }
+            List<EscapedSpellings.Edit> jp = new ArrayList<>();
+            CredentialPairs.redactCredentialPairs(source, uStarts, uEnds, jp);
+            List<int[]> jSpans = new ArrayList<>(joined.size());
+            for (EscapedSpellings.Edit je : joined) jSpans.add(new int[]{je.start(), je.end()});
+            joinedPairs = CredentialPairs.separatorTouchedPairs(source, jp, jSpans, false);
+        }
+        boolean recordAll = !runs.isEmpty() || !joinedPairs.isEmpty();
+        List<EscapedSpellings.Step> steps = recordAll ? new ArrayList<>() : null;
         if (steps != null) steps.add(new EscapedSpellings.Step(source, joined, value));
         List<PrivacyCatalog.Rewritten> written = steps == null ? null : new ArrayList<>();
         String before = value;
         value = CATALOG.text(value, framed, written);
         if (steps != null) steps.add(EscapedSpellings.catalogStep(before, written, value));
         before = value;
+        List<int[]> rawSpans = readable(before) ? secrets.rawRuns(before) : List.of();
+        List<EscapedSpellings.Edit> prePairs = List.of();
+        List<EscapedSpellings.Edit> preSweep = List.of();
+        if (!structured && !rawSpans.isEmpty() && CredentialPairs.active()) {
+            List<EscapedSpellings.Edit> pp = new ArrayList<>();
+            CredentialPairs.redactCredentialPairs(before, null, null, pp);
+            prePairs = CredentialPairs.separatorTouchedPairs(before, pp, rawSpans, false);
+            if (before.indexOf('\\') >= 0) {
+                preSweep = CredentialPairs.separatorTouchedPairs(before, CredentialPairs.sweepEditsList(before), rawSpans, true);
+            }
+        }
+        if (steps == null && (!prePairs.isEmpty() || !preSweep.isEmpty())) steps = new ArrayList<>();
+        int pairStepStart = steps == null ? 0 : steps.size();
         value = secrets.scrub(value);
-        if (steps != null) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(secrets.rawRuns(before)), value));
+        if (steps != null) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(rawSpans), value));
         value = steps == null ? CATALOG.scrubValueShapes(value) : CATALOG.scrubValueShapes(value, steps);
         if (!structured && CredentialPairs.active()) {
             List<EscapedSpellings.Edit> pairs = steps == null ? null : new ArrayList<>();
@@ -362,7 +408,27 @@ final class WirePrivacy {
             value = CredentialPairs.redactCredentialPairs(value, null, null, pairs);
             if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
         }
-        return steps == null ? value : EscapedSpellings.close(value, runs, steps);
+        if (steps == null) return value;
+        List<EscapedSpellings.Edit> closeWrites = new ArrayList<>();
+        before = value;
+        value = EscapedSpellings.close(value, runs, steps, closeWrites);
+        if (!closeWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, closeWrites, value));
+        if (!structured && !joinedPairs.isEmpty()) {
+            List<EscapedSpellings.Edit> jpWrites = new ArrayList<>();
+            before = value;
+            value = EscapedSpellings.closePairEdits(value, joinedPairs, steps, 0, null, jpWrites);
+            if (!jpWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, jpWrites, value));
+        }
+        if (!structured && !prePairs.isEmpty()) {
+            List<EscapedSpellings.Edit> ppWrites = new ArrayList<>();
+            before = value;
+            value = EscapedSpellings.closePairEdits(value, prePairs, steps, pairStepStart, null, ppWrites);
+            if (!ppWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, ppWrites, value));
+        }
+        if (!structured && !preSweep.isEmpty()) {
+            value = EscapedSpellings.closePairEdits(value, preSweep, steps, pairStepStart, CredentialPairs.sweepEditsList(value), null);
+        }
+        return value;
     }
     /** Whether a text is read for registered-secret occurrences: the snapshot holds a secret, and the text is within the raw scan
      *  budget (past it the raw pass writes the whole text as the placeholder). */
