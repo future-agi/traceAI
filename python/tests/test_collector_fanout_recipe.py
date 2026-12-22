@@ -4,17 +4,93 @@ from __future__ import annotations
 
 import pathlib
 
-import yaml
-
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 RECIPE_YAML = REPO_ROOT / "docs" / "configuration" / "collector-jaeger-fanout-contact-sampling.yaml"
 RECIPE_DOC = REPO_ROOT / "docs" / "configuration" / "otel-collector-jaeger-fanout.md"
 
 
+def _parse_scalar(raw: str):
+    value = raw.strip()
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_scalar(item) for item in inner.split(",")]
+    if (value.startswith('"') and value.endswith('"')) or (
+        value.startswith("'") and value.endswith("'")
+    ):
+        return value[1:-1]
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+def _parse_simple_yaml(text: str) -> dict:
+    """Parse the collector recipe YAML subset using only the Python standard library."""
+    tokens: list[tuple[int, str]] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        tokens.append((indent, stripped))
+
+    def parse_block(index: int, base_indent: int):
+        if index >= len(tokens):
+            return {}, index
+        if tokens[index][1].startswith("- "):
+            items = []
+            while index < len(tokens) and tokens[index][0] == base_indent and tokens[index][1].startswith("- "):
+                rest = tokens[index][1][2:].strip()
+                index += 1
+                if ":" in rest:
+                    k, v = rest.split(":", 1)
+                    entry = {}
+                    v = v.strip()
+                    if v:
+                        entry[k.strip()] = _parse_scalar(v)
+                    elif index < len(tokens) and tokens[index][0] > base_indent:
+                        entry[k.strip()], index = parse_block(index, tokens[index][0])
+                    if index < len(tokens) and tokens[index][0] > base_indent:
+                        extra, index = parse_block(index, tokens[index][0])
+                        if isinstance(extra, dict):
+                            entry.update(extra)
+                    items.append(entry)
+                else:
+                    items.append(_parse_scalar(rest))
+            return items, index
+
+        mapping = {}
+        while index < len(tokens) and tokens[index][0] == base_indent:
+            line = tokens[index][1]
+            if line.startswith("- "):
+                break
+            k, v = line.split(":", 1)
+            key = k.strip()
+            val = v.strip()
+            index += 1
+            if val:
+                mapping[key] = _parse_scalar(val)
+            elif index < len(tokens) and tokens[index][0] > base_indent:
+                mapping[key], index = parse_block(index, tokens[index][0])
+            else:
+                mapping[key] = None
+        return mapping, index
+
+    parsed, next_idx = parse_block(0, 0)
+    assert next_idx == len(tokens), f"Unparsed YAML tokens starting at {next_idx}"
+    assert isinstance(parsed, dict)
+    return parsed
+
+
 def test_collector_fanout_recipe_yaml_structure():
     assert RECIPE_YAML.is_file(), f"Missing collector recipe: {RECIPE_YAML}"
-    cfg = yaml.safe_load(RECIPE_YAML.read_text(encoding="utf-8"))
-    assert isinstance(cfg, dict)
+    cfg = _parse_simple_yaml(RECIPE_YAML.read_text(encoding="utf-8"))
 
     # Auth extension injects Future AGI credentials + project header without app changes.
     ext = cfg["extensions"]["headers_setter/futureagi"]
