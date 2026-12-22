@@ -35,6 +35,7 @@ public final class AnthropicTracingExample {
                 .buildAndRegisterGlobal();
 
             AnthropicClient client = AnthropicOkHttpClient.builder().fromEnv()
+                .addInterceptor(AnthropicServerToolUsageInterceptor.create())
                 .openTelemetry(OpenTelemetryOptions.builder()
                     .traces(OpenTelemetryTraces.builder()
                         .contentMode(OpenTelemetryContentMode.METADATA_ONLY).build())
