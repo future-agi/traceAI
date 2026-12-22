@@ -123055,6 +123055,425 @@
       "expected": {
         "url": "https://h.invalid/?note=keep <omitted: data URI> <redacted>"
       }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-included-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "password=TOPSECRET",
+        "known_secrets": [
+          "password="
+        ]
+      },
+      "expected": "<redacted><redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-included-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "password=TOPSECRET"
+        },
+        "known_secrets": [
+          "password="
+        ]
+      },
+      "expected": {
+        "message": "<redacted><redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-before-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "password=TOPSECRET",
+        "known_secrets": [
+          "password"
+        ]
+      },
+      "expected": "<redacted>=<redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-before-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "password=TOPSECRET"
+        },
+        "known_secrets": [
+          "password"
+        ]
+      },
+      "expected": {
+        "message": "<redacted>=<redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-prefixed-name-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "api_key_x=TOPSECRET",
+        "known_secrets": [
+          "api_key_x="
+        ]
+      },
+      "expected": "<redacted><redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-prefixed-name-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "api_key_x=TOPSECRET"
+        },
+        "known_secrets": [
+          "api_key_x="
+        ]
+      },
+      "expected": {
+        "message": "<redacted><redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-suffix-name-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "api_key_ABCDEFGH=TOPSECRET",
+        "known_secrets": [
+          "ABCDEFGH"
+        ]
+      },
+      "expected": "api_key_<redacted>=<redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-suffix-name-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "api_key_ABCDEFGH=TOPSECRET"
+        },
+        "known_secrets": [
+          "ABCDEFGH"
+        ]
+      },
+      "expected": {
+        "message": "api_key_<redacted>=<redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-quoted-name-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "cfg \"password\"=TOPSECRET",
+        "known_secrets": [
+          "\"password\"="
+        ]
+      },
+      "expected": "cfg <redacted><redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-quoted-name-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "cfg \"password\"=TOPSECRET"
+        },
+        "known_secrets": [
+          "\"password\"="
+        ]
+      },
+      "expected": {
+        "message": "cfg <redacted><redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-percent-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "cfg api_key%3DTOPSECRET",
+        "known_secrets": [
+          "api_key%3D"
+        ]
+      },
+      "expected": "cfg <redacted><redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-percent-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "cfg api_key%3DTOPSECRET"
+        },
+        "known_secrets": [
+          "api_key%3D"
+        ]
+      },
+      "expected": {
+        "message": "cfg <redacted><redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-crossing-value-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "password=TOPSECRET",
+        "known_secrets": [
+          "password=TOP"
+        ]
+      },
+      "expected": "<redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-crossing-value-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "password=TOPSECRET"
+        },
+        "known_secrets": [
+          "password=TOP"
+        ]
+      },
+      "expected": {
+        "message": "<redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-overlap-crossing-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "a=1 password=TOPSECRET",
+        "known_secrets": [
+          "password=",
+          "d=TOPSEC"
+        ]
+      },
+      "expected": "a=1 <redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-overlap-crossing-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "a=1 password=TOPSECRET"
+        },
+        "known_secrets": [
+          "password=",
+          "d=TOPSEC"
+        ]
+      },
+      "expected": {
+        "message": "a=1 <redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-escaped-before-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "password\\u003dTOPSECRET",
+        "known_secrets": [
+          "password"
+        ]
+      },
+      "expected": "<redacted>\\u003d<redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-escaped-before-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "password\\u003dTOPSECRET"
+        },
+        "known_secrets": [
+          "password"
+        ]
+      },
+      "expected": {
+        "message": "<redacted>\\u003d<redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-equals-escaped-included-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "password\\u003dTOPSECRET",
+        "known_secrets": [
+          "password\\u003d"
+        ]
+      },
+      "expected": "<redacted><redacted>"
+    },
+    {
+      "name": "secret-ending-at-separator-equals-escaped-included-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "password\\u003dTOPSECRET"
+        },
+        "known_secrets": [
+          "password\\u003d"
+        ]
+      },
+      "expected": {
+        "message": "<redacted><redacted>"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-control-non-credential-prose",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "model_name=keepvalue",
+        "known_secrets": [
+          "model_name="
+        ]
+      },
+      "expected": "<redacted>keepvalue"
+    },
+    {
+      "name": "secret-ending-at-separator-control-non-credential-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "message": "model_name=keepvalue"
+        },
+        "known_secrets": [
+          "model_name="
+        ]
+      },
+      "expected": {
+        "message": "<redacted>keepvalue"
+      }
+    },
+    {
+      "name": "secret-ending-at-separator-whole-url-json",
+      "covers": [
+        "credential-pair-rule",
+        "escaped-spellings-joined",
+        "whole-url-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "url": "https://e.invalid/?q=password=TOPSECRET"
+        },
+        "known_secrets": [
+          "password="
+        ]
+      },
+      "expected": {
+        "url": "https://e.invalid/?q=<redacted><redacted>"
+      }
     }
   ]
 }

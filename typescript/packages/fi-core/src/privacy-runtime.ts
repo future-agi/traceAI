@@ -2190,6 +2190,28 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
         if (!hitsEscaped) add(from, to);
       }
     }
+    if (!whole && text.includes("\\")) {
+      const sweepRanges: [number, number][] = [];
+      credentialPairs(text, [], sweepRanges, moved, true);
+      for (const [start, end] of sweepRanges) {
+        let context = start;
+        while (context > 0 && start - context < 8 && text[context - 1] === " ") context--;
+        if (context >= 6 && /^u003[dDaA]$/.test(text.slice(context - 5, context)) && text[context - 6] === "\\") {
+          context -= 5;
+          while (context > 0 && text[context - 1] === "\\") context--;
+          context = gapStart(text, context, 0);
+        }
+        const from = back(start, false, layers.length), to = back(end, true, layers.length), nameEnd = back(context, false, layers.length);
+        let touched = false;
+        for (let k = firstEnd(nameEnd - 1); k < ends.length && ends[k] < to; k++) {
+          if (byEnd[k].start < from) { touched = true; break; }
+        }
+        if (touched) {
+          const hitsEscaped = escapedOverlaps.some(([es, ee]) => es < to && ee > nameEnd);
+          if (!hitsEscaped) add(from, to);
+        }
+      }
+    }
   }
   return result.sort((a, b) => a.start - b.start);
 }

@@ -2586,7 +2586,60 @@ module TraceAI
       # placeholder), except that a run meeting an opaque catalog edit never counts as held there: its image then widens to the
       # whole written token, which becomes one placeholder with the rest of the run. Images that overlap are written as one
       # placeholder; images that touch stay apart. Nothing outside the images changes.
+      def pair_name_end(text, val_start, escaped)
+        chars = text.chars
+        pos = val_start
+        if escaped
+          pos -= 1 while pos > 0 && val_start - pos < 8 && chars[pos - 1] == ' '
+          if pos >= 6 && chars[pos - 6] == '\\' &&
+             %w[u003d u003D u003a u003A].include?(chars[(pos - 5)...pos].join)
+            pos -= 5
+            pos -= 1 while pos > 0 && chars[pos - 1] == '\\'
+            return gap_start(chars, pos, 0)
+          end
+          return pos
+        end
+        while pos > 0
+          if space?(chars[pos - 1])
+            pos -= 1
+            next
+          end
+          w = encoded_space_width(chars, pos, 0)
+          break if w.zero?
+
+          pos -= w
+        end
+        return gap_start(chars, pos - 1, 0) if pos > 0 && (chars[pos - 1] == '=' || chars[pos - 1] == ':')
+        if pos >= 3 && chars[pos - 3] == '%' && chars[pos - 2] == '3' && (chars[pos - 1] == 'D' || chars[pos - 1] == 'd')
+          return gap_start(chars, pos - 3, 0)
+        end
+
+        pos
+      end
+
+      def separator_touched_pairs(text, pair_edits, secret_spans, escaped)
+        return [] if pair_edits.empty? || secret_spans.empty?
+
+        kept = []
+        j = 0
+        count = secret_spans.length
+        pair_edits.each do |start, stop, piece|
+          next if start >= stop
+
+          name_end = pair_name_end(text, start, escaped)
+          j += 1 while j < count && secret_spans[j][1] < name_end
+          kept << [start, stop, piece] if j < count && secret_spans[j][0] < stop
+        end
+        kept
+      end
+
       def close_overlaps(value, runs, steps)
+        close_overlaps_edits(value, runs, steps)[0]
+      end
+
+      def close_overlaps_edits(value, runs, steps)
+        return [value, []] if runs.empty?
+
         spans = runs.map { |run| [run[0], run[1]] }
         keep = Array.new(spans.length, false)
         steps.each do |edits, opaque|
@@ -2612,9 +2665,66 @@ module TraceAI
             writes << [start, stop]
           end
         end
-        return value if writes.empty?
+        return [value, []] if writes.empty?
         chars = value.chars
-        apply_edits(value, writes.filter_map { |start, stop| [start, stop, REDACTED] unless sub(chars, start, stop) == REDACTED }, chars)
+        applied = writes.filter_map { |start, stop| [start, stop, REDACTED] unless sub(chars, start, stop) == REDACTED }
+        [apply_edits(value, applied, chars), applied]
+      end
+
+      def close_pair_edits(value, pair_edits, steps, covered = nil)
+        return [value, []] if pair_edits.empty?
+
+        spans = pair_edits.map { |start, stop, _| [start, stop] }
+        reps = pair_edits.map { |_, _, piece| piece }
+        keep = Array.new(spans.length, false)
+        touched = Array.new(spans.length, false)
+        steps.each do |edits, opaque|
+          next if edits.empty?
+
+          starts = edits.map(&:first)
+          spans.each_with_index do |(start, stop), index|
+            next if keep[index]
+            if opaque.any? { |first, last| first < stop && start < last }
+              touched[index] = true
+              next
+            end
+            k = (starts.bsearch_index { |at| at > start } || starts.length) - 1
+            if k >= 0 && edits[k][0] <= start && stop <= edits[k][1]
+              keep[index] = true
+              next
+            end
+            if (k >= 0 && edits[k][1] > start) || (k + 1 < edits.length && edits[k + 1][0] < stop)
+              touched[index] = true
+            end
+          end
+          spans = map_spans(spans, edits)
+        end
+        if covered && !covered.empty?
+          cov_starts = covered.map(&:first)
+          spans.each_with_index do |(start, stop), index|
+            next if keep[index]
+
+            k = (cov_starts.bsearch_index { |at| at > start } || cov_starts.length) - 1
+            keep[index] = true if k >= 0 && covered[k][0] <= start && stop <= covered[k][1]
+          end
+        end
+        writes = []
+        spans.each_with_index do |(start, stop), index|
+          next if keep[index] || start >= stop
+
+          written = touched[index] ? REDACTED : reps[index]
+          if !writes.empty? && start < writes[-1][1]
+            writes[-1][1] = stop if stop > writes[-1][1]
+            writes[-1][2] = REDACTED
+          else
+            writes << [start, stop, written]
+          end
+        end
+        return [value, []] if writes.empty?
+
+        chars = value.chars
+        applied = writes.filter_map { |start, stop, written| [start, stop, written] unless sub(chars, start, stop) == written }
+        [apply_edits(value, applied, chars), applied]
       end
 
       # Every exported string: the URL catalog and data URIs, then known secrets, then value shapes, then the pair rule.
@@ -2643,7 +2753,16 @@ module TraceAI
           source = text
           runs = overlap_runs(source, plain, budget, nil)
           text, spans = framed_url(text, budget)
-          steps = runs.empty? ? nil : [catalog_edits(source, text == source ? [] : [[0, source, :url, text]])]
+          steps = runs.empty? ? [] : [catalog_edits(source, text == source ? [] : [[0, source, :url, text]])]
+          raw_spans = plain.empty? ? [] : raw_secret_runs(text, plain)
+          pre_pairs = []
+          unless raw_spans.empty?
+            pp = []
+            pair_pass(text, spans, false) { |first, last, piece| pp << [first, last, piece] }
+            pre_pairs = separator_touched_pairs(text, pp, raw_spans, false)
+          end
+          track = !runs.empty? || !pre_pairs.empty?
+          pair_step_start = steps.length
           plain.each do |secret|
             found = []
             offset = 0
@@ -2659,19 +2778,21 @@ module TraceAI
               offset += part.length + REDACTED.length
             end
             text, spans = replace_runs(text, found, spans)
-            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if track
           end
           VALUE_SHAPES.each do |shape|
             found = shape_runs(shape, text)
             text, spans = replace_runs(text, found, spans)
-            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if steps
+            steps << [found.map { |first, last| [first, last, REDACTED] }, []] if track
           end
           # The pair rule reads the text the secrets left, one secret at a time; the overlap union is written after it.
-          if steps
+          if track
             edits = []
             pair_pass(text, spans, false) { |first, last, piece| edits << [first, last, piece] }
             steps << [edits, []]
-            text = close_overlaps(apply_edits(text, edits), runs, steps)
+            text, close_writes = close_overlaps_edits(apply_edits(text, edits), runs, steps)
+            steps << [close_writes, []] unless close_writes.empty?
+            text, = close_pair_edits(text, pre_pairs, steps[pair_step_start..]) unless pre_pairs.empty?
           else
             text = pair_rule(text, spans)
           end
@@ -2691,8 +2812,20 @@ module TraceAI
         # The runs of the text as received (the escaped occurrences on the view the joined edits read). Each step below
         # records its edits only when there is a run to close.
         runs = overlap_runs(source, plain, budget, view)
-        steps = runs.empty? ? nil : [[joined, []]]
-        written = steps ? [] : nil
+        joined_pairs = []
+        if !structured && !joined.empty?
+          url_spans = []
+          substitute(TEXT, source, false) do |original, _, start, _|
+            url_spans << [start, start + original.length, false]
+            original
+          end
+          jp = []
+          pair_pass(source, url_spans, false) { |first, last, piece| jp << [first, last, piece] }
+          joined_pairs = separator_touched_pairs(source, jp, joined.map { |s, e, _| [s, e] }, false)
+        end
+        record_all = !runs.empty? || !joined_pairs.empty?
+        steps = record_all ? [[joined, []]] : []
+        written = record_all ? [] : nil
         original_text = text
         text = substitute(TEXT, text, false) do |original, kind, start, byte_start|
           replaced = if kind == :data
@@ -2710,9 +2843,24 @@ module TraceAI
           written << [start, original, kind, replaced] if written && replaced != original
           replaced
         end
-        if steps
-          steps << catalog_edits(original_text, written)
-          edits = raw_secret_runs(text, plain).map { |first, last| [first, last, REDACTED] }
+        steps << catalog_edits(original_text, written) if record_all
+        raw_spans = plain.empty? ? [] : raw_secret_runs(text, plain)
+        pre_pairs = []
+        pre_sweep = []
+        if !structured && !raw_spans.empty?
+          pp = []
+          pair_pass(text, [], false) { |first, last, piece| pp << [first, last, piece] }
+          pre_pairs = separator_touched_pairs(text, pp, raw_spans, false)
+          if text.include?('\\')
+            ps = []
+            pair_pass(text, [], true) { |first, last, piece| ps << [first, last, piece] }
+            pre_sweep = separator_touched_pairs(text, ps, raw_spans, true)
+          end
+        end
+        track = record_all || !pre_pairs.empty? || !pre_sweep.empty?
+        pair_step_start = steps.length
+        if track
+          edits = raw_spans.map { |first, last| [first, last, REDACTED] }
           text = apply_edits(text, edits)
           steps << [edits, []]
         else
@@ -2721,7 +2869,7 @@ module TraceAI
           end
         end
         VALUE_SHAPES.each do |shape|
-          if steps
+          if track
             edits = shape_runs(shape, text).map { |first, last| [first, last, REDACTED] }
             text = apply_edits(text, edits)
             steps << [edits, []]
@@ -2730,7 +2878,7 @@ module TraceAI
           end
         end
         unless structured
-          if steps
+          if track
             edits = []
             pair_pass(text, [], false) { |first, last, piece| edits << [first, last, piece] }
             text = apply_edits(text, edits)
@@ -2739,7 +2887,23 @@ module TraceAI
             text = pair_rule(text)
           end
         end
-        text = close_overlaps(text, runs, steps) if steps
+        if track
+          text, close_writes = close_overlaps_edits(text, runs, steps)
+          steps << [close_writes, []] unless close_writes.empty?
+          if !structured && !joined_pairs.empty?
+            text, jp_writes = close_pair_edits(text, joined_pairs, steps)
+            steps << [jp_writes, []] unless jp_writes.empty?
+          end
+          if !structured && !pre_pairs.empty?
+            text, pp_writes = close_pair_edits(text, pre_pairs, steps[pair_step_start..])
+            steps << [pp_writes, []] unless pp_writes.empty?
+          end
+          if !structured && !pre_sweep.empty?
+            post_sweep = []
+            pair_pass(text, [], true) { |first, last, piece| post_sweep << [first, last, piece] }
+            text, = close_pair_edits(text, pre_sweep, steps[pair_step_start..], post_sweep)
+          end
+        end
         close_fragments(text, plain, [0, 0, budget])
       end
     end

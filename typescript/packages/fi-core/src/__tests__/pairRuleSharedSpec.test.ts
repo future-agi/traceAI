@@ -431,6 +431,24 @@ describe("joined edits and the overlap union at export", () => {
     expect(once).not.toContain("mon");
     expect(monotonic(once, twice)).toBe(true);
   });
+  test.each<[string, string[], string]>([
+    ["password=TOPSECRET", ["password="], `${R}${R}`],
+    ["password=TOPSECRET", ["password"], `${R}=${R}`],
+    ["api_key_ABCDEFGH=TOPSECRET", ["ABCDEFGH"], `api_key_${R}=${R}`],
+    ["password=TOPSECRET", ["password=TOP"], R],
+    ["a=1 password=TOPSECRET", ["password=", "d=TOPSEC"], `a=1 ${R}`],
+    ["cfg api_key%3DTOPSECRET", ["api_key%3D"], `cfg ${R}${R}`],
+    ["password\\u003dTOPSECRET", ["password"], `${R}\\u003d${R}`],
+    ["password\\u003dTOPSECRET", ["password\\u003d"], `${R}${R}`],
+    ["password\\u003dTOPSECRET", ["password\\u003dTOP"], R],
+    ["https://e.invalid/?q=password=TOPSECRET", ["password="], `https://e.invalid/?q=${R}${R}`],
+    ["model_name=keepvalue", ["model_name="], `${R}keepvalue`],
+  ])("secret ending at pair separator (%s) never exposes value", (input, secrets, expected) => {
+    const once = scrubText(input, secrets);
+    expect(once).toBe(expected);
+    expect(once).not.toContain("TOPSECRET");
+    expect(scrubText(once, secrets)).toBe(once);
+  });
 });
 
 describe("URL and data URI tokens end at the reference whitespace", () => {

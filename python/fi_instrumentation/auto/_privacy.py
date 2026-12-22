@@ -578,6 +578,49 @@ def _separator_value_end(text, k, size, limit=None):
     return _pair_value_end(text, value, limit)
 
 
+def _pair_name_end(text, val_start, escaped):
+    """The end of the pair's name (the start of its pre-separator gap) for a pair value starting at val_start."""
+    pos = val_start
+    if escaped:
+        while pos > 0 and val_start - pos < 8 and text[pos - 1] == " ":
+            pos -= 1
+        if pos >= 6 and text[pos - 5:pos] in ("u003d", "u003D", "u003a", "u003A") and text[pos - 6] == "\\":
+            pos -= 5
+            while pos > 0 and text[pos - 1] == "\\":
+                pos -= 1
+            return _gap_start(text, pos, 0)
+        return pos
+    while pos > 0:
+        if text[pos - 1].isspace():
+            pos -= 1
+            continue
+        width = _encoded_space_width(text, pos, 0)
+        if not width:
+            break
+        pos -= width
+    if pos > 0 and text[pos - 1] in "=:":
+        return _gap_start(text, pos - 1, 0)
+    if pos >= 3 and text[pos - 3] == "%" and text[pos - 2:pos] in _ENCODED_EQUALS:
+        return _gap_start(text, pos - 3, 0)
+    return pos
+
+
+def _separator_touched_pairs(text, pair_edits, secret_spans, escaped):
+    """Keep pre-secret pair edits whose separator (or pre-separator gap / value) is ended at or crossed by a secret edit."""
+    if not pair_edits or not secret_spans:
+        return []
+    kept, j, count = [], 0, len(secret_spans)
+    for start, end, replacement in pair_edits:
+        if start >= end:
+            continue
+        name_end = _pair_name_end(text, start, escaped)
+        while j < count and secret_spans[j][1] < name_end:
+            j += 1
+        if j < count and secret_spans[j][0] < end:
+            kept.append((start, end, replacement))
+    return kept
+
+
 def _consumed_end(text, start, stop, decide, limit=None):
     """Phase 1e, I1 (general invariant): no rule leaves an '=', ':' or %3D unread at the end of the text it consumed. While
     text[start:stop] ends at a separator that is a credential or undecided pair (decide(k, size, floor) gives that pair's value end,
@@ -1674,34 +1717,65 @@ class _Catalog:
                 joined, view = self.joined_edits(value, secrets, budget)
                 value = _apply_edits(value, joined)
             runs = self.overlap_runs(source, secrets, budget, escaped=not structured, view=view)
-            if runs:
+            joined_pairs: List[Tuple[int, int, str]] = []
+            if joined and not structured:
+                url_spans = [_Span(start, end) for start, end, _ in _scan_text(_TEXT, source)]
+                self._pairs(source, url_spans, False, edits=joined_pairs)
+                joined_pairs = _separator_touched_pairs(source, joined_pairs, [(s, e) for s, e, _ in joined], False)
+            record_all = bool(runs) or bool(joined_pairs)
+            if record_all:
                 steps.append((source, joined, (), value))
             before = value
-            value = _substitute(_TEXT, value, recorded if runs else token)
-            if runs:
+            value = _substitute(_TEXT, value, recorded if record_all else token)
+            if record_all:
                 steps.append((before,) + self.catalog_edits(before, written) + (value,))
             before = value
+            raw_spans = _raw_secret_runs(before, secrets, redacted) if secrets else []
+            pre_pairs: List[Tuple[int, int, str]] = []
+            pre_sweep: List[Tuple[int, int, str]] = []
+            if not structured and raw_spans:
+                self._pairs(before, (), False, edits=pre_pairs)
+                pre_pairs = _separator_touched_pairs(before, pre_pairs, raw_spans, False)
+                if "\\" in before:
+                    self._pairs(before, (), True, edits=pre_sweep)
+                    pre_sweep = _separator_touched_pairs(before, pre_sweep, raw_spans, True)
+            track = record_all or bool(pre_pairs) or bool(pre_sweep)
+            pair_step_start = len(steps)
             for secret in secrets:
                 if secret in value:
                     value = redacted.join(part.replace(secret, redacted) for part in value.split(redacted))
-            if runs:
-                steps.append((before, [(start, end, redacted) for start, end in _raw_secret_runs(before, secrets, redacted)],
-                              (), value))
+            if track:
+                steps.append((before, [(start, end, redacted) for start, end in raw_spans], (), value))
             for shape, replacement in self.shapes:
                 before = value
                 value = shape.sub(replacement, value)
-                if runs:
+                if track:
                     steps.append((before, [tuple(span) + (replacement,) for span in _shape_spans(shape, before)], (), value))
             if structured:
                 return self.close_overlaps(value, runs, steps)
-            if not runs:
+            if not track:
                 return self.credential_pairs(value)
             # credential_pairs(value), with its writes recorded.
             before = value
             self._pairs(value, (), False, edits=edits)
             value = _apply_edits(value, edits)
             steps.append((before, edits, (), value))
-            return self.close_overlaps(value, runs, steps)
+            value, close_writes = self._close_overlaps_edits(value, runs, steps)
+            if close_writes:
+                steps.append(("", close_writes, (), value))
+            if joined_pairs:
+                value, jp_writes = self._close_pair_edits(value, joined_pairs, steps)
+                if jp_writes:
+                    steps.append(("", jp_writes, (), value))
+            if pre_pairs:
+                value, pp_writes = self._close_pair_edits(value, pre_pairs, steps[pair_step_start:])
+                if pp_writes:
+                    steps.append(("", pp_writes, (), value))
+            if pre_sweep:
+                post_sweep: List[Tuple[int, int, str]] = []
+                self._pairs(value, (), True, edits=post_sweep)
+                value, _ = self._close_pair_edits(value, pre_sweep, steps[pair_step_start:], covered=post_sweep)
+            return value
         # A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets
         # and value shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the
         # URL text, skipping only the spans still recorded. The skip never looks at placeholder text.
@@ -1710,6 +1784,13 @@ class _Catalog:
         if runs:
             catalog = [] if value == source else [(0, source, "url", value)]
             steps.append((source,) + self.catalog_edits(source, catalog) + (value,))
+        raw_spans = _raw_secret_runs(value, secrets, redacted) if secrets else []
+        pre_pairs = []
+        if raw_spans:
+            self._pairs(value, spans, False, edits=pre_pairs)
+            pre_pairs = _separator_touched_pairs(value, pre_pairs, raw_spans, False)
+        track = bool(runs) or bool(pre_pairs)
+        pair_step_start = len(steps)
         for secret in secrets:
             if secret not in value:
                 continue
@@ -1720,22 +1801,27 @@ class _Catalog:
                 offset += len(part) + len(redacted)
             before = value
             value, spans = _replace_runs(value, found_runs, spans, redacted)
-            if runs:
+            if track:
                 steps.append((before, [(start, end, redacted) for start, end in found_runs], (), value))
         for shape, _ in self.shapes:
             shape_runs = _shape_spans(shape, value)
             before = value
             value, spans = _replace_runs(value, shape_runs, spans, redacted)
-            if runs:
+            if track:
                 steps.append((before, [(start, end, redacted) for start, end in shape_runs], (), value))
-        if not runs:
+        if not track:
             return self.credential_pairs(value, spans)
         # credential_pairs(value, spans), with its writes recorded.
         before = value
         self._pairs(value, spans, False, edits=edits)
         value = _apply_edits(value, edits)
         steps.append((before, edits, (), value))
-        return self.close_overlaps(value, runs, steps)
+        value, close_writes = self._close_overlaps_edits(value, runs, steps)
+        if close_writes:
+            steps.append(("", close_writes, (), value))
+        if pre_pairs:
+            value, _ = self._close_pair_edits(value, pre_pairs, steps[pair_step_start:])
+        return value
 
     def overlap_runs(self, text, secrets, budget=None, escaped=True, view=None):
         """The runs of overlapping known-secret occurrences in text (as text() receives it) that the overlap union closes: the runs
@@ -1813,8 +1899,11 @@ class _Catalog:
         the edit's written start or end, so the run's image then holds the whole written token (the URL token, or the whole URL
         value), and the token becomes one placeholder together with the rest of the run.
         Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
+        return self._close_overlaps_edits(value, runs, steps)[0]
+
+    def _close_overlaps_edits(self, value, runs, steps):
         if not runs:
-            return value
+            return value, []
         redacted = self.redacted
         spans = [(start, end) for start, end, _, _ in runs]
         keep = [False] * len(spans)
@@ -1843,7 +1932,55 @@ class _Catalog:
                 writes[-1][1] = max(writes[-1][1], end)
             else:
                 writes.append([start, end])
-        return _apply_edits(value, [(start, end, redacted) for start, end in writes if value[start:end] != redacted])
+        edits = [(start, end, redacted) for start, end in writes if value[start:end] != redacted]
+        return _apply_edits(value, edits), edits
+
+    def _close_pair_edits(self, value, pair_edits, steps, covered=None):
+        """Close any credential-pair value left exposed because a known secret ended at or crossed its separator."""
+        if not pair_edits:
+            return value, []
+        redacted = self.redacted
+        spans = [(start, end) for start, end, _ in pair_edits]
+        replacements = [replacement for _, _, replacement in pair_edits]
+        keep = [False] * len(spans)
+        touched = [False] * len(spans)
+        for _, edits, opaque, _ in steps:
+            if not edits:
+                continue
+            starts = [edit[0] for edit in edits]
+            for i, (start, end) in enumerate(spans):
+                if keep[i]:
+                    continue
+                if opaque and any(first < end and start < last for first, last in opaque):
+                    touched[i] = True
+                    continue
+                k = bisect.bisect_right(starts, start) - 1
+                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                    keep[i] = True
+                    continue
+                if (k >= 0 and edits[k][1] > start) or (k + 1 < len(edits) and edits[k + 1][0] < end):
+                    touched[i] = True
+            spans = _map_spans(spans, edits)
+        if covered:
+            cov_starts = [edit[0] for edit in covered]
+            for i, (start, end) in enumerate(spans):
+                if keep[i]:
+                    continue
+                k = bisect.bisect_right(cov_starts, start) - 1
+                if k >= 0 and covered[k][0] <= start and end <= covered[k][1]:
+                    keep[i] = True
+        writes: List[List[Any]] = []
+        for (start, end), kept, was_touched, rep in zip(spans, keep, touched, replacements):
+            if kept or start >= end:
+                continue
+            written = redacted if was_touched else rep
+            if writes and start < writes[-1][1]:
+                writes[-1][1] = max(writes[-1][1], end)
+                writes[-1][2] = redacted
+            else:
+                writes.append([start, end, written])
+        edits = [(start, end, written) for start, end, written in writes if value[start:end] != written]
+        return _apply_edits(value, edits), edits
 
     def joined_edits(self, text, secrets, budget=None):
         """The joined edits of a text before its raw steps (text(), a text that is not a whole URL value and not a JSON document), as

@@ -200,6 +200,31 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 			t.Fatalf("exports %q then %q", once, twice)
 		}
 	})
+	t.Run("secret-ending-at-pair-separator", func(t *testing.T) {
+		eq := bs + "u003d"
+		for _, tc := range []struct {
+			name, input, want string
+			secrets           []string
+			framed            bool
+		}{
+			{"equals-included", "password=TOPSECRET", r + r, []string{"password="}, false},
+			{"equals-before", "password=TOPSECRET", r + "=" + r, []string{"password"}, false},
+			{"equals-spaced", "password = TOPSECRET", r + " " + r, []string{"password ="}, false},
+			{"equals-suffix-name", "api_key_ABCDEFGH=TOPSECRET", "api_key_" + r + "=" + r, []string{"ABCDEFGH"}, false},
+			{"equals-quoted", `cfg "password"=TOPSECRET`, "cfg " + r + r, []string{`"password"=`}, false},
+			{"equals-percent", "cfg api_key%3DTOPSECRET", "cfg " + r + r, []string{"api_key%3D"}, false},
+			{"equals-crossing", "password=TOPSECRET", r, []string{"password=TOP"}, false},
+			{"equals-overlap", "a=1 password=TOPSECRET", "a=1 " + r, []string{"password=", "d=TOPSEC"}, false},
+			{"escaped-before", "password" + eq + "TOPSECRET", r + eq + r, []string{"password"}, false},
+			{"escaped-included", "password" + eq + "TOPSECRET", r + r, []string{"password" + eq}, false},
+			{"whole-url", "https://e.invalid/?q=password=TOPSECRET", "https://e.invalid/?q=" + r + r, []string{"password="}, true},
+			{"control-non-credential", "model_name=keepvalue", r + "keepvalue", []string{"model_name="}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				checkSpellingExport(t, tc.input, tc.want, tc.secrets, tc.framed)
+			})
+		}
+	})
 }
 
 // The registered masker's entry point: the registered values are the occurrences the union reads, and the masker's writes are

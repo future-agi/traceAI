@@ -302,6 +302,10 @@ final class EscapedSpellings {
      *  held at that step, and its image widens to the whole written token. Images that overlap are written as one placeholder; images
      *  that touch stay apart. */
     static String close(String value, List<int[]> runs, List<Step> steps) {
+        return close(value, runs, steps, null);
+    }
+
+    static String close(String value, List<int[]> runs, List<Step> steps, List<Edit> writesOut) {
         if (runs.isEmpty()) return value;
         int n = runs.size();
         int[] starts = new int[n], ends = new int[n];
@@ -345,6 +349,66 @@ final class EscapedSpellings {
             start = starts[i]; end = ends[i];
         }
         if (start >= 0 && !value.substring(start, end).equals(CredentialPairs.REDACTED)) writes.add(new Edit(start, end, CredentialPairs.REDACTED));
+        if (writesOut != null) writesOut.addAll(writes);
+        return apply(value, writes);
+    }
+
+    /** Close any pre-secret credential-pair edits left exposed after a secret ended at or crossed the pair's separator. */
+    static String closePairEdits(String value, List<Edit> pairEdits, List<Step> steps, int fromStep, List<Edit> covered, List<Edit> writesOut) {
+        if (pairEdits == null || pairEdits.isEmpty()) return value;
+        int n = pairEdits.size();
+        int[] starts = new int[n], ends = new int[n];
+        String[] reps = new String[n];
+        boolean[] kept = new boolean[n], touched = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            Edit e = pairEdits.get(i);
+            starts[i] = e.start; ends[i] = e.end; reps[i] = e.write;
+        }
+        for (int s = fromStep; s < steps.size(); s++) {
+            Step step = steps.get(s);
+            List<Edit> edits = step.edits();
+            int m = edits.size();
+            if (m == 0) continue;
+            int[] at = new int[m], shifts = new int[m + 1];
+            for (int k = 0; k < m; k++) {
+                Edit edit = edits.get(k);
+                at[k] = edit.start;
+                shifts[k + 1] = shifts[k] + edit.write.length() - (edit.end - edit.start);
+            }
+            for (int i = 0; i < n; i++) {
+                if (kept[i]) continue;
+                if (meets(step.opaque(), starts[i], ends[i])) { touched[i] = true; continue; }
+                int k = floor(at, starts[i]);
+                if (k >= 0 && edits.get(k).start <= starts[i] && ends[i] <= edits.get(k).end) { kept[i] = true; continue; }
+                if ((k >= 0 && edits.get(k).end > starts[i]) || (k + 1 < m && edits.get(k + 1).start < ends[i])) touched[i] = true;
+            }
+            for (int i = 0; i < n; i++) {
+                starts[i] = image(edits, at, shifts, starts[i], false);
+                ends[i] = image(edits, at, shifts, ends[i], true);
+            }
+        }
+        if (covered != null && !covered.isEmpty()) {
+            int m = covered.size();
+            int[] covAt = new int[m];
+            for (int k = 0; k < m; k++) covAt[k] = covered.get(k).start;
+            for (int i = 0; i < n; i++) {
+                if (kept[i]) continue;
+                int k = floor(covAt, starts[i]);
+                if (k >= 0 && covered.get(k).start <= starts[i] && ends[i] <= covered.get(k).end) kept[i] = true;
+            }
+        }
+        List<Edit> writes = new ArrayList<>();
+        int start = -1, end = -1;
+        String rep = CredentialPairs.REDACTED;
+        for (int i = 0; i < n; i++) {
+            if (kept[i] || starts[i] >= ends[i]) continue;
+            String w = touched[i] ? CredentialPairs.REDACTED : reps[i];
+            if (start >= 0 && starts[i] < end) { end = Math.max(end, ends[i]); rep = CredentialPairs.REDACTED; continue; }
+            if (start >= 0 && !value.substring(start, end).equals(rep)) writes.add(new Edit(start, end, rep));
+            start = starts[i]; end = ends[i]; rep = w;
+        }
+        if (start >= 0 && !value.substring(start, end).equals(rep)) writes.add(new Edit(start, end, rep));
+        if (writesOut != null) writesOut.addAll(writes);
         return apply(value, writes);
     }
     private static boolean meets(List<int[]> opaque, int start, int end) {

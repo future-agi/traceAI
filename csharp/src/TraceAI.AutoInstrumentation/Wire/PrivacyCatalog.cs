@@ -319,7 +319,17 @@ internal static partial class PrivacyCatalog
             value=ApplyEdits(value,joined);
         }
         var runs=OverlapRuns(source,known,budget,view);
-        var steps=runs.Count>0?new List<Step>():null;
+        var joinedPairs=new List<SourceEdit>();
+        if(!structured&&joined.Count>0)
+        {
+            var urlSpans=new List<Span>();
+            Substitute(TextTokens,source,true,(original,_,start)=>{ urlSpans.Add(new(start,start+original.Length)); return original; });
+            var jp=new List<SourceEdit>();
+            CredentialPairs(source,urlSpans,null,jp);
+            joinedPairs=SeparatorTouchedPairs(source,jp,joined.Select(e=>(e.Start,e.End)).ToList(),false);
+        }
+        bool recordAll=runs.Count>0||joinedPairs.Count>0;
+        var steps=recordAll?new List<Step>():null;
         steps?.Add(new(joined.Select(edit=>(edit.Start,edit.End,edit.Replacement.Length)).ToList(),[]));
         string before=value;
         var written=steps==null?null:new List<(int Start,string Original,bool Url,string Replacement)>();
@@ -339,6 +349,17 @@ internal static partial class PrivacyCatalog
         if(steps!=null) steps.Add(CatalogStep(before,written!));
         // Known secrets are replaced first, then the credential value shapes on the result, then the pair rule, in this one call.
         var secretRuns=SecretRuns(value,known);
+        var prePairs=new List<SourceEdit>();
+        var preSweep=new List<SourceEdit>();
+        if(!structured&&shapes&&secretRuns.Count>0)
+        {
+            var pp=new List<SourceEdit>();
+            CredentialPairs(value,null,null,pp);
+            prePairs=SeparatorTouchedPairs(value,pp,secretRuns,false);
+            if(value.Contains('\\')) preSweep=SeparatorTouchedPairs(value,SweepEdits(value),secretRuns,true);
+        }
+        if(steps==null&&(prePairs.Count>0||preSweep.Count>0)) steps=[];
+        int pairStepStart=steps?.Count??0;
         value=ReplaceRuns(value,secretRuns,[]).Value; steps?.Add(Placeholders(secretRuns));
         if(!shapes) return CloseOverlaps(value,runs,steps);
         foreach(var shape in ValueShapes) { var matched=shape(value); value=ReplaceRuns(value,matched,[]).Value; steps?.Add(Placeholders(matched)); }
@@ -346,7 +367,27 @@ internal static partial class PrivacyCatalog
         var pairWrites=steps==null?null:new List<(int Start,int End,int Written)>();
         value=CredentialPairs(value,null,pairWrites);
         if(steps!=null) steps.Add(new(pairWrites!,[]));
-        return CloseOverlaps(value,runs,steps);
+        if(steps==null) return value;
+        var (closed,closeWrites)=CloseOverlapsEdits(value,runs,steps);
+        value=closed;
+        if(closeWrites.Count>0) steps.Add(new(closeWrites.Select(e=>(e.Start,e.End,e.Replacement.Length)).ToList(),[]));
+        if(joinedPairs.Count>0)
+        {
+            var (jpOut,jpWrites)=ClosePairEdits(value,joinedPairs,steps,0,null);
+            value=jpOut;
+            if(jpWrites.Count>0) steps.Add(new(jpWrites.Select(e=>(e.Start,e.End,e.Replacement.Length)).ToList(),[]));
+        }
+        if(prePairs.Count>0)
+        {
+            var (ppOut,ppWrites)=ClosePairEdits(value,prePairs,steps,pairStepStart,null);
+            value=ppOut;
+            if(ppWrites.Count>0) steps.Add(new(ppWrites.Select(e=>(e.Start,e.End,e.Replacement.Length)).ToList(),[]));
+        }
+        if(preSweep.Count>0)
+        {
+            value=ClosePairEdits(value,preSweep,steps,pairStepStart,SweepEdits(value)).Value;
+        }
+        return value;
     }
     /// <summary>A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and
     /// value shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping
@@ -355,22 +396,35 @@ internal static partial class PrivacyCatalog
     private static string UrlText(string value,string[] known,bool shapes,Budget? budget)
     {
         var runs=OverlapRuns(value,known,budget,null);
-        var steps=runs.Count>0?new List<Step>():null;
         var (url,spans)=FramedUrl(value);
-        if(steps!=null)
+        var secretRuns=SecretRuns(url,known);
+        var prePairs=new List<SourceEdit>();
+        if(shapes&&secretRuns.Count>0)
+        {
+            var pp=new List<SourceEdit>();
+            CredentialPairs(url,spans,null,pp);
+            prePairs=SeparatorTouchedPairs(url,pp,secretRuns,false);
+        }
+        var steps=(runs.Count>0||prePairs.Count>0)?new List<Step>():null;
+        if(runs.Count>0)
         {
             var catalog=new List<(int Start,string Original,bool Url,string Replacement)>();
             if(url!=value) catalog.Add((0,value,true,url));
-            steps.Add(CatalogStep(value,catalog));
+            steps!.Add(CatalogStep(value,catalog));
         }
-        var secretRuns=SecretRuns(url,known);
+        int pairStepStart=steps?.Count??0;
         (url,spans)=ReplaceRuns(url,secretRuns,spans); steps?.Add(Placeholders(secretRuns));
         if(!shapes) return CloseOverlaps(url,runs,steps);
         foreach(var shape in ValueShapes) { var matched=shape(url); (url,spans)=ReplaceRuns(url,matched,spans); steps?.Add(Placeholders(matched)); }
         var pairWrites=steps==null?null:new List<(int Start,int End,int Written)>();
         url=CredentialPairs(url,spans,pairWrites);
         if(steps!=null) steps.Add(new(pairWrites!,[]));
-        return CloseOverlaps(url,runs,steps);
+        if(steps==null) return url;
+        var (closed,closeWrites)=CloseOverlapsEdits(url,runs,steps);
+        url=closed;
+        if(closeWrites.Count>0) steps.Add(new(closeWrites.Select(e=>(e.Start,e.End,e.Replacement.Length)).ToList(),[]));
+        if(prePairs.Count>0) url=ClosePairEdits(url,prePairs,steps,pairStepStart,null).Value;
+        return url;
     }
     /// <summary>The registered secrets of a snapshot that the text rules read: eight characters or more, not the placeholder,
     /// distinct, longest first (then by code point). A registry snapshot is an immutable array shared by every value of an export
@@ -787,8 +841,10 @@ internal static partial class PrivacyCatalog
     /// written token (the URL or data URI token, or the whole URL value), which becomes one placeholder together with the rest of
     /// the run. Images that overlap are written as one placeholder; images that touch stay apart.</summary>
     private static string CloseOverlaps(string value,List<(int Start,int End)> runs,List<Step>? steps)
+        =>CloseOverlapsEdits(value,runs,steps).Value;
+    private static (string Value,List<SourceEdit> Writes) CloseOverlapsEdits(string value,List<(int Start,int End)> runs,List<Step>? steps)
     {
-        if(runs.Count==0||steps==null) return value;
+        if(runs.Count==0||steps==null) return (value,[]);
         var spans=runs; var keep=new bool[spans.Count];
         foreach(var step in steps)
         {
@@ -811,7 +867,53 @@ internal static partial class PrivacyCatalog
             else writes.Add(new(start,end,Redacted));
         }
         writes.RemoveAll(w=>w.End-w.Start==Redacted.Length&&string.CompareOrdinal(value,w.Start,Redacted,0,Redacted.Length)==0);
-        return ApplyEdits(value,writes);
+        return (ApplyEdits(value,writes),writes);
+    }
+    private static (string Value,List<SourceEdit> Writes) ClosePairEdits(string value,List<SourceEdit> pairEdits,List<Step> steps,int fromStep,List<SourceEdit>? covered)
+    {
+        if(pairEdits.Count==0) return (value,[]);
+        var spans=pairEdits.Select(e=>(e.Start,e.End)).ToList();
+        var reps=pairEdits.Select(e=>e.Replacement).ToArray();
+        var keep=new bool[spans.Count];
+        var touched=new bool[spans.Count];
+        for(int s=fromStep;s<steps.Count;s++)
+        {
+            var step=steps[s];
+            var edits=step.Edits;
+            if(edits.Count==0) continue;
+            for(int i=0;i<spans.Count;i++)
+            {
+                if(keep[i]) continue;
+                var (start,end)=spans[i];
+                if(step.Opaque.Any(o=>o.Start<end&&start<o.End)) { touched[i]=true; continue; }
+                int k=LastAtOrBefore(edits,start);
+                if(k>=0&&edits[k].Start<=start&&end<=edits[k].End) { keep[i]=true; continue; }
+                if((k>=0&&edits[k].End>start)||(k+1<edits.Count&&edits[k+1].Start<end)) touched[i]=true;
+            }
+            spans=MapSpans(spans,edits);
+        }
+        if(covered!=null&&covered.Count>0)
+        {
+            var covEdits=covered.Select(e=>(e.Start,e.End,e.Replacement.Length)).ToList();
+            for(int i=0;i<spans.Count;i++)
+            {
+                if(keep[i]) continue;
+                var (start,end)=spans[i];
+                int k=LastAtOrBefore(covEdits,start);
+                if(k>=0&&covEdits[k].Start<=start&&end<=covEdits[k].End) keep[i]=true;
+            }
+        }
+        var writes=new List<SourceEdit>();
+        for(int i=0;i<spans.Count;i++)
+        {
+            var (start,end)=spans[i];
+            if(keep[i]||start>=end) continue;
+            string written=touched[i]?Redacted:reps[i];
+            if(writes.Count>0&&start<writes[^1].End) writes[^1]=writes[^1] with { End=Math.Max(writes[^1].End,end), Replacement=Redacted };
+            else writes.Add(new(start,end,written));
+        }
+        writes.RemoveAll(w=>w.End-w.Start==w.Replacement.Length&&string.CompareOrdinal(value,w.Start,w.Replacement,0,w.Replacement.Length)==0);
+        return (ApplyEdits(value,writes),writes);
     }
     /// <summary>One enclosing value's budget. charge, when given, also charges each text read to the budget of the span that holds
     /// the value (export emit); either running out ends the read with an exception.</summary>

@@ -183,6 +183,7 @@ func queryPairs(raw string) []queryPair {
 	}
 	return pairs
 }
+
 // Queries are flat objects: check each decoded name and index all MIME hints
 // before classifying any value. The rendered and source-mapped URL reads agree.
 func queryHints(pairs []queryPair) privacyHints {
@@ -1031,30 +1032,62 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 	var steps []overlapStep
 	if !(framed && isURLValue(s)) {
 		var runs []overlapRun
+		var joined []sourceEdit
 		if structured {
 			runs = overlapRuns(source, snapshot, nil, payer)
 		} else {
-			joined, view := joinedEdits(source, snapshot, payer)
+			var view *spellingView
+			joined, view = joinedEdits(source, snapshot, payer)
 			s = applySourceEdits(source, joined)
 			runs = overlapRuns(source, snapshot, view, payer)
-			if len(runs) > 0 {
-				steps = append(steps, overlapStep{edits: joined})
-			}
 		}
-		union := len(runs) > 0
+		var joinedPairs []sourceEdit
+		if !structured && len(joined) > 0 {
+			var urlSpans []pairSpan
+			scanPrivacyTokens(source, true, cut, func(start, end int, _ bool, _ string) {
+				urlSpans = append(urlSpans, pairSpan{start, end, false})
+			})
+			var jp []sourceEdit
+			basePairsEdits(source, runeSpans(source, urlSpans), &jp)
+			jSpans := make([][2]int, len(joined))
+			for idx, je := range joined {
+				jSpans[idx] = [2]int{je.start, je.end}
+			}
+			joinedPairs = separatorTouchedPairs(source, jp, jSpans, false)
+		}
+		recordAll := len(runs) > 0 || len(joinedPairs) > 0
+		if recordAll && !structured {
+			steps = append(steps, overlapStep{edits: joined})
+		}
 		var written []writtenToken
 		var record func(start, end int, url bool, replacement string)
-		if union {
+		if recordAll {
 			record = func(start, end int, url bool, replacement string) {
 				written = append(written, writtenToken{start, end, url, replacement})
 			}
 		}
 		before := s
 		s = scanPrivacyTokens(s, true, cut, record)
-		if union {
+		if recordAll {
 			steps = append(steps, catalogStep(before, written))
 		}
 		before = s
+		rawSpans := rawSecretRuns(before, ordered)
+		pairTriggerSpans := rawSpans
+		if mask != nil && len(snapshot) > 0 {
+			pairTriggerSpans = rawSecretRuns(before, snapshot)
+		}
+		var prePairs, preSweep []sourceEdit
+		if !structured && len(pairTriggerSpans) > 0 {
+			var pp []sourceEdit
+			basePairsEdits(before, nil, &pp)
+			prePairs = separatorTouchedPairs(before, pp, pairTriggerSpans, false)
+			if strings.Contains(before, escapedSeparator) {
+				preSweep = separatorTouchedPairs(before, sweepPairsEdits(before), pairTriggerSpans, true)
+			}
+		}
+		union := recordAll || len(prePairs) > 0 || len(preSweep) > 0
+		pairStepStart := len(steps)
 		for _, secret := range ordered {
 			parts := strings.Split(s, CredentialRedacted)
 			for i := range parts {
@@ -1063,7 +1096,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 			s = strings.Join(parts, CredentialRedacted)
 		}
 		if union {
-			steps = append(steps, checkedStep(before, s, runEdits(rawSecretRuns(before, ordered))))
+			steps = append(steps, checkedStep(before, s, runEdits(rawSpans)))
 		}
 		if mask != nil {
 			before = s
@@ -1092,18 +1125,51 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		before = s
 		s = basePairsEdits(s, nil, &edits)
 		steps = append(steps, checkedStep(before, s, edits))
-		return closeOverlaps(s, runs, steps)
+		var closeWrites []sourceEdit
+		s, closeWrites = closeOverlapsEdits(s, runs, steps)
+		if len(closeWrites) > 0 {
+			steps = append(steps, overlapStep{edits: closeWrites})
+		}
+		if len(joinedPairs) > 0 {
+			var jpWrites []sourceEdit
+			s, jpWrites = closePairEdits(s, joinedPairs, steps, nil)
+			if len(jpWrites) > 0 {
+				steps = append(steps, overlapStep{edits: jpWrites})
+			}
+		}
+		if len(prePairs) > 0 {
+			var ppWrites []sourceEdit
+			s, ppWrites = closePairEdits(s, prePairs, steps[pairStepStart:], nil)
+			if len(ppWrites) > 0 {
+				steps = append(steps, overlapStep{edits: ppWrites})
+			}
+		}
+		if len(preSweep) > 0 {
+			s, _ = closePairEdits(s, preSweep, steps[pairStepStart:], sweepPairsEdits(s))
+		}
+		return s
 	}
 	runs := overlapRuns(source, snapshot, nil, payer)
-	union := len(runs) > 0
 	value, spans := framedURL(source, cut)
-	if union {
+	if len(runs) > 0 {
 		var written []writtenToken
 		if value != source {
 			written = append(written, writtenToken{0, len(source), true, value})
 		}
 		steps = append(steps, catalogStep(source, written))
 	}
+	pairTriggerSpans := rawSecretRuns(value, ordered)
+	if mask != nil && len(snapshot) > 0 {
+		pairTriggerSpans = rawSecretRuns(value, snapshot)
+	}
+	var prePairs []sourceEdit
+	if len(pairTriggerSpans) > 0 {
+		var pp []sourceEdit
+		basePairsEdits(value, runeSpans(value, spans), &pp)
+		prePairs = separatorTouchedPairs(value, pp, pairTriggerSpans, false)
+	}
+	union := len(runs) > 0 || len(prePairs) > 0
+	pairStepStart := len(steps)
 	for _, secret := range ordered {
 		var hits [][2]int
 		offset := 0
@@ -1144,7 +1210,15 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 	before := value
 	value = basePairsEdits(value, runeSpans(value, spans), &edits)
 	steps = append(steps, checkedStep(before, value, edits))
-	return closeOverlaps(value, runs, steps)
+	var closeWrites []sourceEdit
+	value, closeWrites = closeOverlapsEdits(value, runs, steps)
+	if len(closeWrites) > 0 {
+		steps = append(steps, overlapStep{edits: closeWrites})
+	}
+	if len(prePairs) > 0 {
+		value, _ = closePairEdits(value, prePairs, steps[pairStepStart:], nil)
+	}
+	return value
 }
 
 // admittedSecrets is a masker's admitted values as given (their order is the masker's), each once, without the empty string and
@@ -1599,8 +1673,13 @@ func mapSpans(spans [][2]int, edits []sourceEdit) [][2]int {
 // image then holds the whole written token or value, which becomes one placeholder with the rest of the run. Images that overlap
 // are written as one placeholder; images that touch stay apart.
 func closeOverlaps(value string, runs []overlapRun, steps []overlapStep) string {
+	out, _ := closeOverlapsEdits(value, runs, steps)
+	return out
+}
+
+func closeOverlapsEdits(value string, runs []overlapRun, steps []overlapStep) (string, []sourceEdit) {
 	if len(runs) == 0 {
-		return value
+		return value, nil
 	}
 	spans := make([][2]int, len(runs))
 	for i, run := range runs {
@@ -1647,7 +1726,86 @@ func closeOverlaps(value string, runs []overlapRun, steps []overlapStep) string 
 			edits = append(edits, w)
 		}
 	}
-	return applySourceEdits(value, edits)
+	return applySourceEdits(value, edits), edits
+}
+
+func closePairEdits(value string, pairEdits []sourceEdit, steps []overlapStep, covered []sourceEdit) (string, []sourceEdit) {
+	if len(pairEdits) == 0 {
+		return value, nil
+	}
+	spans := make([][2]int, len(pairEdits))
+	reps := make([]string, len(pairEdits))
+	for i, e := range pairEdits {
+		spans[i] = [2]int{e.start, e.end}
+		reps[i] = e.text
+	}
+	keep := make([]bool, len(pairEdits))
+	touched := make([]bool, len(pairEdits))
+	for _, step := range steps {
+		edits := step.edits
+		if len(edits) == 0 {
+			continue
+		}
+		for i, span := range spans {
+			if keep[i] {
+				continue
+			}
+			opaque := false
+			for _, o := range step.opaque {
+				if o[0] < span[1] && span[0] < o[1] {
+					opaque = true
+					break
+				}
+			}
+			if opaque {
+				touched[i] = true
+				continue
+			}
+			k := sort.Search(len(edits), func(j int) bool { return edits[j].start > span[0] }) - 1
+			if k >= 0 && edits[k].start <= span[0] && span[1] <= edits[k].end {
+				keep[i] = true
+				continue
+			}
+			if (k >= 0 && edits[k].end > span[0]) || (k+1 < len(edits) && edits[k+1].start < span[1]) {
+				touched[i] = true
+			}
+		}
+		spans = mapSpans(spans, edits)
+	}
+	if len(covered) > 0 {
+		for i, span := range spans {
+			if keep[i] {
+				continue
+			}
+			k := sort.Search(len(covered), func(j int) bool { return covered[j].start > span[0] }) - 1
+			if k >= 0 && covered[k].start <= span[0] && span[1] <= covered[k].end {
+				keep[i] = true
+			}
+		}
+	}
+	var writes []sourceEdit
+	for i, span := range spans {
+		if keep[i] || span[0] >= span[1] {
+			continue
+		}
+		written := reps[i]
+		if touched[i] {
+			written = CredentialRedacted
+		}
+		if n := len(writes); n > 0 && span[0] < writes[n-1].end {
+			writes[n-1].end = max(writes[n-1].end, span[1])
+			writes[n-1].text = CredentialRedacted
+			continue
+		}
+		writes = append(writes, sourceEdit{span[0], span[1], written})
+	}
+	edits := writes[:0]
+	for _, w := range writes {
+		if value[w.start:w.end] != w.text {
+			edits = append(edits, w)
+		}
+	}
+	return applySourceEdits(value, edits), edits
 }
 
 // querySecrets uses the same framing/name decoding as export-time URL handling.
