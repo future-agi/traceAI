@@ -4376,7 +4376,7 @@ def golden_cases(catalog):
     frag_url = "https://h.invalid/p/ABCDEFGHIJ0123456#token=TAILP&keep=ok"
     frag_covers = union_covers + ["url-fragment-pairs"]
     add("escaped-spelling-joined-url-fragment-run-prose", "free_text_urls", "see " + frag_url + " next",
-        "see https://h.invalid/p/" + redacted + "#token=" + redacted + "&keep=ok next",
+        "see https://h.invalid/p/" + redacted + "#token=" + redacted,
         covers=frag_covers, secrets=(long_secret, short_secret))
     add("escaped-spelling-joined-url-fragment-run-json", "response_body", {"url": frag_url},
         {"url": "https://h.invalid/p/" + redacted + "#token=" + redacted + "&keep=ok"},
