@@ -12,7 +12,7 @@ from opentelemetry.trace import INVALID_SPAN_ID, INVALID_TRACE_ID
 logger = logging.getLogger(__name__)
 
 
-def get_env_collector_endpoint() -> Optional[str]:
+def get_env_collector_endpoint() -> str:
     return os.getenv("FI_BASE_URL", "https://api.futureagi.com")
 
 
@@ -146,6 +146,7 @@ def get_custom_eval_template(
     if base_url is None:
         base_url = get_env_collector_endpoint()
 
+    base_url = base_url.rstrip("/")
     url = f"{base_url}/tracer/custom-eval-config/get_custom_eval_by_name/"
     from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
 

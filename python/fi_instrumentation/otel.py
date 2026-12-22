@@ -2822,6 +2822,7 @@ def check_custom_eval_config_exists(
     if base_url is None:
         base_url = get_env_collector_endpoint()
 
+    base_url = base_url.rstrip("/")
     url = f"{base_url}/tracer/custom-eval-config/check_exists/"
     send_keys = _guard_future_agi_request(url, allow=allow_insecure_http, base=base_url, from_env=from_env)
 
