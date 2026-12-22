@@ -234,4 +234,82 @@ describe("ContactFilteringSpanProcessor", () => {
       await provider.shutdown();
     }
   });
+
+  test("preserves multi-trace contact consistency when stampBucket=false and rejects out-of-range bucket attributes", async () => {
+    const keptContact = findContactWithBucket(b => b < 100, "nostamp-kept");
+    const droppedContact = findContactWithBucket(b => b >= 100, "nostamp-drop");
+
+    const fullExporter = new InMemorySpanExporter();
+    const sampledExporter = new InMemorySpanExporter();
+
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        new SimpleSpanProcessor(fullExporter),
+        new ContactFilteringSpanProcessor({
+          delegate: new SimpleSpanProcessor(sampledExporter),
+          rate: 0.01,
+          stampBucket: false,
+          keepErrors: false,
+        }),
+      ],
+    });
+    const tracer = provider.getTracer("nostamp-test");
+
+    try {
+      const keptCtx = setSession(ROOT_CONTEXT, { sessionId: keptContact });
+      const droppedCtx = setSession(ROOT_CONTEXT, { sessionId: droppedContact });
+
+      for (let i = 0; i < 4; i += 1) {
+        const sKeep = tracer.startSpan(`kept-${i}`, undefined, keptCtx);
+        sKeep.end();
+        const sDrop = tracer.startSpan(
+          `dropped-${i}`,
+          { attributes: { [SAMPLE_BUCKET_ATTRIBUTE]: -1 } },
+          droppedCtx,
+        );
+        sDrop.end();
+      }
+
+      expect(fullExporter.getFinishedSpans()).toHaveLength(8);
+      expect(sampledExporter.getFinishedSpans().map(s => s.name)).toEqual([
+        "kept-0",
+        "kept-1",
+        "kept-2",
+        "kept-3",
+      ]);
+      // stampBucket=false must not mutate fi.sample.bucket onto sibling spans
+      for (const s of sampledExporter.getFinishedSpans()) {
+        expect(s.attributes[SAMPLE_BUCKET_ATTRIBUTE]).toBeUndefined();
+      }
+    } finally {
+      await provider.shutdown();
+    }
+  });
+
+  test("recomputes bucket with custom salt even when a default fi.sample.bucket is already stamped", async () => {
+    // contact-1: default bucket = 7527 (>= 7000), salt="prod" bucket = 6886 (< 7000)
+    const sampledExporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        new SampleBucketSpanProcessor(),
+        new ContactFilteringSpanProcessor({
+          delegate: new SimpleSpanProcessor(sampledExporter),
+          rate: 0.7,
+          salt: "prod",
+          keepErrors: false,
+        }),
+      ],
+    });
+    const tracer = provider.getTracer("custom-salt-test");
+
+    try {
+      const ctx = setSession(ROOT_CONTEXT, { sessionId: "contact-1" });
+      const span = tracer.startSpan("salted-span", undefined, ctx);
+      span.end();
+
+      expect(sampledExporter.getFinishedSpans().map(s => s.name)).toEqual(["salted-span"]);
+    } finally {
+      await provider.shutdown();
+    }
+  });
 });

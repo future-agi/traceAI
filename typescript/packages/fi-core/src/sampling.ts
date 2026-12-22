@@ -24,6 +24,16 @@ export const DEFAULT_CONTACT_ATTRIBUTE = "session.id";
 
 // 2^32 mod 10_000 = 4294967296 mod 10_000 = 7296 (avoids BigInt for ES2017 target compatibility)
 const POW32_MOD_BUCKET = 7296;
+const MAX_PENDING_BUCKETS = 65_536;
+
+function isValidBucket(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value < SAMPLE_BUCKET_MODULUS
+  );
+}
 
 function validateRate(rate: number): number {
   if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) {
@@ -212,7 +222,7 @@ export class SampleBucketSpanProcessor implements SpanProcessor {
       return;
     }
     const existing = span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
-    if (typeof existing === "number" && Number.isInteger(existing)) {
+    if (isValidBucket(existing)) {
       return;
     }
     const contactId = extractContactId(parentContext, span.attributes, this.contactAttribute);
@@ -259,6 +269,7 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
   private readonly keepErrors: boolean;
   private readonly fallbackToTraceId: boolean;
   private readonly stampBucket: boolean;
+  private readonly pendingBuckets = new Map<string, number>();
 
   constructor(options: ContactFilteringSpanProcessorOptions) {
     this.delegate = options.delegate;
@@ -271,33 +282,71 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
     this.stampBucket = options.stampBucket ?? true;
   }
 
+  private spanKey(span: Span | ReadableSpan): string | undefined {
+    const ctx = span.spanContext();
+    if (!ctx || !ctx.traceId || !ctx.spanId) {
+      return undefined;
+    }
+    return `${ctx.traceId}:${ctx.spanId}`;
+  }
+
+  private rememberBucket(span: Span, bucket: number): void {
+    const key = this.spanKey(span);
+    if (!key) {
+      return;
+    }
+    if (this.pendingBuckets.size >= MAX_PENDING_BUCKETS && !this.pendingBuckets.has(key)) {
+      const oldestKey = this.pendingBuckets.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pendingBuckets.delete(oldestKey);
+      }
+    }
+    this.pendingBuckets.set(key, bucket);
+  }
+
+  private usesDefaultBucketSpec(): boolean {
+    return this.salt === "" && this.contactAttribute === DEFAULT_CONTACT_ATTRIBUTE;
+  }
+
   onStart(span: Span, parentContext: Context): void {
-    if (this.stampBucket && span.isRecording()) {
-      const existing = span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
-      if (!(typeof existing === "number" && Number.isInteger(existing))) {
-        const contactId = extractContactId(parentContext, span.attributes, this.contactAttribute);
-        if (contactId !== undefined) {
-          span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, contactSampleBucket(contactId, this.salt));
-        } else if (this.fallbackToTraceId) {
-          const traceId = span.spanContext().traceId;
-          if (traceId) {
-            span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, contactSampleBucket(traceId, this.salt));
-          }
+    if (span.isRecording()) {
+      const contactId = extractContactId(parentContext, span.attributes, this.contactAttribute);
+      let bucket: number | undefined;
+      if (contactId !== undefined) {
+        bucket = contactSampleBucket(contactId, this.salt);
+      } else if (this.fallbackToTraceId) {
+        const traceId = span.spanContext().traceId;
+        if (traceId) {
+          bucket = contactSampleBucket(traceId, this.salt);
+        }
+      }
+
+      if (bucket !== undefined) {
+        if (!this.stampBucket || !this.usesDefaultBucketSpec()) {
+          this.rememberBucket(span, bucket);
+        }
+        if (this.stampBucket && !isValidBucket(span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE])) {
+          span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, bucket);
         }
       }
     }
     this.delegate.onStart(span, parentContext);
   }
 
-  private spanBucket(span: ReadableSpan): number | undefined {
+  private spanBucket(span: ReadableSpan, cachedBucket: number | undefined): number | undefined {
     const attrs = span.attributes ?? {};
-    const existing = attrs[SAMPLE_BUCKET_ATTRIBUTE];
-    if (typeof existing === "number" && Number.isInteger(existing)) {
-      return existing;
-    }
     const fromAttrs = normalizeContactValue(attrs[this.contactAttribute]);
     if (fromAttrs !== undefined) {
       return contactSampleBucket(fromAttrs, this.salt);
+    }
+    if (cachedBucket !== undefined) {
+      return cachedBucket;
+    }
+    if (this.usesDefaultBucketSpec()) {
+      const existing = attrs[SAMPLE_BUCKET_ATTRIBUTE];
+      if (isValidBucket(existing)) {
+        return existing;
+      }
     }
     if (this.fallbackToTraceId) {
       const traceId = span.spanContext().traceId;
@@ -308,7 +357,7 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
     return undefined;
   }
 
-  private shouldExport(span: ReadableSpan): boolean {
+  private shouldExport(span: ReadableSpan, cachedBucket: number | undefined): boolean {
     if (this.keepErrors && span.status?.code === SpanStatusCode.ERROR) {
       return true;
     }
@@ -318,17 +367,26 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
     if (this.threshold <= 0) {
       return false;
     }
-    const bucket = this.spanBucket(span);
+    const bucket = this.spanBucket(span, cachedBucket);
     return bucket !== undefined && bucket < this.threshold;
   }
 
   onEnd(span: ReadableSpan): void {
-    if (this.shouldExport(span)) {
+    const key = this.spanKey(span);
+    let cachedBucket: number | undefined;
+    if (key !== undefined) {
+      cachedBucket = this.pendingBuckets.get(key);
+      if (cachedBucket !== undefined) {
+        this.pendingBuckets.delete(key);
+      }
+    }
+    if (this.shouldExport(span, cachedBucket)) {
       this.delegate.onEnd(span);
     }
   }
 
   shutdown(): Promise<void> {
+    this.pendingBuckets.clear();
     return this.delegate.shutdown();
   }
 
