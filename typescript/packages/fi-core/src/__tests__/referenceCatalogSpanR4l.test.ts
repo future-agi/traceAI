@@ -17,9 +17,8 @@ const secretCases = [
     secrets: ["PLNTHead9?PLNTTail7", "PLNTTail7&a=PLNTOther8"],
     hidden: ["PLNTHead9", "PLNTTail7", "PLNTOther8"],
     kept: ["log "],
-    // The run of both occurrences meets a URL token whose path pair rewrite has no position record: the whole token is one placeholder
-    // (Reference.close_overlaps, fail closed on a rewritten URL token).
-    exact: "log <redacted>",
+    // Path pair rewrites record source positions, so only the overlapping secret run and path pair value are redacted.
+    exact: "log https://e.invalid/%74oken=<redacted>",
   },
   {
     name: "P1-2 hides both occurrences when only one crosses a catalog edit",
@@ -103,12 +102,11 @@ describe.each(scrubbers)("$name", ({ scrub, checkContext }) => {
     if (checkContext) expect(out).toBe("https://<redacted>@e.invalid/?%74oken=<redacted>&safe=yes"); // d2
   });
 
-  test("P3b a secret in a URL whose path pair rewrite has no position record takes the whole URL", () => {
+  test("P3b a secret in a URL with a path pair rewrite redacts only the pair values and secret run", () => {
     const out = scrub("https://e.invalid/token=x?foo=bar&token=PLNTHead9?foo=bar", ["PLNTHead9?foo=bar"]);
     expect(out).not.toContain("PLNTHead9");
-    // The run meets a URL token (here the whole value) whose path pair rewrite is not known by position: the whole token is one
-    // placeholder (Reference.close_overlaps, fail closed on a rewritten URL token), at both sites.
-    expect(out).toBe("<redacted>");
+    // Path pair rewrites record source positions, so the path pair value and query pair/secret run are redacted in place.
+    expect(out).toBe(checkContext ? "https://e.invalid/token=<redacted>?foo=bar&token=<redacted>" : "https://e.invalid/token=<redacted>");
   });
 });
 

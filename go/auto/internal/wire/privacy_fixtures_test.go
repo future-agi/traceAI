@@ -161,8 +161,8 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 		{"pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + r + " " + r, []string{"api_key:", "YXXBDC1ap"}},
 		{"raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", r + " z", []string{"ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST"}},
 		{"control-raw-touching", "ABCDEFGHIJK0123456 x", r + r + " x", []string{long, "K0123456"}},
-		// Fail closed: a run that meets a URL token rewritten without a position record makes the whole token one placeholder.
-		{"url-path-run", "see " + pathURL + " next", "see " + r, []string{long, short}},
+		// Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
+		{"url-path-run", "see " + pathURL + " next", "see https://h.invalid/" + r + "/password=" + r, []string{long, short}},
 	} {
 		for _, site := range []string{"prose", "json"} {
 			t.Run("escaped-spelling-joined-"+c.label+"-"+site, func(t *testing.T) {
@@ -177,10 +177,10 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 	}
 	// The same URL as the whole text in prose, and as a whole URL value at a JSON site.
 	t.Run("escaped-spelling-joined-url-whole-value-run-prose", func(t *testing.T) {
-		checkSpellingExport(t, pathURL, r, []string{long, short}, false)
+		checkSpellingExport(t, pathURL, "https://h.invalid/"+r+"/password="+r, []string{long, short}, false)
 	})
 	t.Run("escaped-spelling-joined-url-whole-value-run-json", func(t *testing.T) {
-		checkSpellingExport(t, map[string]any{"url": pathURL}, map[string]any{"url": r}, []string{long, short}, true)
+		checkSpellingExport(t, map[string]any{"url": pathURL}, map[string]any{"url": "https://h.invalid/" + r + "/password=" + r + "/b"}, []string{long, short}, true)
 	})
 	t.Run("escaped-spelling-joined-map-key", func(t *testing.T) {
 		checkSpellingExport(t, map[string]any{bs + "u0041BCDEFGHIJ0123456 x": "keep", "model": "keep"},

@@ -122894,7 +122894,7 @@
           "J0123456"
         ]
       },
-      "expected": "see <redacted>"
+      "expected": "see https://h.invalid/<redacted>/password=<redacted>"
     },
     {
       "name": "escaped-spelling-joined-url-path-run-json",
@@ -122914,7 +122914,7 @@
         ]
       },
       "expected": {
-        "message": "see <redacted>"
+        "message": "see https://h.invalid/<redacted>/password=<redacted>"
       }
     },
     {
@@ -122932,7 +122932,7 @@
           "J0123456"
         ]
       },
-      "expected": "<redacted>"
+      "expected": "https://h.invalid/<redacted>/password=<redacted>"
     },
     {
       "name": "escaped-spelling-joined-url-whole-value-run-json",
@@ -122953,7 +122953,107 @@
         ]
       },
       "expected": {
-        "url": "<redacted>"
+        "url": "https://h.invalid/<redacted>/password=<redacted>/b"
+      }
+    },
+    {
+      "name": "escaped-spelling-joined-url-fragment-run-prose",
+      "covers": [
+        "escaped-spellings-joined",
+        "url-fragment-pairs"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "see https://h.invalid/p/ABCDEFGHIJ0123456#token=TAILP&keep=ok next",
+        "known_secrets": [
+          "ABCDEFGHIJ",
+          "J0123456"
+        ]
+      },
+      "expected": "see https://h.invalid/p/<redacted>#token=<redacted>"
+    },
+    {
+      "name": "escaped-spelling-joined-url-fragment-run-json",
+      "covers": [
+        "escaped-spellings-joined",
+        "url-fragment-pairs",
+        "whole-url-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "url": "https://h.invalid/p/ABCDEFGHIJ0123456#token=TAILP&keep=ok"
+        },
+        "known_secrets": [
+          "ABCDEFGHIJ",
+          "J0123456"
+        ]
+      },
+      "expected": {
+        "url": "https://h.invalid/p/<redacted>#token=<redacted>&keep=ok"
+      }
+    },
+    {
+      "name": "escaped-spelling-joined-url-query-data-uri-run-prose",
+      "covers": [
+        "escaped-spellings-joined",
+        "data-uri-query"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "see https://h.invalid/?note=ABCDEFGHIJ0123456%20data:text/plain,abc%20keep next",
+        "known_secrets": [
+          "ABCDEFGHIJ",
+          "J0123456"
+        ]
+      },
+      "expected": "see https://h.invalid/?note=<redacted> <omitted: data URI> keep next"
+    },
+    {
+      "name": "escaped-spelling-joined-url-query-data-uri-run-json",
+      "covers": [
+        "escaped-spellings-joined",
+        "data-uri-query",
+        "whole-url-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "url": "https://h.invalid/?note=ABCDEFGHIJ0123456%20data:text/plain,abc%20keep"
+        },
+        "known_secrets": [
+          "ABCDEFGHIJ",
+          "J0123456"
+        ]
+      },
+      "expected": {
+        "url": "https://h.invalid/?note=<redacted> <omitted: data URI> keep"
+      }
+    },
+    {
+      "name": "escaped-spelling-joined-url-query-data-uri-after-run-json",
+      "covers": [
+        "escaped-spellings-joined",
+        "data-uri-query",
+        "whole-url-pair-rule"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "url": "https://h.invalid/?note=keep%20data:text/plain,abc%20ABCDEFGHIJ0123456"
+        },
+        "known_secrets": [
+          "ABCDEFGHIJ",
+          "J0123456"
+        ]
+      },
+      "expected": {
+        "url": "https://h.invalid/?note=keep <omitted: data URI> <redacted>"
       }
     },
     {

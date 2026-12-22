@@ -377,8 +377,8 @@ describe("joined edits and the overlap union at export", () => {
     ["pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, ["api_key:", "YXXBDC1ap"]],
     ["raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", ["ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST"]],
     ["control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", [long, "K0123456"]],
-    // Fail closed: the run meets a URL token whose path pair rewrite has no position record, so the whole token is one placeholder.
-    ["url-path-run", "see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next", "see " + R, [long, short]],
+    // Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
+    ["url-path-run", "see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next", "see https://h.invalid/" + R + "/password=" + R, [long, short]],
   ];
   test.each(rows)("escaped-spelling-joined-%s-prose", (_, text, clean, secrets) => {
     const first = scrubText(text, secrets), again = scrubText(first, secrets);
@@ -398,13 +398,13 @@ describe("joined edits and the overlap union at export", () => {
   const pathUrl = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
   test("escaped-spelling-joined-url-whole-value-run-prose", () => {
     const first = scrubText(pathUrl, [long, short]);
-    expect(first).toBe(R);
+    expect(first).toBe("https://h.invalid/" + R + "/password=" + R);
     expect(scrubText(first, [long, short])).toBe(first);
-    expect(prose(pathUrl, [long, short])).toBe(R);
+    expect(prose(pathUrl, [long, short])).toBe("https://h.invalid/" + R + "/password=" + R);
   });
   test("escaped-spelling-joined-url-whole-value-run-json", () => {
     const first = scrubValue({ url: pathUrl }, [long, short]);
-    expect(first).toEqual({ url: R });
+    expect(first).toEqual({ url: "https://h.invalid/" + R + "/password=" + R + "/b" });
     expect(JSON.stringify(scrubValue(first, [long, short]))).toBe(JSON.stringify(first));
   });
   test("escaped-spelling-joined-map-key", () => {

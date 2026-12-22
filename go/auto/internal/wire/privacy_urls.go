@@ -242,16 +242,103 @@ func isURLValue(value string) bool {
 
 // rewrite is an output text built from kept and replaced pieces. It records by position (bytes) every span the catalog replaced:
 // each placeholder, and each omission it writes (a data URI or media value), with its kind.
-type rewrite struct {
-	b     strings.Builder
-	spans []pairSpan
+func unhexDigit(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
-func (w *rewrite) keep(s string) { w.b.WriteString(s) }
+type rewrite struct {
+	b      strings.Builder
+	spans  []pairSpan
+	srcPos int
+	edits  []sourceEdit
+}
+
+func (w *rewrite) keep(s string) {
+	w.b.WriteString(s)
+	w.srcPos += len(s)
+}
 func (w *rewrite) put(s string, omission bool) {
+	w.putSpan(s, omission, 0)
+}
+func (w *rewrite) putSpan(s string, omission bool, srcLen int) {
 	start := w.b.Len()
 	w.b.WriteString(s)
 	w.spans = append(w.spans, pairSpan{start, w.b.Len(), omission})
+	w.edits = append(w.edits, sourceEdit{w.srcPos, w.srcPos + srcLen, s})
+	w.srcPos += srcLen
+}
+
+func percentDecodePositions(raw string) (string, []int, []int) {
+	var out strings.Builder
+	var starts, ends []int
+	var buf []byte
+	var bStarts, bEnds []int
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		for i := 0; i < len(buf); {
+			r, size := utf8.DecodeRune(buf[i:])
+			if r == utf8.RuneError && size == 1 {
+				encoded := string(utf8.RuneError)
+				out.WriteString(encoded)
+				for range len(encoded) {
+					starts = append(starts, bStarts[i])
+					ends = append(ends, bEnds[i])
+				}
+				i++
+				continue
+			}
+			encoded := string(r)
+			out.WriteString(encoded)
+			for range len(encoded) {
+				starts = append(starts, bStarts[i])
+				ends = append(ends, bEnds[i+size-1])
+			}
+			i += size
+		}
+		buf, bStarts, bEnds = buf[:0], bStarts[:0], bEnds[:0]
+	}
+	for i := 0; i < len(raw); {
+		if raw[i] == '+' {
+			buf = append(buf, ' ')
+			bStarts = append(bStarts, i)
+			bEnds = append(bEnds, i+1)
+			i++
+		} else if raw[i] == '%' && i+2 < len(raw) {
+			if hi, ok1 := unhexDigit(raw[i+1]); ok1 {
+				if lo, ok2 := unhexDigit(raw[i+2]); ok2 {
+					buf = append(buf, hi<<4|lo)
+					bStarts = append(bStarts, i)
+					bEnds = append(bEnds, i+3)
+					i += 3
+					continue
+				}
+			}
+			flush()
+			out.WriteByte(raw[i])
+			starts = append(starts, i)
+			ends = append(ends, i+1)
+			i++
+		} else {
+			flush()
+			out.WriteByte(raw[i])
+			starts = append(starts, i)
+			ends = append(ends, i+1)
+			i++
+		}
+	}
+	flush()
+	return out.String(), starts, ends
 }
 
 // region writes a part of a URL: each run of runs (sorted, disjoint; an empty run inserts the placeholder) becomes the
@@ -289,9 +376,13 @@ func (w *rewrite) region(text string, runs [][2]int) {
 		}
 		switch {
 		case r < len(runs) && runs[r][0] <= position:
+			spanLen := runs[r][1] - position
 			if lastKind != run || lastIndex != r {
-				w.put(CredentialRedacted, false)
+				w.putSpan(CredentialRedacted, false, spanLen)
 				lastKind, lastIndex = run, r
+			} else {
+				w.edits[len(w.edits)-1].end += spanLen
+				w.srcPos += spanLen
 			}
 			position = runs[r][1]
 		case d < len(data) && data[d].start <= position:
@@ -299,9 +390,13 @@ func (w *rewrite) region(text string, runs [][2]int) {
 			if r < len(runs) {
 				end = min(end, runs[r][0])
 			}
+			spanLen := end - position
 			if lastKind != uri || lastIndex != d {
-				w.put(data[d].replacement, true)
+				w.putSpan(data[d].replacement, true, spanLen)
 				lastKind, lastIndex = uri, d
+			} else {
+				w.edits[len(w.edits)-1].end += spanLen
+				w.srcPos += spanLen
 			}
 			position = end
 		default:
@@ -500,12 +595,59 @@ func tailPairs(segment string, out *rewrite) {
 var userinfoPattern = regexp.MustCompile(`(?i)^(https?://)[^\s\v\x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}/@]+:[^\s\v\x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}/@]+@`)
 
 // framedURL scrubs one already-framed URL. It returns the text and the spans (byte positions) the catalog itself replaced.
-func framedURL(original string, cut bool) (string, []pairSpan) {
+func (w *rewrite) regionDecoded(rawValue string) {
+	dec, rawStarts, rawEnds := percentDecodePositions(rawValue)
+	type dataSpan struct {
+		start, end  int
+		replacement string
+	}
+	var data []dataSpan
+	for _, m := range dataMatches(dec) {
+		if replacement, ok := dataURI(dec[m[0]:m[1]]); ok {
+			data = append(data, dataSpan{m[0], m[1], replacement})
+		}
+	}
+	base := w.srcPos
+	position, length, d := 0, len(dec), 0
+	for position < length {
+		for d < len(data) && data[d].end <= position {
+			d++
+		}
+		if d < len(data) && data[d].start <= position {
+			end := data[d].end
+			rStart, rEnd := base+rawStarts[position], base+rawEnds[end-1]
+			repl := data[d].replacement
+			outStart := w.b.Len()
+			w.b.WriteString(repl)
+			w.spans = append(w.spans, pairSpan{outStart, w.b.Len(), true})
+			w.edits = append(w.edits, sourceEdit{rStart, rEnd, repl})
+			position = end
+		} else {
+			end := length
+			if d < len(data) {
+				end = data[d].start
+			}
+			w.b.WriteString(dec[position:end])
+			for j := position; j < end; {
+				_, size := utf8.DecodeRuneInString(dec[j:end])
+				rs, re := rawStarts[j], rawEnds[j+size-1]
+				if rawValue[rs:re] != dec[j:j+size] {
+					w.edits = append(w.edits, sourceEdit{base + rs, base + re, dec[j : j+size]})
+				}
+				j += size
+			}
+			position = end
+		}
+	}
+	w.srcPos = base + len(rawValue)
+}
+
+func framedURLWithEdits(original string, cut bool) (string, []pairSpan, []sourceEdit) {
 	out := &rewrite{}
 	base, question, query, hash, fragment := splitURL(original)
 	if m := userinfoPattern.FindStringSubmatchIndex(base); m != nil {
 		out.keep(base[:m[3]])
-		out.put(CredentialRedacted, false)
+		out.putSpan(CredentialRedacted, false, m[1]-1-m[3])
 		out.keep("@")
 		base = base[m[1]:]
 	}
@@ -522,12 +664,9 @@ func framedURL(original string, cut bool) (string, []pairSpan) {
 			continue
 		}
 		if clean, ok := pair.replacement(hints); ok {
-			out.put(clean, clean != CredentialRedacted)
+			out.putSpan(clean, clean != CredentialRedacted, len(pair.rawValue))
 			continue
 		}
-		// A cut URL may have lost any later MIME/type sibling. Apply the same catalog-backed fail-closed rule as an attribute
-		// object. Only its final query value can have lost magic bytes; ignore an unfinished percent escape when checking that
-		// decoded prefix.
 		prefix := pair.value
 		cutValue := cut && hash == "" && i == len(pairs)-1
 		if cutValue {
@@ -537,16 +676,14 @@ func framedURL(original string, cut bool) (string, []pairSpan) {
 		}
 		risk := privacyBudget{degraded: cut}
 		if risk.failClosedString(pair.value, pair.name, false) || cutValue && magicPrefix(prefix) {
-			out.put(failClosedReplacement(pair.value), true)
+			out.putSpan(failClosedReplacement(pair.value), true, len(pair.rawValue))
 			continue
 		}
 		if at := secondQuestionCut(pair.rawValue); at >= 0 {
-			// A credential-named pair after a second '?' goes to the value's end.
 			out.keep(pair.rawValue[:at])
-			out.put(CredentialRedacted, false)
+			out.putSpan(CredentialRedacted, false, len(pair.rawValue)-at)
 		} else if scanDataText(pair.value, true) != pair.value {
-			// The decoded value is written with each data URI replaced; only those are spans.
-			out.region(pair.value, nil)
+			out.regionDecoded(pair.rawValue)
 		} else {
 			out.keep(pair.rawValue)
 		}
@@ -555,7 +692,12 @@ func framedURL(original string, cut bool) (string, []pairSpan) {
 	if hash != "" {
 		tailPairs(fragment, out)
 	}
-	return out.b.String(), out.spans
+	return out.b.String(), out.spans, out.edits
+}
+
+func framedURL(original string, cut bool) (string, []pairSpan) {
+	text, spans, _ := framedURLWithEdits(original, cut)
+	return text, spans
 }
 
 func scrubURL(original string, cut bool) string {
@@ -1363,23 +1505,8 @@ func catalogStep(text string, written []writtenToken) overlapStep {
 	for _, token := range written {
 		if token.url {
 			core := text[token.start:token.end]
-			var fine []sourceEdit
-			spellingURL(core, func(first, last int, replacement string) {
-				if first < last {
-					fine = append(fine, sourceEdit{first, last, replacement})
-				}
-			})
-			sort.Slice(fine, func(i, j int) bool {
-				if fine[i].start != fine[j].start {
-					return fine[i].start < fine[j].start
-				}
-				if fine[i].end != fine[j].end {
-					return fine[i].end < fine[j].end
-				}
-				return fine[i].text < fine[j].text
-			})
-			fine = coalesceEdits(fine)
-			if applySourceEdits(core, fine) == token.replacement {
+			rewritten, _, fine := framedURLWithEdits(core, false)
+			if rewritten == token.replacement && applySourceEdits(core, fine) == token.replacement {
 				for _, e := range fine {
 					step.edits = append(step.edits, sourceEdit{token.start + e.start, token.start + e.end, e.text})
 				}
@@ -1574,7 +1701,10 @@ func closeOverlapsEdits(value string, runs []overlapRun, steps []overlapStep) (s
 			}
 			k := sort.Search(len(edits), func(j int) bool { return edits[j].start > span[0] }) - 1
 			if k >= 0 && edits[k].start <= span[0] && span[1] <= edits[k].end {
-				keep[i] = true
+				t := edits[k].text
+				if wholeMarker(t) || (len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[0] == t[len(t)-1] && wholeMarker(t[1:len(t)-1])) {
+					keep[i] = true
+				}
 			}
 		}
 		spans = mapSpans(spans, edits)

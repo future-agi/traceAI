@@ -829,9 +829,10 @@ _JOINED = (
     ('raw-escaped', 'ABCDEFGHIJKLMNO' + BS + 'u0050QRST z', ('ABCDEFGHIJ', 'HIJKLMNO', 'MNOPQRST'), R + ' z'),
     # Control: two occurrences that only touch stay two placeholders.
     ('control-raw-touching', 'ABCDEFGHIJK0123456 x', (_LONG, 'K0123456'), R + R + ' x'),
-    # A run that meets a URL token whose rewrite is not known by position (a URL path pair) makes the whole token one
-    # placeholder; in prose the pair rule first runs the path pair's value to the end of the text.
-    ('url-path-run', 'see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next', (_LONG, _SHORT), 'see ' + R),
+    # URL path-pair rewrites record source positions, so only the secret run is redacted; in prose the pair rule first runs
+    # the path pair's value to the end of the text.
+    ('url-path-run', 'see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next', (_LONG, _SHORT),
+     'see https://h.invalid/' + R + '/password=' + R),
 )
 _PATH_URL = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
 
@@ -843,8 +844,10 @@ _PATH_URL = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
     for prose in (True, False)
 ] + [
     # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
-    pytest.param(_PATH_URL, False, (_LONG, _SHORT), R, id='escaped-spelling-joined-url-whole-value-run-prose'),
-    pytest.param({'url': _PATH_URL}, True, (_LONG, _SHORT), {'url': R}, id='escaped-spelling-joined-url-whole-value-run-json'),
+    pytest.param(_PATH_URL, False, (_LONG, _SHORT), 'https://h.invalid/' + R + '/password=' + R,
+                 id='escaped-spelling-joined-url-whole-value-run-prose'),
+    pytest.param({'url': _PATH_URL}, True, (_LONG, _SHORT), {'url': 'https://h.invalid/' + R + '/password=' + R + '/b'},
+                 id='escaped-spelling-joined-url-whole-value-run-json'),
     # Map keys go through the same text step, before the collision check.
     pytest.param({BS + 'u0041BCDEFGHIJ0123456 x': 'keep', 'model': 'keep'}, True, (_LONG, _SHORT),
                  {R + ' x': 'keep', 'model': 'keep'}, id='escaped-spelling-joined-map-key'),

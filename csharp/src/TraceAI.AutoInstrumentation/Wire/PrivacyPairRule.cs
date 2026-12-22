@@ -882,9 +882,105 @@ internal static partial class PrivacyCatalog
     {
         private readonly StringBuilder parts=new();
         internal readonly List<Span> Spans=[];
-        internal void Keep(string text) => parts.Append(text);
-        internal void Keep(string text,int start,int count) => parts.Append(text,start,count);
-        internal void Put(string text,bool omission=false) { Spans.Add(new(parts.Length,parts.Length+text.Length,omission)); parts.Append(text); }
+        internal int SrcPos;
+        internal readonly List<SourceEdit> Edits=[];
+        internal void Keep(string text) { parts.Append(text); SrcPos+=text.Length; }
+        internal void Keep(string text,int start,int count) { parts.Append(text,start,count); SrcPos+=count; }
+        internal void Put(string text,bool omission=false) => PutSpan(text,omission,0);
+        internal void PutSpan(string text,bool omission,int srcLen)
+        {
+            Spans.Add(new(parts.Length,parts.Length+text.Length,omission));
+            Edits.Add(new(SrcPos,SrcPos+srcLen,text));
+            parts.Append(text);
+            SrcPos+=srcLen;
+        }
+        internal void RegionDecoded(string rawValue)
+        {
+            var (dec,rawStarts,rawEnds)=UnquotePlusPositions(rawValue);
+            var data=new List<(int Start,int End,string Replacement)>();
+            foreach(var (s,e,_) in ScanText(Data,dec,false))
+                if(DataUri(dec[s..e]) is {} replacement) data.Add((s,e,replacement));
+            int basePos=SrcPos,position=0,length=dec.Length,d=0;
+            while(position<length)
+            {
+                while(d<data.Count&&data[d].End<=position) d++;
+                if(d<data.Count&&data[d].Start<=position)
+                {
+                    int end=data[d].End;
+                    int rStart=basePos+rawStarts[position],rEnd=basePos+rawEnds[end-1];
+                    string repl=data[d].Replacement;
+                    Spans.Add(new(parts.Length,parts.Length+repl.Length,true));
+                    Edits.Add(new(rStart,rEnd,repl));
+                    parts.Append(repl);
+                    position=end;
+                }
+                else
+                {
+                    int end=d<data.Count?data[d].Start:length;
+                    parts.Append(dec,position,end-position);
+                    for(int j=position;j<end;)
+                    {
+                        int step=j+1<end&&char.IsHighSurrogate(dec[j])&&char.IsLowSurrogate(dec[j+1])?2:1;
+                        int rs=rawStarts[j],re=rawEnds[j+step-1];
+                        string piece=dec.Substring(j,step);
+                        if(rawValue.Substring(rs,re-rs)!=piece) Edits.Add(new(basePos+rs,basePos+re,piece));
+                        j+=step;
+                    }
+                    position=end;
+                }
+            }
+            SrcPos=basePos+rawValue.Length;
+        }
+        private static (string Decoded,int[] Starts,int[] Ends) UnquotePlusPositions(string raw)
+        {
+            var outBuf=new StringBuilder(raw.Length);
+            var starts=new List<int>(raw.Length);
+            var ends=new List<int>(raw.Length);
+            var bytes=new List<byte>();
+            var bStarts=new List<int>();
+            var bEnds=new List<int>();
+            void Flush()
+            {
+                if(bytes.Count==0) return;
+                var arr=bytes.ToArray();
+                for(int i=0;i<arr.Length;)
+                {
+                    byte b0=arr[i]; int size=1;
+                    if(b0<0x80) size=1;
+                    else if(b0>=0xC2&&b0<=0xDF&&i+1<arr.Length&&(arr[i+1]&0xC0)==0x80) size=2;
+                    else if(b0>=0xE0&&b0<=0xEF&&i+2<arr.Length&&(arr[i+1]&0xC0)==0x80&&(arr[i+2]&0xC0)==0x80)
+                    {
+                        int cp=((b0&0x0F)<<12)|((arr[i+1]&0x3F)<<6)|(arr[i+2]&0x3F);
+                        size=cp>=0x800&&(cp<0xD800||cp>0xDFFF)?3:1;
+                    }
+                    else if(b0>=0xF0&&b0<=0xF4&&i+3<arr.Length&&(arr[i+1]&0xC0)==0x80&&(arr[i+2]&0xC0)==0x80&&(arr[i+3]&0xC0)==0x80)
+                    {
+                        int cp=((b0&0x07)<<18)|((arr[i+1]&0x3F)<<12)|((arr[i+2]&0x3F)<<6)|(arr[i+3]&0x3F);
+                        size=cp>=0x10000&&cp<=0x10FFFF?4:1;
+                    }
+                    string s=Encoding.UTF8.GetString(arr,i,size);
+                    int rs=bStarts[i],re=bEnds[i+size-1];
+                    foreach(char ch in s) { outBuf.Append(ch); starts.Add(rs); ends.Add(re); }
+                    i+=size;
+                }
+                bytes.Clear(); bStarts.Clear(); bEnds.Clear();
+            }
+            static int Hex(char c) => c is >='0' and <='9'?c-'0':c is >='a' and <='f'?c-'a'+10:c is >='A' and <='F'?c-'A'+10:-1;
+            for(int i=0;i<raw.Length;)
+            {
+                char c=raw[i];
+                if(c=='+') { bytes.Add((byte)' '); bStarts.Add(i); bEnds.Add(i+1); i++; continue; }
+                if(c=='%'&&i+2<raw.Length)
+                {
+                    int hi=Hex(raw[i+1]),lo=Hex(raw[i+2]);
+                    if(hi>=0&&lo>=0) { bytes.Add((byte)((hi<<4)|lo)); bStarts.Add(i); bEnds.Add(i+3); i+=3; continue; }
+                }
+                Flush();
+                outBuf.Append(c); starts.Add(i); ends.Add(i+1); i++;
+            }
+            Flush();
+            return (outBuf.ToString(),starts.ToArray(),ends.ToArray());
+        }
         /// <summary>Writes a part of a URL: each run of runs (sorted, disjoint; an empty run inserts the placeholder) becomes the
         /// placeholder, and each data URI in the original text its omission. Where a run and a data URI overlap, the run's
         /// placeholder is written and the data URI's omission covers the rest of it.</summary>
@@ -907,13 +1003,17 @@ internal static partial class PrivacyCatalog
                 if(position>=length) break;
                 if(r<runs.Count&&runs[r].Start<=position)
                 {
-                    if(!(lastKind==1&&lastIndex==r)) { Put(Redacted); lastKind=1; lastIndex=r; }
+                    int spanLen=runs[r].End-position;
+                    if(!(lastKind==1&&lastIndex==r)) { PutSpan(Redacted,false,spanLen); lastKind=1; lastIndex=r; }
+                    else { Edits[^1]=Edits[^1] with { End=Edits[^1].End+spanLen }; SrcPos+=spanLen; }
                     position=runs[r].End;
                 }
                 else if(d<data.Count&&data[d].Start<=position)
                 {
                     int end=r<runs.Count?Math.Min(data[d].End,runs[r].Start):data[d].End;
-                    if(!(lastKind==2&&lastIndex==d)) { Put(data[d].Replacement,true); lastKind=2; lastIndex=d; }
+                    int spanLen=end-position;
+                    if(!(lastKind==2&&lastIndex==d)) { PutSpan(data[d].Replacement,true,spanLen); lastKind=2; lastIndex=d; }
+                    else { Edits[^1]=Edits[^1] with { End=Edits[^1].End+spanLen }; SrcPos+=spanLen; }
                     position=end;
                 }
                 else
@@ -1152,7 +1252,7 @@ internal static partial class PrivacyCatalog
         return end;
     }
     /// <summary>Scrubs one already-framed URL. Returns the text and the spans the catalog itself replaced in it, by position.</summary>
-    private static (string Text,List<Span> Spans) FramedUrl(string original)
+    private static (string Text,List<Span> Spans,List<SourceEdit> Edits) FramedUrlWithEdits(string original)
     {
         questionNames?.Clear();
         var output=new Rewrite();
@@ -1162,7 +1262,7 @@ internal static partial class PrivacyCatalog
         if(userinfoEnd>0)
         {
             output.Keep(path,0,scheme);
-            output.Put(Redacted);
+            output.PutSpan(Redacted,false,userinfoEnd-1-scheme);
             output.Keep("@");
             path=path[userinfoEnd..];
         }
@@ -1180,15 +1280,20 @@ internal static partial class PrivacyCatalog
             output.Keep(pair.RawName);
             if(!pair.HasEquals) continue;
             output.Keep("=");
-            if(QueryName(pair.Name)||QuestionName(pair.RawName)) { output.Put(Redacted); continue; }
-            if(MediaString(pair.Decoded,pair.Name,hints) is {} replacement) { output.Put(replacement,true); continue; }
+            if(QueryName(pair.Name)||QuestionName(pair.RawName)) { output.PutSpan(Redacted,false,pair.RawValue.Length); continue; }
+            if(MediaString(pair.Decoded,pair.Name,hints) is {} replacement) { output.PutSpan(replacement,true,pair.RawValue.Length); continue; }
             int cut=SecondQuestionCut(pair.RawValue);
-            if(cut>=0) { output.Keep(pair.RawValue,0,cut); output.Put(Redacted); }
-            else if(DataText(pair.Decoded,true)!=pair.Decoded) output.Region(pair.Decoded);
+            if(cut>=0) { output.Keep(pair.RawValue,0,cut); output.PutSpan(Redacted,false,pair.RawValue.Length-cut); }
+            else if(DataText(pair.Decoded,true)!=pair.Decoded) output.RegionDecoded(pair.RawValue);
             else output.Keep(pair.RawValue);
         }
         if(hashmark) { output.Keep("#"); TailPairs(fragment,output); }
-        return (output.Text,output.Spans);
+        return (output.Text,output.Spans,output.Edits);
+    }
+    private static (string Text,List<Span> Spans) FramedUrl(string original)
+    {
+        var (text,spans,_)=FramedUrlWithEdits(original);
+        return (text,spans);
     }
     private static readonly Regex UrlStart=new(@"\A(?:https?://|[/?])",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
     /// <summary>Validates the whole URL, not just a URL prefix in captured prose. A literal data-URI query value owns its payload's

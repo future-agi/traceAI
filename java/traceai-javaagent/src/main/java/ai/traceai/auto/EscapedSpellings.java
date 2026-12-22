@@ -280,14 +280,10 @@ final class EscapedSpellings {
         List<int[]> opaque = new ArrayList<>();
         for (PrivacyCatalog.Rewritten token : written) {
             if (token.url()) {
-                List<Edit> fine = new ArrayList<>();
-                PrivacyCatalog.INSTANCE.urlEdits(before.substring(token.start(), token.end()), false, (first, last, write) -> {
-                    if (first < last) fine.add(new Edit(first, last, write));
-                });
-                fine.sort(EDIT_ORDER);
-                List<Edit> merged = merge(fine);
-                if (apply(before.substring(token.start(), token.end()), merged).equals(token.written())) {
-                    for (Edit edit : merged) edits.add(new Edit(token.start() + edit.start, token.start() + edit.end, edit.write));
+                String core = before.substring(token.start(), token.end());
+                PrivacyCatalog.Framed framed = PrivacyCatalog.INSTANCE.framedUrl(core);
+                if (framed.text.toString().equals(token.written()) && apply(core, framed.edits).equals(token.written())) {
+                    for (Edit edit : framed.edits) edits.add(new Edit(token.start() + edit.start, token.start() + edit.end, edit.write));
                     continue;
                 }
             }
@@ -328,7 +324,15 @@ final class EscapedSpellings {
             for (int i = 0; i < n; i++) {
                 if (meets(step.opaque(), starts[i], ends[i])) continue;
                 int k = floor(at, starts[i]);
-                if (k >= 0 && edits.get(k).start <= starts[i] && ends[i] <= edits.get(k).end) kept[i] = true;
+                if (k >= 0 && edits.get(k).start <= starts[i] && ends[i] <= edits.get(k).end) {
+                    String w = edits.get(k).write;
+                    boolean marker = !w.isEmpty() && PrivacyCatalog.markerEnd(w, 0) == w.length();
+                    if (!marker && w.length() >= 2 && (w.charAt(0) == '"' || w.charAt(0) == '\'') && w.charAt(0) == w.charAt(w.length() - 1)) {
+                        String inner = w.substring(1, w.length() - 1);
+                        marker = !inner.isEmpty() && PrivacyCatalog.markerEnd(inner, 0) == inner.length();
+                    }
+                    if (marker) kept[i] = true;
+                }
             }
             if (m == 0) continue;
             for (int i = 0; i < n; i++) {

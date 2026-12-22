@@ -1,0 +1,96 @@
+# OpenTelemetry Collector fan-out recipe:
+# - Pipeline 1 (`traces/jaeger`): exports 100% of traces to Jaeger (or any primary OTLP backend).
+# - Pipeline 2 (`traces/futureagi`): tail-samples contacts consistently via `fi.sample.bucket`
+#   (0..9999 = SHA-256(contact_id) mod 10,000) and always retains error traces, forwarding to
+#   Future AGI with collector-injected auth and project headers (no custom app headers needed).
+#
+# Required environment variables:
+#   JAEGER_OTLP_GRPC_ENDPOINT  - Jaeger OTLP gRPC endpoint (e.g. jaeger-collector:4317)
+#   FI_OTLP_HTTP_ENDPOINT      - Future AGI OTLP/HTTP traces URL (e.g. https://otlp.futureagi.com/tracer/v1/traces)
+#   FI_API_KEY                 - Future AGI API key
+#   FI_SECRET_KEY              - Future AGI secret key
+#   FI_PROJECT_NAME            - Future AGI project name (injected via X-Project-Name header)
+# Optional environment variables:
+#   JAEGER_OTLP_GRPC_INSECURE  - "true" for plaintext internal Jaeger (default: "false")
+#   FI_SAMPLE_BUCKET_MAX       - Inclusive upper bound on fi.sample.bucket (default: 99 -> 1% of contacts: 0..99)
+
+extensions:
+  headers_setter/futureagi:
+    headers:
+      - action: upsert
+        key: X-Api-Key
+        value: ${env:FI_API_KEY}
+      - action: upsert
+        key: X-Secret-Key
+        value: ${env:FI_SECRET_KEY}
+      - action: upsert
+        key: X-Project-Name
+        value: ${env:FI_PROJECT_NAME}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:14318
+        max_request_body_size: 16777216
+      grpc:
+        endpoint: 127.0.0.1:14317
+        max_recv_msg_size_mib: 16
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Keeps 100% of traces for sampled contacts (`fi.sample.bucket` in 0..99 => 1%)
+  # plus 100% of error traces, while dropping non-sampled healthy contacts.
+  tail_sampling/futureagi:
+    decision_wait: 10s
+    num_traces: 50000
+    expected_new_traces_per_sec: 1000
+    policies:
+      - name: keep-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: contact-bucket-1pct
+        type: numeric_attribute
+        numeric_attribute:
+          key: fi.sample.bucket
+          min_value: 0
+          max_value: ${env:FI_SAMPLE_BUCKET_MAX:-99}
+
+  batch:
+    send_batch_size: 512
+    timeout: 2s
+
+exporters:
+  otlp/jaeger:
+    endpoint: ${env:JAEGER_OTLP_GRPC_ENDPOINT}
+    tls:
+      insecure: ${env:JAEGER_OTLP_GRPC_INSECURE:-false}
+
+  otlphttp/futureagi:
+    traces_endpoint: ${env:FI_OTLP_HTTP_ENDPOINT}
+    compression: gzip
+    timeout: 10s
+    auth:
+      authenticator: headers_setter/futureagi
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 10s
+      max_elapsed_time: 300s
+
+service:
+  extensions: [headers_setter/futureagi]
+  pipelines:
+    traces/jaeger:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger]
+    traces/futureagi:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling/futureagi, batch]
+      exporters: [otlphttp/futureagi]

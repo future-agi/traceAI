@@ -852,22 +852,98 @@ class _Span(tuple):
         return span
 
 
+def _unquote_plus_positions(raw_value):
+    """Decode a query value like unquote_plus, returning (decoded, raw_starts, raw_ends)
+    where [raw_starts[j], raw_ends[j]) is the exact slice of raw_value for decoded[j]."""
+    out, starts, ends = [], [], []
+    buf, b_starts, b_ends = bytearray(), [], []
+
+    def flush():
+        if not buf:
+            return
+        i, n = 0, len(buf)
+        while i < n:
+            b0 = buf[i]
+            if b0 < 0x80:
+                size = 1
+            elif 0xC2 <= b0 <= 0xDF and i + 1 < n and 0x80 <= buf[i + 1] <= 0xBF:
+                size = 2
+            elif 0xE0 <= b0 <= 0xEF and i + 2 < n:
+                try:
+                    bytes(buf[i:i + 3]).decode("utf-8")
+                    size = 3
+                except UnicodeDecodeError:
+                    size = 1
+            elif 0xF0 <= b0 <= 0xF4 and i + 3 < n:
+                try:
+                    bytes(buf[i:i + 4]).decode("utf-8")
+                    size = 4
+                except UnicodeDecodeError:
+                    size = 1
+            else:
+                size = 1
+            ch = bytes(buf[i:i + size]).decode("utf-8", "replace")
+            for c in ch:
+                out.append(c)
+                starts.append(b_starts[i])
+                ends.append(b_ends[i + size - 1])
+            i += size
+        buf.clear()
+        b_starts.clear()
+        b_ends.clear()
+
+    i, n = 0, len(raw_value)
+    while i < n:
+        ch = raw_value[i]
+        if ch == "+":
+            buf.append(0x20)
+            b_starts.append(i)
+            b_ends.append(i + 1)
+            i += 1
+        elif ch == "%" and i + 2 < n:
+            h1, h2 = raw_value[i + 1], raw_value[i + 2]
+            if h1 in "0123456789abcdefABCDEF" and h2 in "0123456789abcdefABCDEF":
+                buf.append(int(raw_value[i + 1:i + 3], 16))
+                b_starts.append(i)
+                b_ends.append(i + 3)
+                i += 3
+                continue
+            flush()
+            out.append(ch)
+            starts.append(i)
+            ends.append(i + 1)
+            i += 1
+        else:
+            flush()
+            out.append(ch)
+            starts.append(i)
+            ends.append(i + 1)
+            i += 1
+    flush()
+    return "".join(out), starts, ends
+
+
 class _Rewrite:
     """An output text built from kept and replaced pieces, recording by position every span the catalog replaced (each placeholder
-    and each data URI omission it writes) and whether it is an omission."""
+    and each data URI omission it writes), whether it is an omission, and the exact source edits (start, end, replacement)."""
 
     def __init__(self, reference):
         self.reference, self.parts, self.spans, self.length = reference, [], [], 0
+        self.src_pos, self.edits = 0, []
 
     def keep(self, text):
         self.parts.append(text)
         self.length += len(text)
+        self.src_pos += len(text)
 
-    def put(self, text, omission=False):
+    def put(self, text, omission=False, src_len=0):
         self.spans.append(_Span(self.length, self.length + len(text), omission))
-        self.keep(text)
+        self.edits.append((self.src_pos, self.src_pos + src_len, text))
+        self.parts.append(text)
+        self.length += len(text)
+        self.src_pos += src_len
 
-    def region(self, text, runs=()):
+    def region(self, text, runs=(), raw_value=None):
         """Write a part of a URL (the path, the fragment, a decoded query value): each run (start, end) of runs, sorted and disjoint
         (an empty run inserts the placeholder), becomes the placeholder, and each data URI in the original text its omission. Data
         URIs are read in the original text, so a placeholder never cuts one short: where a run and a data URI overlap, the run's
@@ -877,12 +953,39 @@ class _Rewrite:
             replacement = self.reference.data_uri(text[start:end])
             if replacement is not None:
                 data.append((start, end, replacement))
+        if raw_value is not None:
+            dec, raw_starts, raw_ends = _unquote_plus_positions(raw_value)
+            base = self.src_pos
+            position, length, d = 0, len(dec), 0
+            while position < length:
+                while d < len(data) and data[d][1] <= position:
+                    d += 1
+                if d < len(data) and data[d][0] <= position:
+                    end = data[d][1]
+                    r_start, r_end = base + raw_starts[position], base + raw_ends[end - 1]
+                    repl = data[d][2]
+                    self.spans.append(_Span(self.length, self.length + len(repl), True))
+                    self.edits.append((r_start, r_end, repl))
+                    self.parts.append(repl)
+                    self.length += len(repl)
+                    position = end
+                else:
+                    end = data[d][0] if d < len(data) else length
+                    self.parts.append(dec[position:end])
+                    self.length += end - position
+                    for j in range(position, end):
+                        rs, re_ = raw_starts[j], raw_ends[j]
+                        if raw_value[rs:re_] != dec[j]:
+                            self.edits.append((base + rs, base + re_, dec[j]))
+                    position = end
+            self.src_pos = base + len(raw_value)
+            return
         placeholder, position, length, r, d, last = self.reference.redacted, 0, len(text), 0, 0, None
         while True:
             while r < len(runs) and runs[r][1] <= position and not runs[r][0] == runs[r][1] == position:
                 r += 1
             if r < len(runs) and runs[r][0] == runs[r][1] == position:
-                self.put(placeholder)
+                self.put(placeholder, src_len=0)
                 last, r = ("run", r), r + 1
                 continue
             while d < len(data) and data[d][1] <= position:
@@ -890,15 +993,25 @@ class _Rewrite:
             if position >= length:
                 break
             if r < len(runs) and runs[r][0] <= position:
+                span_len = runs[r][1] - position
                 if last != ("run", r):
-                    self.put(placeholder)
+                    self.put(placeholder, src_len=span_len)
                     last = ("run", r)
+                else:
+                    es, ee, et = self.edits[-1]
+                    self.edits[-1] = (es, ee + span_len, et)
+                    self.src_pos += span_len
                 position = runs[r][1]
             elif d < len(data) and data[d][0] <= position:
                 end = min(data[d][1], runs[r][0]) if r < len(runs) else data[d][1]
+                span_len = end - position
                 if last != ("data", d):
-                    self.put(data[d][2], omission=True)
+                    self.put(data[d][2], omission=True, src_len=span_len)
                     last = ("data", d)
+                else:
+                    es, ee, et = self.edits[-1]
+                    self.edits[-1] = (es, ee + span_len, et)
+                    self.src_pos += span_len
                 position = end
             else:
                 end = min([length] + ([runs[r][0]] if r < len(runs) else []) + ([data[d][0]] if d < len(data) else []))
@@ -1760,8 +1873,8 @@ class _Catalog:
             replacement = replacement[:len(replacement) - len(closing)]
             if group == "url":
                 core = original[:len(original) - len(closing)]
-                fine = list(_merged_edits(sorted(edit for edit in self.url_edits(core) if edit[0] < edit[1])))
-                if _apply_edits(core, fine) == replacement:
+                rewritten, _, fine = self.framed_url_with_edits(core)
+                if rewritten == replacement and _apply_edits(core, fine) == replacement:
                     edits.extend((start + first, start + last, piece) for first, last, piece in fine)
                     continue
             edits.append((start, end, replacement))
@@ -1803,7 +1916,12 @@ class _Catalog:
                     # The image widens to the whole written token below; the token is replaced whole.
                     continue
                 k = bisect.bisect_right(starts, start) - 1
-                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                if (
+                    k >= 0
+                    and edits[k][0] <= start
+                    and end <= edits[k][1]
+                    and (_STABLE_MARKER.fullmatch(edits[k][2]) or (len(edits[k][2]) >= 2 and edits[k][2][0] == edits[k][2][-1] in ('"', "'") and _STABLE_MARKER.fullmatch(edits[k][2][1:-1])))
+                ):
                     keep[i] = True
             spans = _map_spans(spans, edits)
         writes: List[List[int]] = []
@@ -2735,15 +2853,15 @@ class _Catalog:
                             replacement = self.redacted
             yield raw_name + equals, raw_value, decoded, cut, replacement
 
-    def framed_url(self, original):
-        """Scrub one already-framed URL. Returns the text and the spans (start, end) the catalog itself replaced in it, by position."""
+    def framed_url_with_edits(self, original):
+        """Scrub one already-framed URL, returning (text, spans, source_edits)."""
         out = _Rewrite(self)
         target, hashmark, fragment = original.partition("#")
         base, question, raw_query = target.partition("?")
         info = self.userinfo_span(base)
         if info is not None:
             out.keep(base[:info[0]])
-            out.put(self.redacted)
+            out.put(self.redacted, src_len=info[1] - info[0])
             out.keep("@")
             base = base[info[1] + 1:]
         self.path_pairs(base, out)
@@ -2754,20 +2872,26 @@ class _Catalog:
             out.keep(prefix)
             if replacement is not None:
                 out.keep(raw_value[:cut])
-                out.put(replacement, omission=replacement != self.redacted)
+                out.put(replacement, omission=replacement != self.redacted, src_len=len(raw_value) - cut)
             elif self.data_text(decoded, framed=True) != decoded:
                 # Do not recurse through text()/URL decoding: a query
                 # adds one serialization layer, not an unbounded scan
                 # of nested percent-encoded URLs. The decoded value is
                 # written with each data URI replaced; only those are spans.
-                out.region(decoded)
+                out.region(decoded, raw_value=raw_value)
             else:
                 out.keep(raw_value)
         # A credential-named pair after the '#' is replaced as a query pair is; so is one after a second '?' (above).
         out.keep(hashmark)
         if hashmark:
             self.tail_pairs(fragment, out)
-        return out.result()
+        text, spans = out.result()
+        return text, spans, out.edits
+
+    def framed_url(self, original):
+        """Scrub one already-framed URL. Returns the text and the spans (start, end) the catalog itself replaced in it, by position."""
+        text, spans, _ = self.framed_url_with_edits(original)
+        return text, spans
 
     def map_key(self, name, secrets, budget=None):
         """A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or
