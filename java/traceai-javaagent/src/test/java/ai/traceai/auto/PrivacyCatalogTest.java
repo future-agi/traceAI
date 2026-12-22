@@ -122,8 +122,8 @@ class PrivacyCatalogTest {
             new Joined("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, List.of("api_key:", "YXXBDC1ap")),
             new Joined("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", List.of("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
             new Joined("control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", List.of(longSecret, "K0123456")),
-            // Fail closed: a run that meets a URL token whose rewrite is not recorded by position (a path pair) takes the whole token.
-            new Joined("url-path-run", "see " + pathUrl + " next", "see " + R, List.of(longSecret, shortSecret)))) {
+            // Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
+            new Joined("url-path-run", "see " + pathUrl + " next", "see https://h.invalid/" + R + "/password=" + R, List.of(longSecret, shortSecret)))) {
             String name = "escaped-spelling-joined-" + row.label;
             tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkJoined(row.secrets, row.input, row.expected, false)));
             tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkJoined(row.secrets, Map.of("message", row.input),
@@ -135,9 +135,9 @@ class PrivacyCatalogTest {
             Map.of("ABCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
         // The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site.
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-prose", () -> checkJoined(List.of(longSecret, shortSecret),
-            pathUrl, R, false)));
+            pathUrl, "https://h.invalid/" + R + "/password=" + R, false)));
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-json", () -> checkJoined(List.of(longSecret, shortSecret),
-            Map.of("url", pathUrl), Map.of("url", R), true)));
+            Map.of("url", pathUrl), Map.of("url", "https://h.invalid/" + R + "/password=" + R + "/b"), true)));
         return tests;
     }
 

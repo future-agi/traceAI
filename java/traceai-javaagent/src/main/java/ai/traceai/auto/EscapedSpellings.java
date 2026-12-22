@@ -323,7 +323,7 @@ final class EscapedSpellings {
                 if (k >= 0 && edits.get(k).start <= starts[i] && ends[i] <= edits.get(k).end) {
                     String w = edits.get(k).write;
                     boolean marker = !w.isEmpty() && PrivacyCatalog.markerEnd(w, 0) == w.length();
-                    if (!marker && w.length() >= 2 && (w.charAt(0) == '"' || w.charAt(0) == ''') && w.charAt(0) == w.charAt(w.length() - 1)) {
+                    if (!marker && w.length() >= 2 && (w.charAt(0) == '"' || w.charAt(0) == '\'') && w.charAt(0) == w.charAt(w.length() - 1)) {
                         String inner = w.substring(1, w.length() - 1);
                         marker = !inner.isEmpty() && PrivacyCatalog.markerEnd(inner, 0) == inner.length();
                     }

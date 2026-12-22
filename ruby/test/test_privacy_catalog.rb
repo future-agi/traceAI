@@ -109,7 +109,7 @@ class PrivacyCatalogTest < Minitest::Test
     ['pair-protect-2', 'note YXXBDC1api_key: TAILV43 tail', "note #{r} #{r}", %w[api_key: YXXBDC1ap]],
     ['raw-escaped', 'ABCDEFGHIJKLMNO' + bs + 'u0050QRST z', "#{r} z", %w[ABCDEFGHIJ HIJKLMNO MNOPQRST]],
     ['control-raw-touching', 'ABCDEFGHIJK0123456 x', "#{r}#{r} x", [long_secret, 'K0123456']],
-    ['url-path-run', "see #{path_url} next", "see #{r}", [long_secret, short_secret]]
+    ['url-path-run', "see #{path_url} next", "see https://h.invalid/#{r}/password=#{r}", [long_secret, short_secret]]
   ]
   joined_rows.each do |label, text, clean, secrets|
     %w[prose json].each do |site|
@@ -124,13 +124,13 @@ class PrivacyCatalogTest < Minitest::Test
     end
   end
 
-  # The same URL as the whole text in prose (one URL token) and as a whole URL value at a framed site: its path pair is a
-  # rewrite not known by position, so the run makes the whole value the placeholder.
+  # The same URL as the whole text in prose (one URL token) and as a whole URL value at a framed site: path-pair rewrites
+  # record source positions, so only the secret run is redacted.
   def test_escaped_spelling_joined_url_whole_value_run_prose
     secrets = %w[ABCDEFGHIJ J0123456]
     export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, false) }
     actual = export.call('https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b')
-    assert_equal P::REDACTED, actual
+    assert_equal "https://h.invalid/#{P::REDACTED}/password=#{P::REDACTED}", actual
     assert_equal actual, export.call(actual), 'second export'
   end
 
@@ -138,7 +138,7 @@ class PrivacyCatalogTest < Minitest::Test
     secrets = %w[ABCDEFGHIJ J0123456]
     export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, true) }
     actual = export.call({'url' => 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'})
-    assert_equal({'url' => P::REDACTED}, actual)
+    assert_equal({'url' => "https://h.invalid/#{P::REDACTED}/password=#{P::REDACTED}/b"}, actual)
     assert_equal actual, export.call(actual), 'second export'
   end
 

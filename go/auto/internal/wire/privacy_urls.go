@@ -1623,7 +1623,7 @@ func closeOverlaps(value string, runs []overlapRun, steps []overlapStep) string 
 			k := sort.Search(len(edits), func(j int) bool { return edits[j].start > span[0] }) - 1
 			if k >= 0 && edits[k].start <= span[0] && span[1] <= edits[k].end {
 				t := edits[k].text
-				if wholeMarker(t) || (len(t) >= 2 && (t[0] == '"' || t[0] == ''') && t[0] == t[len(t)-1] && wholeMarker(t[1:len(t)-1])) {
+				if wholeMarker(t) || (len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[0] == t[len(t)-1] && wholeMarker(t[1:len(t)-1])) {
 					keep[i] = true
 				}
 			}

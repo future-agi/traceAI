@@ -809,7 +809,7 @@ class _Span(tuple):
         return span
 
 
-def __unquote_plus_positions(raw_value):
+def _unquote_plus_positions(raw_value):
     """Decode a query value like unquote_plus, returning (decoded, raw_starts, raw_ends)
     where [raw_starts[j], raw_ends[j]) is the exact slice of raw_value for decoded[j]."""
     out, starts, ends = [], [], []

@@ -4355,11 +4355,9 @@ def golden_cases(catalog):
             covers=union_covers, secrets=secrets)
     add("escaped-spelling-joined-raw-overlap-map-key", "response_body", {"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
         {redacted + " x": "keep", "model": "keep"}, covers=union_covers + ["map-keys"], secrets=(long_secret, short_secret))
-    # Fail closed: a run that meets a URL token whose rewrite is not known by position (here a URL path pair) makes that whole
-    # token ONE placeholder, together with the rest of the run; a whole URL value with such a rewrite becomes the placeholder as a
-    # whole value. Over-redaction is accepted; no character of a registered-secret occurrence survives (without the rule, the
-    # "0123456" tail of J0123456 would be left after the raw replacement of ABCDEFGHIJ). In prose the pair rule runs the path
-    # pair's value to the end of the text first, as for pair-rule-1b-path-mid.
+    # Exact-run mapping: URL rewrites record source positions for path pairs, fragment pairs, and decoded query values with data
+    # URIs, so an overlapping secret run is redacted in place without over-redacting the surrounding URL token. In prose the pair
+    # rule runs the path pair's value to the end of the text first, as for pair-rule-1b-path-mid.
     path_url = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
     path_covers = union_covers + ["url-path-pairs"]
     add("escaped-spelling-joined-url-path-run-prose", "free_text_urls", "see " + path_url + " next",
@@ -4383,7 +4381,7 @@ def golden_cases(catalog):
     add("escaped-spelling-joined-url-fragment-run-json", "response_body", {"url": frag_url},
         {"url": "https://h.invalid/p/" + redacted + "#token=" + redacted + "&keep=ok"},
         covers=frag_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
-    data_omitted = reference.media["data_uri"]["other_replacement"]
+    data_omitted = catalog["media"]["data_uri"]["other_replacement"]
     data_url = "https://h.invalid/?note=ABCDEFGHIJ0123456%20data:text/plain,abc%20keep"
     data_covers = union_covers + ["data-uri-query"]
     add("escaped-spelling-joined-url-query-data-uri-run-prose", "free_text_urls", "see " + data_url + " next",
