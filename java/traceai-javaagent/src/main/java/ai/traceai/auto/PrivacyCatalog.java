@@ -591,7 +591,7 @@ final class PrivacyCatalog {
                 if (!("run" + r).equals(last)) { out.putSpan(replacement, false, spanLen); last = "run" + r; }
                 else {
                     EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
-                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start, prev.end + spanLen, prev.write));
+                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
                     out.srcPos += spanLen;
                 }
                 position = runs.get(r)[1];
@@ -601,7 +601,7 @@ final class PrivacyCatalog {
                 if (!("data" + d).equals(last)) { out.putSpan((String)data.get(d)[2], true, spanLen); last = "data" + d; }
                 else {
                     EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
-                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start, prev.end + spanLen, prev.write));
+                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
                     out.srcPos += spanLen;
                 }
                 position = end;
