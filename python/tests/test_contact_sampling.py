@@ -154,3 +154,129 @@ def test_dual_exporter_filtering_preserves_full_primary_stream_and_keeps_errors(
 
     assert provider.force_flush() is True
     provider.shutdown()
+
+
+def test_filtering_processor_stamp_bucket_false_preserves_context_consistency_without_mutating_sibling():
+    full_exporter = InMemorySpanExporter()
+    filtered_exporter = InMemorySpanExporter()
+    rate = 0.25
+    threshold = int(round(rate * SAMPLE_BUCKET_MODULUS))
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(full_exporter))
+    provider.add_span_processor(
+        ContactFilteringSpanProcessor(
+            SimpleSpanProcessor(filtered_exporter),
+            rate=rate,
+            keep_errors=False,
+            stamp_bucket=False,
+        )
+    )
+    tracer = provider.get_tracer("test.no.stamp")
+
+    kept_contacts = set()
+    dropped_contacts = set()
+    for idx in range(30):
+        cid = f"ctx-only-{idx}"
+        if contact_sample_bucket(cid) < threshold:
+            kept_contacts.add(cid)
+        else:
+            dropped_contacts.add(cid)
+        for turn in range(3):
+            with using_session(cid):
+                with tracer.start_as_current_span(f"s-{turn}", attributes={"cid": cid}):
+                    pass
+
+    assert kept_contacts and dropped_contacts
+    full_spans = full_exporter.get_finished_spans()
+    filtered_spans = filtered_exporter.get_finished_spans()
+
+    assert len(full_spans) == 90
+    # Sibling exporter must not receive fi.sample.bucket when stamp_bucket=False.
+    assert all(SAMPLE_BUCKET_ATTRIBUTE not in (s.attributes or {}) for s in full_spans)
+    assert {s.attributes["cid"] for s in filtered_spans} == kept_contacts
+    assert len(filtered_spans) == len(kept_contacts) * 3
+    provider.shutdown()
+
+
+def test_filtering_processor_ignores_out_of_range_preexisting_bucket_attribute():
+    filtered_exporter = InMemorySpanExporter()
+    # Rate 0.01 (threshold 100); pick a contact whose true bucket is >= 100.
+    rate = 0.01
+    threshold = int(round(rate * SAMPLE_BUCKET_MODULUS))
+    dropped_cid = next(
+        f"drop-{i}" for i in range(500) if contact_sample_bucket(f"drop-{i}") >= threshold
+    )
+    kept_cid = next(
+        f"keep-{i}" for i in range(500) if contact_sample_bucket(f"keep-{i}") < threshold
+    )
+
+    proc = ContactFilteringSpanProcessor(
+        SimpleSpanProcessor(filtered_exporter),
+        rate=rate,
+        keep_errors=False,
+        stamp_bucket=False,
+    )
+    provider = TracerProvider()
+    provider.add_span_processor(proc)
+    tracer = provider.get_tracer("test.bounds")
+
+    # Spoofed negative bucket must not bypass filtering when contact hashes above threshold.
+    with tracer.start_as_current_span(
+        "spoofed-neg",
+        attributes={"session.id": dropped_cid, SAMPLE_BUCKET_ATTRIBUTE: -1},
+    ):
+        pass
+    # Spoofed out-of-range high bucket must not drop a kept contact.
+    with tracer.start_as_current_span(
+        "spoofed-high",
+        attributes={"session.id": kept_cid, SAMPLE_BUCKET_ATTRIBUTE: SAMPLE_BUCKET_MODULUS},
+    ):
+        pass
+    # Even without session.id, a negative pre-existing bucket is ignored (falls back to trace_id).
+    assert proc._span_bucket(
+        type("FakeSpan", (), {"attributes": {SAMPLE_BUCKET_ATTRIBUTE: -1}, "get_span_context": lambda self: None})(),
+        remembered=None,
+    ) is None
+    assert proc._span_bucket(
+        type("FakeSpan", (), {"attributes": {SAMPLE_BUCKET_ATTRIBUTE: SAMPLE_BUCKET_MODULUS}, "get_span_context": lambda self: None})(),
+        remembered=None,
+    ) is None
+
+    assert [s.name for s in filtered_exporter.get_finished_spans()] == ["spoofed-high"]
+    provider.shutdown()
+
+
+def test_filtering_processor_custom_salt_and_contact_attribute_ignore_default_bucket():
+    filtered_exporter = InMemorySpanExporter()
+    rate = 0.25
+    threshold = int(round(rate * SAMPLE_BUCKET_MODULUS))
+    salt = "custom-salt-v2"
+
+    # Find a contact that drops under default salt (bucket >= threshold) but keeps under custom salt.
+    chosen = next(
+        f"u-{i}"
+        for i in range(2000)
+        if contact_sample_bucket(f"u-{i}") >= threshold
+        and contact_sample_bucket(f"u-{i}", salt=salt) < threshold
+    )
+
+    provider = TracerProvider()
+    provider.add_span_processor(SampleBucketSpanProcessor(contact_attribute="user.id"))
+    provider.add_span_processor(
+        ContactFilteringSpanProcessor(
+            SimpleSpanProcessor(filtered_exporter),
+            rate=rate,
+            contact_attribute="user.id",
+            salt=salt,
+            keep_errors=False,
+        )
+    )
+    tracer = provider.get_tracer("test.salt")
+
+    with using_user(chosen):
+        with tracer.start_as_current_span("kept-under-salt"):
+            pass
+
+    assert [s.name for s in filtered_exporter.get_finished_spans()] == ["kept-under-salt"]
+    provider.shutdown()

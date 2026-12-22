@@ -16,9 +16,11 @@ all traces belonging to a given contact/session share the same keep/drop decisio
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import math
-from typing import Mapping, Optional, Sequence
+import threading
+from typing import Mapping, Optional, Sequence, Tuple
 
 from opentelemetry.context import Context, get_value
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
@@ -35,6 +37,7 @@ from opentelemetry.util.types import Attributes
 SAMPLE_BUCKET_ATTRIBUTE = "fi.sample.bucket"
 SAMPLE_BUCKET_MODULUS = 10_000
 DEFAULT_CONTACT_ATTRIBUTE = "session.id"
+_MAX_INFLIGHT_BUCKETS = 65_536
 
 
 def _validate_rate(rate: float) -> float:
@@ -256,44 +259,74 @@ class ContactFilteringSpanProcessor(SpanProcessor):
         self._keep_errors = keep_errors
         self._fallback_to_trace_id = fallback_to_trace_id
         self._stamp_bucket = stamp_bucket
+        self._bucket_lock = threading.Lock()
+        self._inflight_buckets: OrderedDict[Tuple[int, int], int] = OrderedDict()
+
+    def _remember_bucket(self, span: Span, bucket: int) -> None:
+        span_ctx = span.get_span_context()
+        if span_ctx is None or not span_ctx.trace_id or not span_ctx.span_id:
+            return
+        key = (span_ctx.trace_id, span_ctx.span_id)
+        with self._bucket_lock:
+            self._inflight_buckets[key] = bucket
+            self._inflight_buckets.move_to_end(key)
+            while len(self._inflight_buckets) > _MAX_INFLIGHT_BUCKETS:
+                self._inflight_buckets.popitem(last=False)
+
+    def _pop_remembered_bucket(self, span: ReadableSpan) -> Optional[int]:
+        span_ctx = span.get_span_context()
+        if span_ctx is None or not span_ctx.trace_id or not span_ctx.span_id:
+            return None
+        key = (span_ctx.trace_id, span_ctx.span_id)
+        with self._bucket_lock:
+            return self._inflight_buckets.pop(key, None)
 
     def on_start(
         self,
         span: Span,
         parent_context: Optional[Context] = None,
     ) -> None:
-        if self._stamp_bucket and span.is_recording():
+        if span.is_recording():
             span_attrs = getattr(span, "attributes", None)
-            if not (span_attrs and SAMPLE_BUCKET_ATTRIBUTE in span_attrs):
-                contact_id = _extract_contact_id(
-                    parent_context, span_attrs, self._contact_attribute
-                )
-                if contact_id is not None:
-                    span.set_attribute(
-                        SAMPLE_BUCKET_ATTRIBUTE,
-                        contact_sample_bucket(contact_id, salt=self._salt),
+            contact_id = _extract_contact_id(
+                parent_context, span_attrs, self._contact_attribute
+            )
+            bucket: Optional[int] = None
+            if contact_id is not None:
+                bucket = contact_sample_bucket(contact_id, salt=self._salt)
+            elif self._fallback_to_trace_id:
+                span_ctx = span.get_span_context()
+                if span_ctx is not None and span_ctx.trace_id:
+                    bucket = contact_sample_bucket(
+                        f"{span_ctx.trace_id:032x}", salt=self._salt
                     )
-                elif self._fallback_to_trace_id:
-                    span_ctx = span.get_span_context()
-                    if span_ctx is not None and span_ctx.trace_id:
-                        span.set_attribute(
-                            SAMPLE_BUCKET_ATTRIBUTE,
-                            contact_sample_bucket(
-                                f"{span_ctx.trace_id:032x}", salt=self._salt
-                            ),
-                        )
+            if bucket is not None:
+                self._remember_bucket(span, bucket)
+                if self._stamp_bucket and not (
+                    span_attrs and SAMPLE_BUCKET_ATTRIBUTE in span_attrs
+                ):
+                    span.set_attribute(SAMPLE_BUCKET_ATTRIBUTE, bucket)
         self._delegate.on_start(span, parent_context=parent_context)
 
-    def _span_bucket(self, span: ReadableSpan) -> Optional[int]:
+    def _span_bucket(
+        self, span: ReadableSpan, remembered: Optional[int]
+    ) -> Optional[int]:
         attrs = span.attributes or {}
-        existing = attrs.get(SAMPLE_BUCKET_ATTRIBUTE)
-        if isinstance(existing, int) and not isinstance(existing, bool):
-            return existing
         raw_contact = attrs.get(self._contact_attribute)
         if raw_contact is not None:
             text = str(raw_contact).strip()
             if text:
                 return contact_sample_bucket(text, salt=self._salt)
+        if remembered is not None:
+            return remembered
+        if not self._salt and self._contact_attribute == DEFAULT_CONTACT_ATTRIBUTE:
+            existing = attrs.get(SAMPLE_BUCKET_ATTRIBUTE)
+            if (
+                isinstance(existing, int)
+                and not isinstance(existing, bool)
+                and 0 <= existing < SAMPLE_BUCKET_MODULUS
+            ):
+                return existing
         if self._fallback_to_trace_id:
             span_ctx = span.get_span_context()
             if span_ctx is not None and span_ctx.trace_id:
@@ -302,7 +335,9 @@ class ContactFilteringSpanProcessor(SpanProcessor):
                 )
         return None
 
-    def _should_export(self, span: ReadableSpan) -> bool:
+    def _should_export(
+        self, span: ReadableSpan, remembered: Optional[int]
+    ) -> bool:
         if (
             self._keep_errors
             and span.status is not None
@@ -313,14 +348,17 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             return True
         if self._threshold <= 0:
             return False
-        bucket = self._span_bucket(span)
+        bucket = self._span_bucket(span, remembered)
         return bucket is not None and bucket < self._threshold
 
     def on_end(self, span: ReadableSpan) -> None:
-        if self._should_export(span):
+        remembered = self._pop_remembered_bucket(span)
+        if self._should_export(span, remembered):
             self._delegate.on_end(span)
 
     def shutdown(self) -> None:
+        with self._bucket_lock:
+            self._inflight_buckets.clear()
         self._delegate.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
