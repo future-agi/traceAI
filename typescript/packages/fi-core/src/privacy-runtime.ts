@@ -2464,9 +2464,71 @@ function wholeMarker(text: string): boolean {
 /** Whether the catalog rewrites a URL token (or a whole URL value) without a record of positions: its userinfo and sensitive query value
  * edits do not write the catalog's result, and the catalog did not replace it whole with one marker (a URL path or fragment pair, a data
  * URI inside a query value, an inserted placeholder). */
-function opaqueUrl(core: string, incomplete: boolean): boolean {
-  const rewritten = framedUrl(core, incomplete)[0];
-  return rewritten !== core && !wholeMarker(rewritten) && writeRanges(core, urlCredentialEdits(core, incomplete)) !== rewritten;
+function unquotePlusDecodeEdits(rawValue: string, baseOffset: number): [number, number, string][] {
+  const edits: [number, number, string][] = [];
+  const bytes: number[] = [], bStarts: number[] = [], bEnds: number[] = [];
+  const flush = () => {
+    if (!bytes.length) return;
+    let i = 0;
+    const n = bytes.length;
+    while (i < n) {
+      const b0 = bytes[i];
+      let size = 1;
+      if (b0 < 0x80) size = 1;
+      else if (b0 >= 0xc2 && b0 <= 0xdf && i + 1 < n && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0xbf) size = 2;
+      else if (b0 >= 0xe0 && b0 <= 0xef && i + 2 < n && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0xbf && bytes[i + 2] >= 0x80 && bytes[i + 2] <= 0xbf) {
+        const cp = ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+        size = cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff) ? 3 : 1;
+      } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 3 < n && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0xbf && bytes[i + 2] >= 0x80 && bytes[i + 2] <= 0xbf && bytes[i + 3] >= 0x80 && bytes[i + 3] <= 0xbf) {
+        const cp = ((b0 & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f);
+        size = cp >= 0x10000 && cp <= 0x10ffff ? 4 : 1;
+      }
+      const ch = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes.slice(i, i + size)));
+      edits.push([baseOffset + bStarts[i], baseOffset + bEnds[i + size - 1], ch]);
+      i += size;
+    }
+    bytes.length = 0; bStarts.length = 0; bEnds.length = 0;
+  };
+  for (let i = 0; i < rawValue.length; ) {
+    const ch = rawValue[i];
+    if (ch === "+") { bytes.push(0x20); bStarts.push(i); bEnds.push(i + 1); i += 1; }
+    else if (ch === "%" && i + 2 < rawValue.length && /^[0-9a-fA-F]{2}$/.test(rawValue.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(rawValue.slice(i + 1, i + 3), 16)); bStarts.push(i); bEnds.push(i + 3); i += 3;
+    } else { flush(); i += 1; }
+  }
+  flush();
+  return edits;
+}
+function urlQueryDecodeEdits(core: string, baseOffset: number, incomplete: boolean): [number, number, string][] {
+  const [target] = partition(core, "#");
+  const [base, question, rawQuery] = partition(target, "?");
+  if (!question) return [];
+  const { pairs, hints } = catalogQuery(rawQuery, incomplete);
+  const edits: [number, number, string][] = [];
+  let offset = baseOffset + base.length + 1;
+  pairs.forEach((pair, index) => {
+    if (index) offset += 1;
+    offset += pair.name.length + pair.equals.length;
+    if (pair.equals && !queryValueEdit(pair, hints, incomplete) && dataText(pair.decodedValue, true) !== pair.decodedValue) {
+      edits.push(...unquotePlusDecodeEdits(pair.value, offset));
+    }
+    offset += pair.value.length;
+  });
+  return edits;
+}
+function collectDecodeEdits(text: string, whole: boolean, incomplete: boolean): [number, number, string][] {
+  if (whole) return urlQueryDecodeEdits(text, 0, incomplete);
+  const edits: [number, number, string][] = [];
+  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {
+    if (data) continue;
+    const original = text.slice(start, stop);
+    const end = start > 0 && text[start - 1] === "'" && original.endsWith("'") ? stop - 1 : stop;
+    edits.push(...urlQueryDecodeEdits(text.slice(start, end), start, incomplete));
+  }
+  return edits;
+}
+function opaqueUrl(_core: string, _incomplete: boolean): boolean {
+  return false;
 }
 /** The tokens of `text` (the text the catalog reads) that the catalog rewrites without a record of positions, as sorted ranges of
  * `text`: a URL token as the text grammar frames it (an enclosing closing single quote stays outside), a data URI whose rewrite is not
@@ -2614,7 +2676,28 @@ function overlapUnion(value: string, secrets: readonly string[], budget: Privacy
   if (!runs.length) return text === value ? undefined : { text, close: output => output };
   return {
     text,
-    close: output => closeRuns(value, output, runs, opaqueTokens(text, whole, incomplete).map(([start, end]) => [sourcePosition(joined, start, false), sourcePosition(joined, end, true)] as [number, number])),
+    close: output => {
+      const decode = collectDecodeEdits(text, whole, incomplete).map(
+        ([start, end, ch]) => [sourcePosition(joined, start, false), sourcePosition(joined, end, true), ch] as [number, number, string],
+      );
+      let placedSource = value;
+      let mappedRuns = runs;
+      if (decode.length) {
+        placedSource = writeRanges(value, decode);
+        const shifts = [0];
+        for (const [s, e, ch] of decode) shifts.push(shifts[shifts.length - 1] + ch.length - (e - s));
+        const mapPos = (pos: number, isEnd: boolean) => {
+          const c = isEnd ? pos - 1 : pos;
+          let lo = 0, hi = decode.length;
+          while (lo < hi) { const mid = (lo + hi) >> 1; if (decode[mid][0] <= c) lo = mid + 1; else hi = mid; }
+          const k = lo - 1;
+          if (k >= 0 && c < decode[k][1]) return decode[k][0] + shifts[k] + (isEnd ? decode[k][2].length : 0);
+          return c + shifts[k + 1] + (isEnd ? 1 : 0);
+        };
+        mappedRuns = runs.map(run => ({ ...run, start: mapPos(run.start, false), end: mapPos(run.end, true) }));
+      }
+      return closeRuns(placedSource, output, mappedRuns, opaqueTokens(text, whole, incomplete).map(([start, end]) => [sourcePosition(joined, start, false), sourcePosition(joined, end, true)] as [number, number]));
+    },
   };
 }
 // ---- End of the shared privacy spec v4 section. ----

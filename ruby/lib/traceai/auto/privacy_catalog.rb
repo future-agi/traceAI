@@ -1550,19 +1550,127 @@ module TraceAI
       # A URL text built from kept and replaced pieces, recording by position every span the catalog replaced:
       # [start, stop, omission].
       class Rewrite
-        attr_reader :spans
+        attr_reader :spans, :edits
         def initialize
           @text = +''
           @spans = []
           @length = 0
+          @src_pos = 0
+          @edits = []
         end
         def keep(text)
           @text << text
           @length += text.length
+          @src_pos += text.length
         end
-        def put(text, omission = false)
+        def put(text, omission = false, src_len = 0)
           @spans << [@length, @length + text.length, omission]
-          keep(text)
+          @edits << [@src_pos, @src_pos + src_len, text]
+          @text << text
+          @length += text.length
+          @src_pos += src_len
+        end
+        def unquote_plus_positions(raw)
+          out = +''
+          starts = []
+          ends = []
+          buf = +''.b
+          b_starts = []
+          b_ends = []
+          flush = lambda do
+            return if buf.empty?
+            i = 0
+            n = buf.bytesize
+            while i < n
+              b0 = buf.getbyte(i)
+              size = 1
+              if b0 < 0x80
+                size = 1
+              elsif b0 >= 0xC2 && b0 <= 0xDF && i + 1 < n && (buf.getbyte(i + 1) & 0xC0) == 0x80
+                size = 2
+              elsif b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n && (buf.getbyte(i + 1) & 0xC0) == 0x80 && (buf.getbyte(i + 2) & 0xC0) == 0x80
+                cp = ((b0 & 0x0F) << 12) | ((buf.getbyte(i + 1) & 0x3F) << 6) | (buf.getbyte(i + 2) & 0x3F)
+                size = (cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF)) ? 3 : 1
+              elsif b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < n && (buf.getbyte(i + 1) & 0xC0) == 0x80 && (buf.getbyte(i + 2) & 0xC0) == 0x80 && (buf.getbyte(i + 3) & 0xC0) == 0x80
+                cp = ((b0 & 0x07) << 18) | ((buf.getbyte(i + 1) & 0x3F) << 12) | ((buf.getbyte(i + 2) & 0x3F) << 6) | (buf.getbyte(i + 3) & 0x3F)
+                size = (cp >= 0x10000 && cp <= 0x10FFFF) ? 4 : 1
+              end
+              chunk = buf.byteslice(i, size).force_encoding(Encoding::UTF_8)
+              chunk = chunk.valid_encoding? ? chunk : "\uFFFD"
+              rs = b_starts[i]
+              re = b_ends[i + size - 1]
+              chunk.each_char do |c|
+                out << c
+                starts << rs
+                ends << re
+              end
+              i += size
+            end
+            buf.clear
+            b_starts.clear
+            b_ends.clear
+          end
+          i = 0
+          n = raw.length
+          while i < n
+            c = raw[i]
+            if c == '+'
+              buf << 0x20
+              b_starts << i
+              b_ends << i + 1
+              i += 1
+            elsif c == '%' && i + 2 < n && raw[i + 1, 2].match?(/\A[0-9a-fA-F]{2}\z/)
+              buf << raw[i + 1, 2].to_i(16)
+              b_starts << i
+              b_ends << i + 3
+              i += 3
+            else
+              flush.call
+              out << c
+              starts << i
+              ends << i + 1
+              i += 1
+            end
+          end
+          flush.call
+          [out, starts, ends]
+        end
+        def region_decoded(raw_value)
+          dec, raw_starts, raw_ends = unquote_plus_positions(raw_value)
+          data = []
+          Privacy.scan_text(DATA, dec, true).each do |start, stop|
+            replacement = Privacy.data_uri(dec[start...stop])
+            data << [start, stop, replacement] if replacement
+          end
+          base = @src_pos
+          position = 0
+          length = dec.length
+          d = 0
+          while position < length
+            d += 1 while d < data.length && data[d][1] <= position
+            if d < data.length && data[d][0] <= position
+              stop = data[d][1]
+              r_start = base + raw_starts[position]
+              r_end = base + raw_ends[stop - 1]
+              repl = data[d][2]
+              @spans << [@length, @length + repl.length, true]
+              @edits << [r_start, r_end, repl]
+              @text << repl
+              @length += repl.length
+              position = stop
+            else
+              stop = d < data.length ? data[d][0] : length
+              @text << dec[position...stop]
+              @length += stop - position
+              (position...stop).each do |j|
+                rs = raw_starts[j]
+                re = raw_ends[j]
+                @edits << [base + rs, base + re, dec[j]] if raw_value[rs...re] != dec[j]
+              end
+              position = stop
+            end
+          end
+          @src_pos = base + raw_value.length
         end
         # Each run [start, stop] (sorted, disjoint; an empty run inserts the placeholder) becomes the placeholder, and each
         # data URI in the original text its omission; where a run and a data URI overlap, the run's placeholder is written
@@ -1588,16 +1696,24 @@ module TraceAI
             d += 1 while d < data.length && data[d][1] <= position
             break if position >= length
             if r < runs.length && runs[r][0] <= position
+              span_len = runs[r][1] - position
               if last != [:run, r]
-                put(REDACTED)
+                put(REDACTED, false, span_len)
                 last = [:run, r]
+              else
+                @edits[-1][1] += span_len
+                @src_pos += span_len
               end
               position = runs[r][1]
             elsif d < data.length && data[d][0] <= position
               stop = r < runs.length ? [data[d][1], runs[r][0]].min : data[d][1]
+              span_len = stop - position
               if last != [:data, d]
-                put(data[d][2], true)
+                put(data[d][2], true, span_len)
                 last = [:data, d]
+              else
+                @edits[-1][1] += span_len
+                @src_pos += span_len
               end
               position = stop
             else
@@ -1767,12 +1883,12 @@ module TraceAI
       end
 
       # Scrub one already-framed URL: [text, spans the catalog replaced].
-      def framed_url(original, budget)
+      def framed_url_with_edits(original, budget)
         out = Rewrite.new
         base, question, parsed, hashmark, fragment = query_parts(original)
         if (userinfo = USERINFO.match(base))
           out.keep(userinfo[1])
-          out.put(REDACTED)
+          out.put(REDACTED, false, userinfo.end(0) - 1 - userinfo[1].length)
           out.keep('@')
           base = userinfo.post_match
         end
@@ -1786,17 +1902,22 @@ module TraceAI
           if (edit = query_value_edit(raw_name, raw_value, name, decoded, hints))
             cut, replacement = edit
             out.keep(raw_value[0...cut]) if cut.positive?
-            out.put(replacement, replacement != REDACTED)
+            out.put(replacement, replacement != REDACTED, raw_value.length - cut)
           elsif (data_uri(decoded) || data_text(decoded)) != decoded
-            # The decoded value with each data URI replaced; only those are spans.
-            out.region(decoded)
+            out.region_decoded(raw_value)
           else
             out.keep(raw_value)
           end
         end
         out.keep(hashmark)
         tail_pairs(fragment, out) unless hashmark.empty?
-        out.result
+        text, spans = out.result
+        [text, spans, out.edits]
+      end
+
+      def framed_url(original, budget)
+        text, spans, = framed_url_with_edits(original, budget)
+        [text, spans]
       end
 
       def url_value(original, budget) = framed_url(original, budget)[0]
@@ -2425,10 +2546,8 @@ module TraceAI
           replacement = replacement[0, replacement.length - closing]
           if kind == :url
             core = original[0, original.length - closing]
-            fine = []
-            escaped_url_edits(core, Budget.new) { |first, last, piece| fine << [first, last, piece] if first < last }
-            fine = merge_edits(fine.sort_by { |first, last, _| [first, last] })
-            if apply_edits(core, fine) == replacement
+            rewritten, _, fine = framed_url_with_edits(core, Budget.new)
+            if rewritten == replacement && apply_edits(core, fine) == replacement
               fine.each { |first, last, piece| edits << [start + first, start + last, piece] }
               next
             end
@@ -2475,7 +2594,12 @@ module TraceAI
           spans.each_with_index do |(start, stop), index|
             next if keep[index] || opaque.any? { |first, last| first < stop && start < last }
             k = (starts.bsearch_index { |at| at > start } || starts.length) - 1
-            keep[index] = true if k >= 0 && edits[k][0] <= start && stop <= edits[k][1]
+            if k >= 0 && edits[k][0] <= start && stop <= edits[k][1]
+              piece = edits[k][2]
+              if UNION_MARKER.match?(piece) || (piece.length >= 2 && (piece[0] == '"' || piece[0] == "'") && piece[0] == piece[-1] && UNION_MARKER.match?(piece[1...-1]))
+                keep[index] = true
+              end
+            end
           end
           spans = map_spans(spans, edits)
         end

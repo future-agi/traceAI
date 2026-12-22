@@ -741,9 +741,8 @@ internal static partial class PrivacyCatalog
             if(url)
             {
                 string core=original[..(original.Length-closing)];
-                var fine=MergeEdits(SpellingUrlEdits(core,null).Where(edit=>edit.Start<edit.End)
-                    .OrderBy(edit=>edit.Start).ThenBy(edit=>edit.End).ThenBy(edit=>edit.Replacement,StringComparer.Ordinal).ToList(),[]);
-                if(ApplyEdits(core,fine)==replacement)
+                var (rewritten,_,fine)=FramedUrlWithEdits(core);
+                if(rewritten==replacement&&ApplyEdits(core,fine)==replacement)
                 {
                     foreach(var edit in fine) edits.Add((start+edit.Start,start+edit.End,edit.Replacement.Length));
                     continue;
@@ -799,7 +798,7 @@ internal static partial class PrivacyCatalog
                 var (start,end)=spans[i];
                 if(step.Opaque.Any(o=>o.Start<end&&start<o.End)) continue;
                 int k=LastAtOrBefore(edits,start);
-                if(k>=0&&edits[k].Start<=start&&end<=edits[k].End) keep[i]=true;
+                if(k>=0&&edits[k].Start<=start&&end<=edits[k].End&&edits[k].Written>=Redacted.Length) keep[i]=true;
             }
             spans=MapSpans(spans,edits);
         }
