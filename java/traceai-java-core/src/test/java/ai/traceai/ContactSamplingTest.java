@@ -277,14 +277,14 @@ class ContactSamplingTest {
         try (AutoCloseable ignored = ContextAttributes.usingUser(droppedUnderDefaultKeptUnderSalt)) {
             tracer.spanBuilder("kept-under-salt").startSpan().end();
         }
-        // Spoofed negative bucket must not bypass custom salt filtering.
-        tracer.spanBuilder("spoofed-neg")
+        // Out-of-range negative bucket must be ignored when custom salt filtering is active.
+        tracer.spanBuilder("out-of-range-neg")
                 .setAttribute(AttributeKey.stringKey("user.id"), droppedUnderSalt)
                 .setAttribute(ContactSampling.SAMPLE_BUCKET_KEY, -1L)
                 .startSpan()
                 .end();
         // Out-of-range high bucket must not drop a kept contact.
-        tracer.spanBuilder("spoofed-high")
+        tracer.spanBuilder("out-of-range-high")
                 .setAttribute(AttributeKey.stringKey("user.id"), droppedUnderDefaultKeptUnderSalt)
                 .setAttribute(ContactSampling.SAMPLE_BUCKET_KEY, (long) ContactSampling.SAMPLE_BUCKET_MODULUS)
                 .startSpan()
@@ -292,7 +292,7 @@ class ContactSamplingTest {
 
         assertThat(filteredExporter.getFinishedSpanItems())
                 .extracting(SpanData::getName)
-                .containsExactly("kept-under-salt", "spoofed-high");
+                .containsExactly("kept-under-salt", "out-of-range-high");
         provider.close();
     }
 }
