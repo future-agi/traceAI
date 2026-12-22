@@ -147,11 +147,16 @@ class ContactSampler(Sampler):
         else:
             decision = Decision.DROP
 
-        result_attrs = (
-            {SAMPLE_BUCKET_ATTRIBUTE: bucket}
-            if (self._stamp_bucket and bucket is not None and decision != Decision.DROP)
-            else None
-        )
+        if decision == Decision.DROP:
+            result_attrs: Attributes = None
+        elif self._stamp_bucket and bucket is not None:
+            result_attrs = (
+                {**attributes, SAMPLE_BUCKET_ATTRIBUTE: bucket}
+                if attributes
+                else {SAMPLE_BUCKET_ATTRIBUTE: bucket}
+            )
+        else:
+            result_attrs = attributes
         return SamplingResult(
             decision=decision,
             attributes=result_attrs,

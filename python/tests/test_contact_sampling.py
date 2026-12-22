@@ -280,3 +280,26 @@ def test_filtering_processor_custom_salt_and_contact_attribute_ignore_default_bu
 
     assert [s.name for s in filtered_exporter.get_finished_spans()] == ["kept-under-salt"]
     provider.shutdown()
+
+
+def test_contact_sampler_preserves_caller_attributes_when_stamp_bucket_false():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(
+        sampler=ContactSampler(1.0, stamp_bucket=False),
+    )
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test.preserve.attrs")
+
+    with using_session("sess-preserve"):
+        with tracer.start_as_current_span(
+            "op", attributes={"contact_tag": "sess-preserve", "custom.key": "val"}
+        ):
+            pass
+
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = spans[0].attributes or {}
+    assert attrs["contact_tag"] == "sess-preserve"
+    assert attrs["custom.key"] == "val"
+    assert SAMPLE_BUCKET_ATTRIBUTE not in attrs
+    provider.shutdown()
