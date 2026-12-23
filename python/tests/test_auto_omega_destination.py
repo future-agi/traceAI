@@ -261,8 +261,10 @@ def test_omega_exporter_disables_redirects_and_never_leaks_token_to_redirect_tar
             },
             environ={},
         )
+        from fi_instrumentation.otel import _requests_session_of
+
         exporter = create_omega_exporter(settings, {})
-        session = getattr(exporter, "_session", None) or getattr(getattr(exporter, "_client", None), "_session", None)
+        session = _requests_session_of(exporter)
         assert session is not None
         assert session.max_redirects == 0
 

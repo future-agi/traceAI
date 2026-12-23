@@ -90,11 +90,16 @@ def create_omega_exporter(settings: Any, kwargs: Mapping[str, Any]) -> Any:
     import requests
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-    from fi_instrumentation.otel import _pin_http_headers
+    from fi_instrumentation.otel import (
+        _pin_http_headers,
+        _refuse_redirects,
+        _requests_session_of,
+    )
 
     endpoint, headers = validate_omega_settings(settings)
     session = requests.Session()
     session.max_redirects = 0
+    _refuse_redirects(session)
     exporter = OTLPSpanExporter(
         endpoint=endpoint,
         headers=headers,
@@ -102,10 +107,9 @@ def create_omega_exporter(settings: Any, kwargs: Mapping[str, Any]) -> Any:
         session=session,
     )
     _pin_http_headers(exporter, headers)
-    for target in (
-        getattr(exporter, "_session", None),
-        getattr(getattr(exporter, "_client", None), "_session", None),
-    ):
-        if target is not None and hasattr(target, "max_redirects"):
-            target.max_redirects = 0
+    bound_session = _requests_session_of(exporter)
+    if bound_session is not None:
+        bound_session.max_redirects = 0
+        if bound_session is not session:
+            _refuse_redirects(bound_session)
     return exporter
