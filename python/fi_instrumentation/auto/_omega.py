@@ -86,12 +86,26 @@ def validate_omega_settings(settings: Any) -> Tuple[str, Dict[str, str]]:
 
 
 def create_omega_exporter(settings: Any, kwargs: Mapping[str, Any]) -> Any:
-    """Construct an isolated OTLP/HTTP span exporter targeting Omega (never carrying FI keys)."""
+    """Construct an isolated OTLP/HTTP span exporter targeting Omega (never carrying FI keys or following redirects)."""
+    import requests
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
+    from fi_instrumentation.otel import _pin_http_headers
+
     endpoint, headers = validate_omega_settings(settings)
-    return OTLPSpanExporter(
+    session = requests.Session()
+    session.max_redirects = 0
+    exporter = OTLPSpanExporter(
         endpoint=endpoint,
         headers=headers,
         timeout=kwargs.get("timeout"),
+        session=session,
     )
+    _pin_http_headers(exporter, headers)
+    for target in (
+        getattr(exporter, "_session", None),
+        getattr(getattr(exporter, "_client", None), "_session", None),
+    ):
+        if target is not None and hasattr(target, "max_redirects"):
+            target.max_redirects = 0
+    return exporter

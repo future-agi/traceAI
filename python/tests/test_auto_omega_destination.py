@@ -2,6 +2,8 @@
 
 import json
 import signal
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -10,6 +12,7 @@ from fi_instrumentation.auto import _manager
 from fi_instrumentation.auto._config import ConfigError, resolve
 from fi_instrumentation.auto._omega import (
     build_omega_auth_headers,
+    create_omega_exporter,
     validate_omega_endpoint,
 )
 
@@ -178,3 +181,109 @@ def test_init_omega_destination_refuses_insecure_non_loopback_http(clean_manager
             instrumentations=[],
             set_global_tracer_provider=False,
         )
+
+
+def test_init_omega_destination_does_not_leak_ambient_otel_headers(clean_manager, monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=ambient-fi-api,x-secret-key=ambient-fi-secret")
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "x-api-key=ambient-traces-api,x-secret-key=ambient-traces-secret",
+    )
+    with MockServer() as server:
+        provider = _manager.init(
+            destination="omega",
+            omega_endpoint=server.url,
+            omega_token="omega-isolated-token",
+            omega_token_header="x-bridge-trace-token",
+            project_name="omega-py-ambient-isolation",
+            instrumentations=[],
+            batch=False,
+            set_global_tracer_provider=False,
+        )
+        assert provider is not None
+        tracer = provider.get_tracer("test.omega.ambient")
+        with tracer.start_as_current_span("omega.py.ambient", attributes={"gen_ai.span.kind": "LLM"}):
+            pass
+        _manager.flush(timeout_millis=5000)
+
+        trace_reqs = server.trace_requests()
+        assert len(trace_reqs) == 1
+        headers_lower = {k.lower(): v for k, v in trace_reqs[0]["headers"].items()}
+        assert headers_lower.get("x-bridge-trace-token") == "omega-isolated-token"
+        assert "x-api-key" not in headers_lower
+        assert "x-secret-key" not in headers_lower
+        assert "authorization" not in headers_lower
+
+
+def test_omega_exporter_disables_redirects_and_never_leaks_token_to_redirect_target(clean_manager):
+    target_hits = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            target_hits.append(dict(self.headers))
+            self.send_response(200)
+            self.end_headers()
+
+        do_GET = do_POST
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_url = f"http://127.0.0.1:{target_server.server_address[1]}/v1/traces"
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redirect_url = f"http://127.0.0.1:{redirect_server.server_address[1]}"
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    redirect_thread = threading.Thread(target=redirect_server.serve_forever, daemon=True)
+    target_thread.start()
+    redirect_thread.start()
+    try:
+        settings = resolve(
+            {
+                "destination": "omega",
+                "omega_endpoint": redirect_url,
+                "omega_token": "omega-no-redirect-token",
+                "omega_token_header": "x-bridge-trace-token",
+            },
+            environ={},
+        )
+        exporter = create_omega_exporter(settings, {})
+        session = getattr(exporter, "_session", None) or getattr(getattr(exporter, "_client", None), "_session", None)
+        assert session is not None
+        assert session.max_redirects == 0
+
+        provider = _manager.init(
+            destination="omega",
+            omega_endpoint=redirect_url,
+            omega_token="omega-no-redirect-token",
+            omega_token_header="x-bridge-trace-token",
+            project_name="omega-py-no-redirect",
+            instrumentations=[],
+            batch=False,
+            set_global_tracer_provider=False,
+        )
+        assert provider is not None
+        tracer = provider.get_tracer("test.omega.redirect")
+        with tracer.start_as_current_span("omega.py.redirect", attributes={"gen_ai.span.kind": "LLM"}):
+            pass
+        _manager.flush(timeout_millis=5000)
+        assert target_hits == []
+    finally:
+        redirect_server.shutdown()
+        redirect_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()
