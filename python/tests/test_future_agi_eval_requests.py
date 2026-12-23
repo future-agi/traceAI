@@ -104,6 +104,28 @@ def test_the_default_futureagi_base_gets_the_keys_over_https(site, monkeypatch, 
     assert sent[0][1].get("x-api-key") == FI_KEY
 
 
+EVAL_PATHS = [(_template, "get_custom_eval_by_name"), (_exists, "check_exists")]
+SLASHED = [
+    ("https://api.futureagi.com/", "https://api.futureagi.com"),
+    ("http://otel-collector:4318/futureagi/", "http://otel-collector:4318/futureagi"),
+]
+
+
+@pytest.mark.parametrize("site, path", EVAL_PATHS, ids=["eval-template", "eval-exists"])
+@pytest.mark.parametrize("base, without_slash", SLASHED, ids=["futureagi", "self-hosted-path"])
+def test_a_base_with_a_trailing_slash_is_joined_with_one_slash(site, path, base, without_slash, sent):
+    site(base)
+    assert [url for url, _ in sent] == [f"{without_slash}/tracer/custom-eval-config/{path}/"]
+
+
+@pytest.mark.parametrize("site, path", EVAL_PATHS, ids=["eval-template", "eval-exists"])
+def test_fi_base_url_with_a_trailing_slash_is_joined_with_one_slash(site, path, monkeypatch, sent):
+    monkeypatch.setenv("FI_BASE_URL", "https://api.futureagi.com/")
+    site(None)
+    assert [url for url, _ in sent] == [f"https://api.futureagi.com/tracer/custom-eval-config/{path}/"]
+    assert sent[0][1].get("x-api-key") == FI_KEY
+
+
 class _Listener:
     """A raw TCP listener that records every byte it receives and answers a minimal HTTP reply."""
 
