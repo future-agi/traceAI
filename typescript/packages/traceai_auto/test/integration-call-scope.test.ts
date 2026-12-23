@@ -329,6 +329,7 @@ describe("the launcher's per-instance integration call hook", () => {
     const load = Object.assign(() => ({ Instrumentation: Instrumentor }), { resolve: () => "integration-fixture" });
     jest.mocked(createRequire).mockReturnValue(load as unknown as ReturnType<typeof createRequire>);
     const config: Config = {
+      destination: "futureagi",
       forwardApplicationSpans: false, propagateOutgoingAdapters: false, propagateOutgoing: "none",
       baseUrl: "http://localhost", projectName: "integration-fixture", projectType: "observe",
       instrumentations: ["fixture"], disabledInstrumentations: [], wireCapture: true, wireMaxBodyBytes: 1024,
