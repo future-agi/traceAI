@@ -3352,8 +3352,12 @@ def register_secret(value: Any) -> None:
     _KNOWN.register(value)
 
 
-def seed_known_secrets(api_key: Optional[str] = None, secret_key: Optional[str] = None) -> None:
-    """Register the Future AGI keys and the value of every credential-named environment variable.
+def seed_known_secrets(
+    api_key: Optional[str] = None,
+    secret_key: Optional[str] = None,
+    *extra_secrets: Optional[str],
+) -> None:
+    """Register the Future AGI keys, optional destination tokens, and credential-named environment values.
 
     Python has no transport capture, so these are the only values it registers. A key passed to a
     client in code, or a credential a client builds while it runs, is caught only by the name it is
@@ -3374,6 +3378,8 @@ def seed_known_secrets(api_key: Optional[str] = None, secret_key: Optional[str] 
         logger.debug("traceAI: could not read credential-named environment values", exc_info=True)
     known.register(api_key)
     known.register(secret_key)
+    for secret in extra_secrets:
+        known.register(secret)
 
 
 # The catalog -------------------------------------------------------------------------------------
