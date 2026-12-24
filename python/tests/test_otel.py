@@ -272,8 +272,8 @@ class TestRegisterFunction:
         result = register(verbose=True)
         
         captured = capsys.readouterr()
-        # Should print configuration details
-        assert len(captured.out) > 0
+        assert "OpenTelemetry Tracing Details" in captured.err
+        assert captured.out == ""
 
     def test_register_silent_mode(self, mock_dependencies, clean_env, capsys):
         """Test register silent mode."""
@@ -281,6 +281,15 @@ class TestRegisterFunction:
         
         captured = capsys.readouterr()
         # Should not print anything
+        assert captured.out == ""
+        assert captured.err == ""
+
+    def test_tracer_provider_verbose_output_goes_to_stderr(self, clean_env, capsys):
+        provider = TracerProvider(verbose=True)
+        provider.shutdown()
+
+        captured = capsys.readouterr()
+        assert "OpenTelemetry Tracing Details" in captured.err
         assert captured.out == ""
 
 
