@@ -269,10 +269,12 @@ class TestRegisterFunction:
 
     def test_register_verbose_output(self, mock_dependencies, clean_env, capsys):
         """Test register verbose output."""
+        mock_dependencies['provider']._tracing_details.return_value = "the banner"
+
         result = register(verbose=True)
         
         captured = capsys.readouterr()
-        assert len(captured.err) > 0
+        assert "the banner" in captured.err
         assert captured.out == ""
 
     def test_register_silent_mode(self, mock_dependencies, clean_env, capsys):
