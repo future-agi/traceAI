@@ -174,7 +174,7 @@ def test_provider_forwarded_for_every_registered_name(
 def test_unknown_library_is_nonfatal(providers, capsys):
     _, provider, _, _ = providers
     assert traceai.init(auto_instrument=["unknown"], verbose=True) is provider
-    assert "Unknown library 'unknown'" in capsys.readouterr().out
+    assert "Unknown library 'unknown'" in capsys.readouterr().err
 
 
 def test_metadata_has_no_ineffective_extras_and_an_importable_core_floor():

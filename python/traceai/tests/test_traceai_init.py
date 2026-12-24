@@ -13,6 +13,8 @@ import unittest
 from unittest.mock import patch, MagicMock
 import sys
 
+import pytest
+
 
 class TestSemanticConventionEnum(unittest.TestCase):
     """Tests for SemanticConvention enum."""
@@ -232,6 +234,27 @@ class TestInstrumentLibrary(unittest.TestCase):
         self.assertTrue(result)
         mock_instrumentor_class.assert_called_once()
         mock_instrumentor_instance.instrument.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("library", "imported", "message"),
+    [
+        ("openai", MagicMock(), "|  Auto-instrumented: openai"),
+        ("openai", ImportError("No module named 'traceai_openai'"), "Could not import traceai_openai"),
+        ("openai", RuntimeError("broken"), "Failed to instrument openai"),
+        ("unknown_library_xyz", MagicMock(), "Unknown library 'unknown_library_xyz'"),
+    ],
+    ids=["instrumented", "not-installed", "broken", "unknown"],
+)
+def test_init_prints_library_messages_to_stderr(capsys, library, imported, message):
+    import traceai
+
+    with patch("traceai.register"), patch("traceai.importlib.import_module", side_effect=[imported]):
+        traceai.init(project_name="test-project", auto_instrument=[library])
+
+    captured = capsys.readouterr()
+    assert message in captured.err
+    assert captured.out == ""
 
 
 class TestInstrumentFunction(unittest.TestCase):

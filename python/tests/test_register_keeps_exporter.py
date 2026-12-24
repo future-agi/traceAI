@@ -217,7 +217,7 @@ def test_register_verbose_no_longer_says_add_span_processor_overwrites_a_default
 ) -> None:
     make_provider(verbose=True)
 
-    printed = capsys.readouterr().out
+    printed = capsys.readouterr().err
     assert "OpenTelemetry Tracing Details" in printed
     assert "will overwrite this default" not in printed
 
