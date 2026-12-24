@@ -54,7 +54,8 @@ def test_old_optional_adapter_reports_unsupported_without_exception_body(monkeyp
     assert traceai.attachment_status()["adapters"]["pipecat"] == "unsupported_version"
     monkeypatch.setattr(traceai.importlib, "import_module", Mock(side_effect=RuntimeError("SYNTHETIC_SECRET")))
     assert not traceai._instrument_library("openai")
-    assert "SYNTHETIC_SECRET" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "SYNTHETIC_SECRET" not in captured.out + captured.err
 
 
 def test_disabled_init_is_strict_noop(monkeypatch):
