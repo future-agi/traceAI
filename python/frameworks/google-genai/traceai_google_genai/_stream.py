@@ -25,6 +25,7 @@ from fi_instrumentation import safe_json_dumps
 from traceai_google_genai._utils import (
     _RESPONSE_FIELDS,
     _as_output_attributes,
+    _as_output_token_attributes,
     _finish_tracing,
     _input_hidden,
     _ValueAndType,
@@ -206,8 +207,10 @@ class _ResponseExtractor:
         if usage_metadata := result.get("usage_metadata"):
             if prompt_token_count := usage_metadata.get("prompt_token_count"):
                 yield SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, int(prompt_token_count)
-            if candidates_token_count := usage_metadata.get("candidates_token_count"):
-                yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, int(candidates_token_count)
+            yield from _as_output_token_attributes(
+                usage_metadata.get("candidates_token_count"),
+                usage_metadata.get("thoughts_token_count"),
+            )
             if total_token_count := usage_metadata.get("total_token_count"):
                 yield SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, int(total_token_count)
         if candidates := result.get("candidates"):

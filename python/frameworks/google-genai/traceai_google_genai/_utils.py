@@ -87,6 +87,18 @@ def _as_output_attributes(
         yield SpanAttributes.OUTPUT_MIME_TYPE, value_and_type.type.value
 
 
+def _as_output_token_attributes(
+    candidates: int | None, thoughts: int | None
+) -> Iterator[tuple[str, AttributeValue]]:
+    # Gemini reports thinking tokens separately from the generated candidates.
+    reasoning = int(thoughts or 0)
+    if reasoning:
+        yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, reasoning
+    output = int(candidates or 0) + reasoning
+    if output:
+        yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, output
+
+
 def _finish_tracing(
     with_span: _WithSpan,
     attributes: Iterable[Tuple[str, AttributeValue]],
