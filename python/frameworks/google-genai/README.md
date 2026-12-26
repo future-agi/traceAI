@@ -88,3 +88,7 @@ calls, repeated calls to the same function, and media parts remain distinct.
 Text chunks are still concatenated in the message-content span attribute.
 The response chunks delivered to your application are unchanged.
 
+For both `generate_content` and `generate_content_stream`, the span's
+`gen_ai.usage.output_tokens` includes candidate and thinking tokens.
+`gen_ai.usage.output_tokens.reasoning` records the thinking portion when nonzero.
+
