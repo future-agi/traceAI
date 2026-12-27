@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Context decorators such as `@using_session` no longer race the event loop to close an async generator at shutdown.
 - Context decorators such as `@using_session` now apply to synchronous generator bodies and restore the caller's context at each yield.
 
 ### Changed
