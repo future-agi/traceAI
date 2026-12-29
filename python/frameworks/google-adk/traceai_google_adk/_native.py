@@ -297,7 +297,11 @@ def _adk_identity_from_stack(
                     if session_id is not None and user_id is not None:
                         return found_session_id or session_id, user_id
                 if module_name == "google.adk.telemetry" or module_name.startswith(
-                    ("google.adk.runners", "google.adk.workflow.", "google.adk.telemetry.")
+                    (
+                        "google.adk.runners",
+                        "google.adk.workflow.",
+                        "google.adk.telemetry.",
+                    )
                 ):
                     candidate_session_id = _non_empty_str(
                         frame_locals.get("session_id")
