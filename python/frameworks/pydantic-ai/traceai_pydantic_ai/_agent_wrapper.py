@@ -12,6 +12,11 @@ import uuid
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, Optional, TypeVar, Union
 
+from fi_instrumentation.fi_types import (
+    FiMimeTypeValues,
+    FiSpanKindValues,
+    SpanAttributes,
+)
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
@@ -423,6 +428,50 @@ def wrap_agent_run(
         return async_wrapper
 
 
+def _tool_function_attributes(
+    tool_name: str,
+    tool_description: Optional[str],
+    args: tuple,
+    kwargs: dict,
+) -> Dict[str, Any]:
+    attributes: Dict[str, Any] = {
+        PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.TOOL_CALL.value,
+        PydanticAIAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.TOOL.value,
+        PydanticAIAttributes.GEN_AI_TOOL_NAME: tool_name,
+        SpanAttributes.GEN_AI_TOOL_NAME: tool_name,
+    }
+
+    if tool_description:
+        truncated_description = tool_description[:500]
+        attributes[PydanticAIAttributes.GEN_AI_TOOL_DESCRIPTION] = truncated_description
+        attributes[SpanAttributes.GEN_AI_TOOL_DESCRIPTION] = truncated_description
+
+    # Skip RunContext which is typically the first positional arg.
+    serialized_args = None
+    if len(args) > 1:
+        serialized_args = safe_serialize(args[1:])
+    if kwargs:
+        serialized_kwargs = safe_serialize(kwargs)
+        if serialized_args is not None:
+            serialized_args = f"{serialized_args}, {serialized_kwargs}"
+        else:
+            serialized_args = serialized_kwargs
+    if serialized_args is not None:
+        attributes[PydanticAIAttributes.TOOL_ARGS] = serialized_args
+        attributes[PydanticAIAttributes.INPUT_VALUE] = serialized_args
+        attributes[PydanticAIAttributes.INPUT_MIME_TYPE] = FiMimeTypeValues.TEXT.value
+
+    return attributes
+
+
+def _record_tool_result(span: Span, result: Any) -> None:
+    serialized = safe_serialize(result)
+    span.set_attribute(PydanticAIAttributes.TOOL_RESULT, serialized)
+    if result is not None:
+        span.set_attribute(PydanticAIAttributes.OUTPUT_VALUE, serialized)
+        span.set_attribute(PydanticAIAttributes.OUTPUT_MIME_TYPE, FiMimeTypeValues.TEXT.value)
+
+
 def wrap_tool_function(
     tool_func: Callable,
     tracer: trace_api.Tracer,
@@ -443,23 +492,7 @@ def wrap_tool_function(
 
     @functools.wraps(tool_func)
     async def async_wrapper(*args, **kwargs):
-        attributes = {
-            PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.TOOL_CALL.value,
-            PydanticAIAttributes.GEN_AI_TOOL_NAME: tool_name,
-        }
-
-        if tool_description:
-            attributes[PydanticAIAttributes.GEN_AI_TOOL_DESCRIPTION] = tool_description[:500]
-
-        # Serialize args (skip RunContext which is typically first arg)
-        if len(args) > 1:
-            attributes[PydanticAIAttributes.TOOL_ARGS] = safe_serialize(args[1:])
-        if kwargs:
-            if PydanticAIAttributes.TOOL_ARGS in attributes:
-                attributes[PydanticAIAttributes.TOOL_ARGS] += f", {safe_serialize(kwargs)}"
-            else:
-                attributes[PydanticAIAttributes.TOOL_ARGS] = safe_serialize(kwargs)
-
+        attributes = _tool_function_attributes(tool_name, tool_description, args, kwargs)
         start_time = time.time()
 
         with tracer.start_as_current_span(
@@ -472,10 +505,7 @@ def wrap_tool_function(
 
                 duration_ms = (time.time() - start_time) * 1000
                 span.set_attribute(PydanticAIAttributes.TOOL_DURATION_MS, duration_ms)
-                span.set_attribute(
-                    PydanticAIAttributes.TOOL_RESULT,
-                    safe_serialize(result),
-                )
+                _record_tool_result(span, result)
                 span.set_attribute(PydanticAIAttributes.TOOL_IS_ERROR, False)
                 span.set_status(Status(StatusCode.OK))
 
@@ -492,14 +522,7 @@ def wrap_tool_function(
 
     @functools.wraps(tool_func)
     def sync_wrapper(*args, **kwargs):
-        attributes = {
-            PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.TOOL_CALL.value,
-            PydanticAIAttributes.GEN_AI_TOOL_NAME: tool_name,
-        }
-
-        if tool_description:
-            attributes[PydanticAIAttributes.GEN_AI_TOOL_DESCRIPTION] = tool_description[:500]
-
+        attributes = _tool_function_attributes(tool_name, tool_description, args, kwargs)
         start_time = time.time()
 
         with tracer.start_as_current_span(
@@ -512,10 +535,7 @@ def wrap_tool_function(
 
                 duration_ms = (time.time() - start_time) * 1000
                 span.set_attribute(PydanticAIAttributes.TOOL_DURATION_MS, duration_ms)
-                span.set_attribute(
-                    PydanticAIAttributes.TOOL_RESULT,
-                    safe_serialize(result),
-                )
+                _record_tool_result(span, result)
                 span.set_attribute(PydanticAIAttributes.TOOL_IS_ERROR, False)
                 span.set_status(Status(StatusCode.OK))
 
