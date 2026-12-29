@@ -62,7 +62,7 @@ async function syntheticFetch(url, options) {
     : {id: 'response-1', model, choices: [{index: 0, message: {role: 'assistant', content: 'private-output-sentinel', tool_calls: [tool]}, text: 'private-output-sentinel', finish_reason: 'stop'}], usage};
   if (body.stream) {
     const chunks = [
-      {id: 'response-1', model, choices: [{index: 0, ...(chat ? {delta: {content: 'Hello', tool_calls: [{...tool, index: 0, function: {name: 'weather', arguments: '{"city":'}}]}} : {text: 'Hello'})}]},
+      {id: 'response-1', model, choices: [{index: 0, ...(chat ? {delta: {role: 'assistant', content: 'Hello', tool_calls: [{...tool, index: 0, function: {name: 'weather', arguments: '{"city":'}}]}} : {text: 'Hello'})}]},
       {id: 'response-1', model, choices: [{index: 0, ...(chat ? {delta: {content: ' world', tool_calls: [{index: 0, function: {arguments: '"Paris"}'}}]}} : {text: ' world'}), finish_reason: 'stop'}]},
       {id: 'response-1', model, choices: [], usage},
     ];
@@ -208,6 +208,80 @@ test('stream tee retains exactly one upstream trace', async () => {
   const [left, right] = stream.tee();
   const consume = async s => { let n = 0; for await (const chunk of s) n++; return n; };
   assert.deepEqual(await Promise.all([consume(left), consume(right)]), [3, 3]); onlySpan();
+});
+
+// SDK 1.x defines create() on a base class, and stream() calls that base class directly.
+const helperText = c => c.chat.completions.stream(chatBody).finalContent();
+
+test('stream() helper exports exactly one span', async () => {
+  const {c} = setup();
+  assert.equal(await helperText(c), 'Hello world');
+  assert.equal(requests.length, 1);
+  const span = onlySpan();
+  assert.equal(span.name, 'Together Chat Completions');
+  assert.equal(span.attributes[S.LLM_PROVIDER], 'together');
+  assert.equal(span.attributes[S.OUTPUT_VALUE], 'Hello world');
+  assert.equal(span.attributes[S.LLM_TOKEN_COUNT_TOTAL], 3);
+});
+
+test('ESM stream() helper exports exactly one span', async () => {
+  const esm = await import(pathToFileURL(resolve(sdkPath, 'index.mjs')).href);
+  const inst = instrument(); inst.manuallyInstrument(esm);
+  await helperText(client(esm.default)); onlySpan();
+});
+
+test('stream() helper follows disable, enable and repeated attachment', async () => {
+  const {inst, c} = setup();
+  inst.disable(); await helperText(c);
+  assert.equal(exporter.getFinishedSpans().length, 0);
+  inst.enable(); inst.enable(); inst.manuallyInstrument(sdk);
+  const second = instrument(); second.manuallyInstrument(sdk); second.disable();
+  await helperText(c); onlySpan();
+});
+
+// Subset clients are new in SDK 1.x and use the base classes directly.
+let treeShakable;
+try { treeShakable = sdkRequire('together-ai/tree-shakable'); } catch { /* SDK 0.x has none. */ }
+test('tree-shakable BaseCompletions client exports exactly one span per call', {skip: !treeShakable && 'SDK 0.x has no subset client'}, async () => {
+  setup();
+  const {BaseCompletions} = sdkRequire('together-ai/resources/chat/completions');
+  const c = treeShakable.createClient({resources: [BaseCompletions], apiKey: 'synthetic-not-a-real-key', fetch: syntheticFetch, maxRetries: 0});
+  await c.chat.completions.create(chatBody); onlySpan();
+  exporter.reset(); await helperText(c); onlySpan();
+});
+
+test('disable restores the method that every resource class resolves', () => {
+  const resources = [Together.Chat.Completions, Together.Completions, Together.Embeddings].map(r => r.prototype);
+  const inst = instrument();
+  const original = resources.map(r => r.create);
+  inst.manuallyInstrument(sdk);
+  resources.forEach((r, i) => assert.notEqual(r.create, original[i]));
+  inst.disable();
+  resources.forEach((r, i) => assert.equal(r.create, original[i]));
+});
+
+test('a base class shared by different resources keeps their operations apart', async () => {
+  class Shared { create() { return Promise.resolve({model, choices: [{text: 'x', message: {role: 'assistant', content: 'x'}}], data: []}); } }
+  const [Chat, Text, Embeddings] = [class extends Shared {}, class extends Shared {}, class extends Shared {}];
+  const inst = instrument(); inst.manuallyInstrument({Together: {Chat: {Completions: Chat}, Completions: Text, Embeddings}});
+  await new Chat().create(chatBody);
+  await new Text().create({model, prompt: 'x'});
+  await new Embeddings().create({model, input: 'x'});
+  assert.deepEqual(exporter.getFinishedSpans().map(s => s.name), ['Together Chat Completions', 'Together Completions', 'Together Embeddings']);
+});
+
+test('an application override above the patch is not wrapped a second time', async () => {
+  const {inst, c} = setup();
+  const resource = Together.Chat.Completions.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(resource, 'create');
+  const inner = resource.create;
+  resource.create = function (...args) { return inner.apply(this, args); };
+  try {
+    inst.enable(); inst.manuallyInstrument(sdk);
+    await c.chat.completions.create(chatBody); onlySpan();
+  } finally {
+    if (descriptor) Object.defineProperty(resource, 'create', descriptor); else delete resource.create;
+  }
 });
 
 test('SDK HTTP rejection preserves the exception and error span', async () => {
