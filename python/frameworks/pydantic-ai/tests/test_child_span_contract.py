@@ -217,10 +217,12 @@ def test_model_request_sets_llm_kind_and_structured_messages(fake_sdk):
     attributes = span.attributes
     assert attributes["pydantic_ai.span_kind"] == "model_request"
     assert attributes["gen_ai.span.kind"] == "LLM"
-    assert attributes["input.mime_type"] == "text/plain"
-    assert attributes["output.mime_type"] == "text/plain"
-    assert "Be concise." in attributes["input.value"]
-    assert "Look up ACC-77" in attributes["input.value"]
+    assert attributes["input.mime_type"] == "application/json"
+    assert attributes["output.mime_type"] == "application/json"
+    assert json.loads(attributes["input.value"]) == [
+        {"role": "system", "content": "Be concise."},
+        {"role": "user", "content": "Look up ACC-77"},
+    ]
     assert attributes["gen_ai.input.messages.0.message.role"] == "system"
     assert attributes["gen_ai.input.messages.0.message.content"] == "Be concise."
     assert attributes["gen_ai.input.messages.1.message.role"] == "user"
@@ -242,7 +244,9 @@ def test_model_request_sets_llm_kind_and_structured_messages(fake_sdk):
         )
         == {"account_id": "ACC-77"}
     )
-    assert "fetch_account" in attributes["output.value"]
+    parsed_output = json.loads(attributes["output.value"])
+    assert parsed_output["role"] == "assistant"
+    assert parsed_output["tool_calls"][0]["function"]["name"] == "fetch_account"
 
 
 def test_model_request_handles_legacy_tuple_and_history_messages(fake_sdk):
@@ -299,6 +303,8 @@ def test_model_request_handles_legacy_tuple_and_history_messages(fake_sdk):
     (span,) = spans_by_prefix(fake_sdk.exporter, "pydantic_ai.model.request")
     attributes = span.attributes
     assert attributes["gen_ai.span.kind"] == "LLM"
+    assert attributes["input.mime_type"] == "application/json"
+    assert isinstance(json.loads(attributes["input.value"]), list)
     assert attributes["gen_ai.input.messages.0.message.role"] == "system"
     assert attributes["gen_ai.input.messages.1.message.role"] == "user"
     assert "<image/png>" in attributes["gen_ai.input.messages.1.message.content"]
@@ -400,9 +406,233 @@ def test_failed_model_request_sets_llm_kind_and_input_without_inventing_output(f
     assert span.status.status_code is StatusCode.ERROR
     assert span.attributes["gen_ai.span.kind"] == "LLM"
     assert span.attributes["input.value"] == '["hello"]'
-    assert span.attributes["input.mime_type"] == "text/plain"
+    assert span.attributes["input.mime_type"] == "application/json"
     assert "output.value" not in span.attributes
     assert "output.mime_type" not in span.attributes
+
+
+def test_model_request_long_instructions_preserves_newest_turn_and_valid_json(fake_sdk):
+    long_instructions = "SYSTEM_INSTRUCTION " * 150
+    assert len(long_instructions) > 2500
+    user_prompt = "What is the status of ACC-99?"
+    large_tool_return = {"details": "D" * 2600, "status": "verified"}
+    long_answer = "ANSWER_START " + ("A" * 2600) + " ANSWER_END"
+
+    history = [
+        SimpleNamespace(
+            kind="request",
+            instructions=long_instructions,
+            parts=[SimpleNamespace(part_kind="user-prompt", content=user_prompt)],
+        ),
+        SimpleNamespace(
+            kind="response",
+            parts=[
+                SimpleNamespace(
+                    part_kind="tool-call",
+                    tool_name="fetch_account",
+                    args_as_json_str=lambda: '{"account_id": "ACC-99"}',
+                    tool_call_id="call_99",
+                )
+            ],
+        ),
+        SimpleNamespace(
+            kind="request",
+            instructions=long_instructions,
+            parts=[
+                SimpleNamespace(
+                    part_kind="tool-return",
+                    tool_name="fetch_account",
+                    tool_call_id="call_99",
+                    content=large_tool_return,
+                )
+            ],
+        ),
+    ]
+    model_response = SimpleNamespace(
+        kind="response",
+        parts=[SimpleNamespace(part_kind="text", content=long_answer)],
+        usage=SimpleNamespace(input_tokens=400, output_tokens=300, total_tokens=700),
+    )
+    model = fake_sdk.LocalModel(responses=[model_response])
+    fake_sdk.enable()
+
+    assert asyncio.run(model.request(history, None, None)) is model_response
+
+    (span,) = spans_by_prefix(fake_sdk.exporter, "pydantic_ai.model.request")
+    attributes = span.attributes
+    assert attributes["input.mime_type"] == "application/json"
+    parsed_input = json.loads(attributes["input.value"])
+    assert len(parsed_input) == 4
+    assert parsed_input[0] == {"role": "system", "content": long_instructions}
+    assert parsed_input[1] == {"role": "user", "content": user_prompt}
+    assert parsed_input[3]["role"] == "tool"
+    assert json.loads(parsed_input[3]["content"]) == large_tool_return
+    assert attributes["gen_ai.input.messages.0.message.content"] == long_instructions
+    assert attributes["gen_ai.input.messages.1.message.content"] == user_prompt
+    assert attributes["gen_ai.input.messages.3.message.name"] == "fetch_account"
+    assert json.loads(attributes["gen_ai.input.messages.3.message.content"]) == large_tool_return
+    assert attributes["output.mime_type"] == "text/plain"
+    assert attributes["output.value"] == long_answer
+    assert attributes["gen_ai.output.messages.0.message.content"] == long_answer
+
+
+def test_model_request_long_system_prompt_keeps_user_prompt_in_input_value(fake_sdk):
+    long_system_prompt = "POLICY_RULE " * 250
+    assert len(long_system_prompt) > 2500
+    user_prompt = "Check refund eligibility for order ORD-55."
+    model_request = SimpleNamespace(
+        kind="request",
+        parts=[
+            SimpleNamespace(part_kind="system-prompt", content=long_system_prompt),
+            SimpleNamespace(part_kind="user-prompt", content=user_prompt),
+        ],
+    )
+    model = fake_sdk.LocalModel()
+    fake_sdk.enable()
+
+    asyncio.run(model.request([model_request], None, None))
+
+    (span,) = spans_by_prefix(fake_sdk.exporter, "pydantic_ai.model.request")
+    attributes = span.attributes
+    assert attributes["input.mime_type"] == "application/json"
+    parsed_input = json.loads(attributes["input.value"])
+    assert parsed_input == [
+        {"role": "system", "content": long_system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    assert attributes["gen_ai.input.messages.0.message.content"] == long_system_prompt
+    assert attributes["gen_ai.input.messages.1.message.content"] == user_prompt
+
+
+def test_model_request_large_tool_arguments_remain_valid_json(fake_sdk):
+    large_sql_payload = {
+        "sql": "SELECT " + ", ".join(f"column_{index}" for index in range(300)) + " FROM accounts",
+        "filters": {"region": "us-east", "active": True},
+    }
+    raw_json_arguments = json.dumps(large_sql_payload)
+    assert len(raw_json_arguments) > 2500
+
+    fallback_payload = {"document": "X" * 2600, "format": "markdown"}
+
+    def broken_args_as_json_str():
+        raise RuntimeError("encoder failed")
+
+    history = [
+        SimpleNamespace(
+            kind="request",
+            parts=[SimpleNamespace(part_kind="user-prompt", content="Run the report.")],
+        ),
+        SimpleNamespace(
+            kind="response",
+            parts=[
+                SimpleNamespace(
+                    part_kind="tool-call",
+                    tool_name="run_sql",
+                    args_as_json_str=lambda: raw_json_arguments,
+                    tool_call_id="call_history_big",
+                )
+            ],
+        ),
+    ]
+    model_response = SimpleNamespace(
+        kind="response",
+        parts=[
+            SimpleNamespace(
+                part_kind="tool-call",
+                tool_name="run_sql",
+                args_as_json_str=lambda: raw_json_arguments,
+                tool_call_id="call_output_big",
+            ),
+            SimpleNamespace(
+                part_kind="tool-call",
+                tool_name="store_doc",
+                args_as_json_str=broken_args_as_json_str,
+                args=fallback_payload,
+                tool_call_id="call_output_fallback",
+            ),
+        ],
+        usage=SimpleNamespace(input_tokens=100, output_tokens=200, total_tokens=300),
+    )
+    model = fake_sdk.LocalModel(responses=[model_response])
+    fake_sdk.enable()
+
+    assert asyncio.run(model.request(history, None, None)) is model_response
+
+    (span,) = spans_by_prefix(fake_sdk.exporter, "pydantic_ai.model.request")
+    attributes = span.attributes
+    assert attributes["input.mime_type"] == "application/json"
+    assert attributes["output.mime_type"] == "application/json"
+
+    history_args_attr = attributes[
+        "gen_ai.input.messages.1.message.tool_calls.0.tool_call.function.arguments"
+    ]
+    assert history_args_attr == raw_json_arguments
+    assert json.loads(history_args_attr) == large_sql_payload
+
+    output_args_attr = attributes[
+        "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.arguments"
+    ]
+    assert output_args_attr == raw_json_arguments
+    assert json.loads(output_args_attr) == large_sql_payload
+
+    fallback_args_attr = attributes[
+        "gen_ai.output.messages.0.message.tool_calls.1.tool_call.function.arguments"
+    ]
+    assert json.loads(fallback_args_attr) == fallback_payload
+
+    parsed_input = json.loads(attributes["input.value"])
+    assert json.loads(parsed_input[1]["tool_calls"][0]["function"]["arguments"]) == large_sql_payload
+
+    parsed_output = json.loads(attributes["output.value"])
+    assert json.loads(parsed_output["tool_calls"][0]["function"]["arguments"]) == large_sql_payload
+    assert json.loads(parsed_output["tool_calls"][1]["function"]["arguments"]) == fallback_payload
+
+
+def test_model_request_delegates_to_core_message_helpers_and_sets_message_name(
+    fake_sdk, monkeypatch
+):
+    from traceai_pydantic_ai import _execution_wrappers
+
+    assert not hasattr(_execution_wrappers, "_message_attributes")
+
+    calls = {"input": 0, "output": 0}
+    real_input_helper = _execution_wrappers.get_llm_input_message_attributes
+    real_output_helper = _execution_wrappers.get_llm_output_message_attributes
+
+    def spy_input(messages):
+        calls["input"] += 1
+        return real_input_helper(messages)
+
+    def spy_output(messages):
+        calls["output"] += 1
+        return real_output_helper(messages)
+
+    monkeypatch.setattr(_execution_wrappers, "get_llm_input_message_attributes", spy_input)
+    monkeypatch.setattr(_execution_wrappers, "get_llm_output_message_attributes", spy_output)
+
+    request_message = SimpleNamespace(
+        kind="request",
+        parts=[
+            SimpleNamespace(
+                part_kind="tool-return",
+                tool_name="fetch_account",
+                tool_call_id="call_7",
+                content={"ok": True},
+            )
+        ],
+    )
+    model = fake_sdk.LocalModel()
+    fake_sdk.enable()
+
+    asyncio.run(model.request([request_message], None, None))
+
+    assert calls == {"input": 1, "output": 1}
+    (span,) = spans_by_prefix(fake_sdk.exporter, "pydantic_ai.model.request")
+    assert span.attributes["gen_ai.input.messages.0.message.role"] == "tool"
+    assert span.attributes["gen_ai.input.messages.0.message.name"] == "fetch_account"
+    assert span.attributes["gen_ai.input.messages.0.message.tool_call_id"] == "call_7"
+    assert span.attributes["gen_ai.output.messages.0.message.role"] == "assistant"
+    assert span.attributes["gen_ai.output.messages.0.message.content"] == "default reply"
 
 
 def test_tool_call_sets_tool_kind_and_canonical_io(fake_sdk):
@@ -737,10 +967,13 @@ def test_real_pydantic_ai_agent_emits_llm_and_tool_child_contracts(
             assert model_span.attributes["gen_ai.span.kind"] == "LLM"
             assert model_span.attributes["pydantic_ai.span_kind"] == "model_request"
             assert "input.value" in model_span.attributes
-            assert model_span.attributes["input.mime_type"] == "text/plain"
+            assert model_span.attributes["input.mime_type"] == "application/json"
+            assert isinstance(json.loads(model_span.attributes["input.value"]), list)
             assert "output.value" in model_span.attributes
-            assert model_span.attributes["output.mime_type"] == "text/plain"
+            assert model_span.attributes["output.mime_type"] in ("text/plain", "application/json")
 
+        assert model_spans[0].attributes["output.mime_type"] == "application/json"
+        assert isinstance(json.loads(model_spans[0].attributes["output.value"]), dict)
         assert model_spans[0].attributes["gen_ai.input.messages.0.message.role"] == "system"
         assert (
             model_spans[0].attributes["gen_ai.input.messages.0.message.content"]
@@ -751,6 +984,7 @@ def test_real_pydantic_ai_agent_emits_llm_and_tool_child_contracts(
         assert any(
             prompt in span.attributes["input.value"] for span in model_spans
         )
+        assert model_spans[-1].attributes["output.mime_type"] == "text/plain"
         assert model_spans[-1].attributes["output.value"] == "Final summary"
         assert (
             model_spans[-1].attributes["gen_ai.output.messages.0.message.content"]

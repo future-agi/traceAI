@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 import functools
 import inspect
+import json
 import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -12,7 +13,12 @@ from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     MessageAttributes,
     SpanAttributes,
-    ToolCallAttributes,
+)
+from fi_instrumentation.instrumentation import (
+    get_input_attributes,
+    get_llm_input_message_attributes,
+    get_llm_output_message_attributes,
+    get_output_attributes,
 )
 from opentelemetry.trace import SpanKind, Status, StatusCode, use_span
 
@@ -39,6 +45,26 @@ def _serialize(value):
         return "<unavailable>"
 
 
+def _safe_str(value):
+    try:
+        return str(value)
+    except Exception:
+        return "<unavailable>"
+
+
+def _serialize_llm_value(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list, tuple)):
+        try:
+            return json.dumps(value, default=_safe_str, ensure_ascii=False)
+        except Exception:
+            pass
+    return _safe_str(value)
+
+
 def _extract_model_messages(args, kwargs):
     if args:
         return args[0]
@@ -61,13 +87,13 @@ def _format_content_item(item):
     url = getattr(item, "url", None)
     if isinstance(url, str):
         return url
-    return _serialize(item)
+    return _serialize_llm_value(item)
 
 
 def _format_user_content(content):
     if isinstance(content, (list, tuple)):
-        return _serialize("\n".join(_format_content_item(item) for item in content))
-    return _serialize(content)
+        return "\n".join(_format_content_item(item) for item in content)
+    return _serialize_llm_value(content)
 
 
 def _extract_tool_call(part):
@@ -76,15 +102,17 @@ def _extract_tool_call(part):
     arguments = None
     if callable(args_as_json_str):
         try:
-            arguments = _serialize(args_as_json_str())
+            candidate = args_as_json_str()
+            if isinstance(candidate, str):
+                arguments = candidate
         except Exception:
             arguments = None
     if arguments is None:
         raw_args = getattr(part, "args", None)
-        arguments = "{}" if raw_args is None else _serialize(raw_args)
+        arguments = "{}" if raw_args is None else _serialize_llm_value(raw_args)
     tool_call = {
         "function": {
-            "name": tool_name if isinstance(tool_name, str) else _serialize(tool_name),
+            "name": tool_name if isinstance(tool_name, str) else _serialize_llm_value(tool_name),
             "arguments": arguments,
         }
     }
@@ -99,7 +127,7 @@ def _extract_request_messages(message, seen_instructions):
     instructions = getattr(message, "instructions", None)
     if isinstance(instructions, str) and instructions and instructions not in seen_instructions:
         seen_instructions.add(instructions)
-        extracted.append({"role": "system", "content": _serialize(instructions)})
+        extracted.append({"role": "system", "content": instructions})
     parts = getattr(message, "parts", None)
     if not isinstance(parts, (list, tuple)):
         return extracted
@@ -108,14 +136,14 @@ def _extract_request_messages(message, seen_instructions):
         if part_kind == "system-prompt":
             content = getattr(part, "content", None)
             if content is not None:
-                extracted.append({"role": "system", "content": _serialize(content)})
+                extracted.append({"role": "system", "content": _serialize_llm_value(content)})
         elif part_kind == "user-prompt":
             content = getattr(part, "content", None)
             if content is not None:
                 extracted.append({"role": "user", "content": _format_user_content(content)})
         elif part_kind == "tool-return":
             content = getattr(part, "content", None)
-            entry = {"role": "tool", "content": _serialize(content)}
+            entry = {"role": "tool", "content": _serialize_llm_value(content)}
             tool_call_id = getattr(part, "tool_call_id", None)
             if isinstance(tool_call_id, str) and tool_call_id:
                 entry["tool_call_id"] = tool_call_id
@@ -128,7 +156,7 @@ def _extract_request_messages(message, seen_instructions):
             tool_name = getattr(part, "tool_name", None)
             entry = {
                 "role": "tool" if isinstance(tool_name, str) and tool_name else "user",
-                "content": _serialize(content),
+                "content": _serialize_llm_value(content),
             }
             tool_call_id = getattr(part, "tool_call_id", None)
             if isinstance(tool_call_id, str) and tool_call_id:
@@ -150,52 +178,17 @@ def _extract_response_message(message):
         if part_kind == "text":
             content = getattr(part, "content", None)
             if content is not None:
-                text_parts.append(_serialize(content))
+                text_parts.append(_serialize_llm_value(content))
         elif part_kind in ("tool-call", "builtin-tool-call"):
             tool_calls.append(_extract_tool_call(part))
     if not text_parts and not tool_calls:
         return None
     extracted = {"role": "assistant"}
     if text_parts:
-        extracted["content"] = _serialize("\n".join(text_parts))
+        extracted["content"] = "\n".join(text_parts)
     if tool_calls:
         extracted["tool_calls"] = tool_calls
     return extracted
-
-
-def _message_attributes(prefix, messages):
-    attributes = {}
-    for index, message in enumerate(messages):
-        base = f"{prefix}.{index}"
-        role = message.get("role")
-        if isinstance(role, str):
-            attributes[f"{base}.{MessageAttributes.MESSAGE_ROLE}"] = role
-        content = message.get("content")
-        if isinstance(content, str):
-            attributes[f"{base}.{MessageAttributes.MESSAGE_CONTENT}"] = content
-        name = message.get("name")
-        if isinstance(name, str):
-            attributes[f"{base}.{MessageAttributes.MESSAGE_NAME}"] = name
-        tool_call_id = message.get("tool_call_id")
-        if isinstance(tool_call_id, str):
-            attributes[f"{base}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}"] = tool_call_id
-        for call_index, tool_call in enumerate(message.get("tool_calls") or ()):
-            call_base = f"{base}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{call_index}"
-            call_id = tool_call.get("id")
-            if isinstance(call_id, str):
-                attributes[f"{call_base}.{ToolCallAttributes.TOOL_CALL_ID}"] = call_id
-            function = tool_call.get("function") or {}
-            function_name = function.get("name")
-            if isinstance(function_name, str):
-                attributes[
-                    f"{call_base}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"
-                ] = function_name
-            function_args = function.get("arguments")
-            if isinstance(function_args, str):
-                attributes[
-                    f"{call_base}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
-                ] = function_args
-    return attributes
 
 
 def _model_input_attributes(messages):
@@ -215,14 +208,16 @@ def _model_input_attributes(messages):
                     extracted = _extract_response_message(item)
                     if extracted is not None:
                         normalized.append(extracted)
-            attributes = _message_attributes(SpanAttributes.GEN_AI_INPUT_MESSAGES, normalized)
-            attributes[A.INPUT_VALUE] = _serialize(normalized)
-            attributes[A.INPUT_MIME_TYPE] = FiMimeTypeValues.TEXT.value
+            attributes = dict(get_llm_input_message_attributes(normalized))
+            for index, message in enumerate(normalized):
+                name = message.get("name")
+                if isinstance(name, str) and name:
+                    attributes[
+                        f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}.{MessageAttributes.MESSAGE_NAME}"
+                    ] = name
+            attributes.update(get_input_attributes(normalized))
             return attributes
-        return {
-            A.INPUT_VALUE: _serialize(messages),
-            A.INPUT_MIME_TYPE: FiMimeTypeValues.TEXT.value,
-        }
+        return get_input_attributes(messages)
     except Exception:
         return {}
 
@@ -257,16 +252,14 @@ def _record_model_output(span, response, streaming=False):
             extracted = _extract_response_message(message)
             if extracted is None:
                 return
-            for key, value in _message_attributes(
-                SpanAttributes.GEN_AI_OUTPUT_MESSAGES, (extracted,)
-            ).items():
-                span.set_attribute(key, value)
+            output_attributes = dict(get_llm_output_message_attributes([extracted]))
             if "content" in extracted and "tool_calls" not in extracted:
-                output_value = extracted["content"]
+                output_payload = extracted["content"]
             else:
-                output_value = _serialize(extracted)
-            span.set_attribute(A.OUTPUT_VALUE, output_value)
-            span.set_attribute(A.OUTPUT_MIME_TYPE, FiMimeTypeValues.TEXT.value)
+                output_payload = extracted
+            output_attributes.update(get_output_attributes(output_payload))
+            for key, value in output_attributes.items():
+                span.set_attribute(key, value)
             return
         output = getattr(message, "output", None)
         if output is None:
@@ -274,8 +267,8 @@ def _record_model_output(span, response, streaming=False):
         if output is None and isinstance(message, (str, dict, list, int, float, bool)):
             output = message
         if output is not None:
-            span.set_attribute(A.OUTPUT_VALUE, _serialize(output))
-            span.set_attribute(A.OUTPUT_MIME_TYPE, FiMimeTypeValues.TEXT.value)
+            for key, value in get_output_attributes(output).items():
+                span.set_attribute(key, value)
     except Exception:
         # Output is observation only; retain the SDK's original response.
         pass
