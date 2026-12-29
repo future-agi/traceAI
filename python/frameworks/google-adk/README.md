@@ -87,11 +87,16 @@ In Future AGI, open **Observe > Tracing** and select `google_adk`. Expand the na
 
 ## Privacy and content controls
 
-Inputs, outputs, tool payloads, and exception details are captured by default via `TraceConfig()`, matching other traceAI integrations and respecting `FI_HIDE_*` environment variables. Native ADK `session_id` and `user_id` are mapped onto all spans (including tool spans); `using_session()` and `using_user()` take precedence when set.
+Inputs, outputs, tool payloads, and exception details are captured by default via `TraceConfig()`, matching other traceAI integrations and respecting `FI_HIDE_*` environment variables. Native ADK `session_id` and `user_id` are mapped onto all spans (including tool spans); `using_session()` and `using_user()` take precedence independently when set (for example, `using_session()` alone overrides only `session.id` and preserves the native ADK `user_id`).
 
-On ADK 2.x's default telemetry schema, `GoogleADKInstrumentor().instrument()` sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` when unset and content capture is enabled (and restores it on `uninstrument()`). Any explicit value such as `NO_CONTENT` is respected.
+`GoogleADKInstrumentor().instrument()` does not modify `os.environ` or set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`. On ADK 2.x's default telemetry schema, message and tool payloads are captured inside this adapter for Future AGI spans only, always honoring your `TraceConfig` hiding and redaction settings without enabling content capture for other OpenTelemetry instrumentors or log pipelines.
 
-To hide inputs, outputs, and exception details, set `FI_HIDE_INPUTS=true` / `FI_HIDE_OUTPUTS=true` or pass an explicit `TraceConfig`:
+Explicit ADK and OpenTelemetry opt-outs keep span content off:
+- `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` (for example, deployments configured with `--otel_to_cloud`)
+- `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=""` (empty), `NO_CONTENT`, or `EVENT_ONLY`
+- Per-invocation `RunConfig(telemetry=TelemetryConfig(capture_message_content=ContentCapturingMode.NO_CONTENT))`
+
+To hide inputs, outputs, and exception details via traceAI, set `FI_HIDE_INPUTS=true` / `FI_HIDE_OUTPUTS=true` or pass an explicit `TraceConfig`:
 
 ```python
 from fi_instrumentation import TraceConfig

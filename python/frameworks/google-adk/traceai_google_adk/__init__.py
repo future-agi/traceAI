@@ -1,6 +1,5 @@
 """Google ADK's native OpenTelemetry spans, enriched for Future AGI."""
 
-import os
 import sys
 from types import ModuleType
 from typing import Any, Collection
@@ -9,26 +8,27 @@ from opentelemetry import trace
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[attr-defined]
 
 from fi_instrumentation import TraceConfig
-from traceai_google_adk._native import NativeTracer
+from traceai_google_adk._native import (
+    NativeTracer,
+    wrap_maybe_log_completion_details,
+    wrap_trace_tool_call,
+)
 from traceai_google_adk.version import __version__
 
-_CAPTURE_CONTENT_ENV = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
-_CAPTURE_CONTENT_SPAN_ONLY = "SPAN_ONLY"
-_UNSET = object()
 
+def _bindings(target: Any) -> list[tuple[ModuleType, str]]:
+    """Find already-imported aliases of an ADK telemetry object, by identity.
 
-def _bindings(tracer: Any) -> list[tuple[ModuleType, str]]:
-    """Find already-imported aliases of ADK's shared tracer, by identity.
-
-    New ADK modules import the adapted tracer from telemetry; no import hook or
-    version-dependent list of execution internals is needed.
+    New ADK modules import the adapted tracer and telemetry helpers from
+    telemetry; no import hook or version-dependent list of execution internals
+    is needed.
     """
     return [
         (module, key)
         for name, module in tuple(sys.modules.items())
         if name.startswith("google.adk.") and isinstance(module, ModuleType)
         for key, value in tuple(vars(module).items())
-        if value is tracer
+        if value is target
     ]
 
 
@@ -36,10 +36,11 @@ class GoogleADKInstrumentor(BaseInstrumentor):
     """Route native ADK spans to an OTel provider with FI mapping and privacy.
 
     Configure once at application startup, before running agents. This does not
-    wrap Runner, agents, model calls, or tools, or configure logs/metrics. Do not
-    combine with another ADK instrumentor. Omitted config uses TraceConfig(),
-    which captures content by default and respects FI_HIDE_* environment
-    variables; pass an explicit TraceConfig to override.
+    wrap Runner, agents, model calls, or tools, mutate process environment
+    variables, or configure logs/metrics. Do not combine with another ADK
+    instrumentor. Omitted config uses TraceConfig(), which captures content by
+    default and respects FI_HIDE_* environment variables; pass an explicit
+    TraceConfig to override.
     """
 
     def instrumentation_dependencies(self) -> Collection[str]:
@@ -69,7 +70,7 @@ class GoogleADKInstrumentor(BaseInstrumentor):
         if agent_tracer is not None and all(agent_tracer is not t for t in sources):
             sources.append(agent_tracer)
         provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
-        plans = []
+        plans: list[tuple[Any, Any, list[tuple[ModuleType, str]]]] = []
         for original in sources:
             if not isinstance(original, trace.Tracer):
                 raise RuntimeError(
@@ -80,41 +81,62 @@ class GoogleADKInstrumentor(BaseInstrumentor):
             if not bindings:
                 raise RuntimeError("Google ADK native tracer bindings were not found")
             plans.append((original, adapter, bindings))
-        changed = []
+
+        tracing_module = sys.modules.get("google.adk.telemetry.tracing")
+        if isinstance(tracing_module, ModuleType):
+            original_trace_tool_call = getattr(tracing_module, "trace_tool_call", None)
+            if callable(original_trace_tool_call):
+                tool_bindings = _bindings(original_trace_tool_call)
+                if tool_bindings:
+                    plans.append(
+                        (
+                            original_trace_tool_call,
+                            wrap_trace_tool_call(
+                                original_trace_tool_call, tracing_module
+                            ),
+                            tool_bindings,
+                        )
+                    )
+            experimental_module = sys.modules.get(
+                "google.adk.telemetry._experimental_semconv"
+            )
+            details_owner = (
+                experimental_module
+                if isinstance(experimental_module, ModuleType)
+                else tracing_module
+            )
+            original_completion_logger = getattr(
+                details_owner, "maybe_log_completion_details", None
+            )
+            if callable(original_completion_logger):
+                completion_bindings = _bindings(original_completion_logger)
+                if completion_bindings:
+                    plans.append(
+                        (
+                            original_completion_logger,
+                            wrap_maybe_log_completion_details(
+                                original_completion_logger, details_owner
+                            ),
+                            completion_bindings,
+                        )
+                    )
+
+        changed: list[tuple[ModuleType, str, Any, Any]] = []
         try:
-            for original, adapter, bindings in plans:
+            for original, replacement, bindings in plans:
                 for module, name in bindings:
-                    changed.append((module, name, original, adapter))
-                    setattr(module, name, adapter)
+                    changed.append((module, name, original, replacement))
+                    setattr(module, name, replacement)
         except BaseException:
-            for module, name, original, adapter in reversed(changed):
-                if vars(module).get(name) is adapter:
+            for module, name, original, replacement in reversed(changed):
+                if vars(module).get(name) is replacement:
                     setattr(module, name, original)
             raise
-        self._tracers = [(original, adapter) for original, adapter, _ in plans]
-        self._previous_capture_env: Any = _UNSET
-        self._capture_env_applied = False
-        if (
-            plans[0][1]._self_mapper.captures_content
-            and not (os.environ.get(_CAPTURE_CONTENT_ENV) or "").strip()
-        ):
-            self._previous_capture_env = os.environ.get(_CAPTURE_CONTENT_ENV, _UNSET)
-            os.environ[_CAPTURE_CONTENT_ENV] = _CAPTURE_CONTENT_SPAN_ONLY
-            self._capture_env_applied = True
+        self._tracers = [(original, replacement) for original, replacement, _ in plans]
 
     def _uninstrument(self, **kwargs: Any) -> None:
         # Include aliases imported after setup. Leave another owner's later
         # replacement alone, and never shut down the caller's provider.
-        for original, adapter in self._tracers:
-            for module, name in _bindings(adapter):
+        for original, replacement in self._tracers:
+            for module, name in _bindings(replacement):
                 setattr(module, name, original)
-        if (
-            getattr(self, "_capture_env_applied", False)
-            and os.environ.get(_CAPTURE_CONTENT_ENV) == _CAPTURE_CONTENT_SPAN_ONLY
-        ):
-            if self._previous_capture_env is _UNSET:
-                os.environ.pop(_CAPTURE_CONTENT_ENV, None)
-            else:
-                os.environ[_CAPTURE_CONTENT_ENV] = self._previous_capture_env
-        self._capture_env_applied = False
-        self._previous_capture_env = _UNSET
