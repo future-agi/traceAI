@@ -222,7 +222,7 @@ def register(
         batch (bool): Use `BatchSpanProcessor` (default) vs `SimpleSpanProcessor`.
         set_global_tracer_provider (bool): Register as the global OTel provider.
         headers (dict): Extra headers sent to the collector.
-        verbose (bool): Print configuration details to stdout.
+        verbose (bool): Print configuration details to stderr.
         transport (Transport): HTTP (default) or gRPC.
         semantic_convention (SemanticConvention): Resource selector describing the
             emitted convention; does not convert span attributes.
@@ -397,7 +397,7 @@ def register(
 
     details = tracer_provider._tracing_details()
     if verbose:
-        print(f"{details}" f"{global_provider_msg}")
+        print(f"{details}" f"{global_provider_msg}", file=sys.stderr)
 
     with _provider_registry_lock:
         # The global setter may already have exposed this object to shutdown.
@@ -424,7 +424,7 @@ class TracerProvider(_TracerProvider):
 
     Args:
         transport (Transport): Transport (HTTP or gRPC) used for the default exporter.
-        verbose (bool): If True, configuration details will be printed to stdout.
+        verbose (bool): If True, configuration details will be printed to stderr.
     """
 
     def __init__(
@@ -472,7 +472,7 @@ class TracerProvider(_TracerProvider):
         self.add_span_processor(SimpleSpanProcessor(span_exporter=exporter))
         self._default_processor = True
         if verbose:
-            print(self._tracing_details())
+            print(self._tracing_details(), file=sys.stderr)
 
     def add_span_processor(self, *args: Any, **kwargs: Any) -> None:
         """
@@ -550,7 +550,7 @@ class TracerProvider(_TracerProvider):
             try:
                 self.force_flush(timeout_millis=5000)
             except Exception as e:
-                print(f"Error during force flush: {e}")
+                print(f"Error during force flush: {e}", file=sys.stderr)
 
         # Call the parent shutdown method
         super().shutdown()
@@ -2842,5 +2842,5 @@ def check_custom_eval_config_exists(
         return response.json().get("result", {}).get("exists", False)
 
     except Exception as e:
-        print(f"Failed to check custom eval config: {e}")
+        print(f"Failed to check custom eval config: {e}", file=sys.stderr)
         return False
