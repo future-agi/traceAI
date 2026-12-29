@@ -1,5 +1,6 @@
 """Google ADK's native OpenTelemetry spans, enriched for Future AGI."""
 
+import os
 import sys
 from types import ModuleType
 from typing import Any, Collection
@@ -10,6 +11,10 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type:
 from fi_instrumentation import TraceConfig
 from traceai_google_adk._native import NativeTracer
 from traceai_google_adk.version import __version__
+
+_CAPTURE_CONTENT_ENV = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
+_CAPTURE_CONTENT_SPAN_ONLY = "SPAN_ONLY"
+_UNSET = object()
 
 
 def _bindings(tracer: Any) -> list[tuple[ModuleType, str]]:
@@ -32,8 +37,9 @@ class GoogleADKInstrumentor(BaseInstrumentor):
 
     Configure once at application startup, before running agents. This does not
     wrap Runner, agents, model calls, or tools, or configure logs/metrics. Do not
-    combine with another ADK instrumentor. Omitted config hides content; pass an
-    explicit TraceConfig to select a different capture policy.
+    combine with another ADK instrumentor. Omitted config uses TraceConfig(),
+    which captures content by default and respects FI_HIDE_* environment
+    variables; pass an explicit TraceConfig to override.
     """
 
     def instrumentation_dependencies(self) -> Collection[str]:
@@ -53,7 +59,7 @@ class GoogleADKInstrumentor(BaseInstrumentor):
             )
         config = kwargs.get("config")
         if config is None:
-            config = TraceConfig(hide_inputs=True, hide_outputs=True)
+            config = TraceConfig()
         if not isinstance(config, TraceConfig):
             raise TypeError("config must be a TraceConfig")
         sources = [telemetry.tracer]
@@ -86,6 +92,15 @@ class GoogleADKInstrumentor(BaseInstrumentor):
                     setattr(module, name, original)
             raise
         self._tracers = [(original, adapter) for original, adapter, _ in plans]
+        self._previous_capture_env: Any = _UNSET
+        self._capture_env_applied = False
+        if (
+            plans[0][1]._self_mapper.captures_content
+            and not (os.environ.get(_CAPTURE_CONTENT_ENV) or "").strip()
+        ):
+            self._previous_capture_env = os.environ.get(_CAPTURE_CONTENT_ENV, _UNSET)
+            os.environ[_CAPTURE_CONTENT_ENV] = _CAPTURE_CONTENT_SPAN_ONLY
+            self._capture_env_applied = True
 
     def _uninstrument(self, **kwargs: Any) -> None:
         # Include aliases imported after setup. Leave another owner's later
@@ -93,3 +108,13 @@ class GoogleADKInstrumentor(BaseInstrumentor):
         for original, adapter in self._tracers:
             for module, name in _bindings(adapter):
                 setattr(module, name, original)
+        if (
+            getattr(self, "_capture_env_applied", False)
+            and os.environ.get(_CAPTURE_CONTENT_ENV) == _CAPTURE_CONTENT_SPAN_ONLY
+        ):
+            if self._previous_capture_env is _UNSET:
+                os.environ.pop(_CAPTURE_CONTENT_ENV, None)
+            else:
+                os.environ[_CAPTURE_CONTENT_ENV] = self._previous_capture_env
+        self._capture_env_applied = False
+        self._previous_capture_env = _UNSET

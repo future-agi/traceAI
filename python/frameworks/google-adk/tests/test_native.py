@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -26,14 +27,27 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from fi_instrumentation import TraceConfig
+from fi_instrumentation import TraceConfig, using_session, using_user
 from traceai_google_adk import GoogleADKInstrumentor, _bindings
 
 SECRET = "synthetic-private-content-6842"
+CAPTURE_ENV = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
+HIDE_ENV_VARS = (
+    "FI_HIDE_INPUTS",
+    "FI_HIDE_OUTPUTS",
+    "FI_HIDE_INPUT_MESSAGES",
+    "FI_HIDE_OUTPUT_MESSAGES",
+    "FI_HIDE_INPUT_TEXT",
+    "FI_HIDE_OUTPUT_TEXT",
+    "FI_HIDE_INPUT_IMAGES",
+)
 
 
 @pytest.fixture
 def tracing(monkeypatch):
+    for env_var in HIDE_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.delenv("FI_HIDE_ERROR_DETAILS", raising=False)
     # Test explicit native content opt-in, so adapter privacy cannot pass merely
     # because upstream happened not to emit any content.
     monkeypatch.setenv(
@@ -50,7 +64,13 @@ def tracing(monkeypatch):
     provider.shutdown()
 
 
-async def run_agent(parallel=False, error=None, workflow=False):
+async def run_agent(
+    parallel=False,
+    error=None,
+    workflow=False,
+    user_id="test-user",
+    session_id="test-session",
+):
     requests, calls = [], []
 
     class Model(BaseLlm):
@@ -103,11 +123,11 @@ async def run_agent(parallel=False, error=None, workflow=False):
     runner = InMemoryRunner(app_name="native_test", agent=agent)
     try:
         await runner.session_service.create_session(
-            app_name="native_test", user_id="test-user", session_id="test-session"
+            app_name="native_test", user_id=user_id, session_id=session_id
         )
         stream = runner.run_async(
-            user_id="test-user",
-            session_id="test-session",
+            user_id=user_id,
+            session_id=session_id,
             new_message=types.Content(role="user", parts=[types.Part(text=SECRET)]),
         )
         if error:
@@ -134,13 +154,18 @@ async def run_agent(parallel=False, error=None, workflow=False):
 async def test_real_model_tools_workflow(tracing, parallel, error, capture):
     instrumentor, provider, exporter = tracing
     methods = Runner.run_async, BaseAgent.run_async
-    config = TraceConfig() if capture else None
+    config = None if capture else TraceConfig(hide_inputs=True, hide_outputs=True)
     instrumentor.instrument(tracer_provider=provider, config=config)
     assert (Runner.run_async, BaseAgent.run_async) == methods
     calls = await run_agent(parallel, error, workflow=True)
     spans = exporter.get_finished_spans()
     assert spans
     assert all(s.attributes.get("gen_ai.span.kind") for s in spans)
+    assert all(s.attributes.get("session.id") == "test-session" for s in spans)
+    assert all(
+        s.attributes.get("gen_ai.conversation.id") == "test-session" for s in spans
+    )
+    assert all(s.attributes.get("user.id") == "test-user" for s in spans)
     assert len({s.context.trace_id for s in spans}) == 1
     ids = {s.context.span_id for s in spans}
     assert all(not s.parent or s.parent.span_id in ids for s in spans)
@@ -245,6 +270,7 @@ def test_setup_restoration_idempotence_and_late_import(tracing, monkeypatch):
 
 def test_setup_rolls_back_every_binding(tracing, monkeypatch):
     instrumentor, provider, _ = tracing
+    monkeypatch.delenv(CAPTURE_ENV, raising=False)
     original = telemetry.tracer
     bindings = _bindings(original)
 
@@ -262,6 +288,7 @@ def test_setup_rolls_back_every_binding(tracing, monkeypatch):
     assert not instrumentor.is_instrumented_by_opentelemetry
     assert all(vars(module)[name] is original for module, name in bindings)
     assert target.tracer is original
+    assert CAPTURE_ENV not in os.environ
 
 
 def test_rejects_competing_instrumentor_before_mutation(tracing, monkeypatch):
@@ -327,15 +354,17 @@ async def test_direct_iteration_and_close_keep_native_methods(tracing):
 
 
 @pytest.mark.parametrize(
-    "config",
+    ("config", "env"),
     [
-        None,
-        TraceConfig(hide_inputs=True, hide_outputs=True),
-        TraceConfig(hide_input_text=True, hide_output_text=True),
-        TraceConfig(hide_input_messages=True, hide_output_messages=True),
+        (None, {"FI_HIDE_INPUTS": "true", "FI_HIDE_OUTPUTS": "true"}),
+        (TraceConfig(hide_inputs=True, hide_outputs=True), {}),
+        (TraceConfig(hide_input_text=True, hide_output_text=True), {}),
+        (TraceConfig(hide_input_messages=True, hide_output_messages=True), {}),
     ],
 )
-def test_otlp_wire_privacy(tracing, config):
+def test_otlp_wire_privacy(tracing, monkeypatch, config, env):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
     instrumentor, provider, _ = tracing
     payloads = []
 
@@ -409,3 +438,195 @@ def test_otlp_wire_privacy(tracing, config):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.mark.asyncio
+async def test_default_captures_payloads_without_span_only_env(monkeypatch):
+    monkeypatch.delenv(CAPTURE_ENV, raising=False)
+    monkeypatch.delenv("ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS", raising=False)
+    for env_var in HIDE_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = GoogleADKInstrumentor()
+    try:
+        instrumentor.instrument(tracer_provider=provider)
+        assert os.environ.get(CAPTURE_ENV) == "SPAN_ONLY"
+        await run_agent(parallel=True, workflow=True)
+        spans = exporter.get_finished_spans()
+        assert spans
+        assert any(
+            SECRET in str(s.attributes.get("input.value", ""))
+            and SECRET in str(s.attributes.get("gen_ai.input.messages", ""))
+            for s in spans
+        )
+        assert any(
+            SECRET in str(s.attributes.get("output.value", ""))
+            and SECRET in str(s.attributes.get("gen_ai.output.messages", ""))
+            for s in spans
+        )
+        tools = [s for s in spans if s.attributes.get("gen_ai.span.kind") == "TOOL"]
+        assert len(tools) == 2
+        assert all(SECRET in str(s.attributes.get("input.value", "")) for s in tools)
+        assert all(SECRET in str(s.attributes.get("output.value", "")) for s in tools)
+        assert all(s.attributes.get("session.id") == "test-session" for s in spans)
+        assert all(
+            s.attributes.get("gen_ai.conversation.id") == "test-session" for s in spans
+        )
+        assert all(s.attributes.get("user.id") == "test-user" for s in spans)
+        instrumentor.uninstrument()
+        assert CAPTURE_ENV not in os.environ
+    finally:
+        if instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.uninstrument()
+        provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capture_env_respects_explicit_override_and_hide_config(monkeypatch):
+    monkeypatch.delenv("ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS", raising=False)
+    for env_var in HIDE_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = GoogleADKInstrumentor()
+    try:
+        monkeypatch.setenv(CAPTURE_ENV, "NO_CONTENT")
+        instrumentor.instrument(tracer_provider=provider)
+        assert os.environ.get(CAPTURE_ENV) == "NO_CONTENT"
+        instrumentor.uninstrument()
+        assert os.environ.get(CAPTURE_ENV) == "NO_CONTENT"
+
+        monkeypatch.delenv(CAPTURE_ENV, raising=False)
+        instrumentor.instrument(
+            tracer_provider=provider,
+            config=TraceConfig(hide_inputs=True, hide_outputs=True),
+        )
+        assert CAPTURE_ENV not in os.environ
+        instrumentor.uninstrument()
+        assert CAPTURE_ENV not in os.environ
+
+        instrumentor.instrument(
+            tracer_provider=provider,
+            config=TraceConfig(hide_inputs=True),
+        )
+        assert os.environ.get(CAPTURE_ENV) == "SPAN_ONLY"
+        await run_agent()
+        spans = exporter.get_finished_spans()
+        assert spans
+        assert all(
+            "input.value" not in s.attributes
+            and "gen_ai.input.messages" not in s.attributes
+            for s in spans
+        )
+        assert any(SECRET in str(s.attributes.get("output.value", "")) for s in spans)
+        tools = [s for s in spans if s.attributes.get("gen_ai.span.kind") == "TOOL"]
+        assert tools
+        assert all(SECRET in str(s.attributes.get("output.value", "")) for s in tools)
+        instrumentor.uninstrument()
+        assert CAPTURE_ENV not in os.environ
+    finally:
+        if instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.uninstrument()
+        provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_default_config_honors_fi_hide_env_vars(monkeypatch):
+    monkeypatch.delenv(CAPTURE_ENV, raising=False)
+    monkeypatch.delenv("ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS", raising=False)
+    for env_var in HIDE_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+    monkeypatch.setenv("FI_HIDE_OUTPUTS", "false")
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = GoogleADKInstrumentor()
+    try:
+        instrumentor.instrument(tracer_provider=provider)
+        await run_agent()
+        spans = exporter.get_finished_spans()
+        assert spans
+        assert all(
+            "input.value" not in s.attributes
+            and "gen_ai.input.messages" not in s.attributes
+            for s in spans
+        )
+        assert any(SECRET in str(s.attributes.get("output.value", "")) for s in spans)
+    finally:
+        if instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.uninstrument()
+        provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_session_and_user_mapping_propagation_override_and_concurrency(tracing):
+    instrumentor, provider, exporter = tracing
+    instrumentor.instrument(tracer_provider=provider)
+
+    with telemetry.tracer.start_as_current_span("invoke_agent helper") as parent_span:
+        parent_span.set_attribute("gen_ai.conversation.id", "conv-manual")
+        parent_span.set_attribute("user.id", "user-manual")
+        with telemetry.tracer.start_as_current_span("execute_tool lookup"):
+            pass
+
+    manual_spans = exporter.get_finished_spans()
+    assert len(manual_spans) == 2
+    assert all(s.attributes.get("session.id") == "conv-manual" for s in manual_spans)
+    assert all(
+        s.attributes.get("gen_ai.conversation.id") == "conv-manual"
+        for s in manual_spans
+    )
+    assert all(s.attributes.get("user.id") == "user-manual" for s in manual_spans)
+
+    exporter.clear()
+    with using_session("override-session"), using_user("override-user"):
+        await run_agent(
+            parallel=True,
+            workflow=True,
+            user_id="native-user",
+            session_id="native-session",
+        )
+    override_spans = exporter.get_finished_spans()
+    assert override_spans
+    assert all(
+        s.attributes.get("session.id") == "override-session" for s in override_spans
+    )
+    assert all(
+        s.attributes.get("gen_ai.conversation.id") == "override-session"
+        for s in override_spans
+    )
+    assert all(s.attributes.get("user.id") == "override-user" for s in override_spans)
+
+    exporter.clear()
+    await asyncio.gather(
+        run_agent(user_id="alice", session_id="sess-alice"),
+        run_agent(user_id="bob", session_id="sess-bob"),
+    )
+    concurrent_spans = exporter.get_finished_spans()
+    by_trace: dict[int, list] = {}
+    for span in concurrent_spans:
+        by_trace.setdefault(span.context.trace_id, []).append(span)
+    assert len(by_trace) == 2
+    identities = set()
+    for trace_spans in by_trace.values():
+        trace_identities = {
+            (
+                s.attributes.get("session.id"),
+                s.attributes.get("gen_ai.conversation.id"),
+                s.attributes.get("user.id"),
+            )
+            for s in trace_spans
+        }
+        assert len(trace_identities) == 1
+        identities.update(trace_identities)
+    assert identities == {
+        ("sess-alice", "sess-alice", "alice"),
+        ("sess-bob", "sess-bob", "bob"),
+    }

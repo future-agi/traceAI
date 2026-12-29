@@ -55,6 +55,12 @@ async def test_workflow_and_node_spans_after_late_import():
         assert all(
             s.attributes["gen_ai.span.kind"] == "CHAIN" for s in [*roots, *nodes]
         )
+        assert all(s.attributes.get("session.id") == "s" for s in [*roots, *nodes])
+        assert all(
+            s.attributes.get("gen_ai.conversation.id") == "s"
+            for s in [*roots, *nodes]
+        )
+        assert all(s.attributes.get("user.id") == "u" for s in [*roots, *nodes])
     finally:
         if runner is not None:
             await runner.close()

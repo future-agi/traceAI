@@ -85,31 +85,27 @@ finally:
 
 In Future AGI, open **Observe > Tracing** and select `google_adk`. Expand the native workflow/agent spans to inspect model calls, tool calls, timing, errors, and token counts supplied by ADK.
 
-## Capture content deliberately
+## Privacy and content controls
 
-The default configuration hides inputs, outputs, and exception details. Session identifiers, agent/tool names, model names, and token counts remain visible; use non-sensitive names and identifiers.
+Inputs, outputs, tool payloads, and exception details are captured by default via `TraceConfig()`, matching other traceAI integrations and respecting `FI_HIDE_*` environment variables. Native ADK `session_id` and `user_id` are mapped onto all spans (including tool spans); `using_session()` and `using_user()` take precedence when set.
 
-To capture prompt, response, and tool content, pass an explicit configuration at setup:
+On ADK 2.x's default telemetry schema, `GoogleADKInstrumentor().instrument()` sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` when unset and content capture is enabled (and restores it on `uninstrument()`). Any explicit value such as `NO_CONTENT` is respected.
+
+To hide inputs, outputs, and exception details, set `FI_HIDE_INPUTS=true` / `FI_HIDE_OUTPUTS=true` or pass an explicit `TraceConfig`:
 
 ```python
 from fi_instrumentation import TraceConfig
 
 GoogleADKInstrumentor().instrument(
     tracer_provider=provider,
-    config=TraceConfig(hide_inputs=False, hide_outputs=False),
+    config=TraceConfig(hide_inputs=True, hide_outputs=True),
 )
 ```
 
-On ADK 2.13's default telemetry schema, also enable content on **spans**, not log events, before running the application:
-
-```shell
-export OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY
-```
-
-ADK's own content settings still apply: the adapter cannot recover content that ADK does not emit. `TraceConfig()` reads the `FI_HIDE_*` environment settings. Fine-grained input/output hiding conservatively hides the corresponding native JSON payload, rather than leaking content through an unmasked raw attribute. Raw SDK configuration, HTTP headers, and unrecognized ADK attributes are not forwarded.
+Session identifiers, agent/tool names, model names, and token counts remain visible when content is hidden; use non-sensitive names and identifiers. Fine-grained input/output hiding conservatively hides the corresponding native JSON payload, rather than leaking content through an unmasked raw attribute. Raw SDK configuration, HTTP headers, and unrecognized ADK attributes are not forwarded.
 
 ## Upgrading from the execution-wrapper integration
 
-Keep the same `GoogleADKInstrumentor().instrument(tracer_provider=...)` entry point. Span names and nesting now follow ADK's native schema rather than `invocation [app]` wrappers, and content is private unless you explicitly opt in. Update saved name filters accordingly. On the legacy schema, a `call_llm` container with a native model child is classified as `CHAIN`; model usage is counted only on the model span, not again on its containers.
+Keep the same `GoogleADKInstrumentor().instrument(tracer_provider=...)` entry point. Span names and nesting now follow ADK's native schema rather than `invocation [app]` wrappers. Update saved name filters accordingly. On the legacy schema, a `call_llm` container with a native model child is classified as `CHAIN`; model usage is counted only on the model span, not again on its containers.
 
 Use current ADK for streaming and cancellation fixes. The adapter preserves upstream execution and cleanup behavior rather than patching older ADK generators. Initialize and uninstrument between runs, not during an active invocation. `GoogleADKInstrumentor().uninstrument()` restores ADK's original tracer bindings without shutting down your provider.
