@@ -60,6 +60,16 @@ def test_provider_exports_uncompressed_with_explicit_keys():
     provider.shutdown()
 
 
+@pytest.mark.parametrize("name", ["परियोजना", "プロジェクト 🚀", "café"])
+def test_a_project_name_in_any_script_is_sent_as_utf8(name):
+    provider = build_tracer_provider(api_key="k", secret_key="s", base_url="https://fi.example/",
+                                     project_name=name)
+    sent = _headers(_exporter(provider))["x-project-name"]
+    assert sent.encode("latin-1").decode() == name
+    assert provider.resource.attributes["project_name"] == name
+    provider.shutdown()
+
+
 def test_session_finalize_does_not_start_tracing(fi_env):
     # A CLI session that ends with no turn calls on_session_finalize first, on
     # the main thread at exit: it must not build anything.

@@ -94,6 +94,16 @@ test("validation uses empty OTLP and three headers; writes private files only af
   assert.equal(config.captureContent, true);
   assert.ok(!JSON.stringify(config).includes("synthetic-secret"));
 });
+test("a project name in any script reaches the collector as UTF-8", async (t) => {
+  const f = await fixture(t);
+  for (const projectName of ["परियोजना", "プロジェクト 🚀", "café"]) {
+    const result = await f.setup({ projectName });
+    assert.equal(result.validation.code, "ACCEPTED");
+    const sent = f.requests.at(-1).headers["x-project-name"];
+    assert.equal(Buffer.from(sent, "latin1").toString(), projectName);
+    assert.equal((await c.resolveConfig(f.options)).projectName, projectName);
+  }
+});
 for (const [status, body, type, expected] of [
   [401, "{}", "application/json", "AUTH_REJECTED"],
   [403, "{}", "application/json", "AUTH_REJECTED"],

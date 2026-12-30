@@ -63,7 +63,8 @@ export function postOtlp(options: PostOptions): Promise<DeliveryResult> {
           "Content-Length": Buffer.byteLength(options.body),
           "X-Api-Key": options.credentials.apiKey,
           "X-Secret-Key": options.credentials.secretKey,
-          "X-Project-Name": options.projectName,
+          // Node writes one byte per character, so this sends the name as UTF-8.
+          "X-Project-Name": Buffer.from(options.projectName).toString("latin1"),
         },
       },
       (res) => {
