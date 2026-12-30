@@ -3,7 +3,6 @@ package traceaianthropic
 import (
 	"bytes"
 	"encoding/json"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -282,7 +281,12 @@ func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 	if json.Unmarshal(body, &doc) != nil {
 		return string(body)
 	}
-	settings := redactSettings(doc, false)
+	settings := false
+	if _, isBody := doc.(map[string]any); isBody {
+		settings = redactSettings(doc, false)
+	} else {
+		settings = redactTools(doc)
+	}
 	if !redactInput(doc, cfg.imageMax(), cfg.HideInputImages) && !settings {
 		return string(body)
 	}
@@ -297,69 +301,101 @@ func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 // never exported, whatever the TraceConfig says.
 var credentialKeys = []string{"authorization_token"}
 
-// contentKeys are the parts of a request that hold content or a JSON schema.
+// contentKeys are the parts of a request that hold content or a JSON schema:
+// the messages, the input of a tool and the schema of a structured output.
 // redactSettings leaves them alone.
-var contentKeys = map[string]bool{"messages": true, "system": true, "input_schema": true}
+var contentKeys = map[string]bool{"messages": true, "system": true, "input_schema": true, "input_examples": true, "schema": true}
 
-// credentialSettings are settings whose text is a credential, and
+// credentialSettings are settings whose value is a credential, and
 // connectionSettings are settings with the headers or query parameters of a
-// call. Both are compared in lower case without "-" and "_".
+// call, whose names stay. addressSettings are the address of an MCP server. All
+// are compared in lower case without "-" and "_".
 var (
 	credentialSettings = map[string]bool{"apikey": true, "xapikey": true, "authorization": true, "authorizationtoken": true,
 		"accesstoken": true, "authtoken": true, "bearertoken": true, "clientsecret": true, "password": true}
 	connectionSettings = map[string]bool{"headers": true, "extraheaders": true, "defaultheaders": true, "httpheaders": true,
 		"extraquery": true, "defaultquery": true}
+	addressSettings = map[string]bool{"url": true, "serverurl": true}
 )
 
 var settingName = strings.NewReplacer("-", "", "_", "")
 
 // redactSettings walks the settings of a decoded request, not its content, and
-// replaces the values that can hold a credential. The URL of an MCP server
-// keeps its address and loses its user info, query and fragment. It reports
-// whether it changed anything.
+// replaces the values that can hold a credential. The address of an MCP server
+// follows redactAddress. It reports whether it changed anything.
 func redactSettings(v any, mcpServer bool) bool {
 	changed := false
 	switch t := v.(type) {
 	case map[string]any:
 		for k, child := range t {
-			if contentKeys[k] {
-				continue
-			}
 			name := strings.ToLower(settingName.Replace(k))
-			text, isText := child.(string)
 			switch {
-			case isText && credentialSettings[name], child != nil && connectionSettings[name]:
+			case contentKeys[k], isEmpty(child):
+			case credentialSettings[name]:
 				t[k] = redactedValue
 				changed = true
-			case isText && mcpServer && k == "url":
-				if address := withoutUserAndQuery(text); address != text {
-					t[k] = address
+			case connectionSettings[name]:
+				t[k] = redactValues(child)
+				changed = true
+			case mcpServer && addressSettings[name]:
+				if text, ok := child.(string); ok && redactAddress(text) != text {
+					t[k] = redactAddress(text)
 					changed = true
 				}
-			case redactSettings(child, k == "mcp_servers"):
-				changed = true
+			case k == "tools":
+				changed = redactTools(child) || changed
+			default:
+				changed = redactSettings(child, k == "mcp_servers") || changed
 			}
 		}
 	case []any:
 		for _, child := range t {
-			if redactSettings(child, mcpServer) {
-				changed = true
-			}
+			changed = redactSettings(child, mcpServer) || changed
 		}
 	}
 	return changed
 }
 
-func withoutUserAndQuery(address string) string {
-	u, err := url.Parse(address)
-	if err != nil {
+// redactTools reads the settings of the MCP servers among the tools. Any other
+// tool describes itself to the model and holds no settings of a call.
+func redactTools(v any) bool {
+	changed := false
+	tools, _ := v.([]any)
+	for _, tool := range tools {
+		if fields, _ := tool.(map[string]any); fields["type"] == "mcp" {
+			changed = redactSettings(fields, true) || changed
+		}
+	}
+	return changed
+}
+
+// redactValues keeps the names of headers or query parameters and replaces
+// their values.
+func redactValues(v any) any {
+	fields, ok := v.(map[string]any)
+	if !ok {
 		return redactedValue
 	}
-	if u.User == nil && u.RawQuery == "" && u.Fragment == "" {
-		return address
+	for name, value := range fields {
+		if value != nil && value != "" {
+			fields[name] = redactedValue
+		}
 	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
+	return fields
+}
+
+func isEmpty(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case map[string]any:
+		return len(t) == 0
+	case []any:
+		return len(t) == 0
+	}
+	return false
 }
 
 // redactInput walks a decoded JSON value and replaces every credential, and
@@ -371,7 +407,7 @@ func redactInput(v any, max int, hideImages bool) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for _, k := range credentialKeys {
-			if _, ok := t[k]; ok {
+			if !isEmpty(t[k]) {
 				t[k] = redactedValue
 				changed = true
 			}
