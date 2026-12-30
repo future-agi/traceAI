@@ -120,8 +120,8 @@ class LifecycleTest {
     }
 
     @Test
-    fun `configuration rejects endpoint credentials without printing them`() {
-        for (endpoint in listOf("ftp://localhost", "https://user:secret@example.com", "https://example.com?token=secret", "not a url")) {
+    fun `configuration rejects an endpoint it cannot use without printing it`() {
+        for (endpoint in listOf("ftp://localhost", "https://localhost:secret@example.com", "https://example.com?token=secret", "https://example.com#secret", "https://", "not a url")) {
             val error = assertFailsWith<IllegalArgumentException> {
                 FutureAgiTelemetry.Config(endpoint, "k", "s", "p")
             }

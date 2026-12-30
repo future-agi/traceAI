@@ -12,23 +12,27 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * How the starter surfaces a refused key transport, here an address with user info. A plaintext collector works. The failure-mode property only chooses how a refusal shows: throw while
- * the context starts, or log one value-free warning and disable export; it never lets a refused send through.
+ * How the starter surfaces a refused key transport, here an address whose user name reads like the host. A plaintext collector works.
+ * The failure-mode property only chooses how a refusal shows: throw while the context starts, or log one value-free warning and
+ * disable export; it never lets a refused send through.
  */
 class TransportRefusalTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(TraceAIAutoConfiguration.class));
     private HttpServer server;
     private final AtomicInteger hits = new AtomicInteger();
+    private final List<String> headers = new CopyOnWriteArrayList<>();
 
     @BeforeEach void start() throws Exception {
         TraceAI.shutdown(); GlobalOpenTelemetry.resetForTest();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 0), 0);
-        server.createContext("/", exchange -> { try (exchange) { hits.incrementAndGet(); exchange.getRequestBody().readAllBytes(); exchange.sendResponseHeaders(200, -1); } });
+        server.createContext("/", exchange -> { try (exchange) { hits.incrementAndGet(); headers.add(exchange.getRequestHeaders().keySet().toString()); exchange.getRequestBody().readAllBytes(); exchange.sendResponseHeaders(200, -1); } });
         server.start();
     }
     @AfterEach void stop() { TraceAI.shutdown(); GlobalOpenTelemetry.resetForTest(); server.stop(0); }
@@ -41,7 +45,7 @@ class TransportRefusalTest {
         return runner.withPropertyValues(all);
     }
 
-    private String refusedTarget() { return target().replace("http://", "http://user@"); }
+    private String refusedTarget() { return target().replace("http://", "http://localhost@"); }
 
     @Test void aRefusedTargetFailsTheContextOnRequestWithAValueFreeMessage() {
         configured(refusedTarget(), "traceai.fail-on-refused-transport=true").run(context -> {
@@ -54,13 +58,14 @@ class TransportRefusalTest {
 
     @Test void aPlaintextCollectorStartsAndExportsWithAndWithoutTheProperty() {
         for (String[] more : new String[][] {{}, {"traceai.allow-insecure-http=true"}}) {
-            configured(target(), more).run(context -> {
+            configured(target().replace("http://", "http://john.doe:pass@"), more).run(context -> {
                 assertThat(context).hasNotFailed();
                 context.getBean(FITracer.class).startSpan("probe", ai.traceai.FISpanKind.CHAIN).end();
                 TraceAI.shutdown();
             });
         }
         assertThat(hits).hasValue(2);
+        assertThat(headers).allSatisfy(seen -> assertThat(seen).doesNotContainIgnoringCase("upgrade").doesNotContainIgnoringCase("authorization"));
     }
 
     @Test void thePropertyDoesNotAllowPlaintextToAFutureAgiHost() {
