@@ -262,7 +262,10 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
       ? gap?.code === "UNKNOWN_HOOK_SHAPE"
         ? gap.code
         : "HOOKS_REVIEWED"
-      : "Open Codex /hooks and review Future AGI definitions. Installation never grants trust.",
+      : undefined,
+    recovery: reviewed
+      ? undefined
+      : "Open Codex, run /hooks and approve the futureagi-tracing hooks. Installation never grants trust.",
   };
 }
 async function immutableFile(path: string, bytes: Buffer): Promise<void> {

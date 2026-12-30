@@ -54,9 +54,9 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   const hostVersion = (await query(["--version"], environment(context))).split("\n")[0].slice(0, 160);
   const ready = rows.length === 1 && rows[0].status === "enabled" && rows[0].version === PYTHON_VERSION;
   return { registered: ready, hostVersion, duplicate: rows.length > 1, trust: ready ? "confirmed" : "required",
-    detail: ready ? "Native Python observer enabled. Restart an existing Hermes gateway when idle; new CLI clients reuse its launch environment. No Node runtime required."
+    recovery: ready ? undefined
       : rows.length ? "Check Hermes dependency consent, plugin version and enablement; run hermes plugins enable futureagi."
-      : "Native Future AGI plugin is not installed." };
+      : "Run npx @traceai/agents setup hermes in a terminal and accept the Hermes plugin prompt." };
 }
 interface Ownership { schemaVersion: 1; profiles: Record<string, { source: string; version: string; digest: string }> }
 function ownership(context: AdapterContext): string { return join(context.config.paths.configDir, "hermes-install.json"); }
@@ -96,7 +96,7 @@ return {
         ...old?.profiles, [dirname(context.config.paths.user)]: { source: nativeSource, version: PYTHON_VERSION, digest },
       } }));
     }
-    if (code !== 0) return { registered: false, trust: "required", detail: "Native installation did not complete. No consent was bypassed." };
+    if (code !== 0) return { registered: false, trust: "required", recovery: `Hermes did not finish the installation. Run hermes plugins install ${nativeSource} --enable, accept its prompt and run setup again.` };
     return inspect(context);
   },
   inspect,

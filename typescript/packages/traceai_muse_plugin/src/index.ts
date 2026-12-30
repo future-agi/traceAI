@@ -128,9 +128,13 @@ export function createMuseAdapter(binary = "muse"): CoreAdapter {
       issues: ["MUSE_TRANSCRIPT_AND_CHILD_ANCESTRY_UNQUALIFIED"],
       detail: !ours
         ? "MUSE_REGISTRATION_NOT_OWNED"
-        : !approved
-          ? "Review hooks, then run muse plugins approve futureagi-tracing; restart Muse."
-          : `MUSE_PREVIEW_ONLY; host payloads over 256 KiB are never delivered. ${gap?.lastGap ?? "Full transcript enrichment is not qualified."}`,
+        : approved
+          ? `MUSE_PREVIEW_ONLY; host payloads over 256 KiB are never delivered. ${gap?.lastGap ?? "Full transcript enrichment is not qualified."}`
+          : undefined,
+      recovery:
+        ours && !approved
+          ? "Review the hooks, run muse plugins approve futureagi-tracing and restart Muse."
+          : undefined,
     };
   }
   return {

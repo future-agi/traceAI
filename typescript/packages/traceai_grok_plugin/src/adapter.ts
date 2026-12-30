@@ -159,9 +159,9 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
     hostVersion: /\bgrok\s+v?(\d+\.\d+\.\d+)/.exec(await grok(["--version"]))?.[1],
     duplicate,
     trust: registered ? "confirmed" : "required",
-    detail: registered
-      ? "RESTART_GROK; if hooks are absent, use /reload-plugins"
-      : `Approve the specific native plugin with: grok plugin install ${quote(receipt.root)} --trust`,
+    recovery: registered
+      ? undefined
+      : `Approve the plugin with: grok plugin install ${quote(receipt.root)} --trust`,
   };
 }
 export const grokAdapter: CoreAdapter = {
