@@ -64,6 +64,8 @@ class ConversationUsage:
         self.earlier_unknown = False
         # The model answered, and no result with the usage for it came yet.
         self.not_reported = False
+        # A result came that had nothing for an answer before it.
+        self.missing = False
 
     def answered(self, msg: Any) -> None:
         """Note an answer of the model, also one that is still being written.
@@ -79,6 +81,8 @@ class ConversationUsage:
     def add(self, msg: Any) -> None:
         """Count one result."""
         self._process.add(msg, self)
+        # It had nothing for an answer before it, and a later one is for later answers.
+        self.missing = self.missing or self.not_reported
 
     def count(self, totals: Dict[str, Any], before: Optional[Dict[str, Any]]) -> None:
         """Add what the totals grew by. ``before`` is None when that is not known."""

@@ -564,7 +564,7 @@ def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
 
 def _mark_usage_not_reported(span: Span, run: ConversationUsage) -> None:
     """Say that counts are missing when the conversation ends without the result that has them."""
-    if run.not_reported:
+    if run.not_reported or run.missing:
         span.set_attribute(ClaudeAgentAttributes.USAGE_UNKNOWN, True)
 
 

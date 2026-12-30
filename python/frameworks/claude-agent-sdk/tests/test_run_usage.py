@@ -450,7 +450,11 @@ COUNTED = result((20, 5), session=(40, 9), cost=0.5)
     ([AssistantMessage()], True),
     ([AssistantMessage(), COUNTED, AssistantMessage()], True),
     ([AssistantMessage(), result((0, 0), cost=0.0)], True),
+    # A streamed prompt: the second of three answers is in no result.
+    ([AssistantMessage(), COUNTED, AssistantMessage(), COUNTED,
+      AssistantMessage(), result((10, 2), session=(50, 11), cost=0.75)], True),
     ([AssistantMessage(), COUNTED], None),
+    ([AssistantMessage(), COUNTED, AssistantMessage(), result((10, 2), session=(50, 11), cost=0.75)], None),
     ([AssistantMessage(), result((20, 5))], None),
     ([AssistantMessage(model="<synthetic>"), result((0, 0), cost=0.0)], None),
     ([], None),
