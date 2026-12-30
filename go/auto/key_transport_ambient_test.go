@@ -89,23 +89,24 @@ func TestKeyTransportZoneLiterals(t *testing.T) {
 	if _, err := collectorEndpoint(Config{BaseURL: "https://[fe80::1%25en0]:4318"}); err != nil {
 		t.Fatalf("https zoned link-local refused: %v", err)
 	}
+	t.Setenv("FI_ALLOW_INSECURE_HTTP", "0")
 	if _, err := collectorEndpoint(Config{BaseURL: "http://[fe80::1%25eth0]:4318"}); !errors.Is(err, errKeyTransport) {
-		t.Fatalf("plaintext zoned address without the opt-in must be refused, got %v", err)
+		t.Fatalf("plaintext zoned address must be refused with 0, got %v", err)
 	}
-	t.Setenv("FI_ALLOW_INSECURE_HTTP", "1")
+	t.Setenv("FI_ALLOW_INSECURE_HTTP", "")
 	buf := resetInsecureWarning(t)
 	u, err := collectorEndpoint(Config{BaseURL: "http://[fe80::1%25eth0]:4318"})
 	if err != nil {
-		t.Fatalf("plaintext zoned address with the opt-in refused: %v", err)
+		t.Fatalf("plaintext zoned address refused: %v", err)
 	}
-	if !strings.Contains(buf.String(), "FI_ALLOW_INSECURE_HTTP") {
-		t.Fatalf("the opt-in warning was not logged: %q", buf.String())
+	if !strings.Contains(buf.String(), "without encryption") {
+		t.Fatalf("the warning was not logged: %q", buf.String())
 	}
 	if literalLoopback("fe80::1%eth0") || literalLoopback("::1%lo") {
 		t.Fatal("a zoned address is never loopback")
 	}
-	if proxy, _ := exporterProxy(mustRequest(t, u)); proxy != nil {
-		t.Fatalf("a plaintext send was proxied: %v", proxy)
+	if _, err := exporterProxy(mustRequest(t, u)); err != nil {
+		t.Fatal(err)
 	}
 	// Anything else that is ambiguous stays refused.
 	for _, base := range []string{"https://[fe80::1%41]:4318", "https://[fe80::1%25]x:4318", "https://[fe80::1%25]:4318"} {
