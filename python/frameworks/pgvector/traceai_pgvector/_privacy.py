@@ -5,14 +5,21 @@ keeps SQL, connection details and exception messages away from samplers,
 processors and every exporter attached to the application's provider.
 """
 
+import sys
 from contextlib import contextmanager
 
-from fi_instrumentation import get_attributes_from_context
-from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import trace
 from wrapt import ObjectProxy
 
 from traceai_pgvector._wrappers import _QUERY_ATTRIBUTES
+
+if sys.version_info >= (3, 10):
+    from fi_instrumentation import get_attributes_from_context
+else:
+
+    def get_attributes_from_context():
+        """The core package needs Python 3.10; this package also runs on 3.9."""
+        return ()
 
 
 class _Span(ObjectProxy):
@@ -59,7 +66,7 @@ class _Tracer(ObjectProxy):
         metadata = _QUERY_ATTRIBUTES.get() or {}
         safe_attributes = {
             **dict(get_attributes_from_context()),
-            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+            "gen_ai.span.kind": "VECTOR_DB",
             "db.system": "postgresql",
             **metadata,
         }

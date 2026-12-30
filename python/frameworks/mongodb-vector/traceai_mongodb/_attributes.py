@@ -1,12 +1,19 @@
 """Allowlisted metadata hooks for the maintained PyMongo command listener."""
 
+import sys
 from collections.abc import Mapping
 from typing import Any
 
-from fi_instrumentation import get_attributes_from_context
-from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry.trace import Span, Status, StatusCode
 from pymongo import monitoring
+
+if sys.version_info >= (3, 10):
+    from fi_instrumentation import get_attributes_from_context
+else:
+
+    def get_attributes_from_context():
+        """The core package needs Python 3.10; this package also runs on 3.9."""
+        return ()
 
 
 def _count(span: Span, name: str, value: Any) -> None:
@@ -19,7 +26,7 @@ def request_hook(span: Span, event: monitoring.CommandStartedEvent) -> None:
         return
     command = event.command
     span.set_attributes(dict(get_attributes_from_context()))
-    span.set_attribute(SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.VECTOR_DB.value)
+    span.set_attribute("gen_ai.span.kind", "VECTOR_DB")
     span.set_attribute("db.operation.name", event.command_name)
     collection = command.get("collection") if event.command_name == "getMore" else command.get(event.command_name)
     if isinstance(collection, str):

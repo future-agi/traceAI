@@ -8,11 +8,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable
 
-from fi_instrumentation import get_attributes_from_context
-from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer
+
+if sys.version_info >= (3, 10):
+    from fi_instrumentation import get_attributes_from_context
+else:
+
+    def get_attributes_from_context():
+        """The core package needs Python 3.10; this package also runs on 3.9."""
+        return ()
+
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +57,7 @@ class BaseWrapper:
     def _get_attributes(self, operation: str, collection_name: str) -> dict:
         return {
             **dict(get_attributes_from_context()),
-            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+            "gen_ai.span.kind": "VECTOR_DB",
             "db.system": "qdrant",
             "db.operation.name": operation,
             "db.namespace": collection_name,
