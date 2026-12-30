@@ -9,6 +9,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from fi_instrumentation.fi_types import SpanAttributes
 from opentelemetry.sdk.trace import TracerProvider
@@ -219,6 +220,19 @@ class RequestCredentialTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.exporter.clear()
                 asyncio.run(exercise(mode))
+
+    def test_a_request_that_tracing_cannot_read_still_succeeds(self):
+        request = _request()
+        sdk = _FakeCompletions("normal")
+        wrapper = _CompletionsWrapper(tracer=self.tracer)
+        with mock.patch(
+            "traceai_groq._request_attributes_extractor._extract_eval_input", side_effect=ValueError("synthetic")
+        ):
+            self.assertIs(wrapper(sdk.create, sdk, (), request), sdk.response)
+        self.assert_forwarded_unchanged(sdk, request)
+        (span,) = self.exporter.get_finished_spans()
+        self.assertEqual(span.status.status_code, StatusCode.OK)
+        self.assertEqual(span.attributes[SpanAttributes.GEN_AI_PROVIDER_NAME], "groq")
 
     def test_every_input_yield_is_safe_without_relying_on_overwrite(self):
         extractor = _RequestAttributesExtractor()
