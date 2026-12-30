@@ -703,6 +703,31 @@ def _input_data(request_parameters: Mapping[str, Any]) -> Any:
     )
 
 
+# The fields of a Responses extra_body that a span records: model names and settings.
+# extra_body can hold anything, so content (input, instructions, tools, metadata), user
+# identifiers and unknown fields stay out. The first five are Perplexity's:
+# https://docs.perplexity.ai/api-reference/agent-post
+_RECORDED_EXTRA_BODY_FIELDS = frozenset({
+    "effort",
+    "language_preference",
+    "max_steps",
+    "models",
+    "preset",
+    "background",
+    "max_output_tokens",
+    "max_tool_calls",
+    "model",
+    "parallel_tool_calls",
+    "reasoning",
+    "service_tier",
+    "store",
+    "stream",
+    "temperature",
+    "top_p",
+    "truncation",
+})
+
+
 def _parse_request_args(
     args: Tuple[type, Any], *, include_extra_body: bool = False,
 ) -> Tuple[type, Mapping[str, Any]]:
@@ -722,12 +747,13 @@ def _parse_request_args(
         pass
     if (include_extra_body or is_responses) and isinstance(extra_json, Mapping):
         # Mirror the SDK's shallow extra_body merge without mutating its options.
-        # Keep extra_body tools out of exported request metadata; _privacy.request_credentials
-        # inspects options.extra_json["tools"] directly for credential redaction.
         extra_overlay = (
             extra_json
             if include_extra_body
-            else {key: value for key, value in extra_json.items() if key != "tools"}
+            else {
+                key: value for key, value in extra_json.items()
+                if key in _RECORDED_EXTRA_BODY_FIELDS
+            }
         )
         if json_data is None:
             json_data = {
