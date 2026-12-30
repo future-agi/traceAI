@@ -390,20 +390,28 @@ _CONTENT_BEARING_KEYS = (
 
 
 def _floor_chat_input(chat_input, config):
-    """The JSON envelope for cores without ChatInput, with the same key policy.
+    """The JSON envelope for cores without ChatInput, with the same policy.
 
     Newer cores redact content-bearing message keys while input images are
-    hidden; the published 1.2.2 floor cannot, so the integration does it.
+    hidden, and recordings then and with PII redaction; the published 1.2.2
+    floor cannot, so the integration does it.
     """
-    if not (config and config.hide_input_images):
+    if not (config and (config.hide_input_images or config.pii_redaction)):
         return chat_input
     messages = []
     for message in chat_input["messages"]:
         if isinstance(message, Mapping):
             message = {
-                key: "__REDACTED__" if key in _CONTENT_BEARING_KEYS else value
+                key: "__REDACTED__"
+                if config.hide_input_images and key in _CONTENT_BEARING_KEYS else value
                 for key, value in message.items()
             }
+            if isinstance(message.get("content"), list):
+                message["content"] = [
+                    "__REDACTED__"
+                    if isinstance(part, Mapping) and part.get("type") == "input_audio" else part
+                    for part in message["content"]
+                ]
         messages.append(message)
     return {**chat_input, "messages": messages}
 
