@@ -4,7 +4,7 @@ import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Context } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { rememberAutoSpanSink } from "./auto-span-delivery";
-import { rememberContextGroupingAttributes } from "./export-privacy";
+import { rememberContextValues } from "./export-privacy";
 import { observeBeforeHost } from "./trace/trace-config/agentIdentity";
 import { inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
 import { runtimeAttributesEnabled } from "./trace/runtimeAttributesEnabled";
@@ -65,27 +65,18 @@ export class SpanProcessorRegistry implements SpanProcessor {
   onStart(span: Span, parentContext: Context): void {
     if (this.shutdownPromise) return;
     try {
-      // Stamp active FI context attributes (session.id, gen_ai.conversation.id,
-      // user.id, tag.tags, metadata, etc.) onto spans started via native OTel
-      // tracers (such as SDKs with built-in OTel tracing), without overwriting
-      // explicit span attributes or duplicating FITracer's own admission pass.
+      // Keep the active FI context attributes (session.id, gen_ai.conversation.id,
+      // user.id, tag.tags, metadata, etc.) for the Future AGI copy of spans started
+      // via native OTel tracers (such as SDKs with built-in OTel tracing). They are
+      // not set on the span: the application's own exporters receive that span.
+      // FITracer admits them itself.
       if (!inFITracerStart() && parentContext) {
         const contextAttributes = getAttributesFromContext(parentContext);
         if (Object.keys(contextAttributes).length > 0) {
-          const masked = maskAttributes({
+          rememberContextValues(span.spanContext(), maskAttributes({
             config: this.traceConfig,
             attributes: contextAttributes,
-          });
-          const stamped: Record<string, unknown> = {};
-          for (const [key, value] of Object.entries(masked)) {
-            if (value === undefined) continue;
-            if (span.attributes && Object.prototype.hasOwnProperty.call(span.attributes, key)) continue;
-            span.setAttribute(key, value);
-            stamped[key] = value;
-          }
-          if (Object.keys(stamped).length > 0) {
-            rememberContextGroupingAttributes(span, stamped);
-          }
+          }));
         }
       }
     } catch { /* Context propagation must not affect application execution. */ }

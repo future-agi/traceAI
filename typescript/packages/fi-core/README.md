@@ -603,6 +603,11 @@ session id keeps it. On FI tracer spans the session id also appears as
 `gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
 the span's `session.id` is exported as that `session.id` is.
 
+Spans that another library starts on a provider of this package get the session, user,
+metadata and tags of the active context only on the copy sent to Future AGI, where the
+library did not set them itself. Your own processors and exporters receive the span as
+the library made it.
+
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,
 the OS user or the command line (which can hold secrets passed as flags). To add

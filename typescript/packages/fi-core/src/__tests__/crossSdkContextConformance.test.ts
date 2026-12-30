@@ -77,12 +77,11 @@ describe("cross-SDK context and tag.tags conformance (OpenAI & Anthropic)", () =
     );
     openaiSpan.end();
 
-    // Anthropic-style native OTel span (propagated via SpanProcessorRegistry.onStart)
+    // Anthropic-style native OTel span (values kept by SpanProcessorRegistry.onStart for the Future AGI copy)
+    const nativeAttributes = { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" };
     const anthropicSpan = nativeTracer.startSpan(
       "anthropic.messages.create",
-      {
-        attributes: { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" },
-      },
+      { attributes: nativeAttributes },
       ctx,
     );
     anthropicSpan.end();
@@ -91,14 +90,12 @@ describe("cross-SDK context and tag.tags conformance (OpenAI & Anthropic)", () =
     expect(spans).toHaveLength(2);
     const byName = Object.fromEntries(spans.map((s) => [s.name, s]));
 
-    // Verify raw spans AND privacy-scrubbed exported spans preserve session.id
+    assertCanonicalAttributes(byName["openai.chat.completions.create"].attributes, expected);
+    expect(byName["anthropic.messages.create"].attributes).toEqual(nativeAttributes);
+    // Verify the privacy-scrubbed Future AGI copies preserve session.id
     // (never turned into "<redacted>") alongside gen_ai.conversation.id, user.id, tag.tags.
     for (const spanName of ["openai.chat.completions.create", "anthropic.messages.create"]) {
-      assertCanonicalAttributes(
-        byName[spanName].attributes as Record<string, unknown>,
-        expected,
-      );
-      const exported = privacy.span(byName[spanName]);
+      const exported = privacy.span(byName[spanName], [], {}, false, true);
       assertCanonicalAttributes(
         exported.attributes as Record<string, unknown>,
         expected,

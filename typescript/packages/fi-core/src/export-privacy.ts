@@ -30,22 +30,18 @@ const HOST_DATA_UNKNOWN = "traceai.capture.host_data_unknown";
 const IMAGE_CAP_WHOLE_MARKER = "[image-redacted]";
 const isImageCapWholeMarker = (value: string): boolean =>
   value === IMAGE_CAP_WHOLE_MARKER || value === OVERSIZED_REDACTED_MARKER;
-// Native spans stamped with FI context attributes (session.id, gen_ai.conversation.id,
-// user.id, etc.) by SpanProcessorRegistry.onStart keep those specific FI-authored
-// grouping keys exempt from the credential-name rule (while still applying value-level
-// secret/media rules) without relaxing forwarded third-party application spans.
-const contextStampedGrouping = new WeakMap<object, Map<string, unknown>>();
-export function rememberContextGroupingAttributes(span: object, stamped: Readonly<Record<string, unknown>>): void {
-  let map = contextStampedGrouping.get(span);
-  for (const [key, val] of Object.entries(stamped)) {
-    if (!GROUPING_KEYS.has(key)) continue;
-    if (!map) {
-      map = new Map<string, unknown>();
-      contextStampedGrouping.set(span, map);
-    }
-    map.set(key, val);
-  }
+// Values of the active FI context (session, user, metadata, tags) for spans that other
+// libraries start. The span stays as the library made it, because every exporter of the
+// application receives it; only the copy sent to Future AGI gets the values. The key is
+// the span's context object, which transformed copies of the span return as well.
+const contextValues = new WeakMap<object, Attributes>();
+export function rememberContextValues(context: SpanContext, values: Attributes): void {
+  contextValues.set(context, values);
 }
+// On a copy with such values, the FI-authored grouping keys (session.id, user.id, etc.)
+// are exempt from the credential-name rule (while still applying value-level secret/media
+// rules) without relaxing forwarded third-party application spans.
+const contextStampedGrouping = new WeakMap<object, ReadonlyMap<string, unknown>>();
 const isJsonText = (text: string): boolean => { try { JSON.parse(text); return true; } catch { return false; } };
 // Closed keys AND types. No free-form text field is a non-content exemption.
 const NON_CONTENT = {
@@ -645,7 +641,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // span() turns the grouping-key name exemption off for spans not made by an FI
   // tracer. Discovery reads grouping values without their names on every span.
   let identityExemption = true;
-  let activeContextStamped: Map<string, unknown> | undefined;
+  let activeContextStamped: ReadonlyMap<string, unknown> | undefined;
   const groupingKey = (key: string, val?: unknown): boolean =>
     (identityExemption && identityKey(key)) ||
     (activeContextStamped !== undefined && activeContextStamped.has(key) && activeContextStamped.get(key) === val);
@@ -1104,7 +1100,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       discoverAttributes(attrs, responseContext, true);
       return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
     },
-    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
+    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false, toFutureAgi = false): ReadableSpan {
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption, previousContextStamped = activeContextStamped;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
@@ -1124,6 +1120,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           if (typeof method === "function") { requireInspection(scanBudget); rawContext = Reflect.apply(method, span, []); }
         }
         identity = identityOnly(rawContext);
+        const remembered = contextValues.get(rawContext as object);
+        const fromContext = toFutureAgi ? remembered : undefined;
+        if (fromContext) activeContextStamped = new Map(Object.entries(fromContext).filter(([key]) => GROUPING_KEYS.has(key)));
         const kind = data(span, "kind"); base.kind = [0, 1, 2, 3, 4].includes(kind) ? kind : 0;
         base.startTime = times(data(span, "startTime")); base.endTime = times(data(span, "endTime")); base.duration = times(data(span, "_duration") ?? data(span, "duration"));
         base.droppedAttributesCount = Math.max(hostCount(data(span, "_droppedAttributesCount")), hostCount(data(span, "droppedAttributesCount")));
@@ -1207,6 +1206,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         for (const event of events) attemptDiscovery(() => discoverSurface(data(event, "attributes")));
         for (const link of links) attemptDiscovery(() => discoverSurface(data(link, "attributes")));
         discoverSurface(extraResource);
+        if (fromContext) discoverSurface(fromContext);
         const discoverText = (value: unknown): void => {
           // Withheld names/messages are still discovered, debited once here.
           sources.push(withholdContent ? reserve(scanBudget, undefined, value) : value);
@@ -1246,6 +1246,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: cleanAttributes(data(event, "attributes")), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
           links: links.map(link => ({ context: unknownCopy ? identityOnly(data(link, "context")) : spanContext(data(link, "context"), secrets), attributes: cleanAttributes(data(link, "attributes")), droppedAttributesCount: Math.max(hostCount(data(link, "_droppedAttributesCount")), hostCount(data(link, "droppedAttributesCount"))) })),
         } as ReadableSpan;
+        // Added to the same map, which carries the evidence for a repeated export. What the library set itself wins.
+        if (fromContext) for (const [key, value] of Object.entries(cleanAttributes(fromContext))) {
+          if (!hasOwn(result.attributes, key)) result.attributes[key] = value;
+        }
         // Nothing partially built is returned after a late failure/observation.
         if (scanBudget.exhausted || spanBudget.unknown && !unknownCopy) throw new Error("Privacy incomplete output");
         const accounting = root(cell);
@@ -1263,11 +1267,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         }
         // The same secrets array as projection (no second registry read) and the span's remaining allowance.
         const emitted = emitSpan(result, secrets, spanBudget);
-        if (activeContextStamped && activeContextStamped.size > 0) {
-          const carried: Record<string, unknown> = {};
-          for (const [k, v] of activeContextStamped) carried[k] = v;
-          rememberContextGroupingAttributes(emitted, carried);
-        }
+        if (activeContextStamped) contextStampedGrouping.set(emitted, activeContextStamped);
+        // An exporter to Future AGI behind this boundary can still add them.
+        if (remembered && !fromContext) rememberContextValues(emitted.spanContext(), remembered);
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {

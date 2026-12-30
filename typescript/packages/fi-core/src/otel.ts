@@ -53,6 +53,8 @@ import { FutureAGIRuntimeAttributesSpanProcessor } from "./trace/runtimeAttribut
 const privacyDestinations = new WeakSet<SpanExporter>();
 /** @internal True only for constructors in this core copy, never based on user properties. */
 export function hasExportPrivacyBoundary(exporter: SpanExporter): boolean { return privacyDestinations.has(exporter); }
+/** The exporters that `decide()` found Future AGI bound. Only their copies carry the FI context values of other libraries' spans. */
+const futureAgiExporters = new WeakSet<SpanExporter>();
 interface ExportPrivacyOptions {
   traceConfig?: PrivacyOptions;
   /** Routing attributes are added only to this destination's detached snapshot. */
@@ -62,7 +64,10 @@ function exportPrivacy(options: ExportPrivacyOptions, headers: FIHeaders = {}, c
   const credentials = credentialSecrets(headers, configured);
   seedSecrets(process.env, credentials);
   const filter = privacyFilter(options.traceConfig, credentials);
-  return (spans: ReadableSpan[]) => spans.map(span => filter.span(span, [], options.resourceAttributes));
+  return function (this: SpanExporter | void, spans: ReadableSpan[]) {
+    const toFutureAgi = this !== undefined && futureAgiExporters.has(this);
+    return spans.map(span => filter.span(span, [], options.resourceAttributes, false, toFutureAgi));
+  };
 }
 /**
  * Apply the existing FI serialization boundary to an integration-owned transport.
@@ -182,7 +187,8 @@ class HTTPSpanExporter implements SpanExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
 
   constructor(options: HTTPSpanExporterOptions) {
-    const { headers } = decide({ target: options.endpoint, transport: "http", headers: options.headers, allowInsecureHttp: options.allowInsecureHttp });
+    const { headers, fiBound } = decide({ target: options.endpoint, transport: "http", headers: options.headers, allowInsecureHttp: options.allowInsecureHttp });
+    if (fiBound) futureAgiExporters.add(this);
     this.intended = intendedFrom({ headers });
     this.allowInsecureHttp = options.allowInsecureHttp;
     this.httpsProxy = options.httpsProxy;
@@ -364,7 +370,10 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
       diag.error(`GRPCSpanExporter: Error initializing OTLP exporter:`, error);
       throw error;
     }
-    if (fiBound) isolateGrpcExporterHeaders(this, grpcConfig);
+    if (fiBound) {
+      isolateGrpcExporterHeaders(this, grpcConfig);
+      futureAgiExporters.add(this);
+    }
     // Every send is judged on its final metadata, and a plaintext channel that carries keys, loopback included, is built with proxies off.
     guardOtlpGrpcExporter(this, intendedFrom(decision), allowInsecureHttp);
     
@@ -503,7 +512,10 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     // (It sends with its own http.Agent, which does not consult a proxy environment.)
     if (!fiBound) assertNoKeysInAmbientHeaders(fiKeyHeaderValues(options.headers));
     super({ url, headers });
-    if (fiBound) isolateHttpExporterHeaders(this, { url, headers }, headers);
+    if (fiBound) {
+      isolateHttpExporterHeaders(this, { url, headers }, headers);
+      futureAgiExporters.add(this);
+    }
     // Every send is judged on its final url and headers, after every merge the exporter performs.
     guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);

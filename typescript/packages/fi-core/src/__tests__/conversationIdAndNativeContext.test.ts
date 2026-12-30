@@ -32,7 +32,7 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
     expect(getAttributesFromContext(cleared)).toEqual({});
   });
 
-  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags onto both FITracer and native OTel spans", async () => {
+  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags onto FITracer spans and leaves native OTel spans as their library made them", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "context-propagation-test",
@@ -56,7 +56,6 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
         const nativeSpan = nativeTracer.startSpan("anthropic.messages.create");
         nativeSpan.end();
 
-        // Explicit span attribute overrides must never be clobbered by context.
         const overrideSpan = nativeTracer.startSpan("anthropic.messages.override", {
           attributes: { "session.id": "explicit-session" },
         });
@@ -72,15 +71,9 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
       expect(fiAttrs["user.id"]).toBe("probe-user");
       expect(fiAttrs["tag.tags"]).toBe('["probe-one","probe-two"]');
 
-      const nativeAttrs = spans[1].attributes;
-      expect(nativeAttrs["session.id"]).toBe("probe-session");
-      expect(nativeAttrs["gen_ai.conversation.id"]).toBe("probe-session");
-      expect(nativeAttrs["user.id"]).toBe("probe-user");
-      expect(nativeAttrs["tag.tags"]).toBe('["probe-one","probe-two"]');
-
-      const overrideAttrs = spans[2].attributes;
-      expect(overrideAttrs["session.id"]).toBe("explicit-session");
-      expect(overrideAttrs["user.id"]).toBe("probe-user");
+      // This exporter belongs to the application; contextValuesDestination.test.ts covers Future AGI.
+      expect(spans[1].attributes).toEqual({});
+      expect(spans[2].attributes).toEqual({ "session.id": "explicit-session" });
     } finally {
       await provider.shutdown();
     }
