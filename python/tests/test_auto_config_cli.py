@@ -573,6 +573,13 @@ def test_without_any_python_the_error_says_so(launch):
     assert "fi-instrument: cannot run python:" in result.stderr
 
 
+def test_a_python_given_by_its_path_is_started(tmp_path, launch):
+    (tmp_path / "bin" / "python").write_text("not started")
+    result = launch(str(tmp_path / "venv" / "bin" / "python"))
+    assert result.returncode == 0, result.stderr
+    assert os.path.realpath(result.stdout.strip()) == os.path.realpath(tmp_path / "venv")
+
+
 def test_another_program_is_not_taken_from_the_venv(tmp_path, launch):
     program = tmp_path / "venv" / "bin" / "server"
     program.write_text("#!/bin/sh\n")
