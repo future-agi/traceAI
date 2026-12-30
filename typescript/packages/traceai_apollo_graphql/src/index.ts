@@ -56,11 +56,15 @@ export function configure(options: ApolloTracingOptions = {}): ApolloTracing {
   if (!projectName.trim() || !apiKey?.trim() || !secretKey?.trim()) {
     throw new Error('Set FI_PROJECT_NAME, FI_API_KEY and FI_SECRET_KEY, or pass their configure options');
   }
-  const baseUrl = new URL(options.baseUrl ?? process.env.FI_BASE_URL ?? 'https://api.futureagi.com');
+  // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the platform API in
+  // FI_BASE_URL, as a base URL or with the traces path.
+  const tracesUrl = options.baseUrl === undefined ? process.env.FI_TRACES_URL?.trim() : undefined;
+  const baseUrl = new URL(tracesUrl || (options.baseUrl ?? process.env.FI_BASE_URL ?? 'https://api.futureagi.com'));
   if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password ||
       baseUrl.search || baseUrl.hash) {
-    throw new Error('baseUrl must be an HTTP(S) URL without credentials, query or fragment');
+    throw new Error(`${tracesUrl ? 'FI_TRACES_URL' : 'baseUrl'} must be an HTTP(S) URL without credentials, query or fragment`);
   }
+  const base = baseUrl.href.replace(/\/+$/, '');
   const depth = options.depth ?? 1;
   if (!Number.isInteger(depth) || depth < 1) throw new Error('depth must be a positive integer');
   // OTel's OTLP HTTP exporter merges ambient headers with supplied headers.
@@ -69,7 +73,7 @@ export function configure(options: ApolloTracingOptions = {}): ApolloTracing {
     throw new Error('Unset OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS before Apollo tracing');
   }
   const exporter = new FiSanitizingExporter(new DeadlineOTLPExporter({
-    url: `${baseUrl.href.replace(/\/+$/, '')}/tracer/v1/traces`,
+    url: tracesUrl && base.endsWith('/tracer/v1/traces') ? base : `${base}/tracer/v1/traces`,
     headers: { 'X-Api-Key': apiKey, 'X-Secret-Key': secretKey },
     compression: CompressionAlgorithm.NONE,
   }, 3000), {

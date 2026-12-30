@@ -7,12 +7,15 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 
 // Same rule as @traceai/fi-core: FI_TRACES_URL (a collector apart from the platform API) wins over
-// FI_BASE_URL. Both are base URLs, so one trailing slash is dropped and the collector path appended.
+// FI_BASE_URL. Both are base URLs, so the collector path is appended; FI_TRACES_URL may already end in it.
 // An explicit endpoint is a full URL and wins over the environment.
 const DEFAULT_BASE_URL = 'https://api.futureagi.com';
 const COLLECTOR_PATH = '/tracer/v1/traces';
 function collectorUrl(endpoint?: string): string {
-  return endpoint ?? `${(process.env.FI_TRACES_URL?.trim() || process.env.FI_BASE_URL || DEFAULT_BASE_URL).replace(/\/$/, '')}${COLLECTOR_PATH}`;
+  if (endpoint !== undefined) return endpoint;
+  const tracesUrl = process.env.FI_TRACES_URL?.trim().replace(/\/+$/, '');
+  if (tracesUrl) return tracesUrl.endsWith(COLLECTOR_PATH) ? tracesUrl : `${tracesUrl}${COLLECTOR_PATH}`;
+  return `${(process.env.FI_BASE_URL || DEFAULT_BASE_URL).replace(/\/$/, '')}${COLLECTOR_PATH}`;
 }
 // Future AGI files every span under its resource's project; a batch without project_name is refused.
 const DEFAULT_PROJECT = 'vitest-evals';

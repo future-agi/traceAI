@@ -23,7 +23,9 @@ export interface FIMastraExporterOptions {
   endpoint?: string;
   /**
    * Base collector URL. The `/tracer/v1/traces` path is appended.
-   * Defaults to `process.env.FI_BASE_URL` or `https://api.futureagi.com`.
+   * Defaults to `process.env.FI_TRACES_URL` (the trace collector when it is apart
+   * from the platform API), then `process.env.FI_BASE_URL`, then
+   * `https://api.futureagi.com`.
    */
   baseUrl?: string;
   /** Extra headers merged into the export request. */
@@ -64,6 +66,12 @@ export function resolveResourceAttributes(
 /** @internal Exported for unit testing; not part of the public package API. */
 export function resolveEndpoint(options: FIMastraExporterOptions): string {
   if (options.endpoint) return options.endpoint;
+  // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the
+  // platform API in FI_BASE_URL, as a base URL or with the traces path.
+  const tracesUrl = process.env.FI_TRACES_URL?.trim().replace(/\/+$/, "");
+  if (options.baseUrl === undefined && tracesUrl) {
+    return tracesUrl.endsWith(FI_TRACES_PATH) ? tracesUrl : tracesUrl + FI_TRACES_PATH;
+  }
   const base = options.baseUrl ?? process.env.FI_BASE_URL ?? DEFAULT_FI_BASE_URL;
   return base.replace(/\/+$/, "") + FI_TRACES_PATH;
 }

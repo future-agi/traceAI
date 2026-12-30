@@ -257,8 +257,10 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
 
   // Strict opt-in, separate from destination policy: "all" is not activation.
   const rawAdapters = value("propagateOutgoingAdapters", "propagate_outgoing_adapters", "TRACEAI_PROPAGATE_OUTGOING_ADAPTERS");
-  // The agent only sends traces, so the collector named apart from the platform API wins, as in fi-core.
-  const tracesUrl = env.FI_TRACES_URL?.trim() || undefined;
+  // The agent only sends traces, so the collector named apart from the platform API wins, as in fi-core:
+  // a value that does not end in the collector path gets it here, because `baseUrl` may be a full URL.
+  const tracesBase = env.FI_TRACES_URL?.trim().replace(/\/+$/, "");
+  const tracesUrl = tracesBase ? (tracesBase.endsWith("/tracer/v1/traces") ? tracesBase : `${tracesBase}/tracer/v1/traces`) : undefined;
   const config: Config = {
     destination,
     ...(omegaEndpointPicked.value !== undefined ? { omegaEndpoint: omegaEndpointPicked.value } : {}),

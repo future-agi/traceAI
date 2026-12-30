@@ -170,11 +170,14 @@ test('without an endpoint option, FI_BASE_URL sends traces to its collector path
 test('FI_TRACES_URL names the collector before FI_BASE_URL', async () => {
   const saved = process.env.FI_TRACES_URL;
   try {
-    const requests = await withCollector(origin => {
-      process.env.FI_TRACES_URL = `${origin}/traces-host/`;
-      return exportWithBaseUrl({}, `${origin}/api-host`);
-    });
-    assert.deepEqual(requests.map(request => request.path), ['/traces-host/tracer/v1/traces']);
+    for (const [suffix, expected] of [['/traces-host/', '/traces-host/tracer/v1/traces'],
+      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/traces-host/tracer/v1/traces/', '/traces-host/tracer/v1/traces']]) {
+      const requests = await withCollector(origin => {
+        process.env.FI_TRACES_URL = `${origin}${suffix}`;
+        return exportWithBaseUrl({}, `${origin}/api-host`);
+      });
+      assert.deepEqual(requests.map(request => request.path), [expected]);
+    }
   } finally {
     if (saved === undefined) delete process.env.FI_TRACES_URL; else process.env.FI_TRACES_URL = saved;
   }

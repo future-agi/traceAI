@@ -13,6 +13,8 @@ export FI_SECRET_KEY=...
 export FI_PROJECT_NAME=my-graphql-api
 # Optional for self-hosting:
 # export FI_BASE_URL=https://your-futureagi-origin
+# Only when the trace collector has its own address:
+# export FI_TRACES_URL=https://your-trace-collector-origin
 ```
 
 GraphQL 17 is not supported by this adapter, Apollo Server 5's peer range or the upstream GraphQL instrumentation. Keep `graphql@16`; do not bypass peer dependency checks to install 17. `configure()` rejects unsupported GraphQL versions before starting tracing.
@@ -67,7 +69,7 @@ A static import beside Apollo imports is not a substitute for preloading. Apollo
 | Option | Default |
 | --- | --- |
 | `projectName` | `FI_PROJECT_NAME`, otherwise `apollo-graphql` |
-| `baseUrl` | `FI_BASE_URL`, otherwise `https://api.futureagi.com` |
+| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, otherwise `https://api.futureagi.com` |
 | `apiKey`, `secretKey` | `FI_API_KEY`, `FI_SECRET_KEY`; both required |
 | `depth` | `1`: top-level resolver paths only; positive integer. List indexes also count as path components, so nested fields under lists can be excluded at lower depths. |
 | `captureContent` | `FI_APOLLO_CAPTURE_CONTENT === 'true'`, otherwise `false` |

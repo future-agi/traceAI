@@ -7,7 +7,7 @@ import {
 } from "../FIObservability";
 import { FIMastraSpanExporter } from "../FIMastraSpanExporter";
 
-const ENV_KEYS = ["FI_API_KEY", "FI_SECRET_KEY", "FI_BASE_URL", "FI_PROJECT_NAME"];
+const ENV_KEYS = ["FI_API_KEY", "FI_SECRET_KEY", "FI_BASE_URL", "FI_TRACES_URL", "FI_PROJECT_NAME"];
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -66,6 +66,23 @@ describe("resolveEndpoint", () => {
     process.env.FI_BASE_URL = "https://env.example.com";
     expect(resolveEndpoint({})).toBe(
       "https://env.example.com/tracer/v1/traces",
+    );
+  });
+
+  it("takes FI_TRACES_URL before FI_BASE_URL, and baseUrl before both", () => {
+    process.env.FI_BASE_URL = "https://env.example.com";
+    for (const [value, expected] of [
+      ["https://traces.example.com", "https://traces.example.com/tracer/v1/traces"],
+      ["https://x.com/behind/a/path/", "https://x.com/behind/a/path/tracer/v1/traces"],
+      ["https://x.com/tracer/v1/traces", "https://x.com/tracer/v1/traces"],
+      [" ", "https://env.example.com/tracer/v1/traces"],
+    ]) {
+      process.env.FI_TRACES_URL = value;
+      expect(resolveEndpoint({})).toBe(expected);
+    }
+    process.env.FI_TRACES_URL = "https://traces.example.com";
+    expect(resolveEndpoint({ baseUrl: "https://code.example.com" })).toBe(
+      "https://code.example.com/tracer/v1/traces",
     );
   });
 

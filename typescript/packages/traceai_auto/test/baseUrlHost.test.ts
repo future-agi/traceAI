@@ -33,8 +33,12 @@ describe("the resolved base URL", () => {
     writeFileSync(file, 'base_url = "https://file.test.invalid"\n');
     const env = { FI_TRACES_URL: " https://traces.test.invalid:4318 ", FI_BASE_URL: "https://api.test.invalid" };
     const resolved = (options: object, values: Record<string, string>) => { const { baseUrl, baseUrlSource } = resolveConfig(options, values); return [baseUrl, baseUrlSource]; };
-    expect(resolved({ configFile: file }, env)).toEqual(["https://traces.test.invalid:4318", "environment"]);
-    expect(resolved({ configFile: file }, { FI_TRACES_URL: env.FI_TRACES_URL })).toEqual(["https://traces.test.invalid:4318", "environment"]);
+    const collector = "https://traces.test.invalid:4318/tracer/v1/traces";
+    expect(resolved({ configFile: file }, env)).toEqual([collector, "environment"]);
+    expect(resolved({ configFile: file }, { FI_TRACES_URL: env.FI_TRACES_URL })).toEqual([collector, "environment"]);
+    for (const [suffix, expected] of [["/behind/a/path/", "/behind/a/path/tracer/v1/traces"], ["/tracer/v1/traces", "/tracer/v1/traces"], ["/behind/a/path/tracer/v1/traces/", "/behind/a/path/tracer/v1/traces"]]) {
+      expect(resolved({ configFile: file }, { FI_TRACES_URL: `https://traces.test.invalid${suffix}` })).toEqual([`https://traces.test.invalid${expected}`, "environment"]);
+    }
     expect(resolved({ configFile: file, baseUrl: "https://code.test.invalid" }, env)).toEqual(["https://code.test.invalid", "code"]);
     expect(resolved({ configFile: file }, { ...env, FI_TRACES_URL: " " })).toEqual(["https://api.test.invalid", "environment"]);
   });

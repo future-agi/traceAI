@@ -48,6 +48,22 @@ test("exports go to FI_TRACES_URL, not FI_BASE_URL", async () => {
   }
 });
 
+test.each([
+  ["", "/tracer/v1/traces"],
+  ["/behind/a/path/", "/behind/a/path/tracer/v1/traces"],
+  ["/tracer/v1/traces", "/tracer/v1/traces"],
+  ["/behind/a/path/tracer/v1/traces/", "/behind/a/path/tracer/v1/traces"],
+])("FI_TRACES_URL with the path %p posts to %p", async (suffix, expected) => {
+  const collector = await server();
+  try {
+    process.env.FI_TRACES_URL = `${collector.url}${suffix}`;
+    await exportOneSpan();
+    expect(collector.paths).toEqual([expected]);
+  } finally {
+    await collector.close();
+  }
+});
+
 test.each([undefined, "", "   "])("FI_TRACES_URL %p falls back to FI_BASE_URL", async (value) => {
   const api = await server();
   try {

@@ -102,10 +102,11 @@ export function configure(options: FlueTracingOptions = {}): FlueTracing {
   } catch {
     throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
-  // A collector behind a path is valid for the other packages that read FI_TRACES_URL.
-  const basePath = baseName === 'FI_TRACES_URL' ? base.pathname.replace(/\/$/, '') : '';
+  // FI_TRACES_URL may have a path, and may already end in the collector path.
+  const basePath = baseName === 'FI_TRACES_URL'
+    ? base.pathname.replace(/\/+$/, '').replace(/\/tracer\/v1\/traces$/, '') : '';
   if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password ||
-      (!basePath && base.pathname !== '/') || base.search || base.hash) {
+      (baseName === 'FI_BASE_URL' && base.pathname !== '/') || base.search || base.hash) {
     throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
   const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, base.origin + basePath]);

@@ -298,6 +298,7 @@ provider.addSpanProcessor(new BatchSpanProcessor(exporter, {
 | `FI_SECRET_KEY` | Secret key |
 | `FI_PROJECT_NAME` | Default project name |
 | `FI_BASE_URL` | HTTP collector URL |
+| `FI_TRACES_URL` | HTTP trace collector URL when it differs from `FI_BASE_URL` |
 | `FI_GRPC_URL` | gRPC collector URL |
 | `FI_VERBOSE_EXPORTER` | Enable exporter logging |
 | `FI_VERBOSE_PROVIDER` | Enable provider logging |
