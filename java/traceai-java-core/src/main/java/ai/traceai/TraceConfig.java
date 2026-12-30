@@ -199,10 +199,10 @@ public class TraceConfig {
         }
 
         /**
-         * Allows plaintext http:// export to a host that is neither literal loopback nor a
-         * Future AGI host. Equivalent to FI_ALLOW_INSECURE_HTTP=1. Future AGI hosts always
-         * require https.
-         * @param allow true to permit plaintext http to other hosts
+         * Says that plaintext http:// export to a self-hosted collector is intended. Equivalent to
+         * FI_ALLOW_INSECURE_HTTP=1: it leaves out the warning, and it comes before
+         * FI_ALLOW_INSECURE_HTTP=0, which refuses http://. Future AGI hosts are always sent to over https.
+         * @param allow true when plaintext http to other hosts is intended
          * @return this builder
          */
         public Builder allowInsecureHttp(boolean allow) {

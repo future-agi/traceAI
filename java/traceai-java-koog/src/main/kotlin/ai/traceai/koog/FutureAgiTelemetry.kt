@@ -10,7 +10,6 @@ import io.opentelemetry.kotlin.export.TelemetryCloseable
 import io.opentelemetry.kotlin.tracing.export.batchSpanProcessor
 import io.opentelemetry.kotlin.tracing.export.toOtelKotlinSpanExporter
 import io.opentelemetry.sdk.trace.export.SpanExporter
-import java.net.URI
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,18 +46,17 @@ class FutureAgiTelemetry(
         /** Off by default. When true, prompts, responses, tool arguments/results and raw error text are exported. */
         val captureContent: Boolean = false,
         /**
-         * Allows plaintext http to a host other than localhost/127.0.0.1/::1, as FI_ALLOW_INSECURE_HTTP=1 does.
-         * Future AGI hosts always require https.
+         * Says that plaintext http to a host other than localhost/127.0.0.1/::1 is intended, as FI_ALLOW_INSECURE_HTTP=1
+         * does: it leaves out the warning. Future AGI hosts are always sent to over https.
          */
         val allowInsecureHttp: Boolean = false,
     ) {
         init {
             require(apiKey.isNotBlank() && secretKey.isNotBlank()) { "Both FI_API_KEY and FI_SECRET_KEY are required." }
             require(projectName.isNotBlank()) { "FI_PROJECT_NAME is required." }
-            val uri = runCatching { URI(baseUrl) }.getOrNull()
-            require(uri != null && uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
-                && uri.userInfo == null && uri.query == null && uri.fragment == null) {
-                "FI_BASE_URL must be an HTTP(S) origin or base path, without credentials, query or fragment."
+            // The host and a user name in front of it are judged by KeyTransport, below.
+            require(Regex("(?i)https?://[^?#]+").matches(baseUrl)) {
+                "FI_BASE_URL must be an HTTP(S) origin or base path, without query or fragment."
             }
         }
 
@@ -66,8 +64,8 @@ class FutureAgiTelemetry(
         internal val exportTarget: KeyTransport.Target =
             KeyTransport.check(baseUrl, true, System.getenv(), allowInsecureHttp)
 
-        /** Future AGI's OTLP/HTTP traces endpoint. */
-        val tracesEndpoint: String get() = baseUrl.trimEnd('/') + "/tracer/v1/traces"
+        /** Future AGI's OTLP/HTTP traces endpoint, without a user name and password. */
+        val tracesEndpoint: String get() = exportTarget.endpoint("/tracer/v1/traces").toString()
 
         override fun toString(): String =
             "Config(endpoint=$tracesEndpoint, projectName=$projectName, serviceName=$serviceName, captureContent=$captureContent)"
