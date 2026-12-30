@@ -46,9 +46,11 @@ By default, a span without a session gets a bucket computed from its trace ID. T
 
 | | Root span starts without a session, trace ID fallback on (the default) | Root span starts without a session, fallback off |
 | --- | --- | --- |
-| Head sampler (`parent_based_contact_sampler`, `parentBasedContactSampler`, Java `ContactSampler`) | The trace ID decides for the whole trace. A session set later has no effect. | The whole trace is dropped, also when it contains an error. |
+| Head sampler (`parent_based_contact_sampler`, `parentBasedContactSampler`, Java `ContactSampling.parentBasedContactSampler`) | The trace ID decides for the whole trace. A session set later has no effect. | The whole trace is dropped, also when it contains an error. |
 | Option A (collector) | The root carries the bucket of the trace ID, spans started inside the session carry the bucket of the contact. The collector keeps a trace when **any** span matches, so it also keeps some traces of unsampled contacts. | The root carries no bucket. The spans started inside the session decide for the trace. |
 | Option B (in process) | Every span is decided on its own: the root can arrive without its children, or the children without the root. | The root is not sent to Future AGI. The spans started inside the session follow the contact. |
+
+Use the parent-based form of the head sampler. A `ContactSampler` that is set as the sampler directly decides every span on its own, so a trace can lose its root or its children when the session is not set before the root span starts.
 
 With the fallback off, a trace that has no session at all is kept only when it contains an error (option A), or sends only its error spans (option B). The head sampler decides before the outcome is known, so it never keeps a trace because of an error. All other traces without a session are dropped at any rate below `1.0`, also at `0.99`, and nothing reports it. Keep the fallback on if parts of your application run without a session and you want to see a share of their traces.
 
@@ -233,6 +235,8 @@ A filter that is added later with `provider.addSpanProcessor(...)` runs next to 
 ```java
 import ai.traceai.ContactFilteringSpanProcessor;
 import ai.traceai.ContextAttributes;
+import ai.traceai.privacy.KnownSecrets;
+import ai.traceai.privacy.SecretReplacingSpanExporter;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Tracer;
@@ -244,10 +248,15 @@ import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 public class InProcessSampling {
     public static void main(String[] args) throws Exception {
         String baseUrl = System.getenv().getOrDefault("FI_BASE_URL", "https://api.futureagi.com");
+        String apiKey = System.getenv("FI_API_KEY");
+        String secretKey = System.getenv("FI_SECRET_KEY");
+        // Replace both keys if they appear in span content.
+        KnownSecrets.process().register(apiKey);
+        KnownSecrets.process().register(secretKey);
         OtlpHttpSpanExporter futureAgi = OtlpHttpSpanExporter.builder()
-            .setEndpoint(baseUrl + "/tracer/v1/traces")
-            .addHeader("X-Api-Key", System.getenv("FI_API_KEY"))
-            .addHeader("X-Secret-Key", System.getenv("FI_SECRET_KEY"))
+            .setEndpoint(baseUrl.replaceAll("/+$", "") + "/tracer/v1/traces")
+            .addHeader("X-Api-Key", apiKey)
+            .addHeader("X-Secret-Key", secretKey)
             .build();
         OtlpHttpSpanExporter jaeger = OtlpHttpSpanExporter.builder()
             .setEndpoint("http://localhost:4318/v1/traces")
@@ -258,7 +267,7 @@ public class InProcessSampling {
                 AttributeKey.stringKey("project_name"), "my-project",
                 AttributeKey.stringKey("project_type"), "observe"))))
             .addSpanProcessor(new ContactFilteringSpanProcessor(
-                BatchSpanProcessor.builder(futureAgi).build(),
+                BatchSpanProcessor.builder(SecretReplacingSpanExporter.wrap(futureAgi)).build(),
                 0.01,         // rate: 1% of contacts
                 "session.id", // contact attribute
                 "",           // salt
