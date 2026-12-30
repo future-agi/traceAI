@@ -174,6 +174,7 @@ Unset connection fields fall back to the `FI_*` environment variables. The SDK a
 Export requires both `FI_API_KEY` and `FI_SECRET_KEY`.
 Use `https://` for your collector whenever it supports it: over `http://` your keys and traces travel without encryption. An `http://` address works, with one warning per process for any host other than literal `localhost`, `127.0.0.1` and `::1`; a later version may refuse it. `FI_ALLOW_INSECURE_HTTP=1` hides the warning and `FI_ALLOW_INSECURE_HTTP=0` refuses `http://`. Future AGI hosts are always sent to over `https://`.
 Export requests do not follow redirects, and they use the proxy of the JVM (`http.proxyHost`, `https.proxyHost`) except to loopback.
+A user name and password in the address are left out: they are neither sent nor logged.
 A batch that gets no answer, or HTTP 408, 429, 502, 503 or 504, is sent again: up to five tries within 30 seconds.
 Console export can include request and response content; enable it only when that is appropriate.
 
