@@ -7,13 +7,13 @@ import com.google.genai.types.Content;
 import com.google.genai.types.EmbedContentResponse;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** One logical SDK operation, independent of threads and HTTP implementation. */
 final class GenAiOperation {
     private static final int STREAM_CAPTURE_LIMIT = 32768;
+    private static final Gson GSON = new Gson();
     final FITracer tracer;
     final Span span;
     final Context context;
@@ -29,6 +30,8 @@ final class GenAiOperation {
     private final StringBuilder text = new StringBuilder();
     private final JsonArray chunks = new JsonArray();
     private int chunkCharacters;
+    private final List<Map<String, Object>> streamedToolCalls = new ArrayList<>();
+    private int toolCallCharacters;
 
     GenAiOperation(FITracer tracer, String name, String model, FISpanKind kind,
                    Object input, GenerateContentConfig config) {
@@ -94,9 +97,9 @@ final class GenAiOperation {
                 if (value != null && text.length() < STREAM_CAPTURE_LIMIT) {
                     text.append(value, 0, Math.min(value.length(), STREAM_CAPTURE_LIMIT - text.length()));
                 }
+                toolCalls(response).forEach(this::addStreamedToolCall);
             } else {
-                tracer.setOutputValue(span, value);
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", value)));
+                tracer.setOutputMessage(span, FITracer.toolCallMessage("model", value, toolCalls(response)));
             }
         });
         safely(() -> {
@@ -117,6 +120,28 @@ final class GenAiOperation {
         });
     }
 
+    private static List<Map<String, Object>> toolCalls(GenerateContentResponse response) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        var functionCalls = response.functionCalls();
+        if (functionCalls != null) {
+            for (var call : functionCalls) {
+                calls.add(FITracer.toolCall(call.id().orElse(null), call.name().orElse(null),
+                    GSON.toJson(call.args().orElse(Map.of()))));
+            }
+        }
+        return calls;
+    }
+
+    private void addStreamedToolCall(Map<String, Object> call) {
+        int length = GSON.toJson(call).length();
+        if (length <= STREAM_CAPTURE_LIMIT - toolCallCharacters) {
+            streamedToolCalls.add(call);
+            toolCallCharacters += length;
+        } else {
+            span.setAttribute("google.genai.stream.capture_truncated", true);
+        }
+    }
+
     void embeddings(EmbedContentResponse response) {
         safely(() -> response.embeddings().ifPresent(values -> {
             span.setAttribute(SemanticConventions.EMBEDDING_VECTOR_COUNT, values.size());
@@ -131,8 +156,7 @@ final class GenAiOperation {
         try {
             if (streaming && !tracer.getConfig().isHideOutputs()) {
                 safely(() -> {
-                    tracer.setOutputValue(span, text.toString());
-                    tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", text.toString())));
+                    tracer.setOutputMessage(span, FITracer.toolCallMessage("model", text.toString(), streamedToolCalls));
                     tracer.setRawOutput(span, chunks);
                 });
             }

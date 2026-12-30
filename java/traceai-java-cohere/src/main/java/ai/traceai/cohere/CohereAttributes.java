@@ -78,9 +78,21 @@ final class CohereAttributes {
         JsonNode json = json(response);
         if (json == null) return;
         String result = json.has("text") ? json.get("text").asText() : content(json.path("message").path("content"));
-        tracer.setOutputValue(span, result);
-        tracer.setOutputMessages(span, List.of(FITracer.message("assistant", result)));
+        JsonNode toolCalls = json.has("text") ? json.path("tool_calls") : json.path("message").path("tool_calls");
+        tracer.setOutputMessage(span, FITracer.toolCallMessage("assistant", result, toolCalls(toolCalls)));
         setRawOutputUnlessHidden(json.toString());
+    }
+
+    /** Cohere v2 nests name and arguments under "function"; v1 has name and a "parameters" object. */
+    private static List<Map<String, Object>> toolCalls(JsonNode calls) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (JsonNode call : calls) {
+            JsonNode function = call.path("function");
+            result.add(call.has("function")
+                ? FITracer.toolCall(call.path("id").asText(null), function.path("name").asText(null), function.path("arguments").asText(null))
+                : FITracer.toolCall(null, call.path("name").asText(null), call.path("parameters").toString()));
+        }
+        return result;
     }
 
     /** The only raw-output write: a response can echo request content, so any content hide setting skips it. */

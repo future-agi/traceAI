@@ -2,6 +2,8 @@ package ai.traceai;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
@@ -318,11 +320,12 @@ public class FITracer {
 
     /**
      * Sets input messages on a span as a JSON blob.
-     * Each message should be a Map with "role" and "content" keys.
+     * Each message should be a Map with "role" and "content" keys, and may hold "tool_calls"
+     * and "tool_call_id" in the shape of the OpenAI chat API.
      * @param span the span
      * @param messages the list of message maps
      */
-    public void setInputMessages(Span span, List<Map<String, String>> messages) {
+    public void setInputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideInputs() && !config.isHideInputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_INPUT_MESSAGES,
                 truncateIfNeeded(boundedMessagesJson(messages)));
@@ -331,11 +334,12 @@ public class FITracer {
 
     /**
      * Sets output messages on a span as a JSON blob.
-     * Each message should be a Map with "role" and "content" keys.
+     * Each message should be a Map with "role" and "content" keys, and may hold "tool_calls"
+     * in the shape of the OpenAI chat API; see {@link #toolCallMessage}.
      * @param span the span
      * @param messages the list of message maps
      */
-    public void setOutputMessages(Span span, List<Map<String, String>> messages) {
+    public void setOutputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideOutputs() && !config.isHideOutputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_OUTPUT_MESSAGES,
                 truncateIfNeeded(boundedMessagesJson(messages)));
@@ -356,6 +360,72 @@ public class FITracer {
             msg.put("content", content);
         }
         return msg;
+    }
+
+    /**
+     * Creates a message map for a model turn that calls tools.
+     * @param role the message role
+     * @param content the message text, or null when the turn has none
+     * @param toolCalls the calls, built with {@link #toolCall}; when empty the message has no "tool_calls"
+     * @return a map for {@link #setInputMessages} or {@link #setOutputMessages}
+     */
+    public static Map<String, Object> toolCallMessage(String role, String content, List<Map<String, Object>> toolCalls) {
+        Map<String, Object> msg = new LinkedHashMap<>(message(role, content));
+        if (!toolCalls.isEmpty()) {
+            msg.put("tool_calls", toolCalls);
+        }
+        return msg;
+    }
+
+    /**
+     * Sets the message as the only output message, and its text as the output value. The output
+     * value of a message without text is its tool calls.
+     * @param span the span
+     * @param message a map from {@link #toolCallMessage}
+     */
+    public void setOutputMessage(Span span, Map<String, Object> message) {
+        Object text = message.get("content");
+        boolean hasText = text != null && !text.toString().isEmpty();
+        setOutputValue(span, hasText || !message.containsKey("tool_calls")
+            ? (String) text : gson.toJson(withMaskedArguments(message).get("tool_calls")));
+        setOutputMessages(span, List.of(message));
+    }
+
+    /** Tool call arguments follow the hide rule of their own key, whichever message list holds them. */
+    private Map<String, ?> withMaskedArguments(Map<String, ?> message) {
+        if (message == null || message.get("tool_calls") == null || !hidesAnyContent()) {
+            return message;
+        }
+        JsonElement calls = JsonParser.parseString(gson.toJson(message.get("tool_calls")));
+        for (JsonElement call : calls.getAsJsonArray()) {
+            JsonElement function = call.getAsJsonObject().get("function");
+            if (function != null && function.isJsonObject()) {
+                function.getAsJsonObject().addProperty("arguments", ContentKeys.REDACTED);
+            }
+        }
+        Map<String, Object> masked = new LinkedHashMap<>(message);
+        masked.put("tool_calls", calls);
+        return masked;
+    }
+
+    /**
+     * Creates one entry of a message's "tool_calls".
+     * @param id the provider's call id, or null when it has none
+     * @param name the tool name
+     * @param arguments the arguments as JSON text
+     * @return a map in the shape of the OpenAI chat API
+     */
+    public static Map<String, Object> toolCall(String id, String name, String arguments) {
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", name);
+        function.put("arguments", arguments);
+        Map<String, Object> call = new LinkedHashMap<>();
+        if (id != null) {
+            call.put("id", id);
+        }
+        call.put("type", "function");
+        call.put("function", function);
+        return call;
     }
 
     /**
@@ -483,17 +553,18 @@ public class FITracer {
      * Keeps a prefix of messages, shortening the last content to fit its JSON envelope.
      * Counts serialized characters (including escaping), never cuts JSON, and never mutates callers.
      */
-    private String boundedMessagesJson(List<Map<String, String>> messages) {
+    private String boundedMessagesJson(List<? extends Map<String, ?>> messages) {
         StringBuilder json = new StringBuilder("[");
-        for (Map<String, String> message : messages) {
+        for (Map<String, ?> original : messages) {
+            Map<String, ?> message = withMaskedArguments(original);
             int separator = json.length() > 1 ? 1 : 0;
             int budget = ATTRIBUTE_LIMIT - json.length() - separator - 1; // closing bracket
             String encoded = gson.toJson(message);
             boolean truncated = encoded.length() > budget;
             if (truncated) {
-                if (message == null || message.get("content") == null) break;
-                Map<String, String> bounded = new LinkedHashMap<>(message);
-                String content = message.get("content");
+                if (message == null || !(message.get("content") instanceof String)) break;
+                Map<String, Object> bounded = new LinkedHashMap<>(message);
+                String content = (String) message.get("content");
                 bounded.put("content", TRUNCATION_MARKER);
                 encoded = gson.toJson(bounded);
                 if (encoded.length() > budget) break; // even the envelope cannot fit

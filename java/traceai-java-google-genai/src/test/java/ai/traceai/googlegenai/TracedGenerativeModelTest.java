@@ -122,6 +122,30 @@ class TracedGenerativeModelTest {
     }
 
     @Test
+    void recordsFunctionCallsOfAnswersAndStreams() {
+        String answer = "{\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":"
+            + "[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}}]}}]}";
+        body = answer;
+        model.generateContent("weather?");
+        assertFunctionCall();
+        exporter.reset();
+        body = "data: " + answer + "\n\n";
+        try (var stream = model.generateContentStream("weather?", null)) {
+            for (GenerateContentResponse ignored : stream) { /* read to the end */ }
+        }
+        assertFunctionCall();
+    }
+
+    private void assertFunctionCall() {
+        String messages = span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.LLM_OUTPUT_MESSAGES));
+        JsonObject function = JsonParser.parseString(messages).getAsJsonArray().get(0).getAsJsonObject()
+            .getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function");
+        assertThat(function.get("name").getAsString()).isEqualTo("get_weather");
+        assertThat(function.get("arguments").getAsString()).isEqualTo("{\"city\":\"Paris\"}");
+        assertThat(span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.OUTPUT_VALUE))).contains("get_weather");
+    }
+
+    @Test
     void includesThoughtTokensInGeneration() {
         assertThat(model.generateContent("question").text()).isEqualTo("answer");
         assertThat(number(span(), SemanticConventions.LLM_TOKEN_COUNT_COMPLETION)).isEqualTo(7);
