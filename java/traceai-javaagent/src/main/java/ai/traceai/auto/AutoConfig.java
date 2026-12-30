@@ -257,5 +257,10 @@ public final class AutoConfig {
         copy.replaceAll((k, v) -> PrivacyCatalog.INSTANCE.credentialName(k) ? "<masked>" : privacy.text(k.equals("FI_BASE_URL") ? safeUrl(v) : v));
         return copy;
     }
-    private static String safeUrl(String value) { try { java.net.URI u = java.net.URI.create(value); return new java.net.URI(u.getScheme(), null, u.getHost(), u.getPort(), u.getPath(), null, null).toString(); } catch (Exception ignored) { return "<invalid URL>"; } }
+    /** A plain host name and port, behind any user information: how java.net.URI leaves a host with an underscore. */
+    private static final java.util.regex.Pattern PLAIN_HOST = java.util.regex.Pattern.compile("(?:.*@)?([A-Za-z0-9._-]+(?::[0-9]{1,5})?)");
+    private static String safeUrl(String value) { try { java.net.URI u = java.net.URI.create(value);
+        var plain = PLAIN_HOST.matcher(String.valueOf(u.getRawAuthority()));
+        if (u.getHost() == null && u.getRawAuthority() != null && plain.matches()) return new java.net.URI(u.getScheme(), plain.group(1), u.getPath(), null, null).toString();
+        return new java.net.URI(u.getScheme(), null, u.getHost(), u.getPort(), u.getPath(), null, null).toString(); } catch (Exception ignored) { return "<invalid URL>"; } }
 }

@@ -201,6 +201,9 @@ class CatalogAndConfigurationTest {
         assertEquals("<masked>", config.masked().get("FI_API_KEY")); assertEquals("<masked>", config.masked().get("FI_SECRET_KEY"));
         assertEquals("http://127.0.0.1:1/public", AutoConfig.resolve(Map.of("base_url", "http://127.0.0.1:1/public?token=QUERY_PRIVATE#FRAGMENT_PRIVATE"), Map.of()).masked().get("FI_BASE_URL"));
         assertEquals("<invalid URL>", AutoConfig.resolve(Map.of("base_url", "http://[invalid"), Map.of()).masked().get("FI_BASE_URL"));
+        for (String user : List.of("", "john.doe:s3cret-pass@"))
+            assertEquals("http://otel_collector:4318/base", AutoConfig.resolve(Map.of("base_url", "http://" + user + "otel_collector:4318/base?token=q"), Map.of()).masked().get("FI_BASE_URL"));
+        assertEquals("<invalid URL>", AutoConfig.resolve(Map.of("base_url", "http://otel_collector:s3cret-pass"), Map.of()).masked().get("FI_BASE_URL"));
     }
     @Test void commentScannerRespectsBasicAndLiteralStringBoundaries() {
         for (String assignment : List.of("api_key = 'SIMPLE#API_81973264'", "api_key = 'LITERAL\\#API_81973264'", "api_key = 'LITERAL_END\\'", "api_key = 'LITERAL\"#API_81973264'", "api_key = \"BASIC'#API_81973264\"", "api_key = \"BASIC\\\"#API_81973264\"", "api_key = \"BASIC_END\\\\\"")) {

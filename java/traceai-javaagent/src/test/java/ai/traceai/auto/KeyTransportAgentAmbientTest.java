@@ -92,6 +92,14 @@ class KeyTransportAgentAmbientTest {
         for (String value : List.of(API, SECRET, "other")) assertFalse(err.toString().contains(value));
     }
 
+    @Test void aStartupRefusedBecausePlaintextIsOffNamesTheSetting() {
+        TraceAIAuto.resetForTest();
+        TraceAIAuto.start(Map.of("api_key", API, "secret_key", SECRET, "base_url", "http://collector.internal:4318"), null, Map.of("FI_ALLOW_INSECURE_HTTP", "0"));
+        assertFalse(TraceAIAuto.runtimeInstalled());
+        assertTrue(err.toString().contains("FI_ALLOW_INSECURE_HTTP"), err.toString());
+        for (String value : List.of(API, SECRET, "collector.internal")) assertFalse(err.toString().contains(value));
+    }
+
     @Test void numericAndTrailingDotLoopbackSpellingsAreOtherHostsInTheAgentToo() {
         for (String host : List.of("127.1", "0x7f.0.0.1", "2130706433", "0177.0.0.1", "127.0.0.1.")) {
             String base = "http://" + host + ":4318";
