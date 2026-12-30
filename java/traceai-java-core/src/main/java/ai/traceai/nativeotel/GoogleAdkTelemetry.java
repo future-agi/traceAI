@@ -1,12 +1,13 @@
 package ai.traceai.nativeotel;
 
+import ai.traceai.CollectorExporter;
+import ai.traceai.KeyTransport;
 import ai.traceai.TracesUrl;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.context.Context;
-import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.ReadWriteSpan;
@@ -15,8 +16,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
-import java.net.URI;
-import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
@@ -43,20 +43,12 @@ public final class GoogleAdkTelemetry {
             requireValue(apiKey, "FI_API_KEY");
             requireValue(secretKey, "FI_SECRET_KEY");
             requireValue(projectName, "FI_PROJECT_NAME");
-            requireAddress(baseUrl, "FI_BASE_URL");
+            target(baseUrl);
         }
 
-        private static void requireAddress(String address, String name) {
-            URI uri;
-            try {
-                uri = URI.create(address);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException(name + " must be an absolute HTTP(S) base URL");
-            }
-            if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                    || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
-                throw new IllegalArgumentException(name + " must be an absolute HTTP(S) base URL without credentials or fragment");
-            }
+        /** The approved collector: the same rule as in the rest of traceAI Java. A refusal says why and shows no value. */
+        private static KeyTransport.Target target(String baseUrl) {
+            return TracesUrl.check(baseUrl, true, System.getenv(), false);
         }
 
         /** Reads the FI destination variables (FI_TRACES_URL, else FI_BASE_URL, names the collector); none are logged. */
@@ -65,16 +57,18 @@ public final class GoogleAdkTelemetry {
         }
 
         static Config fromEnv(java.util.function.Function<String, String> env) {
-            // Checked here first, so that an error names the variable.
-            String traces = TracesUrl.base(env.apply(TracesUrl.VARIABLE));
-            if (traces != null) requireAddress(traces, TracesUrl.VARIABLE);
-            return new Config(TracesUrl.fromEnvironment(env), env.apply("FI_API_KEY"),
-                    env.apply("FI_SECRET_KEY"), env.apply("FI_PROJECT_NAME"));
+            String baseUrl = TracesUrl.fromEnvironment(env);
+            requireValue(baseUrl, "FI_BASE_URL");
+            // Checked here first, so that an error names FI_TRACES_URL when the address comes from it.
+            String setting = env.apply(KeyTransport.ALLOW_INSECURE_SETTING);
+            TracesUrl.check(baseUrl, env.apply(TracesUrl.VARIABLE), true,
+                    setting == null ? Map.of() : Map.of(KeyTransport.ALLOW_INSECURE_SETTING, setting), false);
+            return new Config(baseUrl, env.apply("FI_API_KEY"), env.apply("FI_SECRET_KEY"), env.apply("FI_PROJECT_NAME"));
         }
 
-        /** Full OTLP/HTTP trace endpoint, including the Future AGI path. A query stays behind it. */
+        /** Full OTLP/HTTP trace endpoint, including the Future AGI path, without a user name and password. A query stays behind it. */
         public String tracesEndpoint() {
-            return TracesUrl.endpoint(baseUrl);
+            return target(baseUrl).endpoint("/tracer/v1/traces").toString();
         }
 
         @Override
@@ -97,13 +91,8 @@ public final class GoogleAdkTelemetry {
     /** Registers one owned SDK and OTLP/HTTP exporter, before any ADK code runs. */
     public static OpenTelemetrySdk register(Config config) {
         Objects.requireNonNull(config, "config");
-        return register(config, OtlpHttpSpanExporter.builder()
-                .setEndpoint(config.tracesEndpoint())
-                .addHeader("X-Api-Key", config.apiKey())
-                .addHeader("X-Secret-Key", config.secretKey())
-                .setCompression("none")
-                .setTimeout(Duration.ofSeconds(10))
-                .build());
+        return register(config, CollectorExporter.create(
+                Config.target(config.baseUrl()), config.apiKey(), config.secretKey(), config.projectName()));
     }
 
     /** Registers an SDK that owns the supplied exporter, using the environment privacy setting. */
