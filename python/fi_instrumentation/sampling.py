@@ -69,18 +69,29 @@ def _extract_contact_id(
     attributes: Optional[Mapping[str, object]],
     contact_attribute: str,
 ) -> Optional[str]:
-    if attributes:
-        raw = attributes.get(contact_attribute)
-        if raw is not None:
-            text = str(raw).strip()
-            if text:
-                return text
-    ctx_val = get_value(contact_attribute, context=parent_context)
-    if ctx_val is not None:
-        text = str(ctx_val).strip()
+    candidates = (
+        (attributes or {}).get(contact_attribute),
+        get_value(contact_attribute, context=parent_context),
+        _parent_attributes(parent_context).get(contact_attribute),
+    )
+    for candidate in candidates:
+        text = "" if candidate is None else str(candidate).strip()
         if text:
             return text
     return None
+
+
+def _parent_attributes(parent_context: Optional[Context]) -> Mapping[str, object]:
+    """Attributes of the local parent span; empty for a root span or a remote parent."""
+    return getattr(get_current_span(parent_context), "attributes", None) or {}
+
+
+def _is_bucket(value: object) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value < SAMPLE_BUCKET_MODULUS
+    )
 
 
 class ContactSampler(Sampler):
@@ -222,6 +233,10 @@ class SampleBucketSpanProcessor(SpanProcessor):
                 SAMPLE_BUCKET_ATTRIBUTE,
                 contact_sample_bucket(contact_id, salt=self._salt),
             )
+            return
+        parent_bucket = _parent_attributes(parent_context).get(SAMPLE_BUCKET_ATTRIBUTE)
+        if _is_bucket(parent_bucket):
+            span.set_attribute(SAMPLE_BUCKET_ATTRIBUTE, parent_bucket)
         elif self._fallback_to_trace_id:
             span_ctx = span.get_span_context()
             if span_ctx is not None and span_ctx.trace_id:
@@ -278,6 +293,11 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             while len(self._inflight_buckets) > _MAX_INFLIGHT_BUCKETS:
                 self._inflight_buckets.popitem(last=False)
 
+    def _parent_bucket(self, parent_context: Optional[Context]) -> Optional[int]:
+        parent_ctx = get_current_span(parent_context).get_span_context()
+        with self._bucket_lock:
+            return self._inflight_buckets.get((parent_ctx.trace_id, parent_ctx.span_id))
+
     def _pop_remembered_bucket(self, span: ReadableSpan) -> Optional[int]:
         span_ctx = span.get_span_context()
         if span_ctx is None or not span_ctx.trace_id or not span_ctx.span_id:
@@ -299,7 +319,9 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             bucket: Optional[int] = None
             if contact_id is not None:
                 bucket = contact_sample_bucket(contact_id, salt=self._salt)
-            elif self._fallback_to_trace_id:
+            else:
+                bucket = self._parent_bucket(parent_context)
+            if bucket is None and self._fallback_to_trace_id:
                 span_ctx = span.get_span_context()
                 if span_ctx is not None and span_ctx.trace_id:
                     bucket = contact_sample_bucket(
@@ -326,11 +348,7 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             return remembered
         if not self._salt and self._contact_attribute == DEFAULT_CONTACT_ATTRIBUTE:
             existing = attrs.get(SAMPLE_BUCKET_ATTRIBUTE)
-            if (
-                isinstance(existing, int)
-                and not isinstance(existing, bool)
-                and 0 <= existing < SAMPLE_BUCKET_MODULUS
-            ):
+            if _is_bucket(existing):
                 return existing
         if self._fallback_to_trace_id:
             span_ctx = span.get_span_context()
@@ -360,6 +378,11 @@ class ContactFilteringSpanProcessor(SpanProcessor):
         remembered = self._pop_remembered_bucket(span)
         if self._should_export(span, remembered):
             self._delegate.on_end(span)
+            return
+        # A delegate that tracks open spans (fi_instrumentation's SimpleSpanProcessor) saw this one start.
+        stop_tracking = getattr(self._delegate, "stop_tracking", None)
+        if callable(stop_tracking):
+            stop_tracking(span)
 
     def shutdown(self) -> None:
         with self._bucket_lock:
