@@ -3,7 +3,7 @@ from abc import ABC
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from enum import Enum
-from inspect import getattr_static, signature
+from inspect import getattr_static, iscoroutinefunction, signature
 from logging import getLogger
 from typing import (
     TYPE_CHECKING,
@@ -136,12 +136,30 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
             self._patch(
                 dspy.Retrieve, "forward", _RetrieverForwardWrapper, callback=callback
             )
+            self._patch_native_engine()
 
         # DSPy does not emit callbacks for these two components. Only these
         # supplemental patches produce spans on callback-capable releases.
         self._patch(getattr(dspy, "ColBERTv2", None), "__call__", _RetrieverModelCallWrapper)
         self._patch(getattr(dspy, "Embedder", None), "__call__", _EmbedderCallWrapper)
         self._patch(getattr(dspy, "Embedder", None), "acall", _AsyncEmbedderCallWrapper)
+
+    def _patch_native_engine(self) -> None:
+        """Read the token usage of the requests DSPy sends without LiteLLM."""
+        from traceai_dspy import _usage
+
+        for cls in _usage.native_engine_classes():
+            is_async = iscoroutinefunction(cls.complete)
+            self._patch(
+                cls,
+                "complete",
+                _usage.AsyncCompleteWrapper if is_async else _usage.CompleteWrapper,
+            )
+            self._patch(
+                cls,
+                "stream",
+                _usage.AsyncStreamWrapper if is_async else _usage.StreamWrapper,
+            )
 
     def _patch_callback_class(self, cls: type) -> None:
         from traceai_dspy._context import callback_methods
