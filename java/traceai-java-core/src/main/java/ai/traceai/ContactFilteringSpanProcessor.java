@@ -85,8 +85,11 @@ public final class ContactFilteringSpanProcessor implements SpanProcessor {
     public void onStart(Context parentContext, ReadWriteSpan span) {
         if (span.isRecording()) {
             Attributes attrs = span.toSpanData().getAttributes();
-            String contactId = ContactSampling.extractContactIdOrParents(
+            String contactId = ContactSampling.extractContactId(
                     parentContext, attrs, contactAttribute, contextKey);
+            if (contactId == null) {
+                contactId = ContactSampling.parentContactId(parentContext, contactAttribute);
+            }
             Integer bucket = contactId != null
                     ? Integer.valueOf(ContactSampling.contactSampleBucket(contactId, salt)) : parentBucket(parentContext);
             if (bucket == null && fallbackToTraceId) {

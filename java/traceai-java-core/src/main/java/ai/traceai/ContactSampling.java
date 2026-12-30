@@ -127,16 +127,12 @@ public final class ContactSampling {
         return null;
     }
 
-    /** The contact of the span itself, or else the one its local parent span carries. */
-    static String extractContactIdOrParents(
-            Context parentContext,
-            Attributes attributes,
-            String contactAttribute,
-            ContextKey<String> contextKey) {
-        String own = extractContactId(parentContext, attributes, contactAttribute, contextKey);
-        if (own != null) {
-            return own;
-        }
+    /**
+     * The contact that the local parent span carries, or null. For the span processors only:
+     * {@link ContactSampler} must not look at the parent, because its root may be sampled by the
+     * trace ID already, and the children have to follow that decision.
+     */
+    static String parentContactId(Context parentContext, String contactAttribute) {
         ReadableSpan parent = localParent(parentContext);
         return parent == null ? null : extractFromAttributes(parent.toSpanData().getAttributes(), contactAttribute);
     }

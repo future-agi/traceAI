@@ -8,6 +8,7 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -90,39 +91,65 @@ class ContactSamplingWholeTraceTest {
         try (var provider = SdkTracerProvider.builder()
                 .addSpanProcessor(new SampleBucketSpanProcessor())
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
-            threeLevels(provider.get("test"), 10, false);
+            threeLevels(provider.get("test"), 10, true);
             assertThat(traces()).hasSize(10);
             for (List<SpanData> trace : traces().values()) {
                 SpanData root = trace.stream().filter(s -> s.getName().equals("root")).findFirst().orElseThrow();
                 String contact = ContactSampling.extractFromAttributes(root.getAttributes(), "session.id");
-                // The root started before its contact was known, so it carries the trace ID bucket.
-                assertThat(root.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY))
-                        .isEqualTo((long) ContactSampling.contactSampleBucket(root.getTraceId()));
-                assertThat(trace.stream().filter(s -> s != root))
-                        .hasSize(2)
-                        .allSatisfy(s -> assertThat(s.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY))
+                assertThat(trace).hasSize(3).allSatisfy(s ->
+                        assertThat(s.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY))
                                 .isEqualTo((long) ContactSampling.contactSampleBucket(contact)));
             }
         }
     }
 
+    @Test
+    void bucketProcessorGivesOneBucketToATraceWhoseRootGetsTheContactLate() {
+        try (var provider = SdkTracerProvider.builder()
+                .addSpanProcessor(new SampleBucketSpanProcessor())
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            threeLevels(provider.get("test"), 10, false);
+            assertThat(traces()).hasSize(10).allSatisfy((traceId, trace) ->
+                    assertThat(trace).hasSize(3).allSatisfy(s ->
+                            assertThat(s.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY))
+                                    .isEqualTo((long) ContactSampling.contactSampleBucket(traceId))));
+        }
+    }
+
+    @Test
+    void bucketProcessorWithoutFallbackUsesTheLateContactOfTheParent() {
+        try (var provider = SdkTracerProvider.builder()
+                .addSpanProcessor(new SampleBucketSpanProcessor("session.id", "", false, null))
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            threeLevels(provider.get("test"), 1, false);
+            long expected = ContactSampling.contactSampleBucket("root-only-0");
+            assertThat(exporter.getFinishedSpanItems()).hasSize(3).allSatisfy(s ->
+                    assertThat(s.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY))
+                            .isEqualTo(s.getName().equals("root") ? null : Long.valueOf(expected)));
+        }
+    }
+
     @ParameterizedTest
-    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
-    void samplerKeepsOrDropsWholeTracesWhenOnlyTheRootNamesTheContact(boolean fallbackToTraceId, boolean contactAtStart) {
+    @ValueSource(booleans = {true, false})
+    void aContactSamplerOnItsOwnDecidesOnATraceWithALateContactByTheTraceId(boolean fallbackToTraceId) {
         var sampler = new ContactSampler(0.5, null, "", fallbackToTraceId, true, null);
         try (var provider = SdkTracerProvider.builder().setSampler(sampler)
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
-            threeLevels(provider.get("test"), TRACES, contactAtStart);
-            if (contactAtStart) {
-                assertThat(traces()).hasSize(expectedKept(TRACES));
-            }
-            // Without a contact at its start the root is decided by its trace ID, or dropped without the fallback.
-            assertThat(traces().isEmpty()).isEqualTo(!contactAtStart && !fallbackToTraceId);
-            assertThat(traces().values()).allSatisfy(trace -> {
-                assertThat(trace).hasSize(3);
-                assertThat(trace.stream().map(s -> s.getAttributes().get(ContactSampling.SAMPLE_BUCKET_KEY)).distinct())
-                        .hasSize(1);
-            });
+            threeLevels(provider.get("test"), TRACES, false);
+            assertThat(traces().isEmpty()).isEqualTo(!fallbackToTraceId);
+            assertThat(traces().values()).allSatisfy(trace -> assertThat(trace).hasSize(3));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aParentBasedContactSamplerKeepsOrDropsWholeTraces(boolean fallbackToTraceId) {
+        var sampler = Sampler.parentBased(new ContactSampler(0.5, null, "", fallbackToTraceId, true, null));
+        try (var provider = SdkTracerProvider.builder().setSampler(sampler)
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            threeLevels(provider.get("test"), TRACES, true);
+            assertThat(traces()).hasSize(expectedKept(TRACES));
+            assertThat(traces().values()).allSatisfy(trace -> assertThat(trace).hasSize(3));
         }
     }
 
