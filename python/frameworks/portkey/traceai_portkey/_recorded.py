@@ -3,6 +3,7 @@
 import sys
 from contextlib import contextmanager
 from functools import wraps
+from threading import get_ident
 from typing import Any, Callable, Iterator
 
 from opentelemetry.context import attach, detach, get_value, set_value
@@ -20,7 +21,8 @@ def recorded_request() -> Iterator[None]:
     for name in ("OpenAI", "AsyncOpenAI"):
         if client := getattr(openai, name, None):
             _skip_recorded_requests(vars(client).get("request"))
-    request = {"running": True}
+    # LiteLLM names the only thread of a request, because it starts callbacks in others.
+    request = {"running": True, "thread": None}
     token = attach(set_value(_KEY, request))
     try:
         yield
@@ -32,7 +34,7 @@ def recorded_request() -> Iterator[None]:
 
 def is_recorded() -> bool:
     request = get_value(_KEY)
-    return bool(request and request["running"])
+    return bool(request and request["running"] and request["thread"] in (None, get_ident()))
 
 
 def _skip_recorded_requests(function: Any) -> None:

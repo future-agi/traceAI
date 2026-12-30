@@ -2,6 +2,7 @@
 
 from contextvars import copy_context
 from functools import partial
+from threading import Thread
 
 import litellm
 import pytest
@@ -140,6 +141,47 @@ def test_model_request_of_a_callback_is_recorded(instrument):  # noqa: F811
         callbacks[0]()
     models = [span.attributes["gen_ai.request.model"] for span in exporter.get_finished_spans()]
     assert models == ["m", "judge"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_model_requests_of_a_callback_thread_are_recorded_during_the_call(
+    instrument, monkeypatch, streaming  # noqa: F811
+):
+    """LiteLLM starts a success callback in another thread before a synchronous call returns."""
+    monkeypatch.setattr(OpenAI, "request", lambda self: response())
+    integration = ReleasedIntegration()
+    wrap_function_wrapper(OpenAI, "request", integration)
+    client = object.__new__(OpenAI)
+
+    def callback():
+        client.request()
+        litellm.completion(model="judge", messages=MESSAGES)
+
+    def provider_work():
+        client.request()
+        thread = Thread(target=copy_context().run, args=(callback,))
+        thread.start()
+        thread.join()
+
+    def completion(**kwargs):
+        if kwargs["model"] == "judge":
+            return response()
+        if streaming:
+            return stream()
+        provider_work()
+        return response()
+
+    def stream():
+        yield response()
+        provider_work()
+
+    with instrument(completion=completion) as (exporter, _):
+        result = litellm.completion(model="m", messages=MESSAGES, stream=streaming)
+        if streaming:
+            assert len(list(result)) == 1
+    models = [span.attributes["gen_ai.request.model"] for span in exporter.get_finished_spans()]
+    assert models == ["judge", "m"]
+    assert integration.recorded == 1
 
 
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811

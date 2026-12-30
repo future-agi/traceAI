@@ -4,6 +4,7 @@ import weakref
 from contextlib import contextmanager
 from enum import Enum
 from functools import wraps
+from threading import get_ident
 from typing import (
     Any,
     AsyncIterator,
@@ -879,7 +880,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            with _provider_context(span):
+            with _provider_context(span, get_ident()):
                 result = original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__next__"):
@@ -992,12 +993,12 @@ def _observe(function, *args):
 
 
 @contextmanager
-def _provider_context(span):
+def _provider_context(span, thread=None):
     # Keep a span current only during provider work, never across a yielded chunk.
     # Nested LiteLLM/OpenAI instrumentation passes over the same request.
     with trace_api.use_span(
         span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-    ), recorded_request():
+    ), recorded_request(thread):
         yield
 
 
@@ -1245,7 +1246,7 @@ class StreamingIteratorWrapper(_StreamWrapper):
             # event); anything the provider still yields passes through.
             return next(self.__wrapped__)
         try:
-            with _provider_context(self.span):
+            with _provider_context(self.span, get_ident()):
                 chunk = next(self.__wrapped__)
         except StopIteration:
             self._finish()
@@ -1265,7 +1266,7 @@ class StreamingIteratorWrapper(_StreamWrapper):
         try:
             close = _stream_close_method(self.__wrapped__)
             if close is not None:
-                with _provider_context(self.span):
+                with _provider_context(self.span, get_ident()):
                     close()
         except BaseException as error:
             self._finish(error)

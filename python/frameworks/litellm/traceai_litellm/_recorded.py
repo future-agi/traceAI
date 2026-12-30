@@ -2,7 +2,8 @@
 
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Callable, Iterator
+from threading import get_ident
+from typing import Any, Callable, Iterator, Optional
 
 from openai import AsyncOpenAI, OpenAI
 from openai.resources.chat.completions import AsyncCompletions, Completions
@@ -22,11 +23,16 @@ _CLIENT_METHODS = (
 
 
 @contextmanager
-def recorded_request() -> Iterator[None]:
-    """Run the provider work of a request that already has its span."""
+def recorded_request(thread: Optional[int] = None) -> Iterator[None]:
+    """Run the provider work of a request that already has its span.
+
+    A synchronous request names its thread, because LiteLLM starts callbacks in another
+    thread, with a copy of the context, before the request returns. The work of an async
+    request can move between threads.
+    """
     for client, method in _CLIENT_METHODS:
         _skip_recorded_requests(vars(client).get(method))
-    request = {"running": True}
+    request = {"running": True, "thread": thread}
     token = attach(set_value(_KEY, request))
     try:
         yield
@@ -38,7 +44,7 @@ def recorded_request() -> Iterator[None]:
 
 def is_recorded() -> bool:
     request = get_value(_KEY)
-    return bool(request and request["running"])
+    return bool(request and request["running"] and request["thread"] in (None, get_ident()))
 
 
 def _skip_recorded_requests(function: Any) -> None:
