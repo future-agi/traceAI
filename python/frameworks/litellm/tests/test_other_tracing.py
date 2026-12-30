@@ -184,6 +184,38 @@ def test_model_requests_of_a_callback_thread_are_recorded_during_the_call(
     assert integration.recorded == 1
 
 
+@pytest.mark.asyncio
+async def test_async_request_in_another_thread_and_a_callback_there(
+    instrument, monkeypatch  # noqa: F811
+):
+    """A copy of the context carries provider work. The OpenTelemetry context alone, from its
+    threading integration, reaches callbacks too."""
+    monkeypatch.setattr(OpenAI, "request", lambda self: response())
+    integration = ReleasedIntegration()
+    wrap_function_wrapper(OpenAI, "request", integration)
+    client = object.__new__(OpenAI)
+    recorded = []
+
+    def in_thread(function, *args):
+        thread = Thread(target=function, args=args)
+        thread.start()
+        thread.join()
+        recorded.append(integration.recorded)
+
+    def callback(current):
+        context.attach(current)
+        client.request()
+
+    async def acompletion(**kwargs):
+        in_thread(copy_context().run, client.request)
+        in_thread(callback, context.get_current())
+        return response()
+
+    with instrument(acompletion=acompletion):
+        await litellm.acompletion(model="m", messages=MESSAGES)
+    assert recorded == [0, 1]
+
+
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811
     with instrument(
         completion=lambda **kwargs: response(),

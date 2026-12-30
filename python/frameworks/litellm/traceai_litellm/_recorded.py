@@ -1,6 +1,7 @@
 """One span per model request, without turning off any other tracing."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from threading import get_ident
 from typing import Any, Callable, Iterator, Optional
@@ -12,6 +13,7 @@ from wrapt import FunctionWrapper
 
 # A plain string and not create_key(): traceAI-portkey sets and reads the same mark.
 _KEY = "traceai_recorded_model_request"
+_HOLDER = ContextVar(_KEY)
 
 # What the traceAI integrations of the OpenAI client wrap.
 _CLIENT_METHODS = (
@@ -26,25 +28,33 @@ _CLIENT_METHODS = (
 def recorded_request(thread: Optional[int] = None) -> Iterator[None]:
     """Run the provider work of a request that already has its span.
 
-    A synchronous request names its thread, because LiteLLM starts callbacks in another
-    thread, with a copy of the context, before the request returns. The work of an async
-    request can move between threads.
+    LiteLLM starts callbacks in other threads before the request returns. A synchronous
+    request names its thread, because LiteLLM gives its callbacks a copy of the context.
+    The work of an async request can move between threads with a copy of the context, but
+    its callbacks get at most the OpenTelemetry context, from the threading integration.
     """
     for client, method in _CLIENT_METHODS:
         _skip_recorded_requests(vars(client).get(method))
-    request = {"running": True, "thread": thread}
+    request = {"running": True, "thread": thread, "holder": _HOLDER}
     token = attach(set_value(_KEY, request))
+    _HOLDER.set(request)
     try:
         yield
     finally:
         # Callbacks keep a copy of the context. Their own model requests are not this one.
         request["running"] = False
+        _HOLDER.set(None)
         detach(token)
 
 
 def is_recorded() -> bool:
     request = get_value(_KEY)
-    return bool(request and request["running"] and request["thread"] in (None, get_ident()))
+    return bool(
+        request
+        and request["running"]
+        and request["thread"] in (None, get_ident())
+        and request["holder"].get(None) is request
+    )
 
 
 def _skip_recorded_requests(function: Any) -> None:

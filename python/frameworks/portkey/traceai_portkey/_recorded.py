@@ -2,6 +2,7 @@
 
 import sys
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from threading import get_ident
 from typing import Any, Callable, Iterator
@@ -11,6 +12,7 @@ from wrapt import FunctionWrapper
 
 # A plain string and not create_key(): traceAI-litellm sets and reads the same mark.
 _KEY = "traceai_recorded_model_request"
+_HOLDER = ContextVar(_KEY)
 
 
 @contextmanager
@@ -22,19 +24,27 @@ def recorded_request() -> Iterator[None]:
         if client := getattr(openai, name, None):
             _skip_recorded_requests(vars(client).get("request"))
     # LiteLLM names the only thread of a request, because it starts callbacks in others.
-    request = {"running": True, "thread": None}
+    request = {"running": True, "thread": None, "holder": _HOLDER}
     token = attach(set_value(_KEY, request))
+    _HOLDER.set(request)
     try:
         yield
     finally:
         # A copy of the context can live on. Later model requests are not this one.
         request["running"] = False
+        _HOLDER.set(None)
         detach(token)
 
 
 def is_recorded() -> bool:
     request = get_value(_KEY)
-    return bool(request and request["running"] and request["thread"] in (None, get_ident()))
+    return bool(
+        request
+        and request["running"]
+        and request["thread"] in (None, get_ident())
+        # The threading integration carries only the OpenTelemetry context to other work.
+        and request["holder"].get(None) is request
+    )
 
 
 def _skip_recorded_requests(function: Any) -> None:
