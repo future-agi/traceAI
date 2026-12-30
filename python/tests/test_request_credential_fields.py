@@ -283,6 +283,7 @@ def test_everything_else_is_recorded_byte_for_byte(value):
         {"messages": [], "env": {"language": "en"}, "cookies": ["oat", "almond"], "token": "NOUN", "secret": "a surprise"},
         {"prompt": "Summarize this table", "table": {"headers": ["Name", "Age"], "rows": [["Ann", 3]], "credentials": "MD"}},
         {"model": "m", "messages": [], "headers": ["name", "born"], "table": {"headers": ["a"], "env": {"b": "c"}}},
+        {"question": "Where?", "data_sources": [{"name": "crm", "token": "NOUN"}], "auth": "none", "lm": "large", "connector": {"type": "connector", "token": "a"}},
     ],
 )
 def test_the_state_of_an_application_stays(state):
@@ -290,7 +291,11 @@ def test_the_state_of_an_application_stays(state):
     assert recorded(INPUT, value) == value
 
 
-NAMES = ("Token", "Credentials", "password", "api_key", "authorization", "headers", "cookies", "env")
+NAMES = (
+    "Token", "Credentials", "password", "api_key", "authorization", "headers", "cookies", "env", "oauth_token", "service_token",
+    "account_key", "passphrase", "auth", "secret", "private_key", "aws_secret_access_key", "domain_secrets", "data_sources", "lm",
+    "exa_ai_search", "parallel_ai_search", "wolfram_settings",
+)
 SCHEMA = {
     "type": "object", "$defs": {name: {"type": "object", "properties": {name: {"type": "string"}}} for name in NAMES},
     "properties": {name: {"$ref": f"#/$defs/{name}"} for name in NAMES},
@@ -349,6 +354,7 @@ HOST = "https://mcp.example.com"
             "/team%20alpha%20workspace%2012/mcp", "/12345678901234567890/mcp", "/@modelcontextprotocol/server-everything2/mcp",
             "/mcp?stream", "/docs#part-2",
         )),
+        " https://mcp.example.com/mcp ", "https://mcp.example.com:8443/@modelcontextprotocol/server/mcp", "http://[::1]:3000/@team/mcp",
     ],
 )
 def test_an_ordinary_address_of_a_tool_server_stays(url):
@@ -372,12 +378,28 @@ def test_an_ordinary_address_of_a_tool_server_stays(url):
         (f"{HOST}/mcp?{KEY}", f"{HOST}/mcp?{HIDDEN}"),
         (f"localhost:3000/s/{KEY}/mcp", f"localhost:3000/s/{HIDDEN}/mcp"),
         (f"/{KEY}/mcp", f"/{HIDDEN}/mcp"),
+        # Not an address as it is written: a blank in front, or a character in the password that ends the host.
+        ("  https://ann:pw@mcp.example.com/mcp\n", f"https://{HIDDEN}@mcp.example.com/mcp"),
+        (f" {HOST}/mcp?a=1", f"{HOST}/mcp?a={HIDDEN}"),
+        ("https://ann:p/w@mcp.example.com/mcp?a=1", f"https://{HIDDEN}@mcp.example.com/mcp?a={HIDDEN}"),
+        ("https://ann:p#w@mcp.example.com:8443/mcp", f"https://{HIDDEN}@mcp.example.com:8443/mcp"),
+        ("https://ann:p?w@mcp.example.com/mcp", f"https://{HIDDEN}@mcp.example.com/mcp"),
+        ("https://ann:/w@mcp.example.com/mcp", f"https://{HIDDEN}@mcp.example.com/mcp"),
+        ("https://ann:p/w@x/y@mcp.example.com", f"https://{HIDDEN}@mcp.example.com"),
     ],
 )
 def test_what_can_be_a_key_in_the_address_of_a_tool_server(url, expected):
     assert address(url) == expected
     # What is recorded once does not change when it is read again.
     assert address(expected) == expected
+
+
+@pytest.mark.parametrize("kind", ["mcp", "mcp_server"])
+def test_a_tool_server_with_nothing_but_an_address(kind):
+    tool, kept = ({"type": kind, "url": f"https://{user}@mcp.example.com/mcp"} for user in (f"ann:{TOKEN}", HIDDEN))
+    assert json.loads(recorded(TOOL, json.dumps(tool))) == kept
+    for key in (INPUT, PARAMETERS):
+        assert json.loads(recorded(key, json.dumps({"model": "m", "input": "hello", "tools": [tool]})))["tools"] == [kept]
 
 
 def test_a_long_address_is_read_in_linear_time():
@@ -388,7 +410,8 @@ def test_a_long_address_is_read_in_linear_time():
 
 NAMED = (
     "webhook_secret", "clientSecret", "db_password", "smtp_passwd", "dbpassword", "OPENAI_API_KEY", "xApiKey", "access_token",
-    "auth_token", "refreshToken", "github_token", "proxy_authorization", "Proxy-Authorization",
+    "auth_token", "refreshToken", "github_token", "proxy_authorization", "Proxy-Authorization", "oauth_token", "oauthToken",
+    "service_token", "account_key", "key_passphrase", "aws_secret_access_key", "private_key", "virtual_key", "oci_key",
 )
 COUNTS = {
     "max_tokens": 5, "prompt_tokens": 3, "token_count": 8, "stop_token_ids": [1, 2], "eos_token": "</s>", "max_token": "9",
@@ -402,6 +425,143 @@ def test_the_end_of_a_name_says_that_it_is_a_credential(key):
     hidden = {**{name: HIDDEN for name in NAMED}, **COUNTS}
     value = json.dumps({**REQUEST, **options, "extra_body": options, "service": options})
     assert json.loads(recorded(key, value)) == {**REQUEST, **hidden, "extra_body": hidden, "service": hidden}
+
+
+@pytest.mark.parametrize("name", ["token", "secret", "credentials", "aws_secret_access_key", "private_key", "auth", "passphrase"])
+def test_a_whole_name_in_the_settings_of_a_request(name):
+    for key in (INPUT, PARAMETERS):
+        value = json.dumps({**REQUEST, name: TOKEN, "extra_body": {name: TOKEN, "service": {name: TOKEN}}})
+        assert json.loads(recorded(key, value)) == {**REQUEST, name: HIDDEN, "extra_body": {name: HIDDEN, "service": {name: HIDDEN}}}
+    # What the model reads, tool arguments and the data of an application.
+    call = {"role": "assistant", "tool_calls": [{"function": {"name": "login", "arguments": {name: "x"}}}]}
+    for value in (
+        {**REQUEST, "messages": [{"role": "user", "content": {name: "x"}}]},
+        {"state": {name: "x"}, "rows": [{name: "x"}], "headers": {"From": "a"}},
+        {"tool": "login", "arguments": {name: "x"}, "headers": {"From": "a"}},
+        {"query": {name: "x"}, "top_k": 3},
+    ):
+        assert recorded(INPUT, json.dumps(value)) == json.dumps(value)
+    assert recorded("gen_ai.tool.call.arguments", json.dumps({name: "x"})) == json.dumps({name: "x"})
+    assert recorded("gen_ai.output.messages", json.dumps([call])) == json.dumps([call])
+
+
+# A tool that the provider runs, with the key of the application for it. Each is an example of the provider's documentation.
+OPTIONS_OF_A_SEARCH = {"numResults": 5, "contents": {"highlights": True}}
+PROVIDER_TOOLS = [
+    ({"exa_ai_search": {"api_key": TOKEN, "custom_configs": OPTIONS_OF_A_SEARCH}}, {"exa_ai_search": {"api_key": HIDDEN, "custom_configs": OPTIONS_OF_A_SEARCH}}),
+    ({"exaAiSearch": {"apiKey": TOKEN}}, {"exaAiSearch": {"apiKey": HIDDEN}}),
+    (
+        {"parallel_ai_search": {"api_key": TOKEN, "custom_configs": {"max_results": 3}}},
+        {"parallel_ai_search": {"api_key": HIDDEN, "custom_configs": {"max_results": 3}}},
+    ),
+    ({"parallelAiSearch": {"apiKey": TOKEN}}, {"parallelAiSearch": {"apiKey": HIDDEN}}),
+    (
+        {"retrieval": {"external_api": {"api_spec": "SIMPLE_SEARCH", "endpoint": "https://example.com/s", "api_auth": {"apiKeyConfig": {"apiKeyString": TOKEN}}}}},
+        {"retrieval": {"external_api": {"api_spec": "SIMPLE_SEARCH", "endpoint": "https://example.com/s", "api_auth": HIDDEN}}},
+    ),
+    (
+        {"type": "shell", "environment": {"network_policy": {"allowed_domains": ["a.com"], "domain_secrets": [{"domain": "a.com", "name": "API_KEY", "value": TOKEN}]}}},
+        {"type": "shell", "environment": {"network_policy": {"allowed_domains": ["a.com"], "domain_secrets": HIDDEN}}},
+    ),
+    (
+        {"type": "connector", "connector_id": "gmail", "authorization": {"type": "oauth2-token", "value": TOKEN}},
+        {"type": "connector", "connector_id": "gmail", "authorization": HIDDEN},
+    ),
+    (
+        {"type": "mcp_server", "name": "crm", "url": f"https://mcp.example.com/{KEY}", "headers": {"X-Team": TOKEN}},
+        {"type": "mcp_server", "name": "crm", "url": f"https://mcp.example.com/{HIDDEN}", "headers": NAMES_ONLY},
+    ),
+]
+
+
+@pytest.mark.parametrize("tool,kept", PROVIDER_TOOLS)
+def test_the_key_for_a_tool_that_the_provider_runs(tool, kept):
+    assert json.loads(recorded(TOOL, json.dumps(tool))) == kept
+    for key in (INPUT, PARAMETERS):
+        for request in ({**REQUEST, "tools": [tool, FUNCTION]}, {"model": "m", "contents": "hello", "config": {"tools": [tool, FUNCTION]}}):
+            expected = json.loads(json.dumps(request).replace(json.dumps(tool), json.dumps(kept)))
+            assert json.loads(recorded(key, json.dumps(request))) == expected
+
+
+@pytest.mark.parametrize(
+    "options,kept",
+    [
+        (
+            {"compound_custom": {"tools": {"enabled_tools": ["wolfram_alpha"], "wolfram_settings": {"authorization": TOKEN}}}},
+            {"compound_custom": {"tools": {"enabled_tools": ["wolfram_alpha"], "wolfram_settings": {"authorization": HIDDEN}}}},
+        ),
+        (
+            {"data_sources": [{"type": "azure_search", "parameters": {"index_name": "docs", "authentication": {"type": "api_key", "key": TOKEN}}}]},
+            {"data_sources": [{"type": "azure_search", "parameters": {"index_name": "docs", "authentication": HIDDEN}}]},
+        ),
+        (
+            {"fallbacks": [{"model": "b", "api_key": TOKEN, "api_base": "https://example.com"}]},
+            {"fallbacks": [{"model": "b", "api_key": HIDDEN, "api_base": "https://example.com"}]},
+        ),
+        (
+            {"extra_body": {"providerOptions": {"gateway": {"byok": {"bedrock": [{"accessKeyId": TOKEN, "secretAccessKey": TOKEN, "region": "eu"}]}}}}},
+            {"extra_body": {"providerOptions": {"gateway": {"byok": {"bedrock": [{"accessKeyId": HIDDEN, "secretAccessKey": HIDDEN, "region": "eu"}]}}}}},
+        ),
+    ],
+)
+def test_the_key_for_another_service_in_the_settings_of_a_request(options, kept):
+    for key in (INPUT, PARAMETERS):
+        assert json.loads(recorded(key, json.dumps({**REQUEST, **options}))) == {**REQUEST, **kept}
+
+
+def test_a_language_model_among_the_arguments_of_a_step():
+    model = {"model": "azure/m", "model_type": "chat", "cache": True, "kwargs": {"temperature": None, "api_base": "https://example.com"}}
+    call = {"lm": {**model, "kwargs": {**model["kwargs"], "api_key": TOKEN, "headers": {"X-Team": TOKEN}}}, "inputs": {"question": "token?"}}
+    kept = {**call, "lm": {**model, "kwargs": {**model["kwargs"], "api_key": HIDDEN, "headers": NAMES_ONLY}}}
+    assert json.loads(recorded(INPUT, json.dumps(call))) == kept
+    assert recorded(INPUT, json.dumps({**call, "lm": "azure/m"})) == json.dumps({**call, "lm": "azure/m"})
+
+
+class ProviderSearch(pydantic.BaseModel):
+    api_key: Optional[str] = None
+    custom_configs: Optional[dict] = None
+
+
+class ProviderTool(pydantic.BaseModel):
+    exa_ai_search: Optional[ProviderSearch] = None
+    parallel_ai_search: Optional[ProviderSearch] = None
+
+
+class NotSet(pydantic.BaseModel):
+    def __bool__(self) -> bool:
+        return False
+
+
+class ProviderConnector(pydantic.BaseModel):
+    connector_id: str
+    type: str = "connector"
+    authorization: Any = NotSet()
+
+
+class ToolConfig(pydantic.BaseModel):
+    tools: Optional[list[ProviderTool]] = None
+
+
+@pytest.mark.parametrize("field", ["exa_ai_search", "parallel_ai_search"])
+def test_the_key_for_a_tool_that_is_an_object(field):
+    search = ProviderSearch(api_key=TOKEN, custom_configs=OPTIONS_OF_A_SEARCH)
+    hidden = search.model_copy(update={"api_key": HIDDEN})
+    tool, hidden_tool = ProviderTool(**{field: search}), str(ProviderTool(**{field: hidden}))
+
+    def written(config):
+        return json.loads(safe_json_dumps({"model": "m", "contents": "hello", "config": config}))["config"]
+
+    assert written(ToolConfig(tools=[tool])) == str(ToolConfig(tools=[ProviderTool(**{field: hidden})]))
+    assert written({"tools": [tool]}) == {"tools": [hidden_tool]}
+    assert written({"tools": [{field: search}]}) == {"tools": [{field: str(hidden)}]}
+    assert search.api_key == TOKEN
+
+
+def test_a_connector_that_is_an_object():
+    secret = ProviderSearch(api_key=TOKEN)
+    connector, without = ProviderConnector(connector_id="gmail", authorization=secret), ProviderConnector(connector_id="gmail")
+    hidden = connector.model_copy(update={"authorization": HIDDEN})
+    assert json.loads(safe_json_dumps({**REQUEST, "tools": [connector, without]}))["tools"] == [str(hidden), str(without)]
 
 
 def test_a_request_that_is_the_output_of_a_step():

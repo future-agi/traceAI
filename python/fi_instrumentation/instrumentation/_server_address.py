@@ -1,7 +1,8 @@
 """The address of a tool server (MCP) as it is recorded, by the same rule as in the TypeScript packages.
 
 User name and password, the values of the query and the parts of the path that look like a key show
-``<redacted>``. The host, an ordinary path, versions, dates and UUIDs stay.
+``<redacted>``. The host, an ordinary path, versions, dates and UUIDs stay. Of a text that is no address,
+such as one with a ``/`` in the password, everything up to the last ``@`` shows ``<redacted>``.
 """
 
 import re
@@ -12,6 +13,7 @@ from .pii_redaction import _API_KEY_RE
 _MARKER = "<redacted>"
 # Scheme, host with the user part, path, query, fragment.
 _ADDRESS = re.compile(r"((?:[a-z][a-z0-9+.-]*:)?[/\\]*)([^/\\?#]*)([^?#]*)(\?[^#]*)?(#.*)?", re.IGNORECASE | re.DOTALL)
+_HOST = re.compile(r"(?:\[[0-9a-f:.]+\]|[^\s:<>\[\]^|%]+)(?::[0-9]{1,5})?", re.IGNORECASE)
 _PART = re.compile(r"[^/\\]+")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _SEPARATORS = re.compile(r"[^A-Za-z0-9]+")
@@ -24,9 +26,20 @@ _ABBREVIATION = re.compile(r"[A-Z]{1,8}")
 
 def without_credentials(address: str) -> str:
     """The address in which only what can be a credential is replaced."""
+    trimmed = address.strip()
+    cleaned = _clean(trimmed)
+    return address if cleaned == trimmed else cleaned
+
+
+def _clean(address: str) -> str:
     scheme, authority, path, query, fragment = _ADDRESS.match(address).groups(default="")
     host = authority[authority.rfind("@") + 1:]
     user = "" if host == authority else f"{_MARKER}@"
+    rest = address[len(scheme):]
+    if "@" in rest[len(authority):] and _HOST.fullmatch(host) is None:
+        # Not an address: a password can contain any character here, so everything up to the last @ can be a part of it.
+        user = f"{_MARKER}@"
+        host, path, query, fragment = _ADDRESS.match("//" + rest[rest.rfind("@") + 1:]).groups(default="")[1:]
     if scheme[-2:] not in ("//", "\\\\", "/\\", "\\/"):
         host = _parts(host)
     return f"{scheme}{user}{host}{_parts(path)}{_pairs(query)}{_pairs(fragment)}"

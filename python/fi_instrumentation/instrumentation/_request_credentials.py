@@ -27,12 +27,14 @@ _NAMED_VALUES = frozenset({
     "extraheaders", "extraquery", "defaultheaders", "defaultquery", "httpheaders", "additionalheaders",
     "additionalqueryparameters",
 })
-_AUTHENTICATION = frozenset({"authconfig", "apiauth"})
-# Objects that describe a connection, or fields the SDK merges into the request.
+_AUTHENTICATION = frozenset({"authconfig", "apiauth", "domainsecrets"})
+# Objects that describe a connection, settings of a tool that the provider runs, or fields the SDK merges into the request.
 _CONNECTIONS = frozenset({
-    "additionalbodyparameters", "additionalkwargs", "asyncclientargs", "clientargs", "clientkwargs", "extrabody",
-    "httpoptions", "mcpservers", "requestoptions", "streamablehttptransport",
+    "additionalbodyparameters", "additionalkwargs", "asyncclientargs", "clientargs", "clientkwargs", "exaaisearch", "extrabody",
+    "httpoptions", "lm", "mcpservers", "parallelaisearch", "requestoptions", "streamablehttptransport", "wolframsettings",
 })
+# The same as a member of a request. In other data they are ordinary words.
+_CONNECTIONS_OF_A_REQUEST = frozenset({"datasources", "headers"})
 # Hidden only as a direct member of a request, a tool server or one of _CONNECTIONS. Elsewhere they are
 # ordinary words: the headers of a mail or of a table.
 _OPTIONS_OF_A_CONNECTION = frozenset({"headers", "cookies", "env"})
@@ -42,11 +44,14 @@ _SERVERS = frozenset({"mcpservers", "streamablehttptransport"})
 
 # A credential by the end of its name. The names of the second group are ordinary words outside a request.
 _KEY_NAME = re.compile(
-    r"(?:api_?keys?(?:_string|_secret)?|proxy_?authorization|.(?:secret|password|passwd)|"
-    r"(?:^|_)(?:access_?key(?:_id)?|secret_?key|private_?key|encryption_?key|signing_?key|subscription_?key|"
-    r"(?:access|ad|api|app|auth|authorization|bearer|bot|client|github|gitlab|hf|id|refresh|session|slack|user)_?token))$"
+    r"(?:api_?keys?(?:_string|_secret)?|proxy_?authorization|.(?:secret|password|passwd|passphrase)|"
+    r"(?:^|_)(?:access_?key(?:_id)?|(?:account|encryption|oci|private|secret|signing|subscription|virtual)_?key|"
+    r"(?:access|ad|api|app|auth|authorization|bearer|bot|client|github|gitlab|hf|id|oauth2?|refresh|service|session|slack|user)"
+    r"_?token))$"
 )
-_CREDENTIAL_WORD = re.compile(r"(?:^|_)(?:credentials?|cookie)$|^(?:authentication|authorization|passwd|password|secret|token)$")
+_CREDENTIAL_WORD = re.compile(
+    r"(?:^|_)(?:credentials?|cookie)$|^(?:auth|authentication|authorization|passphrase|passwd|password|secret|token)$"
+)
 # Which names count: none, those of a key, all of them here, all of them here and further down.
 _NO_NAMES, _KEY_NAMES, _ALL_NAMES, _ALL_LEVELS = 0, 1, 2, 3
 # The marker zero-code start already writes in these places.
@@ -65,8 +70,8 @@ _SCHEMA_TYPES = frozenset({
     "string", "object", "array", "integer", "number", "boolean", "null", "str", "int", "float", "bool", "list", "dict",
 })
 _MAY_HOLD_ONE = re.compile(
-    r'"[\w.\- ]{0,40}(?:headers|query|api_?key|key(?!s|w)|token(?!s)|secret|passw|auth|credential|env|cookie|mcp|server_?url)'
-    r'[\w\- ]{0,24}"\s*:',
+    r'"[\w.\- ]{0,40}(?:headers|query|api_?key|key(?!s|w)|token(?!s)|secret|pass(?:w|phrase)|auth|credential|env|cookie|mcp|server_?url)'
+    r'[\w\- ]{0,24}"\s*:|:\s*"mcp(?:_server)?"',
     re.IGNORECASE,
 )
 _WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -182,7 +187,10 @@ def _is_prepared_request(value: Any) -> bool:
 
 
 def _is_tool_server(fields: Dict[str, Any]) -> bool:
-    return fields.get("type") == "mcp" or "server_url" in fields or "serverUrl" in fields
+    return (
+        fields.get("type") in ("mcp", "mcp_server") or "server_url" in fields or "serverUrl" in fields
+        or (fields.get("type") == "connector" and ("connector_id" in fields or "connectorId" in fields))
+    )
 
 
 def _is_schema(value: Any) -> bool:
@@ -247,7 +255,7 @@ def _clean_fields(fields: Dict[str, Any], names: int, connection: int, depth: in
             servers = list(field.values())
             hidden = _clean(servers, _ALL_LEVELS, _SERVER, depth + 1)
             cleaned[name] = field if hidden is servers else dict(zip(field, hidden))
-        elif folded in _CONNECTIONS or (names and folded == "headers"):
+        elif folded in _CONNECTIONS or (names and folded in _CONNECTIONS_OF_A_REQUEST):
             cleaned[name] = _clean(field, _ALL_LEVELS, _connection_in(folded), depth + 1)
         elif folded == "kwargs":
             # More arguments of the same call, or all of them.
@@ -282,4 +290,5 @@ def _is_mapping(field: Any) -> bool:
 def _is_empty_or_hidden(field: Any) -> bool:
     if isinstance(field, str):
         return not field or _HIDDEN_ALREADY.match(field) is not None
-    return field is None or isinstance(field, (bool, int, float)) or (isinstance(field, (dict, list, tuple)) and not field)
+    # An SDK can have a model of its own for a field that is not set, which is false like an empty list.
+    return field is None or isinstance(field, (bool, int, float)) or ((isinstance(field, (dict, list, tuple)) or _is_model(field)) and not field)

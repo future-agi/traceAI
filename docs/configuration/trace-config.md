@@ -240,14 +240,18 @@ Even with maximum redaction, these are always captured:
 ## What's Never Captured from a Request (Python)
 
 Request fields that can hold credentials keep their name and show `<redacted>`, whatever the settings are. This applies to `input.value`, `raw.input`, `gen_ai.request.parameters`, `llm.invocation_parameters`, the tool definitions (`gen_ai.tool.definitions`, `huggingface.tools`) and, when it holds a prepared request, `output.value`:
-- Connection options, each header or query value on its own: `extra_headers`, `extra_query`, `default_headers`, `default_query`, `http_headers`, `additional_headers`, `additional_query_parameters`, `auth_config` and `api_auth`
+- Connection options, each header or query value on its own: `extra_headers`, `extra_query`, `default_headers`, `default_query`, `http_headers`, `additional_headers`, `additional_query_parameters`, `auth_config`, `api_auth` and `domain_secrets`
 - `headers`, `cookies` and `env` as arguments of a provider call, of a tool server (MCP), or in `extra_body`, `http_options`, `request_options` and `client_args`
-- A key, token, secret or password by the end of its field name, such as `api_key`, `access_token`, `db_password` or `authorization`, also inside `extra_body`
+- A key, token, secret or password by the end of its field name, such as `api_key`, `access_token`, `db_password` or `authorization`, also inside `extra_body` and in the settings of a tool that the provider runs, such as `exa_ai_search`, `parallel_ai_search`, `wolfram_settings`, `data_sources` and a connector, and in the language model (`lm`) of a step
 - In the address of a tool server: the user part, the values of the query, and parts of the path that look like a key
 
-A value under another name, such as `team_code`, is recorded, and so are counts and settings such as `max_tokens`.
+A value under another name, such as `team_code`, is recorded, and so are counts and settings such as `max_tokens`. Of names that end in `token`, these count: access, ad, api, app, auth, authorization, bearer, bot, client, github, gitlab, hf, id, oauth, refresh, service, session, slack and user.
 
 The model, messages, prompts, settings, tool names and schemas stay. So does the data of an application that is not a provider call, such as the `headers` of a mail in the state of a graph; there only the connection options above, tool servers, and keys, tokens and passwords by a name such as `api_key`, `access_token` or `db_password` next to the messages or in `headers` show `<redacted>`.
+
+- The state of an application, or the arguments of a function, with a field `model` next to `messages`, `contents`, `prompt`, `input`, `inputs` or `texts` is read as a provider call: there the values of `headers`, `cookies` and `env` and fields such as `token`, `secret`, `password`, `credentials`, `auth` or `cookie` show `<redacted>` too.
+- An object with `headers` next to `timeout` or `base_url` that is recorded as text is read as the options of an HTTP client: its header values and the values in the query of its `url` show `<redacted>`.
+- The output of a step that returns the state of an application is recorded as it is, also where the input shows `<redacted>`.
 
 ## Best Practices
 
