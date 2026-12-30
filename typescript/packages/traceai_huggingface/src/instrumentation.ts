@@ -78,9 +78,17 @@ interface HFTextGenerationOutput {
   generated_text: string;
 }
 
+interface HFToolCall {
+  id?: string;
+  type?: string;
+  function: { name?: string; arguments?: string };
+}
+
 interface HFChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content?: string | null;
+  tool_calls?: HFToolCall[];
+  tool_call_id?: string;
 }
 
 interface HFChatCompletionInput {
@@ -602,7 +610,8 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         let iterator: AsyncIterator<any> | undefined;
         let complete = false;
         let content = "";
-        const chatMessages = new Map<number, { index: number; role: string; content: string }>();
+        type StreamedMessage = { index: number; role: string; content: string; tool_calls?: HFToolCall[] };
+        const chatMessages = new Map<number, StreamedMessage>();
         try {
           const stream = await context.with(active, () => original.apply(receiver, args));
           iterator = stream[Symbol.asyncIterator]();
@@ -613,9 +622,10 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             if (chat) {
               for (const choice of chunk.choices ?? []) {
                 const index = choice.index ?? 0;
-                const message = chatMessages.get(index) ?? { index, role: "assistant", content: "" };
+                const message: StreamedMessage = chatMessages.get(index) ?? { index, role: "assistant", content: "" };
                 if (choice.delta?.role) message.role = choice.delta.role;
                 message.content += choice.delta?.content ?? "";
+                appendToolCalls(message, choice.delta?.tool_calls);
                 chatMessages.set(index, message);
               }
               span.setAttributes(getUsageAttributes(chunk));
@@ -958,6 +968,23 @@ function safeInput(input: object): object {
   return rest;
 }
 
+/** Joins streamed tool-call fragments; providers send the arguments in pieces. */
+function appendToolCalls(
+  message: { tool_calls?: HFToolCall[] },
+  fragments: Array<HFToolCall & { index?: number }> | undefined,
+): void {
+  if (!Array.isArray(fragments)) return;
+  fragments.forEach((fragment, position) => {
+    const calls = (message.tool_calls ??= []);
+    const index = Math.min(fragment.index ?? position, calls.length);
+    const call = (calls[index] ??= { type: "function", function: { name: "", arguments: "" } });
+    if (fragment.id) call.id = fragment.id;
+    if (fragment.type) call.type = fragment.type;
+    call.function.name += fragment.function?.name ?? "";
+    call.function.arguments += fragment.function?.arguments ?? "";
+  });
+}
+
 /**
  * Gets input message attributes for chat requests (JSON blob)
  */
@@ -967,6 +994,8 @@ function getChatInputMessagesAttributes(request: HFChatCompletionInput): Attribu
     if (message.content) {
       obj.content = message.content;
     }
+    if (message.tool_calls?.length) obj.tool_calls = message.tool_calls;
+    if (message.tool_call_id) obj.tool_call_id = message.tool_call_id;
     return obj;
   });
   return { [SemanticConventions.LLM_INPUT_MESSAGES]: safelyJSONStringify(serialized) ?? "[]" };
@@ -979,6 +1008,7 @@ function getChatOutputMessagesAttributes(response: HFChatCompletionOutput): Attr
   const messages = response.choices.map(choice => {
     const msg: Record<string, unknown> = { index: choice.index, role: choice.message.role };
     if (choice.message.content) msg.content = choice.message.content;
+    if (choice.message.tool_calls?.length) msg.tool_calls = choice.message.tool_calls;
     return msg;
   });
   return { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" };
