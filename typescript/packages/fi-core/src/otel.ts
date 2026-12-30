@@ -464,7 +464,9 @@ function constructFullEndpoint(customEndpoint?: string): string {
         diag.warn(`Using the custom endpoint (${hostClass(customEndpoint)}) as a full URL.`);
         return customEndpoint;
       } else {
-        return `${writtenOrigin(customEndpoint, parsedCustom)}${FI_COLLECTOR_PATH}`;
+        // The query of a full address stays; a base URL has none.
+        const query = parsedCustom.pathname === FI_COLLECTOR_PATH ? parsedCustom.search : "";
+        return `${writtenOrigin(customEndpoint, parsedCustom)}${FI_COLLECTOR_PATH}${query}`;
       }
     } catch (e) {
       if (e instanceof FiKeyRefusal) throw e;
@@ -474,11 +476,13 @@ function constructFullEndpoint(customEndpoint?: string): string {
 
   // FI_TRACES_URL names the trace collector separately from the platform API in
   // FI_BASE_URL (self-hosted Docker installs serve them on different ports). It
-  // is a base URL like FI_BASE_URL, or the full address when it already ends in the
-  // collector path. Platform API calls keep using FI_BASE_URL.
-  const tracesUrl = getEnv("FI_TRACES_URL")?.trim().replace(/\/+$/, "");
+  // is a base URL like FI_BASE_URL, or the full address of the collector: `/v1/traces`
+  // or `/tracer/v1/traces`. A query stays. Platform API calls keep using FI_BASE_URL.
+  const tracesUrl = getEnv("FI_TRACES_URL")?.trim();
   if (tracesUrl) {
-    return tracesUrl.endsWith(FI_COLLECTOR_PATH) ? tracesUrl : `${tracesUrl}${FI_COLLECTOR_PATH}`;
+    const [, origin, path, query = ""] = /^(https?:\/\/[^/?#\\]+)([^?#]*)(\?[^#]*)?/i.exec(tracesUrl) ?? [];
+    if (origin === undefined) return `${tracesUrl.replace(/\/+$/, "")}${FI_COLLECTOR_PATH}`;
+    return `${origin}${path.replace(/\/+$/, "").replace(/(\/tracer)?\/v1\/traces$/, "").replace(/\/+$/, "")}${FI_COLLECTOR_PATH}${query}`;
   }
   // A blank variable counts as not set.
   const baseUrl = getEnv("FI_BASE_URL")?.trim() || undefined;
@@ -543,6 +547,23 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     return super.shutdown();
   }
 }
+/**
+ * An exporter that sends nothing, with a warning, when the HTTP route comes from the environment and its value names
+ * no http(s) host, such as `https://` or `localhost:4318`: the spans must not go to another host. A value that is no
+ * URL at all is an error. Both name the variable, not the value. Undefined when the route can be used.
+ */
+function exporterForUnusableEnvironment(named: string | undefined): SpanExporter | undefined {
+  const variable = ["FI_TRACES_URL", "FI_BASE_URL", "FI_COLLECTOR_ENDPOINT"].find(name => getEnv(name)?.trim());
+  if (variable === undefined || /^https?:\/*[^/]/i.test(getEnv(variable)!.trim())) return undefined;
+  const route = constructFullEndpoint();
+  if (constructFullEndpoint(named) !== route) return undefined;
+  const advice = `the address in ${variable} cannot be used. Set it to an http or https URL.`;
+  try { new URL(route); } catch { throw new Error(`No traces are exported: ${advice}`); }
+  console.warn(`[@traceai/fi-core] No traces are exported: ${advice}`);
+  const nothing: SpanExporter = { export: (_spans, done) => done({ code: ExportResultCode.SUCCESS }), forceFlush: async () => {}, shutdown: async () => {} };
+  privacyDestinations.add(nothing);
+  return nothing;
+}
 /** Construct a privacy-protected FI exporter without registering a provider or doing I/O. */
 export function createSpanExporter(options: ExportPrivacyOptions & {
   endpoint?: string;
@@ -573,7 +594,7 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
   const mark = <T extends object>(built: T): T => (declared ? declareFiRoute(built) : built);
   return options.transport === Transport.GRPC
     ? new GRPCSpanExporter(mark({ ...rest }))
-    : new OTLPHTTPSpanExporter(mark({ ...rest }));
+    : exporterForUnusableEnvironment(resolveTarget(options, false)) ?? new OTLPHTTPSpanExporter(mark({ ...rest }));
 }
 
 // --- TracerProvider ---

@@ -168,6 +168,9 @@ test('the destination follows the environment unless an endpoint is passed', asy
     // A trace address may have a path of its own, or already be the full one.
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/behind/a/path/`})).received, [`${host}/behind/a/path/tracer/v1/traces`]);
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/tracer/v1/traces`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/v1/traces`})).received, [traces]);
+    // This version of the OpenTelemetry exporter sends the path without the query.
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/otel/v1/traces/?tenant=a`})).received, [`${host}/otel/tracer/v1/traces`]);
     assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
     // null and a blank endpoint count as not given.
     for (const endpoint of [null, '', ' ']) {
@@ -185,8 +188,13 @@ test('the destination follows the environment unless an endpoint is passed', asy
     assert.match(refused.stderr, /set FI_ALLOW_INSECURE_HTTP=1\./);
     assert.doesNotMatch(refused.stderr, /example\.com|allowInsecureHttp/);
     assert.deepEqual((await delivered({...publicHost, FI_ALLOW_INSECURE_HTTP: '1'})).received, [`collector.example.com:${port}/tracer/v1/traces`]);
-    const invalid = await delivered({FI_TRACES_URL: 'collector'});
-    assert.match(invalid.stderr, /the address in FI_TRACES_URL cannot be used/);
+    for (const [variable, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', 'https://'],
+      ['FI_BASE_URL', `http://made-up-user:made-up-password@${host}`]]) {
+      const invalid = await delivered({[variable]: address});
+      assert.deepEqual(invalid.received, []);
+      assert.equal(invalid.stderr.split(`the address in ${variable} cannot be used`).length, 2, invalid.stderr);
+      assert.doesNotMatch(invalid.stderr, /made-up/);
+    }
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -195,6 +203,7 @@ test('configuration validates inputs and refuses to replace an existing provider
   assert.throws(() => configure({...options, projectName: ''}), /projectName/);
   assert.throws(() => configure({...options, apiKey: ''}), /FI_API_KEY/);
   assert.throws(() => configure({...options, endpoint: 'http://collector.example/traces'}), /HTTPS/);
+  assert.throws(() => configure({...options, endpoint: new URL('http://collector.example/traces')}), /HTTPS/);
   assert.throws(() => configure({...options, endpoint: 'https://user:password@collector.example/traces'}), /credentials/);
   const existing = new BasicTracerProvider();
   assert.equal(trace.setGlobalTracerProvider(existing), true);

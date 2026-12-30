@@ -322,7 +322,7 @@ export function guardOtlpHttpExporter(exporter: unknown, intended: Intended, all
       const target = written && writtenHref === parameters.url ? written : parameters.url;
       const outcome = guardSend({ transport: "http", target, entries: headerEntries(resolvedHeaders), intended, allowInsecureHttp });
       const dispatcher = dispatcherFor(parameters.url, outcome.tls, httpsProxy, outcome.keys);
-      const url = new URL(parameters.url); url.search = ""; url.hash = ""; url.username = ""; url.password = ""; // the exporter never sent userinfo, and fetch refuses a URL that has it
+      const url = new URL(parameters.url); url.hash = ""; url.username = ""; url.password = ""; // the exporter never sent userinfo, and fetch refuses a URL that has it
       const headers: Record<string, string> = { ...resolvedHeaders };
       const body = parameters.compression === "gzip" ? gzipSync(data) : data;
       if (parameters.compression === "gzip") headers["Content-Encoding"] = "gzip";

@@ -36,7 +36,8 @@ describe("the resolved base URL", () => {
     const collector = "https://traces.test.invalid:4318/tracer/v1/traces";
     expect(resolved({ configFile: file }, env)).toEqual([collector, "environment"]);
     expect(resolved({ configFile: file }, { FI_TRACES_URL: env.FI_TRACES_URL })).toEqual([collector, "environment"]);
-    for (const [suffix, expected] of [["/behind/a/path/", "/behind/a/path/tracer/v1/traces"], ["/tracer/v1/traces", "/tracer/v1/traces"], ["/behind/a/path/tracer/v1/traces/", "/behind/a/path/tracer/v1/traces"]]) {
+    for (const [suffix, expected] of [["/behind/a/path/", "/behind/a/path/tracer/v1/traces"], ["/tracer/v1/traces", "/tracer/v1/traces"], ["/behind/a/path/tracer/v1/traces/", "/behind/a/path/tracer/v1/traces"],
+      ["/v1/traces", "/tracer/v1/traces"], ["/otel/v1/traces/?tenant=a", "/otel/tracer/v1/traces?tenant=a"]]) {
       expect(resolved({ configFile: file }, { FI_TRACES_URL: `https://traces.test.invalid${suffix}` })).toEqual([`https://traces.test.invalid${expected}`, "environment"]);
     }
     expect(resolved({ configFile: file, baseUrl: "https://code.test.invalid" }, env)).toEqual(["https://code.test.invalid", "code"]);
@@ -50,7 +51,8 @@ describe("the resolved base URL", () => {
       expect(resolved({ configFile: join(dir, "missing.toml"), baseUrl }, { FI_BASE_URL: " " })).toEqual(["https://api.futureagi.com", "default"]);
     }
   });
-  test.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_BASE_URL", "collector"], ["FI_TRACES_URL", "http://collector.example.com"]])(
+  test.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_TRACES_URL", "https://"],
+    ["FI_TRACES_URL", "https:///v1/traces"], ["FI_BASE_URL", "collector"], ["FI_BASE_URL", "https://"],["FI_TRACES_URL", "http://collector.example.com"]])(
     "an address in %s that cannot be used (%s) gives a warning that names the variable", async (variable, address) => {
       const stderr = await runInit({ [variable]: address, FI_TEST_CONFIG_FILE: join(dir, "missing.toml") });
       expect(stderr.split("\n").filter(line => line.includes(`No traces are exported: the address in ${variable} cannot be used.`))).toHaveLength(1);

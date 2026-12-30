@@ -17,7 +17,7 @@ Unless noted, precedence is **code option → environment → `futureagi.toml` �
 | `FI_API_KEY` | `apiKey` | Unset; resolved as a pair with the secret key |
 | `FI_SECRET_KEY` | `secretKey` | Unset; required with API key only for the default FI route |
 | `FI_BASE_URL` | `baseUrl` | `https://api.futureagi.com`; base or full collector endpoint. Falls back to the selected project/user profile's `base_url` before the default |
-| `FI_TRACES_URL` | `baseUrl` | Unset; the trace collector when it is separate from the platform API. Wins over `FI_BASE_URL`, the config file and profiles; `baseUrl` in code wins over it. `/tracer/v1/traces` is appended unless the value already ends in it |
+| `FI_TRACES_URL` | `baseUrl` | Unset; the trace collector when it is separate from the platform API. Wins over `FI_BASE_URL`, the config file and profiles; `baseUrl` in code wins over it. A base URL, or the full address of the collector ending in `/v1/traces` or `/tracer/v1/traces`; traces go to `/tracer/v1/traces` in each case |
 | `FI_PROJECT_NAME` | `projectName` | After code/env/file: `OTEL_SERVICE_NAME` → profile `project` → working-directory basename → `DEFAULT_PROJECT_NAME` |
 | `FI_PROJECT_TYPE` | `projectType` | `observe`; `experiment` is opt-in |
 | `FI_INSTRUMENTATIONS` | `instrumentations` | Empty list means all eligible integrations except `http`, which is on only when this list names it; e.g. `openai,wire` |

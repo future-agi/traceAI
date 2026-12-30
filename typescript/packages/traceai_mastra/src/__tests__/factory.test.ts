@@ -75,7 +75,10 @@ describe("resolveEndpoint", () => {
       ["https://traces.example.com", "https://traces.example.com/tracer/v1/traces"],
       ["https://x.com/behind/a/path/", "https://x.com/behind/a/path/tracer/v1/traces"],
       ["https://x.com/tracer/v1/traces", "https://x.com/tracer/v1/traces"],
-      [" ", "https://env.example.com/tracer/v1/traces"],
+      ["https://x.com/v1/traces", "https://x.com/tracer/v1/traces"],
+      ["http://tracer/v1/traces", "http://tracer/tracer/v1/traces"],
+      ["https://x.com/otel/v1/traces/?tenant=a", "https://x.com/otel/tracer/v1/traces?tenant=a"],
+      [" ","https://env.example.com/tracer/v1/traces"],
     ]) {
       process.env.FI_TRACES_URL = value;
       expect(resolveEndpoint({})).toBe(expected);
@@ -94,7 +97,8 @@ describe("resolveEndpoint", () => {
     expect(resolveEndpoint({ endpoint: given, baseUrl: given })).toBe("https://traces.example.com/tracer/v1/traces");
   });
 
-  it.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_BASE_URL", "collector"]])(
+  it.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_TRACES_URL", "https://"],
+    ["FI_TRACES_URL", "https:///v1/traces"], ["FI_BASE_URL", "collector"], ["FI_BASE_URL", "https://"]])(
     "warns and exports nothing when the address in %s cannot be used (%s)", async (variable, address) => {
       process.env[variable] = address;
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

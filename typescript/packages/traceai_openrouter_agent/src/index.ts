@@ -28,24 +28,34 @@ const TRACES_PATH = "/tracer/v1/traces";
 
 /**
  * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the
- * platform API, as a base URL or with the traces path), then FI_BASE_URL. null and a blank text count as
+ * platform API, as a base URL or as the full address), then FI_BASE_URL. null and a blank text count as
  * not given. Undefined, with a warning, when the address in the environment cannot be used: a mistake there
  * must not stop the application, or send the spans elsewhere.
  */
 function tracesEndpoint(baseUrl: string | undefined): string | undefined {
   if (baseUrl?.trim()) return `${baseUrl.replace(/\/+$/, "")}${TRACES_PATH}`;
   for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
-    const base = process.env[variable]?.trim().replace(/\/+$/, "");
-    if (!base) continue;
-    const url = variable === "FI_TRACES_URL" && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}`;
-    if (isHttpUrl(url)) return url;
-    console.warn(`[@traceai/openrouter-agent] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
-    return undefined;
+    const value = process.env[variable]?.trim();
+    if (!value) continue;
+    const url = tracesAddress(variable, value);
+    if (!url) console.warn(`[@traceai/openrouter-agent] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
+    return url;
   }
   return `https://api.futureagi.com${TRACES_PATH}`;
 }
-function isHttpUrl(url: string): boolean {
-  try { return ["http:", "https:"].includes(new URL(url).protocol); } catch { return false; }
+/**
+ * The traces address for a value in the environment, or undefined when it is not an http(s) URL with a host.
+ * FI_TRACES_URL may be the full address of a collector, `/v1/traces` or `/tracer/v1/traces`. A query stays.
+ */
+function tracesAddress(variable: string, value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || /^\w+:\/{3}/.test(value)) return undefined;
+    const path = variable === "FI_TRACES_URL" ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, "") : url.pathname;
+    url.pathname = path.replace(/\/+$/, "") + TRACES_PATH;
+    url.hash = "";
+    return url.href;
+  } catch { return undefined; }
 }
 
 /** Standalone OTLP/HTTP provider. Does not replace the application's global provider. */

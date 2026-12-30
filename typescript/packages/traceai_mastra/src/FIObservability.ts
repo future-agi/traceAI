@@ -69,24 +69,32 @@ export function resolveEndpoint(options: FIMastraExporterOptions): string | unde
   if (options.endpoint?.trim()) return options.endpoint;
   if (options.baseUrl?.trim()) return options.baseUrl.replace(/\/+$/, "") + FI_TRACES_PATH;
   // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the
-  // platform API in FI_BASE_URL, as a base URL or with the traces path.
+  // platform API in FI_BASE_URL, as a base URL or as the full address.
   for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
-    const base = process.env[variable]?.trim().replace(/\/+$/, "");
-    if (!base) continue;
-    const url = variable === "FI_TRACES_URL" && base.endsWith(FI_TRACES_PATH) ? base : base + FI_TRACES_PATH;
-    if (isHttpUrl(url)) return url;
+    const value = process.env[variable]?.trim();
+    if (!value) continue;
+    const url = tracesAddress(variable, value);
     // A mistake in the environment must not stop the application, or send the spans elsewhere.
-    console.warn(`[@traceai/mastra] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
-    return undefined;
+    if (!url) console.warn(`[@traceai/mastra] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
+    return url;
   }
   return DEFAULT_FI_BASE_URL + FI_TRACES_PATH;
 }
 
-function isHttpUrl(url: string): boolean {
+/**
+ * The traces address for a value in the environment, or undefined when it is not an http(s) URL with a host.
+ * FI_TRACES_URL may be the full address of a collector, `/v1/traces` or `/tracer/v1/traces`. A query stays.
+ */
+function tracesAddress(variable: string, value: string): string | undefined {
   try {
-    return ["http:", "https:"].includes(new URL(url).protocol);
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || /^\w+:\/{3}/.test(value)) return undefined;
+    const path = variable === "FI_TRACES_URL" ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, "") : url.pathname;
+    url.pathname = path.replace(/\/+$/, "") + FI_TRACES_PATH;
+    url.hash = "";
+    return url.href;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

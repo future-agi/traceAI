@@ -34,36 +34,40 @@ const noExport: SpanExporter = {
   export: (_spans, done) => done({ code: 0 }), forceFlush: async () => {}, shutdown: async () => {},
 };
 
-/** The address without a trailing slash, or undefined when it is not an HTTP(S) URL without credentials, query and fragment. */
-function usable(address: string): string | undefined {
+/**
+ * The traces address for a base URL, or undefined when that is not an HTTP(S) URL without credentials, query
+ * and fragment. The address of a `collector` may be the full one, `/v1/traces` or
+ * `/tracer/v1/traces`, and may have a query.
+ */
+function tracesAddress(address: string, collector = false): string | undefined {
   try {
     const url = new URL(address);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
-    return url.href.replace(/\/+$/, '');
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || (url.search && !collector) || url.hash) return undefined;
+    const path = collector ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, '') : url.pathname;
+    return `${url.origin}${path.replace(/\/+$/, '')}${TRACES_PATH}${url.search}`;
   } catch { return undefined; }
 }
 
 /**
  * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the platform API,
- * as a base URL or with the traces path), then FI_BASE_URL. null and a blank text count as not given. An unusable
+ * as a base URL or as the full address), then FI_BASE_URL. null and a blank text count as not given. An unusable
  * address in code is an error; one in the environment gives a warning and undefined, so that it neither stops
  * the application nor sends the spans elsewhere.
  */
 function tracesEndpoint(baseUrl: string | undefined): string | undefined {
   if (baseUrl?.trim()) {
-    const base = usable(baseUrl);
-    if (base === undefined) throw new Error('baseUrl must be an HTTP(S) URL without credentials, query or fragment');
-    return `${base}${TRACES_PATH}`;
+    const url = tracesAddress(baseUrl);
+    if (url === undefined) throw new Error('baseUrl must be an HTTP(S) URL without credentials, query or fragment');
+    return url;
   }
   for (const variable of ['FI_TRACES_URL', 'FI_BASE_URL']) {
     const address = process.env[variable]?.trim();
     if (!address) continue;
-    const base = usable(address);
-    if (base === undefined) {
-      console.warn(`[@traceai/apollo-graphql] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL without credentials, query or fragment.`);
-      return undefined;
-    }
-    return variable === 'FI_TRACES_URL' && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}`;
+    const collector = variable === 'FI_TRACES_URL';
+    // `https:///path` has no host, but the URL parser takes the path for one.
+    const url = /^\w+:\/{3}/.test(address) ? undefined : tracesAddress(address, collector);
+    if (url === undefined) console.warn(`[@traceai/apollo-graphql] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL without credentials${collector ? '' : ', query'} or fragment.`);
+    return url;
   }
   return `https://api.futureagi.com${TRACES_PATH}`;
 }

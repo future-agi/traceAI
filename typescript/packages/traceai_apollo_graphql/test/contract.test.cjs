@@ -186,7 +186,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
   };
   try {
     for (const [value, expected] of [[c.url, '/tracer/v1/traces'], [`${c.url}/behind/a/path/`, '/behind/a/path/tracer/v1/traces'],
-      [`${c.url}/tracer/v1/traces`, '/tracer/v1/traces'], [' ', '/api/tracer/v1/traces']]) {
+      [`${c.url}/tracer/v1/traces`, '/tracer/v1/traces'], [`${c.url}/v1/traces`, '/tracer/v1/traces'],
+      [`${c.url}/otel/v1/traces/?tenant=a`, '/otel/tracer/v1/traces?tenant=a'], [' ', '/api/tracer/v1/traces']]) {
       assert.equal(await send({ FI_TRACES_URL: value }), expected);
     }
     assert.equal(await send({ FI_TRACES_URL: c.url, IN_CODE: `${c.url}/in-code` }), '/in-code/tracer/v1/traces');
@@ -194,7 +195,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
     for (const IN_CODE of ['null', '', ' ']) assert.equal(await send({ IN_CODE }), '/api/tracer/v1/traces');
     // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
     for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
-      ['FI_TRACES_URL', `${c.url}?query=1`], ['FI_BASE_URL', 'collector']]) {
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', `${c.url}?query=1`],
+      ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
       assert.equal(await send({ [name]: address }), undefined);
       assert.equal(warnings.split(`No traces are exported: the address in ${name} cannot be used`).length, 2, warnings);
     }

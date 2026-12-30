@@ -143,7 +143,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
     await send();
     assert.deepEqual([traces.requests.length, api.requests.length], [1, 1]);
     for (const [suffix, expected] of [['/behind/a/path/', '/behind/a/path/tracer/v1/traces'],
-      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/behind/a/path/tracer/v1/traces/', '/behind/a/path/tracer/v1/traces']]) {
+      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/behind/a/path/tracer/v1/traces/', '/behind/a/path/tracer/v1/traces'],
+      ['/v1/traces', '/tracer/v1/traces'], ['/otel/v1/traces/?tenant=a', '/otel/tracer/v1/traces?tenant=a']]) {
       process.env.FI_TRACES_URL = `${traces.url}${suffix}`;
       await send({ baseUrl: undefined });
       assert.equal(traces.requests.at(-1).url, expected);
@@ -155,7 +156,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
     // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
     const sent = traces.requests.length;
     for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
-      ['FI_TRACES_URL', `${traces.url}?query=1`], ['FI_BASE_URL', 'collector']]) {
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', `${api.url}?query=1`],
+      ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
       delete process.env.FI_TRACES_URL;
       process.env[name] = address;
       const warnings = t.mock.method(console, 'warn', () => {});
