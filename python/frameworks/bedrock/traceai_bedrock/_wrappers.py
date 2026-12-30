@@ -110,14 +110,27 @@ _AGENT_SETTINGS = frozenset({
     "promptCreationConfigurations", "sessionId", "sourceArn", "streamingConfigurations",
 })
 # Session attributes can pass credentials to the functions of an agent.
-_CREDENTIAL_NAME = re.compile(r"api_?key|access_?key|private_?key|secret|passw|credential|authorization|cookie|token$")
+_CREDENTIAL_NAME = re.compile(
+    r"api_?key|access_?key|private_?key|secret(?!ar[iy])|passw|credential|authorization|cookie|token$"
+)
+# Tokens a model reads and marks of a position in a list, such as eos_token and nextPageToken.
+_PLAIN_TOKEN = re.compile(
+    r"(?:^|[^A-Za-z]|(?<=[a-z])(?=[A-Z]))"
+    r"(?i:bos|cls|continuation|end|eos|mask|max|next|pad|page|prev|previous|sep|start|stop|unk)"
+    r"[\W_]?(?i:token)$"
+)
+
+
+def _is_credential_name(name: str) -> bool:
+    found = _CREDENTIAL_NAME.search(name.lower().replace("-", "_"))
+    return found is not None and not (found.group() == "token" and _PLAIN_TOKEN.search(name))
 
 
 def _without_credentials(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             name: REDACTED_VALUE
-            if _CREDENTIAL_NAME.search(str(name).lower().replace("-", "_"))
+            if _is_credential_name(str(name))
             else _without_credentials(member)
             for name, member in value.items()
         }

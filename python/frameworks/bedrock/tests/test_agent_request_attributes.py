@@ -77,6 +77,22 @@ def test_session_attributes_keep_their_names_without_credentials(invoke):
     }
 
 
+def test_session_attributes_that_only_look_like_credentials(invoke):
+    session = {"secretary": "Ann", "pageToken": "p", "next_token": "n", "maxTokens": "5", "tokenCount": "9"}
+    attributes = invoke({**NAMES, "inputText": "x", "sessionState": {"sessionAttributes": session}}).attributes
+    assert json.loads(attributes["sessionState"]) == {"sessionAttributes": session}
+
+
+@pytest.mark.parametrize("name", [
+    "token", "GITHUB_TOKEN", "backendToken", "legendToken", "secret_page_token", "clientSecret", "PassWord",
+    "SecretAccessKey", "cookies",
+])
+def test_session_attributes_with_the_name_of_a_credential(invoke, name):
+    state = {"sessionAttributes": {name: "canary"}}
+    attributes = invoke({**NAMES, "inputText": "x", "sessionState": state}).attributes
+    assert json.loads(attributes["sessionState"]) == {"sessionAttributes": {name: "__REDACTED__"}}
+
+
 def test_a_refused_request_can_be_found_by_agent_and_session(invoke):
     span = invoke({**NAMES, "inputText": "x"}, error=RuntimeError("refused"))
     assert span.status.status_code is StatusCode.ERROR

@@ -18,8 +18,14 @@ _REQUEST_SETTINGS = frozenset({
 _TRANSPORT_OPTIONS = frozenset({"config", "extra_headers", "extra_query"})
 
 _CREDENTIAL_NAME = re.compile(
-    r"api_?key|access_?key|private_?key|virtual_?key|secret|passw|passphrase|credential|authori[sz]ation"
-    r"|bearer|cookie|signature|token$|headers?$|^(auth|sig|jwt|pwd)$"
+    r"api_?key|access_?key|private_?key|virtual_?key|secret(?!ar[iy])|passw|passphrase|credential"
+    r"|authori[sz]ation|bearer|cookie|signature(_?v?\d+)?$|token$|headers?$|^(auth|sig|jwt|pwd)$"
+)
+# Tokens a model reads and marks of a position in a list, such as eos_token and nextPageToken.
+_PLAIN_TOKEN = re.compile(
+    r"(?:^|[^A-Za-z]|(?<=[a-z])(?=[A-Z]))"
+    r"(?i:bos|cls|continuation|end|eos|mask|max|next|pad|page|prev|previous|sep|start|stop|unk)"
+    r"[\W_]?(?i:token)$"
 )
 _CREDENTIAL_URL = re.compile(r"://[^/\s?#]*@")
 _LEFT_OUT = object()
@@ -27,7 +33,8 @@ _MAX_DEPTH = 16
 
 
 def _is_credential_name(name: str) -> bool:
-    return bool(_CREDENTIAL_NAME.search(name.lower().replace("-", "_")))
+    found = _CREDENTIAL_NAME.search(name.lower().replace("-", "_"))
+    return found is not None and not (found.group() == "token" and _PLAIN_TOKEN.search(name))
 
 
 def _plain(value: Any, depth: int = 0) -> Any:
