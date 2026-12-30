@@ -28,6 +28,7 @@ from .pii_redaction import (
     redact_pii_in_value,
     redact_secrets_in_value,
 )
+from ._request_parameters import without_prompts
 
 
 _SUPPRESSION_TOKENS: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
@@ -538,6 +539,9 @@ class TraceConfig:
             )
         ):
             return None
+        if key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS and (self.hide_input_text or self.hide_input_messages):
+            # Some packages record the system prompt or the prompt among the parameters.
+            value = without_prompts(value() if callable(value) else value, REDACTED_VALUE)
         resolved = value() if callable(value) else value
         if resolved is None:
             return None

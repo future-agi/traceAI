@@ -1,0 +1,51 @@
+"""The settings that hide input text also cover prompts inside the recorded request parameters."""
+
+import json
+
+import pytest
+
+from fi_instrumentation import TraceConfig
+from fi_instrumentation.fi_types import SpanAttributes
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
+
+KEY = SpanAttributes.GEN_AI_REQUEST_PARAMETERS
+PROMPT = "a private préface"
+# The parameters as the Anthropic, Google GenAI and Bedrock packages record them.
+REQUESTS = {
+    "anthropic": {"model": "m", "max_tokens": 16, "system": PROMPT, "tools": [{"name": "lookup"}]},
+    "anthropic blocks": {"max_tokens": 16, "system": [{"type": "text", "text": PROMPT}]},
+    "google": {"temperature": 0.5, "system_instruction": {"parts": [{"text": PROMPT}]}},
+    "google camel case": {"temperature": 0.5, "systemInstruction": PROMPT},
+    "titan": {"textGenerationConfig": {"topP": 0.5}, "inputText": PROMPT},
+    "llama": {"max_gen_len": 5, "prompt": PROMPT},
+    "nova": {"inferenceConfig": {"topP": 0.5}, "messages": [{"role": "user", "content": [{"text": PROMPT}]}]},
+    "nova canvas": {"taskType": "TEXT_IMAGE", "textToImageParams": {"text": PROMPT}},
+}
+PROMPT_MEMBERS = {"system", "system_instruction", "systemInstruction", "inputText", "prompt", "messages", "textToImageParams"}
+
+
+@pytest.mark.parametrize("name", sorted(REQUESTS))
+@pytest.mark.parametrize("setting", ["hide_input_text", "hide_input_messages"])
+def test_the_input_text_settings_leave_the_prompt_out_and_keep_the_parameters(name, setting):
+    config = TraceConfig(**{setting: True})
+    value = json.dumps(REQUESTS[name], ensure_ascii=False)
+    expected = {key: member for key, member in REQUESTS[name].items() if key not in PROMPT_MEMBERS}
+    assert expected
+    assert json.loads(config.mask(KEY, value)) == expected
+    assert json.loads(config.mask(KEY, lambda: value)) == expected
+
+
+@pytest.mark.parametrize("name", sorted(REQUESTS))
+@pytest.mark.parametrize("settings", [{}, {"hide_outputs": True}, {"hide_input_images": True}])
+def test_the_parameters_do_not_change_without_an_input_text_setting(name, settings):
+    value = json.dumps(REQUESTS[name], ensure_ascii=False)
+    assert TraceConfig(**settings).mask(KEY, value) == value
+
+
+def test_parameters_without_a_prompt_and_unreadable_parameters():
+    config = TraceConfig(hide_input_text=True)
+    assert config.mask(KEY, '{"temperature":  0.5}') == '{"temperature":  0.5}'
+    assert config.mask(KEY, "[1, 2]") == "[1, 2]"
+    assert config.mask(KEY, f"Parameters(prompt={PROMPT!r})") == REDACTED_VALUE
+    # Only the parameters: another attribute with JSON in it keeps its own rule.
+    assert config.mask("metadata", '{"prompt": "x"}') == '{"prompt": "x"}'
