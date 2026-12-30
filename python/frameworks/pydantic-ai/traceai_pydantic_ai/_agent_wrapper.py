@@ -256,6 +256,13 @@ def _record_usage(span, usage):
             span.set_attribute(f"gen_ai.usage.{key}", usage[key])
 
 
+def _record_summary_usage(span, usage):
+    """Usage that the run's model spans have too, marked so that a total leaves it out."""
+    if usage:
+        span.set_attribute(SpanAttributes.FI_USAGE_CONTRIBUTION, "none")
+    _record_usage(span, usage)
+
+
 def _record_output(span: Span, result: Any) -> None:
     """Record the same bounded text for canonical and compatibility consumers."""
     output = getattr(result, "output", None)
