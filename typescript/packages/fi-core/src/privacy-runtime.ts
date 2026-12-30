@@ -4773,7 +4773,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
       // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
       // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings), nor one whose marker prose punctuation follows or a capped text
       // cuts (`[REDACTED],` and `%5BREDACTE` at the end of the text).
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
+      for (const pair of queryParts(url).pairs) if (pair.equals && isSecretValue(pair.decodedName, pair.decodedValue, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {
@@ -4799,9 +4799,9 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
     const json = typeof value === "string" && jsonContainer(value);
     if (typeof value === "string" && json && value.length > MAX_DISCOVERY_BODY_BYTES) throw new Error("Privacy discovery body budget");
     charge(budget, depth, typeof value === "string" ? value.length : 0);
-    const credential = isCredentialName(path, query) && !exemptToken;
+    const secret = (text: string) => !exemptToken && isSecretValue(path, text, query);
     if (typeof value === "string") {
-      if (credential) {
+      if (secret(value)) {
         add(value);
         if (leaf(path).endsWith("authorization")) { inspect?.(value.length); add(value.replace(/^\S+\s+/, "")); }
       } else {
@@ -4812,7 +4812,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
           visit(parsed, "", depth + 1);
         }
       }
-    } else if (credential && (typeof value === "number" || typeof value === "boolean")) add(String(value));
+    } else if (typeof value === "number" || typeof value === "boolean") { if (secret(String(value))) add(String(value)); }
     else if (value && typeof value === "object" && !seen.has(value)) {
       seen.add(value);
       const items = entries(value); if (items.length > budget.nodes) throw new Error("Privacy discovery budget");
@@ -4827,7 +4827,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
 }
 export function credentialSecrets(headers: Record<string, string>, configured: readonly string[] = []): string[] {
   const values = new Set(configured);
-  for (const [name, value] of Object.entries(headers)) if (isCredentialName(name)) {
+  for (const [name, value] of Object.entries(headers)) if (isSecretValue(name, value)) {
     values.add(value); if (leaf(name).endsWith("authorization")) values.add(value.replace(/^\S+\s+/, ""));
   }
   return [...values].filter(value => longEnoughSecret(value) && value !== replacement && !isRedactionMarker(value) && !isSchemeMarker(value)).sort((a, b) => b.length - a.length);

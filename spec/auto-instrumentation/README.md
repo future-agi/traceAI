@@ -543,7 +543,9 @@ register extra credentials through the core API, never per-trace credential inhe
 Name-based redaction itself has no eight-character minimum.
 In the name of an environment variable a vocabulary word (`pwd`, `pass`, `pin`, ...) counts only
 as the last word, and never when the value is a path: `PWD` holds a folder, not a secret.
-`environment-variables.json` lists the cases the agents test.
+`environment-variables.json` lists the cases the agents test. A runtime that registers values it
+finds in recorded content (TypeScript) follows the same rule there: a `pwd` field with a folder is
+replaced where it stands, and the folder stays readable in all other text.
 
 ### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
 
