@@ -227,8 +227,9 @@ public final class KeyTransport {
     }
 
     /**
-     * Posts {@code body} to an approved endpoint and gives the status code. The JDK client cannot address a host name with an
-     * underscore; such a request goes through {@link #postByName}, on {@code executor}.
+     * Posts {@code body} to an approved endpoint and gives the status code. When the collector closes a connection it kept open just as
+     * the request arrives on it, the request is sent once more on a new connection (see {@link Send#again}). The JDK client cannot
+     * address a host name with an underscore; such a request goes through {@link #postByName}, on {@code executor}.
      */
     public static CompletableFuture<Integer> post(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
         if (endpoint.getHost() == null) {
@@ -236,9 +237,67 @@ public final class KeyTransport {
                 try { return postByName(endpoint, timeout, headers, body); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
             }, executor);
         }
-        HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(body));
-        headers.forEach(request::header);
-        return client.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding()).thenApply(HttpResponse::statusCode);
+        Send first = new Send(client, endpoint, timeout, headers, body);
+        return client.sendAsync(first.request, first).exceptionallyCompose(failure -> {
+            Send again = first.again(failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+            return again == null ? CompletableFuture.failedFuture(failure) : client.sendAsync(again.request, again);
+        }).thenApply(HttpResponse::statusCode);
+    }
+
+    /** As {@link #post}, on the calling thread. */
+    public static int postNow(HttpClient client, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException, InterruptedException {
+        if (endpoint.getHost() == null) return postByName(endpoint, timeout, headers, body);
+        Send first = new Send(client, endpoint, timeout, headers, body);
+        try {
+            return client.send(first.request, first).statusCode();
+        } catch (IOException failure) {
+            Send again = first.again(failure);
+            if (again == null) throw failure;
+            return client.send(again.request, again).statusCode();
+        }
+    }
+
+    /** The clients whose last request was answered: their next request may go out on a connection that was kept open. */
+    private static final java.util.Set<HttpClient> ANSWERED = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+
+    /** One request on its way. It is its own body handler, which the client calls once the status of the answer is there. */
+    private static final class Send implements HttpResponse.BodyHandler<Void> {
+        private final HttpClient client;
+        private final URI endpoint;
+        private final Map<String, String> headers;
+        private final byte[] body;
+        private final long end;
+        private final boolean mayUseAKeptConnection;
+        private volatile boolean answered;
+        final HttpRequest request;
+
+        Send(HttpClient client, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
+            this.client = client; this.endpoint = endpoint; this.headers = headers; this.body = body;
+            this.end = System.nanoTime() + timeout.toNanos();
+            this.mayUseAKeptConnection = ANSWERED.contains(client);
+            HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            headers.forEach(builder::header);
+            this.request = builder.build();
+        }
+
+        @Override public HttpResponse.BodySubscriber<Void> apply(HttpResponse.ResponseInfo answer) {
+            answered = true;
+            ANSWERED.add(client);
+            return HttpResponse.BodySubscribers.discarding();
+        }
+
+        /**
+         * The second and last send of the same request in the time that is left, or null when there is none. The JDK client repeats only
+         * GET and HEAD after a kept connection was closed; the HTTP client of the OpenTelemetry exporter repeats a POST too. As there, a
+         * request on a new connection, a timeout, a failure to connect and a started answer do not lead to a repeat.
+         */
+        Send again(Throwable failure) {
+            ANSWERED.remove(client);
+            long left = end - System.nanoTime();
+            boolean closed = failure instanceof IOException && !(failure instanceof java.net.http.HttpTimeoutException)
+                && !(failure instanceof java.net.ConnectException) && !(failure instanceof javax.net.ssl.SSLException);
+            return closed && mayUseAKeptConnection && !answered && left > 0 ? new Send(client, endpoint, Duration.ofNanos(left), headers, body) : null;
+        }
     }
 
     /** One POST with the JDK's URL connection: no redirect is followed and nothing is sent twice. It uses the proxy of the JVM. */
