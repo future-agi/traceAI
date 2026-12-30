@@ -314,6 +314,37 @@ def test_an_async_call_cancelled_before_the_response_ends_its_span_with_an_error
     assert span.attributes["gen_ai.request.model"] == "m"
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_generator_of_messages_reaches_the_sdk_in_full(monkeypatch, asynchronous):
+    message = {"role": "user", "content": "hi"}
+    received = []
+
+    def create(self, *args, messages, **kwargs):
+        received.extend(messages)
+
+    async def async_create(self, *args, messages, **kwargs):
+        received.extend(messages)
+
+    resource = _classes("chat")[asynchronous]
+    monkeypatch.setattr(resource, "create", async_create if asynchronous else create)
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = TogetherInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        result = resource.__new__(resource).create(model="m", messages=(m for m in [message]))
+        if asynchronous:
+            async def run():
+                await result
+
+            asyncio.run(run())
+    finally:
+        instrumentor.uninstrument()
+    assert received == [message]
+    assert _only(exporter).attributes["gen_ai.input.messages.0.message.content"] == "hi"
+
+
 def _exception_types(span):
     return [event.attributes.get("exception.type") for event in span.events if event.name == "exception"]
 
