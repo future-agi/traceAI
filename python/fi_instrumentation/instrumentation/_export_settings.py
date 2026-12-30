@@ -9,15 +9,19 @@ Only what a hide setting covers is changed. With no hide setting on, spans are p
 """
 
 import copy
+import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set
 
 from opentelemetry.attributes import BoundedAttributes
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.util import BoundedList
 from opentelemetry.trace import Span, Status
+
+from fi_instrumentation.fi_types import SpanAttributes
 
 from .config import REDACTED_VALUE, TraceConfig
 from .logging import logger
@@ -49,6 +53,7 @@ _CONTENT = {
     "llm.choices": _OUTPUT,
     "llm.function_call": _OUTPUT,
     "llm.tools": _INPUT,
+    "tool.description": _INPUT,
     "llm.invocation_parameters": _INPUT,
     "input.documents": _INPUT,
     "output.documents": _OUTPUT,
@@ -95,7 +100,14 @@ _CONTENT = {
     "lk.response.text": _OUTPUT,
     "lk.response.function_calls": _OUTPUT,
     "lk.user_transcript": _BOTH,
+    "lk.amd.transcript": _BOTH,
+    "lk.sip.phoneNumber": _INPUT,
+    "lk.rpc.payload": _INPUT,
+    "lk.rpc.response": _OUTPUT,
+    # traceAI's voice exporters: the turns of a call
+    "fi.conversation.transcript": _BOTH,
 }
+_MESSAGE_LISTS = frozenset({"gen_ai.input.messages", "gen_ai.output.messages"})
 # These names say what was called, not what was said.
 _LIVEKIT_IDENTIFIERS = frozenset({"lk.pii.room_name", "lk.pii.participant_identity"})
 # Names too general to mean content on every span: only on spans of the library that uses them so.
@@ -133,19 +145,40 @@ _MESSAGE_METADATA = frozenset({
 })
 # ``gen_ai.prompt.0.content`` is a message; ``gen_ai.prompt.name`` names a stored prompt.
 _NUMBERED_PROMPT = re.compile(r"gen_ai\.prompt(\.\d+(\..*)?)?\Z")
+# A quote in JSON, in JSON inside a JSON text, or in the text of a Python object.
+_Q = r"""\\*['"]"""
 _IMAGE_PART = re.compile(
-    r"data:image/|\b(?:image_url|input_image|image_content)\b"
-    r"""|['"\\]type\\?['"]\s*:\s*\\?['"]image|['"\\]image/[a-z+.-]+""",
+    r"data:image/|\b(?:image_url|input_image|image_content)\b|\bImageUrl\("
+    # {"type": "image"}, {"modality": "image"} of the GenAI conventions, {"kind": "image-url"} of Pydantic AI
+    rf"|{_Q}(?:type|modality|kind){_Q}\s*:\s*{_Q}image|{_Q}image{_Q}\s*:\s*\{{|{_Q}image/[a-z+.-]+",
     re.IGNORECASE,
 )
+# ``llm.input_messages.0.message.contents.1.message_content.image.image.url`` of OpenInference
+_IMAGE_NAME = re.compile(r"\.image(?:_url)?(?:\.|\Z)")
+_JSON_NAME =re.compile(rf"{_Q}([\w.-]+){_Q}\s*:")
 
 # Their exporters write input.value from a text or a message list, so an image in it can be seen.
 _READABLE_INPUT = ("livekit-agents", "pipecat")
 
-_KEPT = "kept"
+# Who wrote a span. The shared names of ``TraceConfig.mask`` hold for all of them.
+_FOREIGN = 0  # another library or the application: the names above hold as well
+_WEAKER = 1  # traceAI, without these settings: it gets what ``FITracer`` would have written with them
+_OWN = 2  # traceAI, with settings at least as strict: nothing is left to do but the shared names
+
+# An address, because the image limit of ``mask`` changes every other value of an image attribute.
+_KEPT = "https://kept"
 _MAX_DECISIONS = 4096
 _SETTINGS = "_fi_export_settings"
 _WRITTEN_WITH_SETTINGS = "_fi_written_with_settings"
+_TRACEAI_SCOPES = ("traceai", "fi_instrumentation")
+# The settings that hide at least what the first one hides.
+_COVERED_BY = {
+    "hide_inputs": (), "hide_outputs": (), "hide_input_images": ("hide_inputs",),
+    "hide_input_messages": ("hide_inputs",), "hide_output_messages": ("hide_outputs",),
+    "hide_input_text": ("hide_inputs", "hide_input_messages"),
+    "hide_output_text": ("hide_outputs", "hide_output_messages"),
+    "hide_embedding_vectors": (), "hide_llm_invocation_parameters": (), "hide_error_details": (),
+}
 
 
 @lru_cache(maxsize=4096)
@@ -169,7 +202,7 @@ def _content_side(scope: str, key: str) -> int:
 
 
 class ContentSettings:
-    """What one ``TraceConfig`` means for spans that were not written through ``FITracer``."""
+    """What one ``TraceConfig`` means for spans that ``FITracer`` did not write with it."""
 
     def __init__(self, config: TraceConfig) -> None:
         self.config = config
@@ -183,12 +216,27 @@ class ContentSettings:
             or config.hide_embedding_vectors or config.hide_llm_invocation_parameters
         )
 
-    def attributes(self, scope: str, attributes: Mapping[str, Any]) -> Dict[str, Any]:
+    def writer(self, span: ReadableSpan) -> int:
+        """Who wrote ``span``, seen from these settings."""
+        written_with = getattr(span.context, _WRITTEN_WITH_SETTINGS, None)
+        if written_with is None:
+            scope = getattr(span.instrumentation_scope, "name", None) or ""
+            return _WEAKER if scope.startswith(_TRACEAI_SCOPES) else _FOREIGN
+        for name, covered_by in _COVERED_BY.items():
+            if getattr(self.config, name) and not any(
+                getattr(written_with, other, False) for other in (name, *covered_by)
+            ):
+                return _WEAKER
+        return _OWN
+
+    def attributes(self, scope: str, attributes: Mapping[str, Any], writer: int = _FOREIGN) -> Dict[str, Any]:
         """The attributes that may leave. A value that cannot be checked is left out."""
         kept = {}
         for key, value in attributes.items():
             try:
-                value = self._value(scope, key, value)
+                value = self._value(scope, key, value, writer)
+                if key == SpanAttributes.METADATA and writer != _OWN and isinstance(value, str):
+                    value = self._metadata(scope, value, writer)
             except Exception as error:
                 logger.debug("An attribute was left out: %s", type(error).__name__)
                 continue
@@ -196,28 +244,56 @@ class ContentSettings:
                 kept[key] = value
         return kept
 
-    def _value(self, scope: str, key: str, value: Any) -> Any:
-        shown = self._decision(scope, key)
+    def _metadata(self, scope: str, text: str, writer: int) -> str:
+        """Exporters copy attributes into the metadata object; a copy goes when its attribute does."""
+        try:
+            metadata = json.loads(text)
+        except ValueError:
+            # A limit of the provider may have cut it. Then it is text, and goes with a name of content.
+            names = set(_JSON_NAME.findall(text)) if text.lstrip().startswith("{") else ()
+            hidden = any(self._decision(scope, name, writer) != _KEPT for name in names)
+            return REDACTED_VALUE if hidden else text
+        if not isinstance(metadata, dict):
+            return text
+        kept = {key: value for key, value in metadata.items()
+                if self._value(scope, key, value, writer) == value}
+        return text if len(kept) == len(metadata) else json.dumps(kept)
+
+    def _value(self, scope: str, key: str, value: Any, writer: int) -> Any:
+        shown = self._decision(scope, key, writer)
         if shown != _KEPT:
             return shown
         if (
-            self.config.hide_input_images and isinstance(value, str)
+            writer != _OWN and self.config.hide_input_images and isinstance(value, str)
             and (key == "input.value" or _content_side(scope, key) & _INPUT) and _IMAGE_PART.search(value)
         ):
             value = self.config.mask(key, value)
             return REDACTED_VALUE if _IMAGE_PART.search(str(value)) else value
         return value
 
-    def _decision(self, scope: str, key: str) -> Any:
+    def _listed(self, scope: str, key: str, writer: int) -> bool:
+        """Whether ``key`` goes because of the names above, not because of ``TraceConfig.mask``."""
+        if writer == _OWN or not _content_side(scope, key) & self._hidden:
+            return False
+        # On a span of traceAI, mask knows the parts of a message and hides the text in them only.
+        # The whole list in one text cannot be divided.
+        return writer == _FOREIGN or not key.startswith("gen_ai.") or key in _MESSAGE_LISTS
+
+    def _decision(self, scope: str, key: str, writer: int) -> Any:
         """``_KEPT``, or what takes the place of every value of ``key``: a marker or nothing."""
-        known = self._decisions.get((scope, key), self)
+        known = self._decisions.get((scope, key, writer), self)
         if known is not self:
             return known
-        if _content_side(scope, key) & self._hidden:
+        if self._listed(scope, key, writer):
             # As FITracer does: message lists are not recorded, other values are marked as hidden.
             # The flattened parts of a list go with it.
             whole = key in _CONTENT or "." not in key or key == "gen_ai.prompt" or key.startswith("lk.")
             shown = REDACTED_VALUE if whole and not key.endswith(".messages") else None
+        elif (
+            self.config.hide_input_images and writer != _OWN
+            and _content_side(scope, key) & _INPUT and _IMAGE_NAME.search(key)
+        ):
+            shown = None
         elif self.config.hide_llm_invocation_parameters and key == "llm.invocation_parameters":
             shown = None
         elif key == "input.value" and not self._hidden & _INPUT and scope.startswith(_READABLE_INPUT):
@@ -228,22 +304,22 @@ class ContentSettings:
             shown = self.config.mask(key, _KEPT)
         if len(self._decisions) >= _MAX_DECISIONS:
             self._decisions.clear()
-        self._decisions[(scope, key)] = shown
+        self._decisions[(scope, key, writer)] = shown
         return shown
 
-    def event(self, scope: str, event: Event) -> Event:
+    def event(self, scope: str, event: Event, writer: int = _FOREIGN) -> Event:
         attributes = event.attributes or {}
-        if _MESSAGE_EVENTS.get(event.name, 0) & self._hidden:
+        if writer != _OWN and _MESSAGE_EVENTS.get(event.name, 0) & self._hidden:
             attributes = {k: v for k, v in attributes.items() if k in _MESSAGE_METADATA}
-        return _with_attributes(event, self.attributes(scope, attributes))
+        return _with_attributes(event, self.attributes(scope, attributes, writer))
 
     def span(self, span: ReadableSpan) -> ReadableSpan:
-        scope = getattr(span.instrumentation_scope, "name", None) or ""
-        result = _with_attributes(span, self.attributes(scope, span.attributes or {}))
-        result._events = _like(span._events, [self.event(scope, event) for event in span.events])
+        scope, writer = getattr(span.instrumentation_scope, "name", None) or "", self.writer(span)
+        result = _with_attributes(span, self.attributes(scope, span.attributes or {}, writer))
+        result._events = _like(span._events, [self.event(scope, event, writer) for event in span.events])
         result._links = _like(
             span._links,
-            [_with_attributes(link, self.attributes(scope, link.attributes or {})) for link in span.links],
+            [_with_attributes(link, self.attributes(scope, link.attributes or {}, writer)) for link in span.links],
         )
         description = span.status.description
         if self._errors and description is not None and description not in _error_types(span):
@@ -298,14 +374,25 @@ def bind_settings(resource: Any, config: TraceConfig, given: bool) -> None:
         setattr(resource, _SETTINGS, _Bound(ContentSettings(config), given))
 
 
-def written_with_settings(span: Span) -> None:
-    """Note that ``FITracer`` applied its own ``TraceConfig`` to ``span``.
+def carry_settings(source: ReadableSpan, copied: ReadableSpan) -> None:
+    """Keep what this module notes on a span for a copy with another resource or context."""
+    for name, original, target in ((_SETTINGS, source.resource, copied.resource),
+                                   (_WRITTEN_WITH_SETTINGS, source.context, copied.context)):
+        value = getattr(original, name, None)
+        # The SDK has one empty resource for everybody.
+        shared = target is None or target is Resource.get_empty()
+        if value is not None and not shared and getattr(target, name, None) is not value:
+            object.__setattr__(target, name, value)
+
+
+def written_with_settings(span: Span, config: TraceConfig) -> None:
+    """Note that ``FITracer`` applied ``config`` to ``span``.
 
     The note is on the span's context, the one object that a finished span shares with it.
     """
     try:
         if span.is_recording():
-            object.__setattr__(span.get_span_context(), _WRITTEN_WITH_SETTINGS, True)
+            object.__setattr__(span.get_span_context(), _WRITTEN_WITH_SETTINGS, config)
     except Exception as error:
         logger.debug("A span could not be marked: %s", type(error).__name__)
 
@@ -329,7 +416,7 @@ def apply_settings(spans: Iterable[ReadableSpan]) -> Sequence[ReadableSpan]:
                 environment = _Bound(ContentSettings(TraceConfig()), False)
             bound = environment
         if bound.settings.hides and (
-            bound.for_all or not getattr(span.context, _WRITTEN_WITH_SETTINGS, False)
+            bound.for_all or getattr(span.context, _WRITTEN_WITH_SETTINGS, None) is None
         ):
             changed = True
             try:

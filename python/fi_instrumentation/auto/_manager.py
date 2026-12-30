@@ -28,7 +28,7 @@ from opentelemetry.trace import Link, Status
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
-from fi_instrumentation.instrumentation._export_settings import ContentSettings
+from fi_instrumentation.instrumentation._export_settings import ContentSettings, carry_settings
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -840,9 +840,9 @@ class _ResourceOverlayProcessor(SpanProcessor):
                 settings = self._content_settings = ContentSettings(config)
             if settings.hides:
                 # Content under the names the library itself uses, before the shared names below.
-                scope = getattr(span.instrumentation_scope, "name", None) or ""
-                attributes = settings.attributes(scope, attributes)
-                events = [settings.event(scope, event) for event in events]
+                scope, writer = getattr(span.instrumentation_scope, "name", None) or "", settings.writer(span)
+                attributes = settings.attributes(scope, attributes, writer)
+                events = [settings.event(scope, event, writer) for event in events]
             attributes = _masked(attributes, config)
             if config.hide_error_details:
                 if status.description is not None:
@@ -868,7 +868,11 @@ class _ResourceOverlayProcessor(SpanProcessor):
         value = attributes.get(_privacy.SESSION_ID)
         exempt = value if type(value) is str and (
             _scope_name(span).startswith(self.scopes) or value == session) else None
-        return _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+        copy = _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+        if copy is not None:
+            # The provider's own settings hold in its exporter, which finds them from the span.
+            carry_settings(span, copy)
+        return copy
 
     def on_end(self, span: ReadableSpan) -> None:
         session = self._ended_session(span)

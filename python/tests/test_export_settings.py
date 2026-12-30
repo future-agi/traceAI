@@ -5,6 +5,7 @@ read what arrived there.
 """
 
 import gzip
+import json
 from concurrent import futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -17,6 +18,7 @@ from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanLimits
 from opentelemetry.sdk.trace import TracerProvider as SdkTracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -100,6 +102,29 @@ def started(config=None, **options):
         project_name="p", project_type=ProjectType.OBSERVE, verbose=False,
         **({"trace_config": config} if config else {}), **options,
     )
+
+
+def automatic(config, *scopes):
+    """A provider whose spans take the route of init(config=...)."""
+    from fi_instrumentation.auto._manager import _ResourceOverlayProcessor
+
+    provider = SdkTracerProvider()
+    route = _ResourceOverlayProcessor(SimpleSpanProcessor(HTTPSpanExporter()), config=config)
+    route.scopes += scopes
+    provider.add_span_processor(route)
+    return provider
+
+
+def route_through_automatic(provider, *scopes):
+    """What auto_instrument() does with a provider from register()."""
+    from fi_instrumentation.auto import _manager
+
+    processors = provider._active_span_processor
+    (delegate,) = processors._span_processors
+    route = _manager._ResourceOverlayProcessor(delegate, resource=Resource({"added": "yes"}), config=TraceConfig())
+    route.borrowed = True
+    route.scopes += scopes
+    processors._span_processors = (route,)
 
 
 @pytest.mark.parametrize("library", LIBRARIES)
@@ -200,6 +225,160 @@ def test_the_image_setting_hides_messages_with_images_only(collector):
     text, image = arrived(collector.bodies)
     assert INPUT in str(text)
     assert "cat.png" not in str(image)
+
+
+URL = "https://img.example.com/picture"
+# (scope, attribute, value) as the libraries write a message with a text and an image address.
+IMAGE_FORMS = {
+    "traceloop openai": ("opentelemetry.instrumentation.openai.v1", "gen_ai.input.messages", [
+        {"role": "user", "parts": [{"type": "text", "content": "look"},
+                                   {"type": "uri", "modality": "image", "uri": URL}]}]),
+    "pydantic ai 2": ("pydantic-ai", "gen_ai.input.messages", [
+        {"role": "user", "parts": [{"type": "text", "content": "look"},
+                                   {"type": "uri", "modality": "image", "uri": URL}]}]),
+    "pydantic ai 2, all messages": ("pydantic-ai", "pydantic_ai.all_messages", [
+        {"role": "user", "parts": [{"type": "image-url", "url": URL}]}]),
+    "pydantic ai 0.2": ("pydantic-ai", "events", [
+        {"event.name": "gen_ai.user.message", "content": ["look", {"kind": "image-url", "url": URL}]}]),
+    "pydantic ai 0.2, all messages": ("pydantic-ai", "all_messages_events", [
+        {"event.name": "gen_ai.user.message", "content": ["look", {"kind": "image-url", "url": URL}]}]),
+    "livekit": ("livekit-agents", "gen_ai.input.messages", [
+        {"role": "user", "parts": [{"type": "uri", "modality": "image", "uri": URL}]}]),
+    "livekit chat": ("livekit-agents", "lk.pii.chat_ctx", {
+        "items": [{"content": ["look", {"type": "image_content", "image": URL}]}]}),
+    "openai form": ("some.library", "gen_ai.input.messages", [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": URL}}]}]),
+    "bedrock form": ("some.library", "gen_ai.input.messages", [
+        {"role": "user", "content": [{"image": {"format": "png", "source": {"s3Location": {"uri": URL}}}}]}]),
+}
+
+
+@pytest.mark.parametrize("escaped", [0, 1, 2])
+@pytest.mark.parametrize("form", IMAGE_FORMS)
+def test_the_image_setting_knows_each_form_of_an_image_address(collector, form, escaped):
+    scope, key, value = IMAGE_FORMS[form]
+    text = json.dumps(value)
+    for _ in range(escaped):
+        text = json.dumps([text])
+    provider = started(TraceConfig(hide_input_images=True))
+    provider.get_tracer(scope).start_span("chat", attributes={key: text, "metadata": json.dumps({key: text})}).end()
+    provider.shutdown()
+    assert URL not in str(arrived(collector.bodies))
+
+
+OI_IMAGE = "llm.input_messages.0.message.contents.1.message_content.image.image.url"
+OWN_IMAGE = "gen_ai.input.messages.0.message.contents.1.message_content.image"
+HIDE_SETTINGS = [
+    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images", "hide_outputs",
+    "hide_output_messages", "hide_output_text", "hide_embedding_vectors",
+    "hide_llm_invocation_parameters", "hide_error_details",
+]
+
+
+@pytest.mark.parametrize("limit", [0, 32000])
+@pytest.mark.parametrize("setting", HIDE_SETTINGS)
+def test_an_image_address_goes_with_the_settings_that_cover_it_only(collector, setting, limit):
+    provider = started(TraceConfig(**{setting: True}, base64_image_max_length=limit))
+    provider.get_tracer("openinference.instrumentation.openai").start_span("chat", attributes={OI_IMAGE: URL}).end()
+    FITracer(provider.get_tracer("traceai_openai"), TraceConfig()).start_span(
+        "chat", attributes={OWN_IMAGE: URL}).end()
+    provider.shutdown()
+    foreign, own = arrived(collector.bodies)
+    assert (URL in str(foreign)) is (setting not in [*INPUT_SETTINGS, "hide_input_images"])
+    # The text setting leaves the image of a message of traceAI, as FITracer does.
+    assert (URL in str(own)) is (setting not in ("hide_inputs", "hide_input_messages", "hide_input_images"))
+
+
+# A model call as traceAI's OpenAI package writes it, with the parts a setting can take.
+OWN_CALL = {
+    "gen_ai.span.kind": "LLM", "gen_ai.request.model": "m", "gen_ai.usage.input_tokens": 3,
+    "input.value": INPUT, "output.value": OUTPUT,
+    "gen_ai.input.messages.0.message.role": "user",
+    "gen_ai.input.messages.0.message.contents.0.message_content.text": INPUT,
+    OWN_IMAGE: URL,
+    "gen_ai.input.messages.1.message.role": "assistant",
+    "gen_ai.input.messages.1.message.content": INPUT,
+    "gen_ai.input.messages.1.message.tool_calls.0.tool_call.function.name": "lookup",
+    "gen_ai.output.messages.0.message.role": "assistant",
+    "gen_ai.output.messages.0.message.content": OUTPUT,
+    "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.name": "lookup",
+    "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.arguments": "{}",
+    "gen_ai.tool.definitions": "[]",
+}
+
+
+def by_name(span):
+    return {a.key: getattr(a.value, a.value.WhichOneof("value")) for a in span.attributes}
+
+
+@pytest.mark.parametrize("way", ["register", "automatic"])
+@pytest.mark.parametrize("setting", HIDE_SETTINGS)
+def test_spans_of_traceai_have_what_fitracer_writes(collector, setting, way):
+    """The settings take from such a span exactly what they take when the instrumentor has them."""
+    config = TraceConfig(**{setting: True})
+    masked = {key: value for key, value in ((k, config.mask(k, v)) for k, v in OWN_CALL.items()) if value is not None}
+    if way == "register":
+        provider = started(config)
+    else:
+        provider = automatic(config)
+    for own in (config, TraceConfig()):
+        FITracer(provider.get_tracer("traceai_openai"), own).start_span("chat", attributes=OWN_CALL).end()
+    provider.shutdown()
+    strict, weaker = map(by_name, arrived(collector.bodies))
+    assert strict == masked
+    assert weaker == masked
+
+
+@pytest.mark.parametrize("setting, key", [
+    ("hide_input_text", "gen_ai.input.messages"), ("hide_output_text", "gen_ai.output.messages")])
+def test_a_whole_message_list_of_traceai_goes_when_its_text_is_not_hidden_yet(collector, setting, key):
+    provider = started(TraceConfig(**{setting: True}))
+    FITracer(provider.get_tracer("traceai_openai"), TraceConfig()).start_span(
+        "chat", attributes={key: MESSAGES % INPUT}).end()
+    provider.shutdown()
+    assert INPUT not in str(arrived(collector.bodies))
+
+
+PHONE = "+1 415-555-0132"
+VOICE = {
+    "lk.job_id": "job-1", "lk.pii.room_name": "room-1", "lk.pii.user_transcript": INPUT,
+    "lk.pii.sip.phoneNumber": PHONE, "fi.conversation.transcript": MESSAGES % INPUT,
+    "metadata": json.dumps({"lk.job_id": "job-1", "lk.pii.user_transcript": INPUT, "tier": "gold",
+                            "lk.pii.sip.phoneNumber": PHONE, "lk.llm_metrics": '{"ttft": 0.1}'}),
+}
+
+
+@pytest.mark.parametrize("way", ["register", "environment", "automatic", "register and automatic"])
+def test_no_copy_of_hidden_content_stays_in_the_metadata(collector, monkeypatch, way):
+    config = TraceConfig(hide_inputs=True, hide_outputs=True)
+    if way == "environment":
+        monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+        monkeypatch.setenv("FI_HIDE_OUTPUTS", "true")
+        provider = started()
+    elif way == "automatic":
+        provider = automatic(config, "livekit-agents")
+    else:
+        provider = started(config)
+        if way == "register and automatic":
+            route_through_automatic(provider, "livekit-agents")
+    provider.get_tracer("livekit-agents").start_span("user_turn", attributes=VOICE).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert INPUT not in str(span) and PHONE not in str(span)
+    assert json.loads(by_name(span)["metadata"]) == {
+        "lk.job_id": "job-1", "tier": "gold", "lk.llm_metrics": '{"ttft": 0.1}'}
+
+
+def test_metadata_that_a_limit_has_cut_goes_as_a_whole_when_it_has_content(collector):
+    provider = started(TraceConfig(hide_inputs=True))
+    tracer = provider.get_tracer("livekit-agents")
+    tracer.start_span("cut", attributes={"metadata": VOICE["metadata"][:-20]}).end()
+    tracer.start_span("cut", attributes={"metadata": '{"tier": "gold", "pla'}).end()
+    tracer.start_span("text", attributes={"metadata": "free text"}).end()
+    provider.shutdown()
+    content, other, text = map(by_name, arrived(collector.bodies))
+    assert content["metadata"] == "__REDACTED__"
+    assert other["metadata"] == '{"tier": "gold", "pla' and text["metadata"] == "free text"
 
 
 @pytest.mark.parametrize("scope", ["livekit-agents", "pipecat.turn"])
@@ -304,7 +483,7 @@ def test_an_exporter_on_another_provider_reads_the_environment(collector, monkey
 def test_a_span_that_cannot_be_checked_arrives_without_its_content(collector, monkeypatch):
     from fi_instrumentation.instrumentation._export_settings import ContentSettings
 
-    def broken(self, scope, attributes):
+    def broken(self, *args):
         raise RuntimeError("cannot check")
 
     monkeypatch.setattr(ContentSettings, "attributes", broken)
