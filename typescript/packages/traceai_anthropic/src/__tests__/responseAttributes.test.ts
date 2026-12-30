@@ -10,6 +10,7 @@ import { SemanticConventions } from '@traceai/fi-semantic-conventions';
 
 // Mock the safelyJSONStringify function
 jest.mock('@traceai/fi-core', () => ({
+  ...jest.requireActual<typeof import('@traceai/fi-core')>('@traceai/fi-core'),
   safelyJSONStringify: jest.fn((obj) => JSON.stringify(obj)),
 }));
 

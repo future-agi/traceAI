@@ -18,6 +18,26 @@ test("fetch Proxy preserves name, length, custom properties and receiver", async
   hook(); expect(fetch.name).toBe(mock.name); expect(fetch.length).toBe(mock.length); expect((fetch as any).marker).toBe(42);
   const response = await globalThis.fetch(url, init); expect(await response.text()).toBe(answer); expect(spans).toHaveLength(1);
 });
+test.each([
+  ["https://api.anthropic.com/v1/messages", { mcp_servers: [{ type: "url", name: "crm", url: "https://mcp.example.com/made-up-path", authorization_token: "made-up-token", headers: { "X-Team": "made-up-header" } }] }],
+  ["https://api.openai.com/v1/responses", { tools: [{ type: "mcp", server_label: "crm", server_url: "https://mcp.example.com/made-up-path", authorization: "made-up-token", headers: { "X-Team": "made-up-header" } }, { type: "function", name: "lookup" }] }],
+])("MCP servers in a request to %s are recorded with name and origin only", async (address, fields) => {
+  const mock = jest.fn(async (..._args: any[]) => fakeResponse("{}")); globalThis.fetch = mock as any; hook();
+  const body = JSON.stringify({ model: "m", max_tokens: 8, messages: [{ role: "user", content: "hello" }], input: "hello", ...fields });
+  await (await fetch(address, { ...init, body })).text();
+  expect(mock.mock.calls[0][1].body).toBe(body);
+  expect(spans).toHaveLength(1);
+  const recorded = JSON.stringify(spans[0].attributes);
+  expect(recorded).not.toContain("made-up"); expect(recorded).toContain("crm"); expect(recorded).toContain("https://mcp.example.com");
+  expect(JSON.parse(spans[0].attributes["input.value"] as string)).toMatchObject({ model: "m", max_tokens: 8 });
+  if ("tools" in fields) expect(JSON.parse(spans[0].attributes["gen_ai.tool.definitions.1.tool.json_schema"] as string)).toEqual({ type: "function", name: "lookup" });
+});
+test("a request without MCP servers is recorded byte for byte", async () => {
+  globalThis.fetch = jest.fn(async () => fakeResponse()); hook();
+  const body = '{ "model": "gpt-test",  "messages": [{ "role": "user", "content": "hello" }], "tools": [] }';
+  await (await fetch(url, { ...init, body })).text();
+  expect(spans[0].attributes["input.value"]).toBe(body);
+});
 test("nested asynchronous captures produce only the outer span", async () => {
   let nested = false;
   const mock = jest.fn(async () => {

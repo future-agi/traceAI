@@ -26,7 +26,7 @@ import {
   TokenCountAttributes,
   ToolAttributes,
 } from "./types";
-import { withSafety } from "@traceai/fi-core";
+import { withoutMcpServerDetails, withSafety } from "@traceai/fi-core";
 
 export const RETRIEVAL_DOCUMENTS =
   `${SemanticAttributePrefixes.retrieval}.${RetrievalAttributePostfixes.documents}` as const;
@@ -492,9 +492,10 @@ function formatLLMParams(
     return null;
   }
   const fiParams: LLMParameterAttributes = {};
+  const invocationParams = withoutMcpServerDetails(runExtra.invocation_params);
 
   fiParams[SemanticConventions.LLM_INVOCATION_PARAMETERS] =
-    safelyJSONStringify(runExtra.invocation_params) ?? undefined;
+    safelyJSONStringify(invocationParams) ?? undefined;
 
   if (isString(runExtra.invocation_params.model_name)) {
     fiParams[SemanticConventions.LLM_MODEL_NAME] =
@@ -505,7 +506,7 @@ function formatLLMParams(
   }
 
   // add tool json schema if present in the invocation params
-  const tools = runExtra.invocation_params.tools;
+  const tools = invocationParams.tools;
   if (Array.isArray(tools) && tools.length > 0) {
     fiParams[SemanticConventions.LLM_TOOLS] = safelyJSONStringify(tools) ?? undefined;
   }
