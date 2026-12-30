@@ -1,5 +1,6 @@
 """A traced stream is the kind of generator that Instructor returns."""
 
+import asyncio
 import gc
 import inspect
 
@@ -133,9 +134,36 @@ async def test_async_stream_left_early_ends_its_span(traces, unread):  # noqa: F
     if not unread:
         await stream.__anext__()
     await stream.aclose()
-    del stream
-    gc.collect()
     assert one(exporter).attributes["instructor.stream.closed_early"] is True
+
+
+def test_async_stream_dropped_at_the_end_of_the_loop_is_no_error(traces):  # noqa: F811
+    exporter, provider, _ = traces
+
+    async def application():
+        async for _ in request(provider).result(async_source([])):
+            break
+
+    asyncio.run(application())
+    gc.collect()
+    span = one(exporter)
+    assert span.attributes["instructor.stream.closed_early"] is True
+    assert span.status.status_code is trace.StatusCode.UNSET
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_async_stream_made_outside_an_event_loop(traces, read):  # noqa: F811
+    exporter, provider, _ = traces
+    stream = request(provider).result(async_source([]))
+
+    async def application():
+        assert [item async for item in stream] == [1, 2]
+
+    if read:
+        asyncio.run(application())
+    del stream, application
+    gc.collect()
+    assert ("instructor.stream.closed_early" in one(exporter).attributes) is not read
 
 
 def test_other_iterators_keep_their_proxy(traces):  # noqa: F811

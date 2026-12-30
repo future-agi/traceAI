@@ -3,8 +3,9 @@
 import inspect
 import json
 import logging
+import sys
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any, Callable, Optional
 from weakref import finalize
@@ -147,21 +148,16 @@ class _Request:
         # An SDK generator stays a generator: applications test for the type.
         if isinstance(value, AsyncIterator):
             stream = _AsyncStream(value, self)
-            return self._owned(_async_generator(stream)) if inspect.isasyncgen(value) else stream
+            return _async_generator(stream, self) if inspect.isasyncgen(value) else stream
         if isinstance(value, Iterator):
             stream = _Stream(value, self)
-            return self._owned(_generator(stream)) if inspect.isgenerator(value) else stream
+            return _generator(stream) if inspect.isgenerator(value) else stream
         # create_with_completion returns (parsed_model, raw_sdk_response).
         output = value[0] if self.with_completion and isinstance(value, tuple) and len(value) == 2 else value
         if self.capture_output:
             _content(self.span, SpanAttributes.OUTPUT_VALUE, SpanAttributes.OUTPUT_MIME_TYPE, output)
         self.finish()
         return value
-
-    def _owned(self, generator):
-        # Python runs no code of a generator that is closed or dropped before its first item.
-        finalize(generator, self.finish, closed=True)
-        return generator
 
     def chunk(self, value):
         self.chunks += 1
@@ -273,10 +269,20 @@ class _AsyncStream:
                 self._request.finish(closed=True)
 
 
+# Python runs no code of a generator that is closed or dropped before it starts. So the
+# generators below stop once at a first yield before the application gets them.
+
+
 def _generator(stream):
+    generator = _items(stream)
+    next(generator)
+    return generator
+
+
+def _items(stream):
     """The items of a _Stream, with send(), throw() and close() passed on."""
+    item = None
     try:
-        item = next(stream)
         while True:
             try:
                 sent = yield item
@@ -292,10 +298,22 @@ def _generator(stream):
         stream.close()
 
 
-async def _async_generator(stream):
+def _async_generator(stream, request):
+    # Only an event loop can clean up a started generator, so outside of one it stays unstarted.
+    in_loop = sys.get_asyncgen_hooks().firstiter is not None
+    generator = _async_items(stream, start=in_loop)
+    # A loop that ends cancels its clean-up, which is no error of the request.
+    finalize(generator, request.finish, closed=True)
+    if in_loop:
+        with suppress(StopIteration):
+            generator.__anext__().send(None)
+    return generator
+
+
+async def _async_items(stream, start):
     """The items of an _AsyncStream, with asend(), athrow() and aclose() passed on."""
     try:
-        item = await stream.__anext__()
+        item = None if start else await stream.__anext__()
         while True:
             try:
                 sent = yield item
