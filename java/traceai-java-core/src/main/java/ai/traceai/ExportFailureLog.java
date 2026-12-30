@@ -51,8 +51,12 @@ final class ExportFailureLog {
 
     /** The collector answered, but did not accept the spans. */
     void rejected(int status) {
-        write(Level.WARNING, "Server responded with HTTP status code " + status
-            + (status >= 300 && status < 400 ? ", a redirect, which is not followed" : "") + ". Collector: " + collector, null);
+        write(Level.WARNING, "Server responded with HTTP status code " + status + ". Collector: " + collector, null);
+    }
+
+    /** The collector answered with a redirect that is not followed. */
+    void refused(KeyTransport.Refused reason) {
+        write(Level.WARNING, reason.getMessage() + ". Set the final address as the base URL. Collector: " + collector, null);
     }
 
     /** Each exception of the chain with its message: the JDK client's own exceptions often have none. */

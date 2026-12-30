@@ -95,12 +95,12 @@ class KeyedExporterLifecycleTest {
         assertThat(hits).hasValue(0);
     }
 
-    @Test void aRedirectFailsTheBatchAndNothingIsSentElsewhere() throws Exception {
+    @Test void aRedirectToAnotherHostFailsTheBatchAndNothingIsSentThere() throws Exception {
         AtomicInteger first = new AtomicInteger(), second = new AtomicInteger();
         HttpServer elsewhere = collector(false, second);
         HttpServer origin = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         origin.createContext("/", exchange -> { try (exchange) { first.incrementAndGet(); exchange.getRequestBody().readAllBytes();
-            exchange.getResponseHeaders().set("Location", url(elsewhere) + "/tracer/v1/traces"); exchange.sendResponseHeaders(307, -1); } });
+            exchange.getResponseHeaders().set("Location", "http://localhost:" + elsewhere.getAddress().getPort() + "/tracer/v1/traces"); exchange.sendResponseHeaders(307, -1); } });
         origin.start(); servers.add(origin);
         assertThat(exporter(origin, Duration.ofSeconds(5)).export(spans("probe")).join(10, TimeUnit.SECONDS).isSuccess()).isFalse();
         assertThat(first).hasValue(1);

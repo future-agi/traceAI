@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       authority is refused.</li>
  *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
  *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
- *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback.</li>
+ *   <li>A redirect never takes the keys to another host: see {@link #redirect}. Requests use the proxy of the JVM, except to loopback.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
@@ -225,18 +225,64 @@ public final class KeyTransport {
      * underscore; such a request goes through {@link #postByName}, on {@code executor}.
      */
     public static CompletableFuture<Integer> post(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
+        return ask(client, executor, endpoint, timeout, headers, body).thenApply(Answer::status);
+    }
+
+    /** What a collector answered; {@code location} is its Location header, or null. */
+    record Answer(int status, String location) { }
+
+    /** As {@link #post}, and gives the whole answer. */
+    static CompletableFuture<Answer> ask(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
         if (endpoint.getHost() == null) {
             return CompletableFuture.supplyAsync(() -> {
-                try { return postByName(endpoint, timeout, headers, body); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+                try { return askByName(endpoint, timeout, headers, body); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
             }, executor);
         }
         HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(body));
         headers.forEach(request::header);
-        return client.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding()).thenApply(HttpResponse::statusCode);
+        return client.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding())
+            .thenApply(response -> new Answer(response.statusCode(), response.headers().firstValue("Location").orElse(null)));
+    }
+
+    /**
+     * The address to send to after a redirect. Only 307 and 308 are followed, because they keep the method and the body, and only on the same
+     * host, on any port, never from https to http. The host is copied from {@code from}, not from the answer, so no difference between two
+     * URL parsers can take the keys to another host.
+     *
+     * @throws Refused when the redirect is not followed; the message says why
+     */
+    static URI redirect(URI from, Answer answer) {
+        String redirect = "the redirect (HTTP " + answer.status() + ") ";
+        if (answer.status() != 307 && answer.status() != 308) throw new Refused(redirect + "is not followed, only 307 and 308 are");
+        String location = answer.location() == null ? "" : answer.location();
+        if (location.isEmpty()) throw new Refused(redirect + "names no valid address");
+        // URI.resolve drops the last part of the path when the reference is only a query.
+        if (location.startsWith("?")) location = from.getRawPath() + location;
+        URI to;
+        try { to = from.resolve(new URI(location)); }
+        catch (URISyntaxException e) { throw new Refused(redirect + "names no valid address"); }
+        String host = hostOf(from.getRawAuthority()), authority = to.getRawAuthority();
+        boolean tls = "https".equalsIgnoreCase(to.getScheme());
+        if (authority == null || !tls && !"http".equalsIgnoreCase(to.getScheme())) throw new Refused(redirect + "names no valid address");
+        if (!hostOf(authority).equalsIgnoreCase(host)) throw new Refused(redirect + "leads to another host");
+        if (!tls && from.getScheme().equals("https")) throw new Refused(redirect + "leads from https to http");
+        String port = authority.substring(host.length());
+        checkPort(port);
+        return URI.create((tls ? "https://" : "http://") + host + port + (to.getRawPath().isEmpty() ? "/" : to.getRawPath())
+            + (to.getRawQuery() == null ? "" : "?" + to.getRawQuery()));
+    }
+
+    private static String hostOf(String authority) {
+        int colon = authority.lastIndexOf(':');
+        return colon > authority.lastIndexOf(']') ? authority.substring(0, colon) : authority;
     }
 
     /** One POST with the JDK's URL connection: no redirect is followed and nothing is sent twice. It uses the proxy of the JVM. */
     public static int postByName(URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException {
+        return askByName(endpoint, timeout, headers, body).status();
+    }
+
+    private static Answer askByName(URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) endpoint.toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
@@ -247,7 +293,7 @@ public final class KeyTransport {
             connection.setFixedLengthStreamingMode(body.length);
             headers.forEach(connection::setRequestProperty);
             try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
-            return connection.getResponseCode();
+            return new Answer(connection.getResponseCode(), connection.getHeaderField("Location"));
         } finally { connection.disconnect(); }
     }
 

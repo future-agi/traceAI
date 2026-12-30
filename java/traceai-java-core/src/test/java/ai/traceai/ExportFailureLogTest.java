@@ -42,7 +42,7 @@ class ExportFailureLogTest {
         server.createContext("/", exchange -> {
             try (exchange) {
                 exchange.getRequestBody().readAllBytes();
-                exchange.getResponseHeaders().set("Location", "http://127.0.0.1:9/elsewhere");
+                exchange.getResponseHeaders().set("Location", "http://elsewhere.example/");
                 exchange.sendResponseHeaders(status, -1);
             }
         });
@@ -78,9 +78,9 @@ class ExportFailureLogTest {
         assertThat(record.getMessage()).contains("Server responded with HTTP status code 401", "Collector: http://" + address);
     }
 
-    @Test void aRedirectIsNamed() throws Exception {
+    @Test void aRedirectThatIsNotFollowedIsNamedWithTheReason() throws Exception {
         LogRecord record = exportOneSpan("http://" + answering(307), API_KEY);
-        assertThat(record.getMessage()).contains("HTTP status code 307, a redirect, which is not followed").doesNotContain("elsewhere");
+        assertThat(record.getMessage()).contains("the redirect (HTTP 307) leads to another host. Set the final address as the base URL").doesNotContain("elsewhere");
     }
 
     @Test void aKeyThatIsNoHeaderValueIsNotWritten() throws Exception {
