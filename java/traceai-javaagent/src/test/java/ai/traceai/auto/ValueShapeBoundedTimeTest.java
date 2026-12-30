@@ -28,15 +28,17 @@ class ValueShapeBoundedTimeTest {
 
     /**
      * Passes inside the budget. A slow machine can miss it with a linear scan, so past the budget the growth decides:
-     * four times the text costs a linear scan about 4 times as long and a quadratic one about 16 times.
+     * four times the text costs a linear scan about 4 times as long and a quadratic one about 16 times. Both sizes are
+     * timed after the compiler has seen the input, because the first runs are several times slower.
      */
     static void bounded(String label, String input) {
         scrub("warm-up eyJ-eyJ-sk-AKIA Bearer -----BEGIN PRIVATE KEY----- x".repeat(50));
-        long nanos = fastestNanos(input);
-        long ms = nanos / 1_000_000;
+        long ms = fastestNanos(input) / 1_000_000;
         System.out.println("TIMING " + label + " length=" + input.length() + " ms=" + ms);
         if (ms < BUDGET_MS) return;
-        double growth = (double) nanos / fastestNanos(input.substring(0, input.length() / 4));
+        String quarter = input.substring(0, input.length() / 4);
+        for (int run = 0; run < 20; run++) scrub(quarter);
+        double growth = (double) fastestNanos(input) / fastestNanos(quarter);
         assertTrue(growth < 8, label + " took " + ms + " ms (budget " + BUDGET_MS + " ms) for " + input.length()
             + " chars, " + growth + " times as long as a quarter of the text");
     }
