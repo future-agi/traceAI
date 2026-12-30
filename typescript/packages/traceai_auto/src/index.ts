@@ -1,7 +1,7 @@
 import { trace, SpanKind, SpanStatusCode, TraceFlags, Context, TracerProvider } from "@opentelemetry/api";
 import { ExportResultCode } from "@opentelemetry/core";
 import { AlwaysOffSampler, AlwaysOnSampler, ParentBasedSampler, TraceIdRatioBasedSampler, Sampler, SamplingDecision, SpanProcessor, SpanExporter, ReadableSpan } from "@opentelemetry/sdk-trace-base";
-import { getAttributesFromContext, ProjectType, register, resolveTraceEndpoint, registerSecret, seedSecrets, markSecretDiscoveryFailed, BatchSpanProcessor, hasExportPrivacyBoundary, FITracer, rememberSpanValueLimit } from "@traceai/fi-core";
+import { getAttributesFromContext, ProjectType, register, resolveTraceEndpoint, registerSecret, seedSecrets, markSecretDiscoveryFailed, BatchSpanProcessor, hasExportPrivacyBoundary, FITracer, contextValuesFor, rememberProcessorRoute,rememberSpanValueLimit } from "@traceai/fi-core";
 // The Future AGI route factory is provided by @traceai/fi-core through a process-wide symbol, not a package export.
 const FI_ROUTE_FACTORY = Symbol.for("traceai.fi-core.fi-route-factory.v1");
 function createFiRouteSpanExporter(options: Record<string, unknown>): SpanExporter {
@@ -177,7 +177,7 @@ function guardedExporter(exporter: SpanExporter, agent: AgentState, options: Opt
         // Enrich only the copy sent to FI: leave the app's spans, resources and other
         // exporters untouched, including when attaching to an existing global SDK.
         const views = hiding ? spans.map(span => isAgentSpan(span) ? span : hideForwardedContent(span, hiding)) : spans;
-        const copies: ReadableSpan[] = privacy ? views.map((view, i) => privacy.span(view, failedCaptures.has(spans[i]) ? null : [], resource)) : views;
+        const copies: ReadableSpan[] = privacy ? views.map((view, i) => privacy.span(view, failedCaptures.has(spans[i]) ? null : [], resource, false, contextValuesFor(exporter, spans[i]))) : views;
         if (!privacy && spans.some(span => failedCaptures.has(span))) markSecretDiscoveryFailed();
         exporter.export(copies, done);
       } catch { done({ code: ExportResultCode.FAILED }); }
@@ -341,10 +341,12 @@ export function init(options: Options = {}): TracerProvider | undefined {
         try { host = new URL(resolveTraceEndpoint(config.baseUrl)).host || host; } catch { /* Reported as invalid. */ }
         warn("base-host", `Sending traces to ${host} (base URL from the ${config.baseUrlSource}).`);
       }
-      const exporter = guardedExporter(options.exporter ?? createFiRouteSpanExporter({ endpoint: config.baseUrl, allowInsecureHttp: options.allowInsecureHttp === true, httpsProxy: options.httpsProxy,
+      const destination = options.exporter ?? createFiRouteSpanExporter({ endpoint: config.baseUrl, allowInsecureHttp: options.allowInsecureHttp === true, httpsProxy: options.httpsProxy,
         headers: { "x-api-key": config.apiKey!, "x-secret-key": config.secretKey! }, verbose: false, traceConfig: config.traceConfig,
-        resourceAttributes: { project_name: config.projectName, project_type: config.projectType } }), agent, options, failedCaptures);
+        resourceAttributes: { project_name: config.projectName, project_type: config.projectType } });
+      const exporter = guardedExporter(destination, agent, options, failedCaptures);
       processor = new BatchSpanProcessor(exporter);
+      rememberProcessorRoute(processor, destination); // Only the agent's own code comes before it.
       agent.ownsSpanExporter = true;
     } else {
       // Host-only mode observes coverage without creating a credentialed FI route.
