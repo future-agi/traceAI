@@ -88,6 +88,11 @@ class _Request:
             return args, kwargs
         hooks = self.hooks_class()
         existing = bound.arguments.get("hooks", kwargs.get("hooks")) if bound else kwargs.get("hooks")
+        if existing is not None and not any(
+            hasattr(type(existing), name) for name in ("__add__", "emit")
+        ):
+            # Instructor 1.6.0 to 1.7.2 cannot combine hooks: keep the application's.
+            return args, kwargs
         if existing is not None and not hasattr(type(existing), "__add__"):
             # Forward through the public emit API. Older Hooks has no __add__;
             # never mutate a shared handlers dictionary or close over a client.

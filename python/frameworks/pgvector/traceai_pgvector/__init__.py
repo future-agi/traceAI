@@ -72,6 +72,9 @@ class PgVectorInstrumentor(BaseInstrumentor):
                     tracer_provider=self._provider,
                     capture_parameters=False,
                     enable_commenter=False,
+                    # Early OpenTelemetry releases look for the name psycopg2, not
+                    # for psycopg2-binary, which this package installs.
+                    skip_dep_check=targets[0][0].__name__ == "psycopg2",
                 )
                 if not driver.is_instrumented_by_opentelemetry:
                     raise RuntimeError(f"Could not enable {type(driver).__name__}")

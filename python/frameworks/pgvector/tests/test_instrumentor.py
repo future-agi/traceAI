@@ -187,6 +187,25 @@ def test_async_execute_batch_and_context_isolation(telemetry):
     assert len({s.parent.span_id for s in queries}) == 2
 
 
+def test_async_span_lasts_as_long_as_the_query(telemetry):
+    _, exporter, _ = telemetry
+
+    class Slow(AsyncCursor3):
+        async def execute(self, *args, **kwargs):
+            await asyncio.sleep(0.05)
+            return await super().execute(*args, **kwargs)
+
+    async def run():
+        connection = await psycopg.AsyncConnection.connect(cursor_factory=Slow)
+        with pytest.raises(SyntheticDriverError):
+            await connection.cursor().execute("SELECT 1", "FAIL")
+
+    asyncio.run(run())
+    (span,) = exporter.get_finished_spans()
+    assert span.end_time - span.start_time >= 45_000_000
+    assert span.status.status_code == trace.StatusCode.ERROR
+
+
 @pytest.mark.parametrize("driver,factory", [(psycopg2, Cursor2), (psycopg, Cursor3)])
 def test_errors_rethrown_without_details(telemetry, driver, factory):
     _, exporter, _ = telemetry
@@ -230,7 +249,8 @@ def test_existing_driver_ownership_is_not_stolen(telemetry):
     provider, _, instrumentor = telemetry
     instrumentor.uninstrument()
     driver = Psycopg2Instrumentor()
-    driver.instrument(tracer_provider=provider)
+    # Early releases do not recognize the installed psycopg2-binary.
+    driver.instrument(tracer_provider=provider, skip_dep_check=True)
     try:
         with pytest.raises(RuntimeError, match="already enabled"):
             instrumentor.instrument(tracer_provider=provider)
