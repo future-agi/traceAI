@@ -65,7 +65,7 @@ final class ExportFailureLog {
 
     /** TraceAI stops waiting for an answer. How the request ends after this line is not written any more. */
     void unanswered() {
-        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, no answer until TraceAI was shut down. Collector: " + collector, null);
+        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, the request was still running when TraceAI was shut down. Collector:" + collector, null);
         synchronized (this) { closed = true; }
     }
 

@@ -13,7 +13,8 @@ import java.time.Duration
  *
  * The target was approved by [KeyTransport.check]. The client comes from [KeyTransport.client], so it never
  * follows a redirect; a 3xx answer is a failed batch and nothing is sent to the
- * redirect target. A failed batch is dropped, never retried.
+ * redirect target. A failed batch is dropped; [KeyTransport.post] sends it once more only when the
+ * collector closed a kept connection before any answer.
  */
 internal class KeyedOtlpExporter(
     target: KeyTransport.Target,
