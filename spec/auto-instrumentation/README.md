@@ -546,7 +546,9 @@ as the last word, and never when the value is a path: `PWD` holds a folder, not 
 Neither is a variable that names a file or folder and holds a path (`SSH_AUTH_SOCK`), one whose
 name has a pattern only inside an ordinary word (`KEYBOARD`, `GIT_AUTHOR_NAME`), or a value that
 is a setting, whatever the name (`production`, `localhost`, `https://shop.example.com`).
-`environment-variables.json` lists the cases the agents test.
+`environment-variables.json` lists the cases the agents test. A runtime that registers values it
+finds in recorded content (TypeScript) follows the rule for vocabulary words there too: a `pwd`
+field with a folder is replaced where it stands, and the folder stays readable in all other text.
 
 ### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
 

@@ -1,5 +1,5 @@
 {
-  "description": "Which environment variables the agents read as secrets when they start. The value of a secret is replaced wherever it stands in exported text; every other value stays readable. The tests of the agents read this file. Rows with vocabulary: true are secrets only because of a word in credentials.vocabulary of privacy.json, and only for the agents that read those words (TypeScript, Go and Python).",
+  "description": "Which environment variables the agents read as secrets when they start. The value of a secret is replaced wherever it stands in exported text; every other value stays readable. The tests of the agents read this file. Rows with vocabulary: true are for the agents that read the words in credentials.vocabulary of privacy.json (TypeScript, Go and Python): a name that ends in such a word, or a pattern written with a separator (PASS_WORD). The other agents skip these rows.",
   "secret": [
     {"name": "OPENAI_API_KEY", "value": "synthetic-provider-key"},
     {"name": "DB_PASSWORD", "value": "synthetic-db-password"},
@@ -19,7 +19,9 @@
     {"name": "SMTP_PASS", "value": "synthetic-smtp-pass", "vocabulary": true},
     {"name": "MYSQL_PWD", "value": "synthetic-mysql-pwd", "vocabulary": true},
     {"name": "SIGNING_PASSPHRASE", "value": "synthetic passphrase", "vocabulary": true},
-    {"name": "APP_PIN", "value": "81973264", "vocabulary": true}
+    {"name": "APP_PIN", "value": "81973264", "vocabulary": true},
+    {"name": "DB_PASS_WORD", "value": "synthetic-pass-word", "vocabulary": true},
+    {"name": "SMTP_PASS_WD", "value": "synthetic-pass-wd", "vocabulary": true}
   ],
   "not_secret": [
     {"name": "PWD", "value": "/home/me/my-app"},

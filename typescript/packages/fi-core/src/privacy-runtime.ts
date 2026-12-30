@@ -139,15 +139,32 @@ const excluded = (folded: string) => exclusions.some(({ regex, guards }) => rege
  * initialization contract protects every credential-marked environment value.
  */
 export function isCredentialName(name: string, query: boolean | "environment" = false): boolean {
+  return namesCredential(name, query, vocabulary);
+}
+function namesCredential(name: string, query: boolean | "environment", hasWord: (name: string) => boolean): boolean {
   // A name of more than limits.max_depth components is not read: it fails closed.
   if (typeof name === "string" && isPathOverBudget(name)) return true;
   const folded = normalizePrivacyName(name);
   if (query && query !== "environment" && signed.has(folded)) return true;
   // Most prose assignments and attribute names contain no credential marker
   // (a pattern or a vocabulary word). Reject those before path splitting/exclusions.
-  if (!patterns.some(pattern => folded.includes(pattern)) && !vocabulary(name)) return false;
+  if (!patterns.some(pattern => folded.includes(pattern)) && !hasWord(name)) return false;
   if (query === "environment") return true;
-  return credentialName(name);
+  return credentialName(name, hasWord);
+}
+export const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
+/** Whether the value under a name is a secret wherever it stands, so that it is replaced in all other text too. Under a name that
+ * is a credential name only because of a vocabulary word (pwd, pass, pin, ...) the word must be the last one of the name or of a
+ * component of it, and the value no path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name
+ * every shell gives the current folder. In recorded data a relative path under pwd is a folder as well. */
+export function isSecretValue(name: string, value: string, query: boolean | "environment" = false): boolean {
+  if (!isCredentialName(name, query)) return false;
+  if (namesCredential(name, query, () => false)) return true;
+  if (PATH_START.test(value)) return false;
+  return components(name).some(part => {
+    const last = part.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
+    return vocabulary(last) && (query === "environment" || !/pwd$/i.test(last) || !/[\\/]/.test(value));
+  });
 }
 /** Compatibility/test inventory, not a second recognition list. */
 export const CREDENTIAL_HEADERS: readonly string[] = Object.freeze([...catalog.credentials.seed_names]);
@@ -827,19 +844,19 @@ function vocabulary(name: string): boolean {
   }
   return false;
 }
-const markedName = (name: string) => { const folded = normalizePrivacyName(name); return patterns.some(pattern => folded.includes(pattern)) || vocabulary(name); };
+const markedName = (name: string, hasWord = vocabulary) => { const folded = normalizePrivacyName(name); return patterns.some(pattern => folded.includes(pattern)) || hasWord(name); };
 /** The catalog's credential name rule, path budget included: patterns, exclusions and vocabulary words per component, then on
  * the whole name. Throws PrivacyPathBudget for a name of more than max_depth components. */
-function credentialName(name: string): boolean {
+function credentialName(name: string, hasWord = vocabulary): boolean {
   pathBudget(name);
-  if (!markedName(name)) return false;
+  if (!markedName(name, hasWord)) return false;
   const context: string[] = [];
   let exempt = false;
   for (const part of components(name)) {
     const folded = normalizePrivacyName(part);
     context.push(folded);
     if (javaExcluded(folded) || contextual.some(regex => regex.test(context.join(".")))) exempt = true;
-    else if (patterns.some(pattern => folded.includes(pattern)) || vocabulary(part)) return true;
+    else if (patterns.some(pattern => folded.includes(pattern)) || hasWord(part)) return true;
   }
   if (exempt) return false;
   return !javaExcluded(normalizePrivacyName(name));
@@ -4756,7 +4773,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
       // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
       // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings), nor one whose marker prose punctuation follows or a capped text
       // cuts (`[REDACTED],` and `%5BREDACTE` at the end of the text).
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
+      for (const pair of queryParts(url).pairs) if (pair.equals && isSecretValue(pair.decodedName, pair.decodedValue, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {
@@ -4782,9 +4799,9 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
     const json = typeof value === "string" && jsonContainer(value);
     if (typeof value === "string" && json && value.length > MAX_DISCOVERY_BODY_BYTES) throw new Error("Privacy discovery body budget");
     charge(budget, depth, typeof value === "string" ? value.length : 0);
-    const credential = isCredentialName(path, query) && !exemptToken;
+    const secret = (text: string) => !exemptToken && isSecretValue(path, text, query);
     if (typeof value === "string") {
-      if (credential) {
+      if (secret(value)) {
         add(value);
         if (leaf(path).endsWith("authorization")) { inspect?.(value.length); add(value.replace(/^\S+\s+/, "")); }
       } else {
@@ -4795,7 +4812,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
           visit(parsed, "", depth + 1);
         }
       }
-    } else if (credential && (typeof value === "number" || typeof value === "boolean")) add(String(value));
+    } else if (typeof value === "number" || typeof value === "boolean") { if (secret(String(value))) add(String(value)); }
     else if (value && typeof value === "object" && !seen.has(value)) {
       seen.add(value);
       const items = entries(value); if (items.length > budget.nodes) throw new Error("Privacy discovery budget");
@@ -4810,7 +4827,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
 }
 export function credentialSecrets(headers: Record<string, string>, configured: readonly string[] = []): string[] {
   const values = new Set(configured);
-  for (const [name, value] of Object.entries(headers)) if (isCredentialName(name)) {
+  for (const [name, value] of Object.entries(headers)) if (isSecretValue(name, value)) {
     values.add(value); if (leaf(name).endsWith("authorization")) values.add(value.replace(/^\S+\s+/, ""));
   }
   return [...values].filter(value => longEnoughSecret(value) && value !== replacement && !isRedactionMarker(value) && !isSchemeMarker(value)).sort((a, b) => b.length - a.length);
