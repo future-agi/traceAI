@@ -1,6 +1,7 @@
 """Agent span for ``Agent.iter()``, the node-by-node form of a run."""
 
 import functools
+import logging
 import time
 from contextlib import asynccontextmanager
 
@@ -14,9 +15,33 @@ from ._agent_wrapper import (
     _record_usage,
     _run_attributes,
 )
-from ._attributes import PydanticAIAttributes
+from ._attributes import PydanticAIAttributes, PydanticAISpanKind
+
+logger = logging.getLogger(__name__)
 
 AGENT_ITER_SPAN_NAME = "pydantic_ai.agent.iter"
+
+
+def _start_attributes(agent, args, kwargs):
+    try:
+        return _run_attributes(agent, args, kwargs, "iter")
+    except Exception as error:  # noqa: BLE001 - recording must not fail the run
+        logger.debug("Agent.iter() attributes were not recorded: %s", type(error).__name__)
+        return {
+            PydanticAIAttributes.GEN_AI_SPAN_KIND: "AGENT",
+            PydanticAIAttributes.SPAN_KIND: PydanticAISpanKind.AGENT_RUN.value,
+        }
+
+
+def _record_result(span, operation, result):
+    for record in (
+        lambda: _record_usage(span, operation.extract(result)),
+        lambda: _record_output(span, result),
+    ):
+        try:
+            record()
+        except Exception as error:  # noqa: BLE001 - recording must not fail the run
+            logger.debug("Agent.iter() result was not recorded: %s", type(error).__name__)
 
 
 def wrap_agent_iter(original, tracer, capture_legacy_usage=False):
@@ -33,7 +58,7 @@ def wrap_agent_iter(original, tracer, capture_legacy_usage=False):
         with tracer.start_as_current_span(
             AGENT_ITER_SPAN_NAME,
             kind=SpanKind.CLIENT,
-            attributes=_run_attributes(self, args, kwargs, "iter"),
+            attributes=_start_attributes(self, args, kwargs),
             record_exception=False,
             set_status_on_exception=False,
         ) as span, _active_operation(operation):
@@ -43,8 +68,12 @@ def wrap_agent_iter(original, tracer, capture_legacy_usage=False):
                 # None when the caller stopped before the final node.
                 result = getattr(agent_run, "result", None)
                 if result is not None:
-                    _record_usage(span, operation.extract(result))
-                    _record_output(span, result)
+                    _record_result(span, operation, result)
+            except GeneratorExit:
+                # The caller's own generator was closed early; the run did not fail.
+                span.set_attribute(PydanticAIAttributes.IS_ERROR, False)
+                span.set_status(Status(StatusCode.OK))
+                raise
             except BaseException as error:
                 span.set_attribute(PydanticAIAttributes.IS_ERROR, True)
                 span.set_attribute(PydanticAIAttributes.ERROR_TYPE, type(error).__name__)

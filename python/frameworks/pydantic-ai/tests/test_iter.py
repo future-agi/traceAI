@@ -75,6 +75,37 @@ def test_iter_stopped_early_ends_its_span_without_an_output(exporter):
     assert root.status.is_ok and "output.value" not in root.attributes
 
 
+def test_closing_the_callers_generator_early_is_not_an_error(exporter):
+    async def steps():
+        async with make_agent().iter("hello") as agent_run:
+            async for node in agent_run:
+                yield node
+
+    async def take_one():
+        generator = steps()
+        await generator.__anext__()
+        await generator.aclose()
+
+    asyncio.run(take_one())
+    (root,) = [s for s in exporter.get_finished_spans() if s.parent is None]
+    assert root.name == "pydantic_ai.agent.iter"
+    assert root.status.is_ok and not root.events
+
+
+@pytest.mark.parametrize("step", ["_run_attributes", "_record_usage", "_record_output"])
+def test_iter_works_when_something_cannot_be_recorded(exporter, monkeypatch, step):
+    from traceai_pydantic_ai import _iter_wrapper
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("cannot record")
+
+    monkeypatch.setattr(_iter_wrapper, step, fail)
+    asyncio.run(iterate(make_agent()))
+    root, children = names_under_one_root(exporter.get_finished_spans(), "pydantic_ai.agent.iter")
+    assert children == [MODEL, MODEL, TOOL]
+    assert root.status.is_ok and root.attributes["gen_ai.span.kind"] == "AGENT"
+
+
 def test_iter_records_the_callers_error(exporter):
     async def fail():
         async with make_agent().iter("hello"):
