@@ -209,12 +209,17 @@ public static class TraceAI
         return s_tracer;
     }
 
+    private static readonly HashSet<string> s_warnedGrpcHosts = [];
+
+    /// <summary>One line per host and process, in the words of the Python and TypeScript packages.</summary>
     private static void WarnNoGrpcAddress()
     {
+        var host = Settings.OtherHost() ?? "";
+        if (!s_warnedGrpcHosts.Add(host)) return;
         try
         {
-            Console.Error.WriteLine("[traceAI] FI_BASE_URL or FI_TRACES_URL names another host and FI_GRPC_URL is not set, so no traces are sent over gRPC. "
-                + "Set FI_GRPC_URL to the gRPC address of that host, or use the HTTP transport, which works without it.");
+            Console.Error.WriteLine($"[traceAI] gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
+                + "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, or use HTTP export, which works without it.");
         }
         catch { }
     }

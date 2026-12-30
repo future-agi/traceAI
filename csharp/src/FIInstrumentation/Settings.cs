@@ -33,18 +33,25 @@ public static class Settings
         Environment.GetEnvironmentVariable("FI_GRPC_URL") ?? DefaultGrpcUrl;
 
     /// <summary>
-    /// The gRPC address that spans are sent to: FI_GRPC_URL, else the Future AGI cloud when FI_TRACES_URL and
-    /// FI_BASE_URL name no other host. Null when they do: the gRPC address of that host is not known.
+    /// The gRPC address that spans are sent to: FI_GRPC_URL, else the Future AGI cloud when FI_BASE_URL and
+    /// FI_TRACES_URL name no other host. Null when one does: the gRPC address of that host is not known, and
+    /// its spans and keys must not go to another host. The same rule as in the Python and TypeScript packages.
     /// </summary>
-    internal static string? FindGrpcEndpoint()
+    internal static string? FindGrpcEndpoint() =>
+        Environment.GetEnvironmentVariable("FI_GRPC_URL") ?? (OtherHost() == null ? DefaultGrpcUrl : null);
+
+    /// <summary>The host of the first address in the environment that is not the default one, in lower case.</summary>
+    internal static string? OtherHost()
     {
-        var grpc = Environment.GetEnvironmentVariable("FI_GRPC_URL");
-        if (!string.IsNullOrWhiteSpace(grpc)) return grpc;
-        var url = GetTracesUrl() ?? Environment.GetEnvironmentVariable("FI_BASE_URL");
-        if (string.IsNullOrWhiteSpace(url)) return DefaultGrpcUrl;
-        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
-            && uri.IdnHost.TrimEnd('.').Equals(new Uri(DefaultBaseUrl).Host, StringComparison.OrdinalIgnoreCase)
-            ? DefaultGrpcUrl : null;
+        foreach (var name in new[] { "FI_BASE_URL", "FI_TRACES_URL" })
+        {
+            var address = Environment.GetEnvironmentVariable(name)?.Trim();
+            if (string.IsNullOrEmpty(address)) continue;
+            var host = Uri.TryCreate(address.Contains("//") ? address : "https://" + address, UriKind.Absolute, out var uri)
+                ? uri.Host.ToLowerInvariant() : "";
+            if (host.TrimEnd('.') != "api.futureagi.com") return host.Length > 0 ? host : "an address that cannot be read";
+        }
+        return null;
     }
 
     public static string GetProjectName() =>

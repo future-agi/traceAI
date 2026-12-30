@@ -48,7 +48,12 @@ public class CollectorAddressTests : IDisposable
     [InlineData(null, "http://localhost:8000", null, null)]
     [InlineData("http://localhost:8100", null, null, null)]
     [InlineData("http://localhost:8100", "https://api.futureagi.com", null, null)]
+    [InlineData("https://api.futureagi.com", "http://localhost:8000", null, null)]
+    [InlineData(null, "api.futureagi.com.", null, "https://grpc.futureagi.com")]
+    [InlineData(null, "api.futureagi.com:443/x", null, "https://grpc.futureagi.com")]
+    [InlineData(" ", " ", null, "https://grpc.futureagi.com")]
     [InlineData(null, "localhost:8000", null, null)]
+    [InlineData(null, "http://", null, null)]
     [InlineData(null, "http://localhost:8000", "http://localhost:4317", "http://localhost:4317")]
     public void TheCloudGrpcAddressIsUsedOnlyWhenNoOtherHostIsNamed(string? traces, string? baseUrl, string? grpc, string? expected)
     {
@@ -61,20 +66,23 @@ public class CollectorAddressTests : IDisposable
     [Fact]
     public void RegisterStartsWithOneWarningAndNoGrpcExportWhenOnlyAnotherBaseUrlIsNamed()
     {
-        Environment.SetEnvironmentVariable("FI_BASE_URL", "http://localhost:1");
+        Environment.SetEnvironmentVariable("FI_BASE_URL", "http://Collector.invalid:1");
         var error = new StringWriter();
         var output = new StringWriter();
         Console.SetError(error);
         Console.SetOut(output);
 
-        var ran = false;
-        Register(null).Trace("one", FISpanKind.Chain, _ => { ran = true; });
-        TraceAI.Shutdown();
+        var ran = 0;
+        for (var i = 0; i < 2; i++)
+        {
+            Register(null).Trace("one", FISpanKind.Chain, _ => { ran++; });
+            TraceAI.Shutdown();
+        }
 
-        Assert.True(ran);
+        Assert.Equal(2, ran);
         var line = Assert.Single(error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        Assert.Contains("FI_GRPC_URL", line);
-        Assert.Contains("HTTP", line);
+        Assert.Equal("[traceAI] gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host (collector.invalid) and FI_GRPC_URL is not set. "
+            + "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, or use HTTP export, which works without it.", line.Trim());
         Assert.DoesNotContain("grpc.futureagi.com", output.ToString());
     }
 
