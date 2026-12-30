@@ -599,24 +599,26 @@ async function* wrapChatStream(
         yield chunk;
         continue;
       }
-      allChunks.push(chunk);
-      responseId = chunk.id || responseId;
-      responseModel = chunk.model || responseModel;
-      usage = chunk.usage || usage;
-      for (const choice of chunk.choices ?? []) {
-        const message = messages.get(choice.index) ?? { role: "assistant", content: "", tool_calls: new Map<number, ToolCall>() };
-        message.role = choice.delta?.role || message.role;
-        message.content += choice.delta?.content ?? "";
-        for (const fragment of choice.delta?.tool_calls ?? []) {
-          const tool = message.tool_calls.get(fragment.index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
-          tool.id += fragment.id ?? "";
-          tool.function.name += fragment.function?.name ?? "";
-          tool.function.arguments += fragment.function?.arguments ?? "";
-          message.tool_calls.set(fragment.index, tool);
+      try {
+        allChunks.push(chunk);
+        responseId = chunk.id || responseId;
+        responseModel = chunk.model || responseModel;
+        usage = chunk.usage || usage;
+        for (const choice of chunk.choices ?? []) {
+          const message = messages.get(choice.index) ?? { role: "assistant", content: "", tool_calls: new Map<number, ToolCall>() };
+          message.role = choice.delta?.role || message.role;
+          message.content += choice.delta?.content ?? "";
+          for (const fragment of choice.delta?.tool_calls ?? []) {
+            const tool = message.tool_calls.get(fragment.index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
+            tool.id += fragment.id ?? "";
+            tool.function.name += fragment.function?.name ?? "";
+            tool.function.arguments += fragment.function?.arguments ?? "";
+            message.tool_calls.set(fragment.index, tool);
+          }
+          messages.set(choice.index, message);
+          if (choice.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
         }
-        messages.set(choice.index, message);
-        if (choice.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
-      }
+      } catch { /* Collection must not change what the SDK delivers. */ }
       yield chunk;
     }
     completed = !cancelled();

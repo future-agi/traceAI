@@ -35,9 +35,11 @@ describe.each(Object.entries(shapes))("chat stream with %s", (_name, shape) => {
   let exporter: InMemorySpanExporter;
   let provider: NodeTracerProvider;
   let instrumentation: DeepSeekInstrumentation;
+  let unusual: unknown[];
 
   beforeEach(() => {
-    completions.create = async () => shape(async function* () { yield* chunks; });
+    unusual = [];
+    completions.create = async () => shape(async function* () { yield chunks[0]; yield* unusual; yield* chunks.slice(1); });
     exporter = new InMemorySpanExporter();
     provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
     instrumentation = new DeepSeekInstrumentation();
@@ -62,6 +64,17 @@ describe.each(Object.entries(shapes))("chat stream with %s", (_name, shape) => {
     expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello");
     expect(JSON.parse(String(spans[0].attributes[SemanticConventions.RAW_OUTPUT]))).toEqual(chunks);
   });
+
+  it.each([null, { choices: null }, { ...chunk(""), choices: [{ index: 0, delta: { tool_calls: 1 } }] }])(
+    "delivers a chunk it cannot record: %j", async value => {
+      unusual = [value];
+      const received: unknown[] = [];
+      for await (const item of await start()) received.push(item);
+      expect(received).toEqual([chunks[0], value, ...chunks.slice(1)]);
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello");
+    });
 
   it("ends one span when the consumer stops early", async () => {
     for await (const _ of await start()) break;

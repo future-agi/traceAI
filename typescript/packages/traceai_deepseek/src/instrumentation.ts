@@ -352,7 +352,9 @@ function observeStream(stream: StreamResponse, span: Span, hideOutput: boolean,
       try {
         const next = await context.with(execContext, operation);
         if (closing || next.done) complete(undefined, closing || stream.controller?.signal.aborted);
-        else if (captures()) collect(next.value);
+        else if (captures()) {
+          try { collect(next.value); } catch { /* Collection must not change what the SDK delivers. */ }
+        }
         return next;
       } catch (error) {
         complete(error);

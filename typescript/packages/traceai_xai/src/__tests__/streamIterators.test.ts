@@ -37,8 +37,10 @@ describe.each(Object.entries(shapes))("chat stream with %s", (_name, shape) => {
   let instrumentation: XAIInstrumentation;
   let failure: Error | undefined;
   let cancelDuringRead: boolean;
+  let unusual: unknown[];
 
   beforeEach(() => {
+    unusual = [];
     failure = undefined;
     cancelDuringRead = false;
     completions.create = async () => {
@@ -46,6 +48,7 @@ describe.each(Object.entries(shapes))("chat stream with %s", (_name, shape) => {
         yield chunks[0];
         // The SDK ends an aborted stream without an error.
         if (cancelDuringRead) return stream.controller.abort();
+        yield* unusual;
         yield* chunks.slice(1);
         if (failure) throw failure;
       });
@@ -75,6 +78,17 @@ describe.each(Object.entries(shapes))("chat stream with %s", (_name, shape) => {
     expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello");
     expect(JSON.parse(String(spans[0].attributes[SemanticConventions.RAW_OUTPUT]))).toEqual(chunks);
   });
+
+  it.each([null, { choices: null }, { ...chunk(""), choices: [{ index: 0, delta: { tool_calls: 1 } }] }])(
+    "delivers a chunk it cannot record: %j", async value => {
+      unusual = [value];
+      const received: unknown[] = [];
+      for await (const item of await start()) received.push(item);
+      expect(received).toEqual([chunks[0], value, ...chunks.slice(1)]);
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello");
+    });
 
   it("ends one span when the consumer stops early", async () => {
     for await (const _ of await start()) break;

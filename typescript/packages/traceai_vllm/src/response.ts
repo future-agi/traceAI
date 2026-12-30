@@ -226,7 +226,13 @@ export function observeStream<T extends StreamChunk>(
           try {
             const result = await iterator.next(...args);
             if (result.done) end(undefined, !stream.controller?.signal.aborted);
-            else if (captureValues()) capture(result.value);
+            else if (captureValues()) {
+              try {
+                capture(result.value);
+              } catch {
+                /* Capture must not change what the SDK delivers. */
+              }
+            }
             return result;
           } catch (error) {
             end(error);
