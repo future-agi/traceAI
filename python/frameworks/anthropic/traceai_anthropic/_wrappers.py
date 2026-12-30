@@ -696,8 +696,16 @@ def _get_inputs(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
 
 
 def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """The arguments of the request, without its extra headers and the tokens of its MCP servers."""
-    fields = {key: value for key, value in arguments.items() if key != "extra_headers"}
+    """The arguments of the request, without its extra headers, extra query values and MCP server tokens."""
+    fields = {key: value for key, value in arguments.items() if key not in ("extra_headers", "extra_query")}
+    if isinstance(extra_body := fields.get("extra_body"), Mapping):
+        # The SDK merges these into the request, so the same fields can be here.
+        fields["extra_body"] = _without_server_tokens(extra_body)
+    yield INPUT_VALUE, _safe_json_dumps(_without_server_tokens(fields))
+
+
+def _without_server_tokens(fields: Mapping[str, Any]) -> Dict[str, Any]:
+    fields = dict(fields)
     if servers := fields.pop("mcp_servers", None):
         servers = _to_jsonable(servers)
         fields["mcp_servers"] = [
@@ -705,7 +713,7 @@ def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
             for server in (servers if isinstance(servers, list) else [])
             if isinstance(server, Mapping)
         ]
-    yield INPUT_VALUE, _safe_json_dumps(fields)
+    return fields
 
 
 def _get_raw_output(response) -> Iterator[Tuple[str, Any]]:

@@ -250,9 +250,9 @@ class ApplicationMessage(pydantic.BaseModel):
     content: Any
 
 
-def call(name, asynchronous, **arguments):
+def call(name, asynchronous, beta=False, **arguments):
     """Run one Messages method to its end."""
-    resource = messages(asynchronous)
+    resource = messages(asynchronous, beta)
     if not hasattr(resource, name):
         pytest.skip(f"this SDK version has no {name}")
     arguments = {**PARAMS, **arguments}
@@ -319,6 +319,30 @@ def test_mcp_servers_are_recorded_without_their_token():
     server = {"type": "url", "name": "tools", "url": "http://localhost", "authorization_token": "synthetic-token"}
     ((_, recorded),) = _wrappers._get_raw_input({"model": "local-test", "mcp_servers": [server]})
     assert json.loads(recorded)["mcp_servers"] == [{"type": "url", "name": "tools", "url": "http://localhost"}]
+
+
+@pytest.mark.parametrize("beta", [False, True])
+@pytest.mark.parametrize("name,asynchronous", METHODS)
+def test_no_attribute_holds_a_credential_of_the_request(traced, name, asynchronous, beta):
+    exporter = traced()
+    SENT.clear()
+    document = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQ="}}
+    server = {"type": "url", "name": "tools", "url": "http://localhost", "authorization_token": "synthetic-body-token"}
+    options = {
+        "extra_headers": {"X-Synthetic": "synthetic-header-token"},
+        "extra_query": {"key": "synthetic-query-token"},
+        "extra_body": {"mcp_servers": [server], "option": "body-value"},
+    }
+    call(name, asynchronous, beta, messages=[{"role": "user", "content": [document]}], system="Extract the total.", **options)
+    # The provider still gets them.
+    (request,) = SENT
+    assert "synthetic-query-token" in str(request.url) and "synthetic-body-token" in request.content.decode()
+    attributes = only_span(exporter).attributes
+    assert "-token" not in str(dict(attributes))
+    recorded = json.loads(attributes[SpanAttributes.INPUT_VALUE])
+    assert recorded["extra_body"] == {
+        "option": "body-value", "mcp_servers": [{"type": "url", "name": "tools", "url": "http://localhost"}],
+    }
 
 
 def test_a_stream_without_the_known_event_source_is_returned_unchanged(traced, monkeypatch):
