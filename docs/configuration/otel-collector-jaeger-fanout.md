@@ -50,7 +50,7 @@ By default, a span without a session gets a bucket computed from its trace ID. T
 | Option A (collector) | The root carries the bucket of the trace ID, spans started inside the session carry the bucket of the contact. The collector keeps a trace when **any** span matches, so it also keeps some traces of unsampled contacts. | The root carries no bucket. The spans started inside the session decide for the trace. |
 | Option B (in process) | Every span is decided on its own: the root can arrive without its children, or the children without the root. | The root is not sent to Future AGI. The spans started inside the session follow the contact. |
 
-With the fallback off, a trace that has no session at all is kept only when it contains an error (option A), or sends only its error spans (option B). The head sampler decides before the outcome is known, so it never keeps a trace because of an error.
+With the fallback off, a trace that has no session at all is kept only when it contains an error (option A), or sends only its error spans (option B). The head sampler decides before the outcome is known, so it never keeps a trace because of an error. All other traces without a session are dropped at any rate below `1.0`, also at `0.99`, and nothing reports it. Keep the fallback on if parts of your application run without a session and you want to see a share of their traces.
 
 ### Option A: Collector Tail-Sampling (Recommended for Jaeger + Future AGI)
 
