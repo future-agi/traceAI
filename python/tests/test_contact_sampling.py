@@ -346,22 +346,78 @@ def test_filtering_processor_keeps_or_drops_whole_traces_when_only_the_root_name
     provider.shutdown()
 
 
-def test_bucket_processor_stamps_descendants_with_the_contact_bucket_of_the_root():
+def _bucket_traces(emit, **options):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
-    provider.add_span_processor(SampleBucketSpanProcessor())
+    provider.add_span_processor(SampleBucketSpanProcessor(**options))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    _three_level_traces(provider.get_tracer("test.root.bucket"), 10)
-
-    for trace in _by_trace(exporter.get_finished_spans()):
-        root = next(span for span in trace if span.name == "root")
-        expected = contact_sample_bucket(root.attributes["session.id"])
-        # The root started before its contact was known, so it carries the trace id bucket.
-        trace_bucket = contact_sample_bucket(f"{root.context.trace_id:032x}")
-        assert root.attributes[SAMPLE_BUCKET_ATTRIBUTE] == trace_bucket
-        descendants = [span for span in trace if span.name != "root"]
-        assert [span.attributes[SAMPLE_BUCKET_ATTRIBUTE] for span in descendants] == [expected] * 2
+    emit(provider.get_tracer("test.root.bucket"), 10)
     provider.shutdown()
+    traces = _by_trace(exporter.get_finished_spans())
+    assert len(traces) == 10
+    for trace in traces:
+        root = next(span for span in trace if span.name == "root")
+        yield root, [span.attributes.get(SAMPLE_BUCKET_ATTRIBUTE) for span in trace]
+
+
+def test_bucket_processor_gives_descendants_the_contact_bucket_of_the_root():
+    for root, buckets in _bucket_traces(_session_on_root_start):
+        assert buckets == [contact_sample_bucket(root.attributes["session.id"])] * 3
+
+
+def test_bucket_processor_gives_one_bucket_to_a_trace_whose_root_gets_the_contact_late():
+    for root, buckets in _bucket_traces(_three_level_traces):
+        assert root.attributes["session.id"]
+        assert buckets == [contact_sample_bucket(f"{root.context.trace_id:032x}")] * 3
+
+
+def test_bucket_processor_without_fallback_uses_the_late_contact_of_the_parent():
+    for root, buckets in _bucket_traces(_three_level_traces, fallback_to_trace_id=False):
+        contact_bucket = contact_sample_bucket(root.attributes["session.id"])
+        # Spans end from the inside out; the root had no contact when it started.
+        assert buckets == [contact_bucket, contact_bucket, None]
+
+
+def _kept_trace_sizes(sampler, emit, count=400):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(sampler=sampler)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    emit(provider.get_tracer("test.sizes"), count)
+    provider.shutdown()
+    return [len(trace) for trace in _by_trace(exporter.get_finished_spans())]
+
+
+def _session_in_context(tracer, count):
+    for idx in range(count):
+        with using_session(f"in-context-{idx}"):
+            _three_level_traces_without_contact(tracer)
+
+
+def _three_level_traces_without_contact(tracer, root_attributes=None):
+    with tracer.start_as_current_span("root", attributes=root_attributes):
+        with tracer.start_as_current_span("child"):
+            with tracer.start_as_current_span("grandchild"):
+                pass
+
+
+def _session_on_root_start(tracer, count):
+    for idx in range(count):
+        _three_level_traces_without_contact(tracer, {"session.id": f"on-root-{idx}"})
+
+
+@pytest.mark.parametrize("emit", [_three_level_traces, _session_in_context])
+def test_contact_sampler_alone_keeps_whole_traces(emit):
+    # _three_level_traces sets the session after the root started, so the trace ID decides.
+    sizes = _kept_trace_sizes(ContactSampler(0.25), emit)
+    assert 60 <= len(sizes) <= 140
+    assert set(sizes) == {3}
+
+
+@pytest.mark.parametrize("emit", [_three_level_traces, _session_in_context, _session_on_root_start])
+def test_parent_based_contact_sampler_keeps_whole_traces(emit):
+    sizes = _kept_trace_sizes(parent_based_contact_sampler(0.25), emit)
+    assert 60 <= len(sizes) <= 140
+    assert set(sizes) == {3}
 
 
 def _root_without_session_and_children_inside_one(tracer, session_id):

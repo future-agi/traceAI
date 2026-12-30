@@ -69,16 +69,31 @@ def _extract_contact_id(
     attributes: Optional[Mapping[str, object]],
     contact_attribute: str,
 ) -> Optional[str]:
-    candidates = (
-        (attributes or {}).get(contact_attribute),
-        get_value(contact_attribute, context=parent_context),
-        _parent_attributes(parent_context).get(contact_attribute),
-    )
-    for candidate in candidates:
-        text = "" if candidate is None else str(candidate).strip()
+    if attributes:
+        raw = attributes.get(contact_attribute)
+        if raw is not None:
+            text = str(raw).strip()
+            if text:
+                return text
+    ctx_val = get_value(contact_attribute, context=parent_context)
+    if ctx_val is not None:
+        text = str(ctx_val).strip()
         if text:
             return text
     return None
+
+
+def _parent_contact_id(
+    parent_context: Optional[Context], contact_attribute: str
+) -> Optional[str]:
+    """The contact that the local parent span carries.
+
+    For the span processors only. ``ContactSampler`` must not look at the parent: its root
+    may be sampled by the trace ID already, and the children have to follow that decision.
+    """
+    return _extract_contact_id(
+        Context(), _parent_attributes(parent_context), contact_attribute
+    )
 
 
 def _parent_attributes(parent_context: Optional[Context]) -> Mapping[str, object]:
@@ -104,6 +119,12 @@ class ContactSampler(Sampler):
     ``fallback_to_trace_id``: a trace without a contact is sampled by its trace ID, at the
     same rate. With ``False`` every trace without a contact is dropped at any rate below
     1.0, also at 0.99 and also when it contains an error.
+
+    Used as the provider's sampler, this class decides every span on its own, from that
+    span's start attributes and context. Traces stay whole when the contact is in the
+    OpenTelemetry context (``using_session``) before the root starts. When only some spans
+    of a trace start with the contact, as with ``session.id`` in the root's start attributes,
+    a trace can lose spans. Use :func:`parent_based_contact_sampler` to keep whole traces.
     """
 
     def __init__(
@@ -212,6 +233,10 @@ def parent_based_contact_sampler(
 class SampleBucketSpanProcessor(SpanProcessor):
     """Stamp ``fi.sample.bucket`` on every span on start for OTel Collector tail sampling.
 
+    A span without a contact of its own gets the bucket of its parent. The bucket is set when
+    a span starts, so set the contact before the root starts, or in its start attributes. A
+    trace whose root gets its contact later has the bucket of the trace ID on every span.
+
     ``fallback_to_trace_id``: a span without a contact and without a parent bucket gets the
     bucket of its trace ID. With ``False`` it gets no bucket, so a policy on the bucket never
     keeps it: a trace without a contact then reaches the destination only through another
@@ -242,15 +267,18 @@ class SampleBucketSpanProcessor(SpanProcessor):
         contact_id = _extract_contact_id(
             parent_context, span_attrs, self._contact_attribute
         )
+        if contact_id is None:
+            # Before the parent's contact: the parent may have got it after its own bucket.
+            parent_bucket = _parent_attributes(parent_context).get(SAMPLE_BUCKET_ATTRIBUTE)
+            if _is_bucket(parent_bucket):
+                span.set_attribute(SAMPLE_BUCKET_ATTRIBUTE, parent_bucket)
+                return
+            contact_id = _parent_contact_id(parent_context, self._contact_attribute)
         if contact_id is not None:
             span.set_attribute(
                 SAMPLE_BUCKET_ATTRIBUTE,
                 contact_sample_bucket(contact_id, salt=self._salt),
             )
-            return
-        parent_bucket = _parent_attributes(parent_context).get(SAMPLE_BUCKET_ATTRIBUTE)
-        if _is_bucket(parent_bucket):
-            span.set_attribute(SAMPLE_BUCKET_ATTRIBUTE, parent_bucket)
         elif self._fallback_to_trace_id:
             span_ctx = span.get_span_context()
             if span_ctx is not None and span_ctx.trace_id:
@@ -334,7 +362,7 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             span_attrs = getattr(span, "attributes", None)
             contact_id = _extract_contact_id(
                 parent_context, span_attrs, self._contact_attribute
-            )
+            ) or _parent_contact_id(parent_context, self._contact_attribute)
             bucket: Optional[int] = None
             if contact_id is not None:
                 bucket = contact_sample_bucket(contact_id, salt=self._salt)
