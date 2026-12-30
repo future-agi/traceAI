@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+from typing import Any
 
 import anthropic
+import pydantic
 import pytest
 from anthropic.lib.streaming import MessageStreamManager
 from fi_instrumentation import TraceConfig
@@ -12,7 +14,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
-from traceai_anthropic import AnthropicInstrumentor
+from traceai_anthropic import AnthropicInstrumentor, _wrappers
 
 try:
     import httpx2 as httpx
@@ -49,7 +51,13 @@ EVENTS = [
 ]
 
 
+SENT = []
+
+
 def respond(request):
+    SENT.append(request)
+    if request.url.path.endswith("/count_tokens"):
+        return httpx.Response(200, json={"input_tokens": 3})
     if "fail" in request.content.decode():
         error = {"type": "error", "error": {"type": "overloaded_error", "message": "synthetic error"}}
         return httpx.Response(529, json=error)
@@ -221,6 +229,105 @@ def test_parse_records_the_message(traced, asynchronous, beta):
 
 async def _wait_for(awaitable):
     return await awaitable
+
+
+@pytest.mark.parametrize("beta", [False, True])
+def test_parse_records_text_and_tool_calls_as_output_messages(traced, monkeypatch, beta):
+    exporter = traced()
+    resource = (client().beta if beta else client()).messages
+    if not hasattr(resource, "parse"):
+        pytest.skip("this SDK version has no parse helper")
+    monkeypatch.setitem(MESSAGE, "content", [*MESSAGE["content"], {**TOOL, "input": {"a": 2}}])
+    resource.parse(**PARAMS)
+    attributes = only_span(exporter).attributes
+    prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0.message"
+    assert attributes[f"{prefix}.content"] == '{"answer": 4}'
+    assert attributes[f"{prefix}.tool_calls.0.tool_call.function.name"] == "add"
+
+
+class ApplicationMessage(pydantic.BaseModel):
+    role: str
+    content: Any
+
+
+def call(name, asynchronous, **arguments):
+    """Run one Messages method to its end."""
+    resource = messages(asynchronous)
+    if not hasattr(resource, name):
+        pytest.skip(f"this SDK version has no {name}")
+    arguments = {**PARAMS, **arguments}
+    if name == "count_tokens":
+        arguments.pop("max_tokens")
+    result = getattr(resource, name)(**arguments)
+    if name != "stream":
+        return asyncio.run(_wait_for(result)) if asynchronous else result
+    if not asynchronous:
+        with result as stream:
+            return stream.get_final_message()
+
+    async def run():
+        async with result as stream:
+            return await stream.get_final_message()
+
+    return asyncio.run(run())
+
+
+METHODS = [("stream", False), ("stream", True), ("parse", False), ("parse", True), ("create", False), ("create", True)]
+
+
+@pytest.mark.parametrize("name,asynchronous", [*METHODS, ("count_tokens", False)])
+@pytest.mark.parametrize("form", ["model", "tuple", "generator"])
+def test_every_form_of_messages_is_sent_and_recorded(traced, name, asynchronous, form):
+    exporter = traced()
+    message = {"role": "user", "content": "synthetic prompt"}
+    forms = {"model": [ApplicationMessage(**message)], "tuple": (message,), "generator": (m for m in [message])}
+    SENT.clear()
+    call(name, asynchronous, messages=forms[form])
+    assert [json.loads(request.content)["messages"] for request in SENT] == [[message]]
+    attributes = only_span(exporter).attributes
+    assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == "synthetic prompt"
+    assert attributes[f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0.message.content"] == "synthetic prompt"
+
+
+@pytest.mark.parametrize("name,asynchronous", METHODS)
+def test_a_request_that_tracing_cannot_read_still_succeeds(traced, monkeypatch, name, asynchronous):
+    def unreadable(messages):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(_wrappers, "_readable_messages", unreadable)
+    exporter = traced()
+    call(name, asynchronous)
+    span = only_span(exporter)
+    assert span.status.status_code is StatusCode.OK
+    assert span.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "local-test"
+
+
+@pytest.mark.parametrize("name,asynchronous", METHODS)
+def test_input_holds_no_transport_options(traced, name, asynchronous):
+    exporter = traced()
+    # No text to record, so the input is the request itself.
+    image = {"type": "image", "source": {"type": "url", "url": "http://localhost/image.png"}}
+    message = {"role": "user", "content": [image]}
+    call(name, asynchronous, messages=[message], extra_headers={"X-Synthetic": "transport-value"})
+    recorded = only_span(exporter).attributes[SpanAttributes.INPUT_VALUE]
+    assert "transport-value" not in recorded
+    assert "local-test" in recorded
+
+
+def test_mcp_servers_are_recorded_without_their_token():
+    server = {"type": "url", "name": "tools", "url": "http://localhost", "authorization_token": "synthetic-token"}
+    ((_, recorded),) = _wrappers._get_raw_input({"model": "local-test", "mcp_servers": [server]})
+    assert json.loads(recorded)["mcp_servers"] == [{"type": "url", "name": "tools", "url": "http://localhost"}]
+
+
+def test_a_stream_without_the_known_event_source_is_returned_unchanged(traced, monkeypatch):
+    exporter = traced()
+    stream = object()
+    monkeypatch.setattr(MessageStreamManager, "__enter__", lambda self: stream)
+    monkeypatch.setattr(MessageStreamManager, "__exit__", lambda self, *exc: None)
+    with messages().stream(**PARAMS) as received:
+        assert received is stream
+    assert only_span(exporter).status.status_code is StatusCode.OK
 
 
 def test_uninstrument_restores_the_helpers(traced):
