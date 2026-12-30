@@ -50,32 +50,34 @@ func TestKeyTransportMatrix(t *testing.T) {
 		{"loopback https", "https://127.0.0.1:4318", "", true},
 		{"FI https", "https://api.futureagi.com", "", true},
 		{"FI subdomain https", "https://eu.api.futureagi.com", "", true},
-		{"FI plaintext", "http://api.futureagi.com", "", false},
-		{"FI plaintext with opt-in", "http://api.futureagi.com", "1", false},
-		{"FI plaintext trailing dot", "http://api.futureagi.com.", "1", false},
-		{"FI plaintext upper case", "http://API.FutureAGI.com", "1", false},
-		{"FI bare domain plaintext", "http://futureagi.com", "1", false},
+		{"FI plaintext on another port", "http://api.futureagi.com:8080", "", false},
+		{"FI plaintext on another port with 1", "http://api.futureagi.com:8080", "1", false},
+		{"FI plaintext trailing dot", "http://api.futureagi.com.:8080", "1", false},
+		{"FI plaintext upper case", "http://API.FutureAGI.com:8080", "1", false},
+		{"FI bare domain plaintext", "http://futureagi.com:8080", "1", false},
 		{"lookalike host https", "https://futureagi.com.example.org", "", true},
-		{"other plaintext refused", "http://collector.internal:4318", "", false},
-		{"other plaintext opt-in 1", "http://collector.internal:4318", "1", true},
-		{"opt-in true is not 1", "http://collector.internal:4318", "true", false},
-		{"opt-in yes is not 1", "http://collector.internal:4318", "yes", false},
-		{"opt-in spaced is not 1", "http://collector.internal:4318", " 1", false},
-		{"other https", "https://collector.internal", "", true},
-		{"loopback trailing dot is not literal", "http://127.0.0.1.:4318", "", false},
-		{"short loopback is not literal", "http://127.1:4318", "", false},
-		{"hex loopback is not literal", "http://0x7f.0.0.1:4318", "", false},
-		{"decimal loopback is not literal", "http://2130706433:4318", "", false},
-		{"short loopback with opt-in", "http://127.1:4318", "1", true},
-		{"decimal loopback with opt-in", "http://2130706433:4318", "1", true},
+		{"other plaintext", "http://collector.internal:4318", "", true},
+		{"other plaintext with 1", "http://collector.internal:4318", "1", true},
+		{"other plaintext with 0", "http://collector.internal:4318", "0", false},
+		{"other plaintext with false", "http://collector.internal:4318", " False ", false},
+		{"other plaintext with off", "http://collector.internal:4318", "off", false},
+		{"compose service name", "http://otel_collector:4318", "", true},
+		{"loopback plaintext with 0", "http://localhost:4318", "0", true},
+		{"other https", "https://collector.internal", "0", true},
+		{"loopback trailing dot is not literal", "http://127.0.0.1.:4318", "0", false},
+		{"short loopback is not literal", "http://127.1:4318", "0", false},
+		{"hex loopback is not literal", "http://0x7f.0.0.1:4318", "0", false},
+		{"decimal loopback is not literal", "http://2130706433:4318", "0", false},
+		{"short loopback", "http://127.1:4318", "", true},
+		{"decimal loopback", "http://2130706433:4318", "", true},
 		{"backslash authority", `http://127.0.0.1\@collector.internal:4318`, "1", false},
 		{"backslash authority https", `https://api.futureagi.com\@collector.internal`, "", false},
 		{"userinfo", "http://u:p@127.0.0.1:4318", "", false},
 		{"backslash before at, https FI", `https://\@api.futureagi.com`, "", false},
 		{"percent-encoded backslash before at", "http://127.0.0.1%5C@collector.internal:4318", "1", false},
 		{"percent-encoded backslash before at, FI", "https://api.futureagi.com%5C@collector.internal", "", false},
-		{"at after the authority is a path, not a host: plaintext still needs the opt-in", "http://collector.internal:4318/x@api.futureagi.com", "", false},
-		{"at after the authority is a path, not a host: opt-in allows the written host only", "http://collector.internal:4318/x@api.futureagi.com", "1", true},
+		{"at after the authority is a path, not a host: plaintext can be refused", "http://collector.internal:4318/x@api.futureagi.com", "0", false},
+		{"at after the authority is a path, not a host: the written host is used", "http://collector.internal:4318/x@api.futureagi.com", "1", true},
 		{"at after the authority on a loopback host is still loopback", "http://127.0.0.1:4318/x@collector.internal", "", true},
 		{"empty authority", "http:///collector.internal:4318", "1", false},
 		{"empty authority https FI path", "https:///api.futureagi.com/", "", false},
@@ -94,19 +96,54 @@ func TestKeyTransportMatrix(t *testing.T) {
 	}
 }
 
-// Rule 4: one value-free warning per process for an opted-in plaintext send.
-func TestKeyTransportOptInWarnsOnceValueFree(t *testing.T) {
+// Rule 4: one value-free warning per process for a plaintext send; FI_ALLOW_INSECURE_HTTP=1 hides it.
+func TestKeyTransportPlaintextWarnsOnceValueFree(t *testing.T) {
 	buf := resetInsecureWarning(t)
-	for i := 0; i < 3; i++ {
-		if err := decide(t, "http://secret-host.internal:4318", "1"); err != nil {
+	for _, base := range []string{"http://localhost:4318", "https://secret-host.internal"} {
+		if err := decide(t, base, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n := strings.Count(buf.String(), "FI_ALLOW_INSECURE_HTTP"); n != 1 {
+	if err := decide(t, "http://secret-host.internal:4318", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected warning: %q", buf.String())
+	}
+	for i := 0; i < 3; i++ {
+		if err := decide(t, "http://secret-host.internal:4318", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(buf.String(), "without encryption"); n != 1 || strings.Count(buf.String(), "\n") != 1 {
 		t.Fatalf("want one warning, got %d: %q", n, buf.String())
 	}
 	if strings.Contains(buf.String(), "secret-host") {
 		t.Fatalf("warning echoes the host: %q", buf.String())
+	}
+}
+
+// Rule 2: the http:// address of a Future AGI host is used as https://, with one warning, whatever the setting says.
+func TestKeyTransportFutureAGIIsSentToOverTLS(t *testing.T) {
+	buf := resetInsecureWarning(t)
+	for _, setting := range []string{"", "0", "1"} {
+		t.Setenv("FI_ALLOW_INSECURE_HTTP", setting)
+		for base, want := range map[string]string{
+			"http://api.futureagi.com":      "https://api.futureagi.com/tracer/v1/traces",
+			"http://api.futureagi.com:80/x": "https://api.futureagi.com/x/tracer/v1/traces",
+			"http://API.FutureAGI.com./":    "https://API.FutureAGI.com./tracer/v1/traces",
+		} {
+			u, err := collectorEndpoint(Config{BaseURL: base})
+			if err != nil {
+				t.Fatalf("%s: %v", base, err)
+			}
+			if u.String() != want {
+				t.Fatalf("%s: endpoint = %s, want %s", base, u, want)
+			}
+		}
+	}
+	if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "used as https://") {
+		t.Fatalf("want one warning: %q", buf.String())
 	}
 }
 
@@ -155,7 +192,7 @@ func TestKeyTransportDialMustBeLoopback(t *testing.T) {
 
 // The decision is repeated on the request actually sent, before any connection is opened.
 func TestKeyTransportDecidedOnEachRequest(t *testing.T) {
-	t.Setenv("FI_ALLOW_INSECURE_HTTP", "")
+	t.Setenv("FI_ALLOW_INSECURE_HTTP", "0")
 	for _, target := range []string{"http://collector.internal:4318/tracer/v1/traces", "http://api.futureagi.com/tracer/v1/traces"} {
 		var dials atomic.Int32
 		tr := exporterClient("", false).Transport.(*collectorTransport)
@@ -182,7 +219,7 @@ func (c *closeTracker) Close() error { c.closed.Store(true); return nil }
 
 // A request the transport refuses still has its body closed (the RoundTripper contract).
 func TestKeyTransportRefusedRequestClosesItsBody(t *testing.T) {
-	t.Setenv("FI_ALLOW_INSECURE_HTTP", "")
+	t.Setenv("FI_ALLOW_INSECURE_HTTP", "0")
 	body := &closeTracker{Reader: strings.NewReader("x")}
 	req, _ := http.NewRequest("POST", "http://collector.internal:4318/tracer/v1/traces", body)
 	if _, err := exporterClient("", false).Transport.RoundTrip(req); !errors.Is(err, errKeyTransport) {
@@ -201,7 +238,7 @@ func TestKeyTransportInitRefusedSendsNothing(t *testing.T) {
 	defer collector.Close()
 	// A plaintext, non-loopback spelling of the collector's own address: the host is not literal loopback.
 	base := strings.Replace(collector.URL, "127.0.0.1", "127.1", 1)
-	t.Setenv("FI_ALLOW_INSECURE_HTTP", "")
+	t.Setenv("FI_ALLOW_INSECURE_HTTP", "0")
 	t.Setenv("FI_BASE_URL", base)
 	_, err := InitForTest(context.Background(), WithCredentials("DUMMY_FI_API_KEY", "DUMMY_FI_SECRET_KEY"))
 	if !errors.Is(err, errKeyTransport) {
