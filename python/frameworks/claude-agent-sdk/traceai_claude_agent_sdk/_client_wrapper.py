@@ -7,9 +7,8 @@ automatically trace all conversations, turns, and tool executions.
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
-from functools import partial
 from typing import Any, Dict, List, Optional
 
 from fi_instrumentation import TraceConfig
@@ -32,6 +31,7 @@ from ._hooks import (
     end_deferred_tool_spans,
     safe_json_serialize,
 )
+from ._usage import COST, RunUsage, turn_usage
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +291,7 @@ def wrap_claude_sdk_client(
             self._start_time: Optional[float] = None
             self._options = options
             self._tool_deferrals = deferrals
+            self._run_usage = RunUsage(options)
 
         async def query(self, *args: Any, **kwargs: Any) -> Any:
             """Capture prompt and timestamp when query starts."""
@@ -306,6 +307,7 @@ def wrap_claude_sdk_client(
 
             # Build span attributes from options
             span_attributes = self._build_span_attributes()
+            self._run_usage.start_run()
 
             # Create conversation span
             with self._tracer.start_as_current_span(
@@ -433,11 +435,11 @@ def wrap_claude_sdk_client(
 
         def _extract_usage(self, msg: Any) -> Optional[Dict[str, Any]]:
             """Extract usage metrics from ResultMessage."""
-            return _extract_result_usage(msg)
+            return turn_usage(msg)
 
         def _set_result_attributes(self, span: Span, msg: Any) -> None:
             """Set conversation result attributes."""
-            _set_conversation_result_attributes(span, msg)
+            _set_conversation_result_attributes(span, msg, self._run_usage)
 
         async def __aenter__(self) -> "TracedClaudeSDKClient":
             await super().__aenter__()
@@ -552,25 +554,6 @@ def _extract_message_content(msg: Any) -> Optional[str]:
     return str(content)
 
 
-def _extract_result_usage(msg: Any) -> Optional[Dict[str, Any]]:
-    """Extract usage metrics from ResultMessage."""
-    usage = getattr(msg, "usage", None)
-    if not usage:
-        return None
-
-    # The SDK passes a dict; test doubles and other transports may pass an object.
-    read = usage.get if isinstance(usage, Mapping) else partial(getattr, usage)
-    return {
-        key: value if isinstance(value := read(key, None), int) else 0
-        for key in (
-            "input_tokens",
-            "output_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        )
-    }
-
-
 def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
     span.set_attribute(ClaudeAgentAttributes.OUTPUT, safe_json_serialize(message))
     # A run that stops after a tool result has no answer to show as its output.
@@ -578,39 +561,25 @@ def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
         span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, message["content"])
 
 
-def _set_conversation_result_attributes(
-    span: Span, msg: Any, totals: Optional[Dict[str, int]] = None
-) -> None:
-    """Set conversation result attributes.
-
-    A streamed prompt yields one result per user turn. Their usage is per turn and is
-    added up in ``totals``; their cost is already a running total.
-    """
-    usage = _extract_result_usage(msg)
-    if usage:
-        if totals is not None:
-            for key, value in usage.items():
-                totals[key] = totals.get(key, 0) + value
-            usage = totals
+def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> None:
+    """Set conversation result attributes. ``run`` counts what this conversation used."""
+    run.add(msg)
+    used = run.used
+    if "input_tokens" in used:
+        input_tokens, output_tokens = used["input_tokens"], used["output_tokens"]
+        span.set_attribute(ClaudeAgentAttributes.USAGE_INPUT_TOKENS, input_tokens)
+        span.set_attribute(ClaudeAgentAttributes.USAGE_OUTPUT_TOKENS, output_tokens)
+        span.set_attribute(ClaudeAgentAttributes.USAGE_TOTAL_TOKENS, input_tokens + output_tokens)
         span.set_attribute(
-            ClaudeAgentAttributes.USAGE_INPUT_TOKENS,
-            usage.get("input_tokens", 0),
+            ClaudeAgentAttributes.USAGE_CACHE_READ_TOKENS, used["cache_read_input_tokens"]
         )
         span.set_attribute(
-            ClaudeAgentAttributes.USAGE_OUTPUT_TOKENS,
-            usage.get("output_tokens", 0),
+            ClaudeAgentAttributes.USAGE_CACHE_CREATION_TOKENS, used["cache_creation_input_tokens"]
         )
-        span.set_attribute(
-            ClaudeAgentAttributes.USAGE_CACHE_READ_TOKENS,
-            usage["cache_read_input_tokens"],
-        )
-        span.set_attribute(
-            ClaudeAgentAttributes.USAGE_CACHE_CREATION_TOKENS,
-            usage["cache_creation_input_tokens"],
-        )
-
-        total = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
-        span.set_attribute(ClaudeAgentAttributes.USAGE_TOTAL_TOKENS, total)
+    if COST in used:
+        span.set_attribute(ClaudeAgentAttributes.GEN_AI_COST_TOTAL, used[COST])
+    if run.earlier_unknown:
+        span.set_attribute(ClaudeAgentAttributes.USAGE_BASELINE_UNKNOWN, True)
 
     total_cost = getattr(msg, "total_cost_usd", None)
     if total_cost is not None:
@@ -668,7 +637,7 @@ def wrap_claude_query(
             set_parent_span(conversation_span)
             turn_tracker = TurnTracker(tracer, conversation_span, start_time)
             collected_messages: List[Dict[str, Any]] = []
-            usage_totals: Dict[str, int] = {}
+            run_usage = RunUsage(options)
 
             def observe(msg: Any) -> None:
                 msg_type = type(msg).__name__
@@ -693,7 +662,7 @@ def wrap_claude_query(
                         })
 
                 elif msg_type == "ResultMessage":
-                    _set_conversation_result_attributes(conversation_span, msg, usage_totals)
+                    _set_conversation_result_attributes(conversation_span, msg, run_usage)
 
                 elif msg_type == "SystemMessage":
                     subtype = getattr(msg, "subtype", None)
