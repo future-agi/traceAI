@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 
+import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -148,6 +149,31 @@ def test_shared_cross_sdk_secret_redaction_vectors_and_key_exemptions():
     for key in fixture["non_exempt_keys"]:
         assert key_carries_free_text(key)
         assert cfg_pii.mask(key, "alice@example.com") == "<EMAIL_ADDRESS>"
+
+
+@pytest.mark.parametrize(
+    "text", json.loads(SHARED_VECTORS_PATH.read_text(encoding="utf-8"))["unchanged_texts"]
+)
+def test_names_links_and_paths_that_start_like_a_key_stay_unchanged(text):
+    text = "".join(text)  # a text that key scanners stop at is stored in parts
+    for value in (text, f"See {text}, then continue.", json.dumps({"link": text, "next": "line\n" + text})):
+        assert redact_secrets_in_string(value) == value
+
+
+def test_a_model_provider_key_is_found_in_the_places_errors_put_it():
+    fixture = json.loads(SHARED_VECTORS_PATH.read_text(encoding="utf-8"))
+    names = ("groq", "xai", "hugging_face", "replicate", "cerebras", "fireworks", "perplexity", "together", "voyage")
+    keys = ["".join(v["parts"]) for v in fixture["vectors"] if v["name"].startswith(names)]
+    assert len(keys) == len(names)
+    for key in keys:
+        for text in (
+            f"Incorrect API key provided: {key}.",
+            f"Invalid key '{key}' (401)",
+            json.dumps({"error": f"bad key\n{key}"}),
+            f"https://api.example.com/v1?api_key={key}&x=1",
+            f"export PROVIDER_KEY={key}",
+        ):
+            assert redact_secrets_in_string(text) == text.replace(key, "<API_KEY>")
 
 
 def test_oversized_image_past_header_window_and_unscannable_warnings(caplog):

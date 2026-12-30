@@ -175,8 +175,11 @@ public class PairRuleSharedSpecTests : InitIsolation
     [InlineData(Framed, "x", "BEARER\u001cabcdefghTAILVTAILV", "<redacted>")]
     [InlineData(Free, "x", "Bearer abcdefgh\u0131TAILVTAIL99", "<redacted>")]
     [InlineData(Framed, "x", "Ba\u017Fic abcdefgh12345678", "<redacted>")]
-    [InlineData(Framed, "x", "//QQ=", "<omitted: 5 base64 chars>")]
-    [InlineData(Free, "x", "//AA==", "<omitted: 6 base64 chars>")]
+    [InlineData(Framed, "x", "/9j/QUE=", "<omitted: 8 base64 chars>")]
+    [InlineData(Free, "x", "/9j/QQ==", "<omitted: 8 base64 chars>")]
+    // The eleven bits of an MP3 frame, but too short for that signature (min_chars).
+    [InlineData(Framed, "x", "//QQ=", "//QQ=")]
+    [InlineData(Free, "x", "//AA==", "//AA==")]
     public void PairRuleGroup1_UserInformationShapesAndMagicBytesAsTheReferenceReadsThem(string site, string path, string input, string expected) => Check(site, path, input, expected);
 
     // A run of ':' after a scheme is read in linear time (no user information, the text is kept), and names after a '?' are each

@@ -270,6 +270,9 @@ catalogSource = replaceSection(catalogSource, '    "image": {\n', '    "audio": 
 catalogSource = catalogSource
   .replace('"\\\\bsk-[A-Za-z0-9_-]{20,}"', '"\\\\bsk-[A-Za-z0-9_-]{20,}\\\\b"')
   .replace('"\\\\beyJ[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}"', '"\\\\beyJ[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\b"');
+// The minimum length of the MP3 signature is an additive declaration too.
+if (catalogSource.split('        "min_chars": 64,\n').length !== 2) throw new Error("Privacy oracle source boundary drift");
+catalogSource = catalogSource.replace('        "min_chars": 64,\n', "");
 const catalog = JSON.parse(currentCatalogSource);
 const MAX_TEXT: number = catalog.limits.max_text_chars;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -721,7 +724,20 @@ function beforeEscapedSpellings(input: string): string {
   out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
   return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
 }
-const baseRuntimeSource = restoreV4(beforeEscapedSpellings(source));
+// A media signature can need a minimum length (media.magic, min_chars). The pinned sources predate it: it is taken out for the
+// digests and put into the oracle and the parent again, so that all three read short text the same way.
+const MIN_CHARS_SWAPS: [current: string, pinned: string][] = [
+  ["    magic: { min_chars?: number; tests: {", "    magic: { tests: {"],
+  ["\nconst magicMinChars = media.magic.map(rule => rule.min_chars ?? 0);\n", "\n"],
+  ["magicRules.some((tests, rule) => value.length >= magicMinChars[rule] && tests.every(", "magicRules.some(tests => tests.every("],
+];
+const withoutMinChars = (input: string) => MIN_CHARS_SWAPS.reduce((out, [current, pinned]) => swapOnce(out, current, pinned), input);
+function withMinChars(input: string): string {
+  const [[type, pinnedType], [definition], [check, pinnedCheck]] = MIN_CHARS_SWAPS;
+  const out = swapOnce(swapOnce(input, pinnedType, type), pinnedCheck, check);
+  return swapOnce(out, "\nfunction magic(value: string", definition + "function magic(value: string");
+}
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(withoutMinChars(source)));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");
@@ -786,8 +802,8 @@ if (digest(oracleSource) !== BASE_RUNTIME_SHA256 || digest(catalogSource) !== BA
 }
 
 // The pins above are intact. Now extend both oracles with the v4 rules (never strip them out).
-const extendedOracleSource = extendOracleV4(oracleSource);
-const extendedParentSource = extendOracleV4(parentSource);
+const extendedOracleSource = withMinChars(extendOracleV4(oracleSource));
+const extendedParentSource = withMinChars(extendOracleV4(parentSource));
 
 type TestRange = { start: number; end: number };
 type TestOwner = TestRange & { kind: "json" | "wrapper" | "tail" | "field"; parsed?: unknown; key?: string; valueStart?: number; keyEnd?: number };

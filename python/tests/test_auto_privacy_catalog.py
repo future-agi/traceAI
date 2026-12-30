@@ -38,21 +38,23 @@ EXPORT_SITES = (
 WIRE_ONLY = {}
 
 
-def _reference():
-    """The spec's executable reference recognizer (generate_privacy_fixtures.py, class Reference)."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("generate_privacy_fixtures", SPEC / "generate_privacy_fixtures.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Reference(json.loads((SPEC / "privacy.json").read_text(encoding="utf-8")))
+# Catalog version 4 reads names and values in text by its pair rule. The credential rule
+# (spec/auto-instrumentation/credential-rule.json) takes its place, so these cases of the bundle have another result
+# here. The bundle keeps version 4 until every language reads the new rule.
+CHANGED_BY_THE_CREDENTIAL_RULE = Path(__file__).resolve().parent / "fixtures" / "credential_rule_changes.jsonl"
 
 
 @pytest.fixture(scope="module")
 def bundle():
     path = SPEC / "privacy-fixtures.json"
     assert path.is_file(), f"the privacy fixture bundle is missing at {path}"
-    return json.loads(path.read_text(encoding="utf-8"))
+    found = json.loads(path.read_text(encoding="utf-8"))
+    with open(CHANGED_BY_THE_CREDENTIAL_RULE, encoding="utf-8") as lines:
+        changed = {row["name"]: row["expected"] for row in map(json.loads, lines)}
+    assert set(changed) <= {case["name"] for case in found["cases"]}
+    for case in found["cases"]:
+        case["expected"] = changed.get(case["name"], case["expected"])
+    return found
 
 
 def _same(actual, expected):
@@ -148,11 +150,10 @@ def test_duplicate_json_members_never_keep_a_raw_value():
     body = '{"api_key": "PLACEHOLDER-duplicate", "api_key": "<redacted>", "model": "m"}'
     clean = _privacy.scrub(body, "input.value")
     assert "PLACEHOLDER-duplicate" not in clean
-    assert json.loads(clean) == {"api_key": "<redacted>", "model": "m"}
-    # A discarded duplicate of any name is never sent unchecked either.
-    clean = _privacy.scrub('{"note": "PLACEHOLDER-first", "note": "second"}', "input.value")
-    assert json.loads(clean) == {"note": "second"}
-    assert "PLACEHOLDER-first" not in clean
+    assert clean == '{"api_key": "<redacted>", "api_key": "<redacted>", "model": "m"}'
+    # Every one of two members with the same name is checked, and both stay in the text.
+    clean = _privacy.scrub('{"note": "sk-PLACEHOLDER-first-0123456789", "note": "second"}', "input.value")
+    assert clean == '{"note": "<redacted>", "note": "second"}'
 
 
 def test_credential_members_of_json_that_does_not_parse_are_redacted():
@@ -213,9 +214,8 @@ def test_a_query_name_past_the_path_limits_keeps_no_value():
     from fi_instrumentation.auto import _privacy
 
     # The limits of a value's path: at most 1,024 characters and fewer than 64 separators. A name of
-    # more than limits.max_depth (32) components makes the whole value <redacted>, and the pair rule
-    # reads a name through its last 128 characters: a longer name is not decided, so its value goes.
-    for name, outcome in (("a" * 128, "kept"), ("a" * 129, "value"), ("a" * 1024, "value"), ("a" * 1025, "value"),
+    # more than limits.max_depth (32) components makes the whole value <redacted>.
+    for name, outcome in (("a" * 128, "kept"), ("a" * 129, "kept"), ("a" * 1024, "kept"), ("a" * 1025, "value"),
                           ("a." * 32, "kept"), ("a." * 33, "whole"), ("a." * 63, "whole"), ("a." * 64, "whole"),
                           ("a[" * 32, "kept"), ("a[" * 33, "whole"), ("a[" * 63, "whole"), ("a[" * 64, "whole")):
         url = "https://example.invalid/search?q=1&" + name + "=1"
@@ -273,17 +273,19 @@ def test_the_value_shapes_match_the_catalog_expressions_exactly():
     from fi_instrumentation.auto import _privacy
 
     catalog = json.loads((SPEC / "privacy.json").read_text(encoding="utf-8"))
-    shapes = [re.compile(item["regex"], re.I if "i" in item["flags"] else 0)
+    # The credential rule reads a word boundary in ASCII: a key right after an accented letter is found too.
+    shapes = [re.compile(re.sub(r"^\\b", "(?<![A-Za-z0-9_])", item["regex"]).replace(r"\b", "(?![A-Za-z0-9_])"),
+                         re.I if "i" in item["flags"] else 0)
               for item in catalog["credentials"]["value_shapes"]]
 
-    reference = _reference()
-
     def expected(text):
-        for shape in shapes:
-            text = shape.sub("<redacted>", text)
-        # Then the pair rule, as the spec's reference reads the text the shapes left (a single-dash
-        # credential flag such as -sk-... takes the next word).
-        return reference.credential_pairs(text)
+        spans = sorted(match.span() for shape in shapes for match in shape.finditer(text))
+        out, end = [], 0
+        for first, last in spans:
+            if first >= end:
+                out += [text[end:first], "<redacted>"]
+            end = max(end, last)
+        return "".join(out) + text[end:]
 
     # Every sequence of up to four pieces, then longer runs: starts after hyphens, several tokens in
     # one run, hyphens and a non-ASCII letter where a word boundary would end a token.
@@ -456,7 +458,9 @@ def test_a_catalog_that_cannot_be_loaded_is_named_in_the_one_warning(monkeypatch
 def test_an_attribute_too_deep_to_check_is_dropped_alone():
     from fi_instrumentation.auto import _privacy
 
-    deep = "[" * 40 + "]" * 40
+    deep = 1
+    for _ in range(40):
+        deep = [deep]
     copy = _privacy.sanitize_span(_span({"input.value": "a prompt", "app.deep": deep}))
     assert dict(copy.attributes) == {"input.value": "a prompt"}
     assert copy.name == "chat"

@@ -45,7 +45,8 @@ type privacyCatalog struct {
 		Replacement string
 		Other       string `json:"other_replacement"`
 		Magic       []struct {
-			Tests []struct {
+			MinChars int `json:"min_chars"`
+			Tests    []struct {
 				Offset    int
 				Hex, Mask string
 			}
@@ -499,8 +500,9 @@ func magicMedia(value string) bool {
 	if len(decoded) > count {
 		decoded = decoded[:count]
 	}
-	for _, rule := range privacyRules.magic {
-		matched := true
+	for r, rule := range privacyRules.magic {
+		// The original value counts, CR/LF included. A cut value has its own rule, magicPrefix.
+		matched := len(value) >= privacyRules.Media.Magic[r].MinChars
 		for _, test := range rule {
 			if test.offset+len(test.expected) > len(decoded) {
 				matched = false

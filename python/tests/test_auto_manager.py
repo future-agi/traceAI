@@ -2,6 +2,7 @@
 
 import importlib
 import logging
+import re
 import signal
 import sys
 
@@ -413,6 +414,22 @@ def test_hide_settings_apply_to_enabled_libraries(fresh_state, monkeypatch):
     (span,) = exporter.get_finished_spans()
     assert span.attributes.get("input.value") != "ping"
     assert span.attributes["output.value"] == "pong"
+
+
+def test_a_configured_provider_key_keeps_the_marker_of_zero_code_start(fresh_state, monkeypatch):
+    from fi_instrumentation.instrumentation import _configured_keys
+
+    monkeypatch.setattr(_configured_keys, "_keys", ())
+    monkeypatch.setattr(_configured_keys, "_pattern", None)
+    key = "Zq7" + "mPlainKeyWithoutAShape" + "91x"
+    monkeypatch.setenv("MISTRAL_API_KEY", key)
+    exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=exporter, batch=False)
+    import fakeailib
+
+    fakeailib.complete(f"is {key} my key?")
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["input.value"] == "is <redacted> my key?"
 
 
 def test_no_wire_layer_is_loaded(fresh_state):
@@ -2043,10 +2060,13 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
     _manager.init(span_exporter=fi_exporter, batch=False)
     import fakeailib
 
-    with using_session(_PROVIDER_KEY):
-        fakeailib.complete("ping")
-    (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["session.id"] == "<API_KEY>"
+    for session in (_PROVIDER_KEY, _PROVIDER_KEY, _PROVIDER_KEY + "x"):
+        with using_session(session):
+            fakeailib.complete("ping")
+    first, again, other = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
+    assert re.fullmatch("<API_KEY:[0-9a-f]{12}>", first)
+    # The key is hidden, and two sessions stay two sessions.
+    assert first == again != other
 
 
 def test_a_registered_future_agi_provider_gets_the_privacy_catalog_too(fresh_state):
@@ -2095,11 +2115,9 @@ def test_future_agi_copy_applies_the_catalog_to_names_events_and_status(fresh_st
     assert app_exporter.get_finished_spans()[0].name == "GET " + url
     (fi_span,) = fi_exporter.get_finished_spans()
     clean = "https://api.example.invalid/v1/chat?api_key=<redacted>&model=m"
-    # In prose, the credential pair's value runs to its true end: the rest of the query and the words after it.
-    in_prose = "https://api.example.invalid/v1/chat?api_key=<redacted>"
-    assert fi_span.name == "GET " + in_prose
+    assert fi_span.name == "GET " + clean
     assert fi_span.events[0].attributes["url.full"] == clean
-    assert fi_span.status.description == "ValueError: request to " + in_prose
+    assert fi_span.status.description == "ValueError: request to " + clean + " failed"
     assert "PLACEHOLDER-query" not in _future_agi_text(fi_exporter)
 
 

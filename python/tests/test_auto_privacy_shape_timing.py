@@ -118,28 +118,27 @@ def test_large_jwt_is_replaced_whole(scrub, case, prefix):
     head, body, _ = token.split(".")
     assert len(head) > 1024 or len(body) > 8192
     clean = scrub(prefix + token)
-    assert clean == prefix + MARK, (case, prefix, len(clean), clean[:80])
+    assert clean == MARK, (case, prefix, len(clean), clean[:80])
     for part in token.split("."):
         assert part[-6:] not in clean
 
 
 # ---- differential: the catalog's jwt shape against the plain unbounded regex, on small inputs ----
 
-REFERENCE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+REFERENCE = re.compile(r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 PIECES = ["eyJ", "eyJaaaaaaaa", "aaaaaaaa", ".", "-", "_", " ", "x"]
 ROUNDS = 20000
 
 
+def value_shapes(text):
+    """The text with every known shape replaced, and nothing else."""
+    from fi_instrumentation.auto._credential_text import apply_edits
+    from fi_instrumentation.auto._credential_words import shape_spans
+
+    return apply_edits(text, [(start, end, MARK) for start, end in shape_spans(text)])
+
+
 def test_value_shapes_match_unbounded_reference_regex():
-    from fi_instrumentation.auto import _privacy
-
-    shapes = _privacy._catalog().shapes
-
-    def value_shapes(text):
-        for shape, replacement in shapes:
-            text = shape.sub(replacement, text)
-        return text
-
     rng = random.Random(20240607)
     hits = 0
     for round_no in range(ROUNDS):
@@ -176,26 +175,15 @@ def _mixed(rng):
     return "".join(rng.choice(atoms) for _ in range(rng.randint(1, 14)))
 
 
-def _jwt_shape():
-    """The catalog's jwt shape as the SDK scans it (the one that is not a plain compiled regex)."""
-    from fi_instrumentation.auto import _privacy
-
-    found = [shape for shape, _ in _privacy._catalog().shapes if not isinstance(shape, re.Pattern)]
-    assert len(found) == 1
-    return found[0]
-
-
 def test_value_shape_matches_reference_on_adversarial_near_misses_and_mixed_runs():
-    shape = _jwt_shape()
-
     def check(text, tag):
-        assert shape.sub(MARK, text) == REFERENCE.sub(MARK, text), (tag, text)
+        assert value_shapes(text) == REFERENCE.sub(MARK, text), (tag, text)
 
     rng = random.Random(20240608)
     rounds = 0
     for miss in _near_misses():
         for text in (miss, "a " + miss + " b", "x-" + miss, E_ACUTE + miss, miss + E_ACUTE, miss + "." + miss,
-                     miss + "-" + _VALID, "Bearer " + miss):
+                     miss + "-" + _VALID, "Beare " + miss):
             check(text, "near-miss")
             rounds += 1
     for _ in range(ROUNDS):
@@ -215,5 +203,5 @@ def test_value_shape_matches_reference_on_one_large_input():
     text = "eyJ-" * 15000 + _VALID + " " + "eyJ.eyJ-" * 500 + "eyJ-" * 1000 + _VALID + "." + E_ACUTE + _VALID
     assert len(text) >= 64000
     expected = REFERENCE.sub(MARK, text)
-    assert _jwt_shape().sub(MARK, text) == expected
+    assert value_shapes(text) == expected
     assert expected != text

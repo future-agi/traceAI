@@ -1314,7 +1314,9 @@ def privacy_catalog():
                          {'id': 'riff-wave', 'tests': [{'offset': 0, 'hex': '52494646'}, {'offset': 8, 'hex': '57415645'}]},
                          {'id': 'riff-webp', 'tests': [{'offset': 0, 'hex': '52494646'}, {'offset': 8, 'hex': '57454250'}]},
                          {'id': 'id3', 'tests': [{'offset': 0, 'hex': '494433'}]},
-                         {'id': 'mp3-frame-sync', 'tests': [{'offset': 0, 'hex': 'ffe0', 'mask': 'ffe0'}]},
+                         # Eleven bits only: names such as __init__ and paths such as //api begin with them too. The
+                         # rule needs min_chars characters of the original value, CR/LF included, as length_counts says.
+                         {'id': 'mp3-frame-sync', 'min_chars': 64, 'tests': [{'offset': 0, 'hex': 'ffe0', 'mask': 'ffe0'}]},
                          {'id': 'ogg', 'tests': [{'offset': 0, 'hex': '4f676753'}]},
                          {'id': 'flac', 'tests': [{'offset': 0, 'hex': '664c6143'}]},
                          {'id': 'ftyp', 'tests': [{'offset': 4, 'hex': '66747970'}]},
@@ -2458,7 +2460,7 @@ class Reference:
         except (ValueError, binascii.Error):
             return None
         for rule in self.media["magic"]:
-            matched = True
+            matched = len(value) >= rule.get("min_chars", 0)
             for test in rule["tests"]:
                 expected = bytes.fromhex(test["hex"])
                 mask = bytes.fromhex(test.get("mask", "ff" * len(expected)))
@@ -3559,13 +3561,16 @@ def golden_cases(catalog):
         encoded = base64.b64encode(raw).decode("ascii")
         for encoding, value in (("standard", encoded), ("urlsafe", base64.urlsafe_b64encode(raw).decode("ascii")),
                                 ("unpadded", encoded.rstrip("=")), ("wrapped", encoded[:4] + "\r\n" + encoded[4:])):
+            # The MP3 sample is shorter than its rule's min_chars, so it stays readable; min_chars_cases has longer ones.
+            clean = value if kind == "mp3-frame-sync" else omitted(value)
             for site, path in (("magic_bytes", "arbitrary"), ("request_headers", "X-Payload"),
                                ("request_body", "nested.payload"), ("response_body", "content"),
                                ("attribute_keys", "attachment"), ("flattened_paths", "output.attachment"),
                                ("indexed_paths", "output.attachment.0")):
-                add(f"magic-{kind}-{encoding}-{site}", site, value, omitted(value), path, ["magic:" + kind])
-            add(f"magic-{kind}-{encoding}-query", "request_query", "https://example.invalid/?blob=" + quote(value, safe=""),
-                "https://example.invalid/?blob=" + omitted(value), covers=["magic:" + kind])
+                add(f"magic-{kind}-{encoding}-{site}", site, value, clean, path, ["magic:" + kind])
+            blob = "https://example.invalid/?blob="
+            add(f"magic-{kind}-{encoding}-query", "request_query", blob + quote(value, safe=""),
+                blob + (quote(value, safe="") if clean == value else clean), covers=["magic:" + kind])
     for name, raw in (("riff-other", b"RIFF\x00\x00\x00\x00AVI "), ("ftyp-wrong-offset", b"ftyp\x00\x00\x00\x00"),
                       ("plain", b"ordinary captured text"), ("near-mp3", b"\xfe\xfb\x90\x64")):
         value = base64.b64encode(raw).decode("ascii")
@@ -4565,7 +4570,42 @@ def golden_cases(catalog):
         {"url": "https://e.invalid/?q=password=TOPSECRET"},
         {"url": "https://e.invalid/?q=" + redacted + redacted},
         covers=sep_covers + ["whole-url-pair-rule"], secrets=("password=",))
+    min_chars_cases(add)
     return cases
+
+
+def min_chars_cases(add):
+    """The MP3 signature needs 64 characters: shorter text is a name, a path or an id unless its field says audio."""
+    covers = ["magic-min-chars"]
+    for name in ("__start__", "__end__", "__init__", "__main__", "__call__", "__name__", "__root__", "__pregel_pull", "__pregel_tasks",
+                 "__interrupt__", "__esModule", "__attribute__visibility__", "//github", "//cdn/lib/app", "///home/app/src", "/-/health", "_-_",
+                 "__git_complete_config_variable_name_and_value", "_-4kTq9vXzR1mWc7LpYb2N"):
+        for site, path in (("magic_bytes", "arbitrary"), ("request_headers", "X-Payload"), ("response_body", "content"),
+                           ("attribute_keys", "output.value"), ("indexed_paths", "metadata.langgraph_path.0")):
+            add(f"magic-short-name-{name}-{site}", site, name, name, path, covers)
+    for name in ("__start__", "__end__", "__init__", "__main__"):
+        router = json.dumps({"output": name})
+        add(f"magic-short-name-{name}-router-text", "attribute_keys", router, router, "output.value", covers)
+        for label, site, value in (("router-object", "response_body", {"output": name, "path": ["__pregel_pull", name]}),
+                                   ("map-key", "response_body", {name: "node"}),
+                                   ("prose", "free_text_urls", "edge " + name + " to __end__"),
+                                   ("query", "request_query", "https://example.invalid/?node=" + name)):
+            add(f"magic-short-name-{name}-{label}", site, value, value, covers=covers)
+    # Real frames of 64 characters and more are omitted in every encoding, and at any length where the field or its type says audio.
+    frame = b"\xff\xfb\x90\x64" + b"\x00" * 46
+    encoded = base64.b64encode(frame).decode("ascii")
+    for encoding, value in (("standard", encoded), ("urlsafe", base64.urlsafe_b64encode(frame).decode("ascii")),
+                            ("unpadded", encoded.rstrip("=")), ("wrapped", encoded[:4] + "\r\n" + encoded[4:])):
+        for site, path in (("magic_bytes", "arbitrary"), ("response_body", "content"), ("attribute_keys", "output.attachment")):
+            add(f"magic-mp3-frame-{encoding}-{site}", site, value, omitted(value), path, covers)
+    for size in (63, 64, 65):
+        value = "//uQ" + "A" * (size - 4)
+        add(f"magic-mp3-chars-{size}", "magic_bytes", value, value if size < 64 else omitted(value), "arbitrary", covers)
+    short = "//uQZAAA"
+    for field in ("audio.data", "input_audio.0", "output.audio_base64"):
+        add("magic-mp3-short-" + field, "indexed_paths", short, omitted(short), field, covers)
+    add("magic-mp3-short-mime", "response_body", {"mime_type": "audio/mpeg", "data": short},
+        {"mime_type": "audio/mpeg", "data": omitted(short)}, covers=covers)
 
 
 def check_cases(reference, cases):
@@ -4613,7 +4653,7 @@ def check_cases(reference, cases):
     mime_examples = {"audio/": "audio/wav", "image/": "image/png", "video/": "video/mp4"}
     required.update("mime-type:" + mime_examples.get(prefix, prefix + "x-synthetic") for prefix in reference.mime["prefixes"])
     required.update("mime-type:" + name for name in reference.mime["exact"])
-    required.update({"threshold", "audio-arrays", "data-uri"})
+    required.update({"threshold", "magic-min-chars", "audio-arrays", "data-uri"})
     assert required <= coverage, "unpinned catalog rules: " + repr(sorted(required - coverage))
     print(f"privacy golden cases: {len(cases)} passed; idempotency: {len(cases)} passed; coverage: {len(required)} rules/sites pinned")
 

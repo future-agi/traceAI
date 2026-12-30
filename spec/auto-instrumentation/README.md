@@ -13,6 +13,9 @@ catalogs and golden fixtures, so a call traced in one SDK looks the same in ever
 - `generate_privacy_fixtures.py`: canonical privacy catalog, deterministic generator and executable
   reference predicates. Edit `privacy_catalog()` and the cases here, never either generated JSON
   file; run without `--check` to regenerate both, or with `--check` to verify both read-only.
+- `credential-rule.json`: the word lists of the [credential rule](#the-credential-rule).
+- `credential-rule-fixtures.jsonl`: its examples, one JSON object on each line.
+- `id-marker.json`: examples of the marker of an id that holds a key, for every SDK.
 - `sync.py`: checks byte identity of all shipping catalog/privacy-bundle copies; `--write`
   refreshes existing copies, never adopts an SDK on its owner's behalf.
 
@@ -469,6 +472,10 @@ reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retai
    all tests within a rule must match. URL-safe, unpadded, and CR/LF-wrapped base64 are
    supported. Recognized media under **any key** is omitted, even below 256 characters.
    A RIFF header alone, or `ftyp` at the wrong offset, does not match.
+   A rule with `min_chars` needs a value of at least that many characters, CR/LF included.
+   MP3 frame sync has only eleven bits, which names such as `__end__` and paths such as
+   `//api` also begin with, so it needs 64. A shorter MP3 piece is omitted only where its
+   field, MIME sibling or data URI says that it is audio.
 
    A `data:` URI is omitted in any captured text, whether base64, percent-encoded, or literal;
    count percent-decoded base64 payload characters without translating `+` to space.
@@ -759,6 +766,92 @@ map-key row is one `response_body` object. All carry `covers: ["escaped-spelling
 per-language overrides. The text-budget charge is specified here but not pinned by a golden
 case: exhausting `max_text_chars` needs a multi-megabyte value. The name path budget pins
 fail-closed exhaustion instead.
+
+### The credential rule
+
+The pair rule of catalog version 4 replaces everything after a name that holds a credential word, to the end
+of the text. Most text of an AI application holds such words and no credential: `Token: the smallest unit`,
+`{"pass": true}`, `sort_key: date`. The credential rule takes the place of the pair rule: **the name says how
+much its value has to look like a credential.** It also covers forms the pair rule does not read, such as a
+key without a name, `["--password", "x"]` and `<password>x</password>`.
+
+An SDK that reads this rule ships a copy of `credential-rule.json` and runs every line of
+`credential-rule-fixtures.jsonl`; the others run the pair rule until they do. `privacy.json` and
+`privacy-fixtures.json` keep version 4 as long as one SDK needs it. An SDK on the new rule keeps running the
+cases of `privacy-fixtures.json` and lists the ones whose result the rule changes.
+
+Each example has `id`, `kind`, `key` (the attribute name), `value` and `expected`. A text with a made-up key in
+it is stored as a list of parts under `value_parts` or `expected_parts` instead; join them, so that no string
+shaped like a key stands in the repository. Compare exactly, and run the result through the rule again: it must
+not change. Split the file at `\n` only; values hold other line breaks.
+
+**Order of work.** Every step reads the original text and returns replacements by position. They are sorted by
+start, longest first; overlapping ones become one over their union, with the text of the first. No replacement,
+no change: the output is the input, byte for byte. Media, known secrets, hide settings and limits work as
+before and add their replacements to the same list.
+
+1. An attribute or JSON member under a name of `credentials.patterns` is `<redacted>` as a whole, whatever its
+   type. One under a new name (`pwd`, `pass`, `passphrase`, `passcode`, `pin` as a word of the name) is decided
+   by its value; booleans, `null` and containers never.
+2. JSON is read member by member with source positions, so spacing, number spelling, escapes, order and repeated
+   names stay. Text in a string runs through the whole rule again. Object names: known shapes and known secrets
+   only. JSON that does not parse, or has more than `limits.max_depth` levels, is read as text; there every
+   quoted name of `credentials.patterns` loses its value.
+3. Text is read once as it is, then with one level of escapes undone (JSON string escapes, `%20` to `%7E`, HTML
+   entities, typographic quotes, unusual blanks; colour codes, zero-width characters and plain formatting tags
+   are left out), up to four levels. Each character keeps its place in the original.
+
+**Names.** Only the last component of a name decides, without endings such as `_PROD`, `_old`, `v2` or a number.
+
+| Class | Examples | Hidden when |
+|---|---|---|
+| clear | `password`, `api_key`, `clientSecret`, `DB_PASS`, `API key` | almost always; see "clear names" |
+| secret-like | `secret`, `github_token`, `STRIPE_KEY`, `sid` | the value mixes letters and digits, is a UUID or has a known shape |
+| ambiguous | `key`, `session`, `signature`, `pass`, `sort_key`, `reset_password` | the value looks like a credential by itself |
+| PIN | `pin`, `card_pin` | 4 to 8 digits, and another word says whose PIN it is |
+| header | `Authorization`, `Cookie` | a scheme word and a credential; a cookie with a session or a credential value |
+
+`pass` and `pin` next to a user name are clear. A name after a verb (`reset_password`) or with a label word
+(`password_hint`) is ambiguous.
+
+**Clear names.** The value is hidden, except a template (`${VAR}`, `{{x}}`), a word for a state or type
+(`required`, `string`), a path, a date, code that names a value (`os.environ["X"]`, `config.password`), and a
+sentence or label. In quotes and right after `=` that is all. After `:` and a blank a sentence may follow, so
+one plain word of small letters stays (`password: configured`), unless the line stands in a settings block, a
+user name stands before it, or the word has 24 letters or more.
+
+**Where a value ends.** Inside a string (`{"path": "/cb?token=x", "cookie": "a=b; sid=y"}`, also with text around
+the JSON or with escaped quotes) a value ends at the closing quote of that string at the latest, and the next
+member is read on its own. When the value has an opening quote of its own and no closing one, the string still
+ends it, if `,`, `:`, a closing bracket, a blank or the end of the line stands behind the string. A header value
+in quotes runs to its closing quote, with the parameters in it (`Digest username=\"ann\", response=\"y\"`); in a
+list of strings each string is a header value of its own, and in a list without quotes (`map[Cookie:[a=b; sid=y]]`)
+the value runs to the closing bracket. When the text ends before the closing quote, the rest
+of the line belongs to a header value, and the rest of the text to the value of a quoted name.
+
+**Known shapes** are hidden wherever they stand: `credentials.value_shapes`, private keys of every kind when
+key data follows the header, Stripe, GitHub, GitLab, Slack, Google and model provider keys, and `Bearer` with
+16 or more characters. Word boundaries are ASCII.
+
+**URLs.** Query values as in catalog version 3, new names by their value. User information of every scheme is
+hidden when it holds a `:` with text on either side, or is a key by itself.
+
+**Ids.** A session, user or conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`,
+`conversation.id`) that holds a known shape or a known secret, such as the value of a key variable, becomes
+`<redacted:` + 12 hexadecimal digits + `>`, so that two sessions stay two sessions. The digits are the first
+ones, in lower case, of HMAC-SHA256 over the UTF-8 text `traceai-id-marker-v1:` + the whole id. The HMAC key is
+the Future AGI secret key that the process sends with, else its API key, both without blanks, tabs and line breaks
+around them; without one it is a random value, made once for each process, so the markers of two processes, or of
+one before and after a restart, differ. An id that is no valid Unicode is outside the recipe. `id-marker.json` has examples: join `id_parts`, and
+add `times` copies of `repeat` when the example has them.
+
+**What stays readable, on purpose:** one plain word after a clear name in a sentence (`password: swordfish`),
+letters only under secret-like and ambiguous names (`token=word`), a PIN without an owner, a UUID or
+hexadecimal id under `session` in text, and a value that looks like a template, a path or a name. The same
+forms hold ordinary words far more often.
+
+Work stays linear in the length of the text: bound every look back and ahead. Characters are ASCII and written
+out (no `\w`, `\b`, `\s`, `\d`), so that every regex engine reads the same ones.
 
 ### Privacy fixture format and synchronization
 

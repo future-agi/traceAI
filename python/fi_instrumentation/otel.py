@@ -46,6 +46,20 @@ from fi_instrumentation.settings import (
 )
 
 try:
+    from fi_instrumentation.instrumentation._configured_keys import remember_configured_keys
+except ImportError:
+    # Older fi_instrumentation modules beside this one, as below.
+    def remember_configured_keys() -> None:
+        return None
+
+try:
+    from fi_instrumentation.instrumentation._id_marker import remember_send_keys
+except ImportError:
+    # Older fi_instrumentation modules beside this one, as below.
+    def remember_send_keys(secret_key: Any, api_key: Any) -> None:
+        return None
+
+try:
     from fi_instrumentation.settings import get_env_traces_endpoint
 except ImportError:
     # An older fi_instrumentation.settings beside this module (the published-core
@@ -264,6 +278,7 @@ def register(
 
     # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
     _check_export_timeout(timeout)
+    remember_configured_keys()
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
@@ -790,6 +805,7 @@ def _with_fi_auth_headers(headers: Any, add_env_keys: bool = True) -> Dict[str, 
         auth_header = get_env_fi_auth_header()
         if auth_header:
             merged.update({k.lower(): v for k, v in auth_header.items()})
+    remember_send_keys(merged.get("x-secret-key"), merged.get("x-api-key"))
     return merged
 
 
