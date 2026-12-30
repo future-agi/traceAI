@@ -134,6 +134,21 @@ Install the OpenTelemetry packages you import directly in your application. With
 
 The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
 
+### Sample by contact or session
+
+These classes keep a fixed share of your contacts, always the same ones, with all their traces. The contact is `session.id` by default; `contactAttribute` names another one.
+
+| Class | What it does |
+| --- | --- |
+| `ContactFilteringSpanProcessor` | Sends only the sampled contacts to one exporter. Other exporters still get everything |
+| `SampleBucketSpanProcessor` | Writes `fi.sample.bucket` (0 to 9999) on each span, for a rule in your collector |
+| `parentBasedContactSampler()` | Samples at the start of a trace, for all exporters |
+| `ContactSampler` | The same without the parent-based wrapper |
+
+Set the contact when the root span starts, or earlier with `setSession()`. A span without a contact follows its local parent, and uses its trace ID only when it has none.
+
+**Difference from Python:** a `ContactSampler` that is set as the sampler directly follows the local parent in TypeScript, so a trace is kept or dropped as a whole. In Python it decides each span on its own; use `parent_based_contact_sampler` there.
+
 ### Use an existing OpenTelemetry SDK
 
 Keep one global provider. If your application already owns a `NodeSDK` or `NodeTracerProvider`, configure its processors and exporters there instead of calling `register()` again. Wrap its tracer with `FITracer` if you need TraceAI's span privacy helpers. Do not add another instrumentation layer for a framework that already emits the spans you need.
