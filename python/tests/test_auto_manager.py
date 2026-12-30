@@ -1821,17 +1821,19 @@ def test_voice_route_asks_the_package_how_its_settings_apply(fresh_state, monkey
 
     _write_packages(fresh_state, {**FAKE_LIVEKIT, "traceai_livekit/_content_policy": '''
 class _Kept:
-    hide_error_details = False
+    def __init__(self, config):
+        self._config = config
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
 
     def mask(self, key, value):
         return value
 
-    def redact_value(self, value):
-        return value
-
 
 def settings_by_span(config):
-    return lambda span: _Kept() if span.instrumentation_scope.name == "livekit-agents" else config
+    kept = _Kept(config)
+    return lambda span: kept if span.instrumentation_scope.name == "livekit-agents" else config
 '''})
     voice = Integration("livekit", ("fakeailib",), "traceAI-livekit", "traceai_livekit", "livekit",
                         kind=_registry.SETUP, category="voice")
