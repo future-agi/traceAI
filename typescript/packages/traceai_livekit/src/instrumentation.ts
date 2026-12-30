@@ -12,6 +12,8 @@ import { VERSION } from "./version";
 export interface LiveKitInstrumentationConfig {
   instrumentationConfig?: Record<string, unknown>;
   traceConfig?: TraceConfigOptions;
+  /** Adds one span for every captured audio and video frame, often 100 a second per speaker. Off by default. */
+  captureFrames?: boolean;
 }
 
 type Operation = "room.connect" | "room.disconnect" | "track.publish" | "track.unpublish" | "audio.capture" | "video.capture";
@@ -32,6 +34,9 @@ let patchCount = 0;
 /** Instruments RTC operations, not LiveKit Agents' native LLM/session spans. */
 export class LiveKitInstrumentation extends InstrumentationBase {
   private readonly traceConfig?: TraceConfigOptions;
+  private readonly captureFrames: boolean;
+  // Start of connect() per room, for the length of the call on its disconnect span.
+  private readonly connectedSince = new WeakMap<object, number>();
   private readonly patches = new Set<Patch>();
   // Do not retain disconnected Room instances through their bound methods.
   private readonly collected = new FinalizationRegistry<Patch>(patch => this.removePatch(patch));
@@ -47,6 +52,7 @@ export class LiveKitInstrumentation extends InstrumentationBase {
       enabled: false,
     });
     this.traceConfig = config.traceConfig;
+    this.captureFrames = config.captureFrames === true;
     this.setConfig({ ...config.instrumentationConfig, enabled: config.instrumentationConfig?.enabled !== false });
     if (this.getConfig().enabled) this.enable();
   }
@@ -163,8 +169,10 @@ export class LiveKitInstrumentation extends InstrumentationBase {
 
   private patchRtcNode(module: any): any {
     this.patchClient(module);
-    this.wrap(module?.AudioSource?.prototype, "captureFrame", "audio.capture");
-    this.wrap(module?.VideoSource?.prototype, "captureFrame", "video.capture");
+    if (this.captureFrames) {
+      this.wrap(module?.AudioSource?.prototype, "captureFrame", "audio.capture");
+      this.wrap(module?.VideoSource?.prototype, "captureFrame", "video.capture");
+    }
     return module;
   }
 
@@ -231,8 +239,9 @@ export class LiveKitInstrumentation extends InstrumentationBase {
       kind: operation.endsWith(".capture") ? SpanKind.INTERNAL : SpanKind.CLIENT,
       attributes,
     });
+    const startedAt = performance.now();
     const success = (result: any) => {
-      this.setResult(span, operation, instance, result);
+      this.setResult(span, operation, instance, result, args, startedAt);
       span.setStatus({ code: SpanStatusCode.OK });
       span.end();
       return result;
@@ -254,22 +263,36 @@ export class LiveKitInstrumentation extends InstrumentationBase {
     }
   }
 
-  private setResult(span: Span, operation: Operation, instance: any, result: any): void {
+  private setResult(span: Span, operation: Operation, instance: any, result: any, args: any[], startedAt: number): void {
     switch (operation) {
       case "room.connect": {
         const participantId = safeRead(() => instance.localParticipant?.identity);
+        const roomName = safeRead(() => instance.name);
+        if (roomName) {
+          // The SDK learns the room name from the server, so it is known only now.
+          span.updateName(`LiveKit Room Connect: ${roomName}`);
+          span.setAttribute(SemanticConventions.INPUT_VALUE, safeJsonStringify({ url: sanitizeUrl(args[0]), roomName }));
+        }
         span.setAttributes({
           "livekit.connected": true,
-          "livekit.room_name": safeRead(() => instance.name) || "unknown",
+          "livekit.room_name": roomName || "unknown",
           "livekit.participant_id": participantId || "unknown",
           [SemanticConventions.OUTPUT_VALUE]: safeJsonStringify({ connected: true, participantId }),
         });
+        // livekit-client methods also work without a receiver: const { connect } = room.
+        if (instance) this.connectedSince.set(instance, startedAt);
         // This is a connect operation, not a session root. End when connect settles.
         break;
       }
-      case "room.disconnect":
+      case "room.disconnect": {
         span.setAttributes({ "livekit.disconnected": true, [SemanticConventions.OUTPUT_VALUE]: safeJsonStringify({ disconnected: true }) });
+        const since = this.connectedSince.get(instance);
+        if (since !== undefined) {
+          this.connectedSince.delete(instance);
+          span.setAttribute("livekit.room_duration_ms", Math.round(performance.now() - since));
+        }
         break;
+      }
       case "track.publish":
         span.setAttributes({
           "livekit.published": true,

@@ -90,7 +90,7 @@ async function main() {
   const audioTrack = LocalAudioTrack.createAudioTrack("agent-audio", audioSource);
   await room.localParticipant.publishTrack(audioTrack);
 
-  // Capture audio frames - will be traced
+  // Capture audio frames - traced only with new LiveKitInstrumentation({ captureFrames: true })
   const frame = new AudioFrame(samples, 24000, 1, 480);
   await audioSource.captureFrame(frame);
   */
