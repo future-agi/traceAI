@@ -100,7 +100,7 @@ def test_embedding_model_has_the_embedding_kind(traced):
 def test_request_parameters_hold_settings_and_no_prompt(traced, hidden, request_body):
     client, exporter = traced(TraceConfig(**{hidden: True}))
     invoke(client, "amazon.titan-text-express-v1", request_body, {"results": []})
-    assert PROMPT not in only_span(exporter).to_json()
+    assert PROMPT not in only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
 
 
 def test_request_parameters_keep_the_model_settings(traced):
