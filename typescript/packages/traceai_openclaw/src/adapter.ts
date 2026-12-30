@@ -111,6 +111,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       EXISTING_OPENCLAW_EXPORTER: EXPORTER_CONFLICT,
       OPENCLAW_REGISTRATION_MODIFIED: 'OpenClaw diagnostics settings changed since setup. Review your current route and restore the owned registration before retrying; no settings were overwritten.',
       OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin in the 2026 version line; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_VERSION_NOT_QUALIFIED: 'Use OpenClaw 2026.10.5 or later in the 2026.x line.',
       OPENCLAW_PLUGIN_INSTALL_FAILED: 'OpenClaw could not install its official diagnostics-otel plugin from ClawHub. Check the network, run openclaw plugins install clawhub:@openclaw/diagnostics-otel to see the cause, then run setup again.',
       OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION: 'The futureagi-openclaw plugin ID belongs to another package. Review it in OpenClaw; setup will not replace it.',
     },

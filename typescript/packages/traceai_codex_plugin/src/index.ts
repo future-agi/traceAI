@@ -297,6 +297,9 @@ export const codexAdapter: CoreAdapter = {
   id: "codex",
   version: VERSION,
   requiresWorker: false,
+  diagnostics: {
+    CODEX_VERSION_NOT_QUALIFIED: "Use Codex 0.167 or later on the 0.x line.",
+  },
   async detect() {
     if (process.platform === "win32")
       return { supported: false, reason: "WINDOWS_ACL_UNSUPPORTED" };

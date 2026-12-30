@@ -329,6 +329,28 @@ test("a rejected host names its reason and what to do, with or without adapter t
   const raw = await rejected("spawn /home/person/bin/pi ENOENT");
   assert.deepEqual(raw.diagnostics, []);
 });
+test("setup says why it refuses the settings of a host", async (t) => {
+  const f = await fixture(t);
+  const settings = path.join(f.home, "settings.json");
+  const install = () =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        detect: async () => ({ supported: true, version: "test" }),
+        install: async () => c.readJson(settings, false),
+      },
+    });
+  await fs.writeFile(path.join(f.home, "target.json"), "{}", { mode: 0o600 });
+  await fs.symlink(path.join(f.home, "target.json"), settings);
+  const linked = await install();
+  assert.equal(linked.code, "UNSAFE_FILE");
+  assert.match(linked.detail, /regular file/);
+  await fs.unlink(settings);
+  await fs.writeFile(settings, "{ not json", { mode: 0o600 });
+  assert.equal((await install()).code, "INVALID_CONFIG_JSON");
+});
 test("disable needs no credentials and fences stale tracer queues before export", async (t) => {
   const f = await fixture(t);
   await f.setup();

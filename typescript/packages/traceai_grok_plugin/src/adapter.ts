@@ -169,6 +169,9 @@ export const grokAdapter: CoreAdapter = {
   version: VERSION,
   // Each native hook owns its bounded export. No daemon, listener or managed worker.
   requiresWorker: false,
+  diagnostics: {
+    GROK_VERSION_UNSUPPORTED: "Use Grok 1.0.77 or later on the 1.x line.",
+  },
   async detect() {
     try {
       const output = await grok(["--version"]),

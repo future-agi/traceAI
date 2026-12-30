@@ -111,6 +111,16 @@ const knownDiagnostics: Readonly<Record<string, string>> = {
   HOOK_RUNTIME_MISSING: "Run update to restore the owned hook runtime.",
   HOOK_RUNTIME_CHANGED:
     "Review the runtime changes and run update to repair the integration.",
+  UNSAFE_DIRECTORY:
+    "A folder on the path of the settings is a symbolic link or not a folder. Use a real folder, then run setup again.",
+  UNSAFE_DIRECTORY_MODE:
+    "Other users can write to a folder on the path of the settings. Remove that permission, then run setup again.",
+  UNSAFE_FILE:
+    "A settings file is a link, or other users can write to it. Replace it with a regular file that only you can write, then run setup again.",
+  UNSAFE_FILE_OWNER:
+    "A settings file belongs to another user. Make it yours, then run setup again.",
+  INVALID_CONFIG_JSON:
+    "A settings file is not valid JSON. Correct it, then run setup again.",
 };
 function adapterDiagnostics(
   adapter: CoreAdapter | undefined,
@@ -556,9 +566,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
       ),
     };
   } catch (error) {
+    // Protected files are opened without following links, which fails with ELOOP.
+    const linked = (error as NodeJS.ErrnoException)?.code === "ELOOP";
     const diagnostics = adapterDiagnostics(
       options.adapter,
-      error instanceof Error ? error.message : undefined,
+      linked ? "UNSAFE_FILE" : error instanceof Error ? error.message : undefined,
     );
     return {
       configured: true,
