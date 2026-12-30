@@ -630,12 +630,14 @@ class _AdapterCallWrapper(_WithTracer):
 
 def _record_error(span: trace_api.Span, exception: BaseException) -> None:
     """Fail the span as start_as_current_span does; FITracer applies hide_error_details."""
-    span.record_exception(exception)
     try:
         description = f"{type(exception).__name__}: {exception}"
     except Exception:
         description = type(exception).__name__
-    span.set_status(StatusCode.ERROR, description)
+    try:
+        span.record_exception(exception)
+    finally:
+        span.set_status(StatusCode.ERROR, description)
 
 
 class _EmbedderCallWrapper(_WithTracer):
