@@ -171,6 +171,10 @@ public class TracedAdkTest {
     }
 
     private static SpanData failedModelCall(TraceConfig config) {
+        return failedModelCall(config, "SEED-MODEL-ERROR-TEXT");
+    }
+
+    private static SpanData failedModelCall(TraceConfig config, String errorMessage) {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
         try {
@@ -178,7 +182,7 @@ public class TracedAdkTest {
             BaseLlm failing = new BaseLlm("gemini-2.0-flash") {
                 @Override
                 public Flowable<LlmResponse> generateContent(LlmRequest request, boolean stream) {
-                    return Flowable.just(LlmResponse.builder().errorMessage("SEED-MODEL-ERROR-TEXT").build());
+                    return Flowable.just(LlmResponse.builder().errorMessage(errorMessage).build());
                 }
 
                 @Override
@@ -202,6 +206,12 @@ public class TracedAdkTest {
         assertThat(hidden.getStatus().getStatusCode()).isEqualTo(io.opentelemetry.api.trace.StatusCode.ERROR);
         assertThat(hidden.getStatus().getDescription()).isEmpty();
         assertThat(hidden.getAttributes().toString()).doesNotContain("SEED-MODEL-ERROR-TEXT");
+    }
+
+    @Test
+    void aModelErrorMessageHoldsNoCredential() {
+        SpanData span = failedModelCall(TraceConfig.builder().build(), "API key AIza" + "A".repeat(35) + " not valid");
+        assertThat(span.getStatus().getDescription()).isEqualTo("API key <redacted> not valid");
     }
 
     /** A model call that fails: its error text and the output it carries both hold the seed. */

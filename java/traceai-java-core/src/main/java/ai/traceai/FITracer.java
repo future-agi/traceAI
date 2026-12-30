@@ -1,11 +1,11 @@
 package ai.traceai;
 
 import ai.traceai.privacy.CredentialText;
+import ai.traceai.privacy.ErrorEvents;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
-import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.SpanKind;
@@ -14,13 +14,10 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -384,6 +381,7 @@ public class FITracer {
     }
 
     private void setError(Span span, Throwable error, boolean hideDetails) {
+        if (!span.isRecording()) return;
         span.setAttribute(SemanticConventions.ERROR_TYPE, error.getClass().getName());
         if (hideDetails) {
             span.setStatus(StatusCode.ERROR);
@@ -392,26 +390,9 @@ public class FITracer {
         } else {
             String message = CredentialText.replace(error.getMessage());
             span.setStatus(StatusCode.ERROR, message);
-            recordException(span, error, message);
+            ErrorEvents.record(span, error, Attributes.empty());
             span.setAttribute(SemanticConventions.ERROR_MESSAGE, message);
         }
-    }
-
-    /** Records the exception event; its message and stack trace hold no credential-shaped words. */
-    private static void recordException(Span span, Throwable error, String message) {
-        StringWriter trace = new StringWriter();
-        error.printStackTrace(new PrintWriter(trace, true));
-        String text = trace.toString();
-        String replaced = CredentialText.replace(text);
-        if (replaced.equals(text) && Objects.equals(message, error.getMessage())) {
-            span.recordException(error);
-            return;
-        }
-        AttributesBuilder attributes = Attributes.builder()
-            .put("exception.type", error.getClass().getName())
-            .put("exception.stacktrace", replaced);
-        if (message != null) attributes.put("exception.message", message);
-        span.addEvent("exception", attributes.build());
     }
 
     /**

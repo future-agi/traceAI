@@ -45,7 +45,8 @@ class CredentialTextTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"", "model gpt-4o-mini not found", "task-force-assembled-for-the-meeting", "ask-me-anything-please-now",
-        "Rate limit reached for req_0123456789abcdef", "bearer of bad news", "sk-****abcd"})
+        "Rate limit reached for req_0123456789abcdef", "bearer of bad news", "sk-****abcd",
+        "No module named sk-learn-contrib-extensions", "see eyJ.a.b"})
     void keepsOrdinaryText(String text) {
         assertThat(CredentialText.replace(text)).isSameAs(text);
     }
@@ -57,10 +58,37 @@ class CredentialTextTest {
 
     @Test
     void readsLongTextInBoundedTime() {
-        for (String part : new String[] {"sk-", "eyJ", "eyJaaaaaaaaaaaa.", "Bearer ", "-----BEGIN PRIVATE KEY-----"}) {
+        for (String part : new String[] {"sk-", "eyJ", "eyJ-", "eyJaaaaaaaaaaaa.", "Bearer ", "-----BEGIN PRIVATE KEY-----"}) {
             String text = part.repeat(200_000 / part.length());
-            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> CredentialText.replace(text));
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> CredentialText.replace(text));
         }
+    }
+
+    @Test
+    void replacesAWholeKeyHoweverLongItIs() {
+        String token = "eyJ" + "a".repeat(2_000) + "." + "b".repeat(9_000) + "." + "c".repeat(1_000);
+        assertThat(CredentialText.replace("token " + token + " expired")).isEqualTo("token <redacted> expired");
+        assertThat(CredentialText.replace("Bearer " + token + " expired")).isEqualTo("Bearer <redacted> expired");
+        assertThat(CredentialText.replace("sk-" + "a".repeat(5_000) + " x")).isEqualTo("<redacted> x");
+        assertThat(CredentialText.replace("AIza" + "A".repeat(40) + " x")).isEqualTo("<redacted> x");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"gsk_", "xai-", "hf_", "r8_", "csk-", "fw_", "pplx-", "tgp_v1_", "pa-"})
+    void replacesMoreProviderKeys(String prefix) {
+        String key = prefix + "Synthetic0123456789Synthetic0123456789Synthetic";
+        assertThat(CredentialText.replace("bad key " + key + ".")).isEqualTo("bad key <redacted>.");
+    }
+
+    @Test
+    void aSpanThatIsNotRecordingFormatsNoError() {
+        RuntimeException error = new RuntimeException("x") {
+            @Override
+            public void printStackTrace(java.io.PrintWriter writer) {
+                throw new AssertionError("formatted");
+            }
+        };
+        new FITracer(otel.getOpenTelemetry().getTracer("t"), TraceConfig.builder().build()).setError(Span.getInvalid(), error);
     }
 
     @Test
