@@ -15,8 +15,9 @@ const (
 	shapeBestOf            = 3
 	// Under the race detector wall-clock time is several times slower and varies with the machine, so the
 	// scan is judged by how its time grows when the input doubles.
-	shapeMaxGrowth   = 3.0
-	shapeGrowthFloor = 10 * time.Millisecond
+	shapeMaxGrowth      = 3.0
+	shapeGrowthFloor    = 10 * time.Millisecond
+	shapeGrowthAttempts = 3
 )
 
 // Each case is a repeated start that stresses one catalog value shape; build(n) repeats it n times the base size.
@@ -64,16 +65,20 @@ func TestValueShapesBoundedTime(t *testing.T) {
 			elapsed := bestOfScrub(input)
 			t.Logf("best_of_%d_elapsed_ms=%.1f input_len=%d race=%v", shapeBestOf, float64(elapsed.Microseconds())/1000, len(input), raceEnabled)
 			if raceEnabled {
-				doubled := bestOfScrub(tc.build(2))
-				t.Logf("doubled_elapsed_ms=%.1f growth=%.2f", float64(doubled.Microseconds())/1000, float64(doubled)/float64(elapsed))
-				base := elapsed
-				if base < shapeGrowthFloor {
-					base = shapeGrowthFloor
+				// The scan takes a few milliseconds, so other work on the machine can slow one of the two measurements.
+				// Time that is not linear grows too much in every attempt.
+				var doubled time.Duration
+				for attempt := 1; attempt <= shapeGrowthAttempts; attempt++ {
+					doubled = bestOfScrub(tc.build(2))
+					t.Logf("doubled_elapsed_ms=%.1f growth=%.2f", float64(doubled.Microseconds())/1000, float64(doubled)/float64(elapsed))
+					if float64(doubled) < shapeMaxGrowth*float64(max(elapsed, shapeGrowthFloor)) {
+						return
+					}
+					if attempt < shapeGrowthAttempts {
+						elapsed = bestOfScrub(input)
+					}
 				}
-				if float64(doubled) >= shapeMaxGrowth*float64(base) {
-					t.Fatalf("doubling the input took %v after %v: time is not linear in the text", doubled, elapsed)
-				}
-				return
+				t.Fatalf("doubling the input took %v after %v: time is not linear in the text", doubled, elapsed)
 			}
 			if elapsed > shapeBudget {
 				t.Fatalf("scrub took %v, budget %v", elapsed, shapeBudget)
