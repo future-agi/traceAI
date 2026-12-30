@@ -172,7 +172,7 @@ class _DSPyCallback(BaseCallback):
         self, call_id: str, instance: Any, inputs: dict[str, Any]
     ) -> None:
         # DSPy 2.x routes BaseLM subclasses other than LM to module callbacks.
-        if isinstance(instance, dspy.BaseLM):
+        if isinstance(instance, getattr(dspy, "BaseLM", dspy.LM)):
             self.on_lm_start(call_id, instance, inputs)
         else:
             self._start(call_id, instance, inputs, "forward")

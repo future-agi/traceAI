@@ -12,10 +12,13 @@ from opentelemetry import context
 
 
 def callback_roots() -> list[type]:
-    roots = [dspy.Module, dspy.BaseLM, dspy.Adapter, dspy.Tool, Teleprompter]
+    # DSPy has callbacks since 2.5.17, BaseLM since 2.5.23 and Tool since 2.5.42.
+    lm_base = getattr(dspy, "BaseLM", dspy.LM)
+    roots = [dspy.Module, lm_base, dspy.Adapter, Teleprompter]
     roots.extend(
         cls
         for name in (
+            "Tool",
             "Retrieve",
             "Evaluate",
             "CodeInterpreter",
