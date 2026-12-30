@@ -152,8 +152,11 @@ def test_settings_that_hide_input(call, setting):
     config = TraceConfig(**{setting: True})
     attributes = dict(call(request, config=config))
     # The installed core decides about input.value: the oldest supported one knows hide_inputs only.
-    masked = config.mask(SpanAttributes.INPUT_VALUE, json.dumps(request))
-    assert attributes.pop(SpanAttributes.INPUT_VALUE) == masked
+    value = attributes.pop(SpanAttributes.INPUT_VALUE)
+    if config.mask(SpanAttributes.INPUT_VALUE, "text") == "text":
+        assert json.loads(value) == request
+    else:
+        assert value == "__REDACTED__"
     assert "canary" not in str(attributes)
     if setting != "hide_inputs":
         assert parameters_of(attributes) == {"model": "synthetic", **SETTINGS}
