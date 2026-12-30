@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using FIInstrumentation.Export;
 using FIInstrumentation.Types;
 using OpenTelemetry;
@@ -87,6 +88,47 @@ public static class TraceAI
         }
     }
 
+    /// <summary>
+    /// The evaluation tags as dictionaries, or null when there are none to send. Python and TypeScript refuse tags on an
+    /// observe project and repeated names; here they are left out with a message, so that Register keeps working.
+    /// </summary>
+    private static List<Dictionary<string, object?>>? TagsToSend(RegisterOptions options)
+    {
+        var tags = options.EvalTags?.Where(tag => tag != null).ToList();
+        if (tags is not { Count: > 0 })
+            return null;
+        if (options.ProjectType == ProjectType.Observe)
+        {
+            Console.Error.WriteLine("[traceAI] Evaluation tags are for experiment projects and are not sent for an observe project.");
+            return null;
+        }
+        var names = new HashSet<string>();
+        var result = new List<Dictionary<string, object?>>();
+        foreach (var tag in tags.Select(tag => tag.ToDict()))
+        {
+            if (names.Add((string)tag["custom_eval_name"]!))
+                result.Add(tag);
+            else
+                Console.Error.WriteLine($"[traceAI] More than one evaluation tag is named '{tag["custom_eval_name"]}'; only the first one is sent. Set CustomEvalName to send both.");
+        }
+        return result;
+    }
+
+    private static void AddJson(ResourceBuilder resourceBuilder, string key, object? value)
+    {
+        if (value == null)
+            return;
+        try
+        {
+            resourceBuilder.AddAttributes(new Dictionary<string, object> { [key] = JsonSerializer.Serialize(value) });
+        }
+        catch (Exception)
+        {
+            // A value the application gave must not stop Register.
+            Console.Error.WriteLine($"[traceAI] {key} cannot be written as JSON and is not sent.");
+        }
+    }
+
     private static FITracer Initialize(RegisterOptions options)
     {
         var projectName = options.ProjectName ?? Settings.GetProjectName();
@@ -108,16 +150,9 @@ public static class TraceAI
             });
 
         // JSON text, as the Python and TypeScript SDKs send them.
-        if (options.EvalTags is { Count: > 0 } evalTags)
-            resourceBuilder.AddAttributes(new Dictionary<string, object>
-            {
-                ["eval_tags"] = FISpan.SafeJsonSerialize(evalTags.Select(tag => tag.ToDict()).ToList()),
-            });
+        AddJson(resourceBuilder, "eval_tags", TagsToSend(options));
         if (options.Metadata is { Count: > 0 } metadata)
-            resourceBuilder.AddAttributes(new Dictionary<string, object>
-            {
-                ["metadata"] = FISpan.SafeJsonSerialize(metadata),
-            });
+            AddJson(resourceBuilder, "metadata", metadata);
 
         // Build auth headers
         var headers = BuildHeaders(options);

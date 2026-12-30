@@ -70,6 +70,38 @@ public class RegisterResourceTests : IDisposable
     }
 
     [Fact]
+    public async Task Register_NamesEveryEvalTagAndSendsEachNameOnce()
+    {
+        var body = await Export(options => options.EvalTags = new()
+        {
+            new EvalTag(EvalSpanKind.Llm, EvalName.Toxicity),
+            null!,
+            new EvalTag(EvalSpanKind.Llm, EvalName.Tone),
+            new EvalTag(EvalSpanKind.Agent, EvalName.Tone),
+        });
+
+        Assert.Contains("[{\"type\":\"OBSERVATION_SPAN_TYPE\",\"value\":\"LLM\",\"eval_name\":\"toxicity\",\"custom_eval_name\":\"toxicity\"},"
+            + "{\"type\":\"OBSERVATION_SPAN_TYPE\",\"value\":\"LLM\",\"eval_name\":\"tone\",\"custom_eval_name\":\"tone\"}]", body);
+    }
+
+    [Fact]
+    public async Task Register_LeavesOutWhatCannotBeSentAndKeepsWorking()
+    {
+        var cycle = new Dictionary<string, object>();
+        cycle["self"] = cycle;
+        var body = await Export(options =>
+        {
+            options.ProjectType = ProjectType.Observe;
+            options.EvalTags = new() { new EvalTag(EvalSpanKind.Llm, EvalName.Toxicity) };
+            options.Metadata = new() { ["owner"] = cycle };
+        });
+
+        Assert.Contains("resource-test", body);
+        Assert.DoesNotContain("eval_tags", body);
+        Assert.DoesNotContain("metadata", body);
+    }
+
+    [Fact]
     public async Task Register_WithoutEvalTagsOrMetadata_SendsNeither()
     {
         var body = await Export(options => options.EvalTags = new());
