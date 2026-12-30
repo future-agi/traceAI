@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { lstat, rmdir } from "node:fs/promises";
 import {
+  approvedTracesUrl,
   canonicalAgent,
   controlPaths,
   deliveryStatePath,
@@ -217,18 +218,18 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     ? endpoint(options.otlpEndpoint)
     : options.baseUrl
       ? endpointFromBase(options.baseUrl)
-      : env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL
-        ? endpoint((env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL)!)
+      : env.FI_OTLP_ENDPOINT
+        ? endpoint(env.FI_OTLP_ENDPOINT)
         : env.FI_BASE_URL
           ? endpointFromBase(env.FI_BASE_URL)
           : (old?.endpoint ?? DEFAULT_ENDPOINT);
   if (environmentOnly) {
-    const destination =
-      env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL
-        ? endpoint((env.FI_OTLP_ENDPOINT || env.FI_TRACES_URL)!)
-        : env.FI_BASE_URL
+    const destination = env.FI_OTLP_ENDPOINT
+      ? endpoint(env.FI_OTLP_ENDPOINT)
+      : (approvedTracesUrl(env, url) ??
+        (env.FI_BASE_URL
           ? endpointFromBase(env.FI_BASE_URL)
-          : DEFAULT_ENDPOINT;
+          : DEFAULT_ENDPOINT));
     if (url !== destination) throw new Error("CLOUD_DESTINATION_ENV_REQUIRED");
   }
   if (
@@ -249,7 +250,6 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     options.otlpEndpoint ||
     options.baseUrl ||
     env.FI_OTLP_ENDPOINT ||
-    env.FI_TRACES_URL ||
     env.FI_BASE_URL
   );
   const explicitProject =

@@ -12,8 +12,10 @@ import {
   readSetupDefaults,
   environmentCredentialsOnly,
   credentialPair,
+  approvedTracesUrl,
   endpoint,
   endpointFromBase,
+  endpointFromTracesUrl,
   DEFAULT_ENDPOINT,
   type ResolveOptions,
   type SetupOptions,
@@ -285,18 +287,29 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           `Future AGI project [${JSON.stringify(defaultProject)}]: `,
         )) || defaultProject;
     projectName ??= defaultProject;
+    const approved =
+      existing?.transport?.endpoint ??
+      (existing?.transport?.baseUrl
+        ? endpointFromBase(existing.transport.baseUrl)
+        : saved?.endpoint);
+    const firstTracesUrl = approved
+      ? undefined
+      : process.env.FI_TRACES_URL?.trim();
+    // Setup shows this address, then approves exactly this one.
+    const tracesUrl =
+      p.values["--base-url"] || process.env.FI_OTLP_ENDPOINT !== undefined
+        ? undefined
+        : firstTracesUrl
+          ? endpointFromTracesUrl(firstTracesUrl)
+          : approvedTracesUrl(process.env, approved);
     const destination = endpoint(
       p.values["--base-url"]
         ? endpointFromBase(p.values["--base-url"])
         : (process.env.FI_OTLP_ENDPOINT ??
-            process.env.FI_TRACES_URL ??
+            tracesUrl ??
             (process.env.FI_BASE_URL
               ? endpointFromBase(process.env.FI_BASE_URL)
-              : (existing?.transport?.endpoint ??
-                (existing?.transport?.baseUrl
-                  ? endpointFromBase(existing.transport.baseUrl)
-                  : saved?.endpoint) ??
-                DEFAULT_ENDPOINT))),
+              : (approved ?? DEFAULT_ENDPOINT))),
     );
     const captureContent = p.flags.has("--no-capture-content")
       ? false
@@ -348,6 +361,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       ...options,
       projectName,
       baseUrl: p.values["--base-url"],
+      otlpEndpoint: tracesUrl,
       captureContent: p.flags.has("--no-capture-content")
         ? false
         : p.flags.has("--capture-content")

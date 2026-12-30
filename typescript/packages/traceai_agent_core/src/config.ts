@@ -138,6 +138,30 @@ export function endpointFromBase(base: string): string {
   if (url.pathname !== "/") throw new Error("BASE_URL_MUST_BE_ORIGIN");
   return new URL("/tracer/v1/traces", url).toString();
 }
+/** FI_TRACES_URL as fi-core reads it: a server address, or the full traces address. */
+export function endpointFromTracesUrl(value: string): string {
+  const url = value.trim().replace(/\/+$/, "");
+  return endpoint(
+    url.endsWith("/tracer/v1/traces") ? url : `${url}/tracer/v1/traces`,
+  );
+}
+/**
+ * FI_TRACES_URL when it names an address that setup approved. The other SDKs in a shell read
+ * this variable too, so any other value, usable or not, says nothing about a coding agent.
+ */
+export function approvedTracesUrl(
+  env: NodeJS.ProcessEnv,
+  approved: string | undefined,
+): string | undefined {
+  if (!approved || !env.FI_TRACES_URL) return undefined;
+  try {
+    return endpointFromTracesUrl(env.FI_TRACES_URL) === approved
+      ? approved
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 export function destinationId(url: string, project: string): string {
   return contentHash(JSON.stringify([endpoint(url), project])).slice(0, 32);
 }
@@ -494,7 +518,16 @@ export async function resolveConfig(
     env.FI_AGENT_CAPTURE_CONTENT ??
     (hermes ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
   if (captureEnv !== undefined) envConfig.captureContent = bool(captureEnv);
-  const explicitEndpoint = env.FI_OTLP_ENDPOINT ?? env.FI_TRACES_URL;
+  const explicitEndpoint =
+    env.FI_OTLP_ENDPOINT ??
+    approvedTracesUrl(
+      env,
+      // Without saved profiles, setup leaves the address in the project settings.
+      environmentOnly
+        ? project?.transport?.endpoint
+        : (project?.profile ? approvedProfile(project.profile) : defaultProfile)
+            ?.endpoint,
+    );
   if (explicitEndpoint !== undefined || env.FI_BASE_URL !== undefined)
     envConfig.transport =
       explicitEndpoint !== undefined
