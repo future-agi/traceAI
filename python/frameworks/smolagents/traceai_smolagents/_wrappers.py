@@ -287,6 +287,28 @@ class _RunIterator:
                 context_api.detach(token)
 
 
+class _ModelUsage:
+    """Whether the model spans of one run have its tokens.
+
+    An agent has one model. A model class of the application's own has no span; the
+    run is then the only place with the tokens.
+    """
+
+    _KEY = context_api.create_key("traceai-smolagents-run-usage")
+
+    def __init__(self) -> None:
+        self.recorded = False
+
+    def attach_to(self, context: context_api.Context) -> context_api.Context:
+        return context_api.set_value(self._KEY, self, context)
+
+    @classmethod
+    def current(cls) -> "_ModelUsage":
+        """The usage of the run that calls the model; of nothing outside a run."""
+        usage = context_api.get_value(cls._KEY)
+        return usage if isinstance(usage, cls) else cls()
+
+
 class _RunWrapper:
     def __init__(self, tracer: trace_api.Tracer) -> None:
         self._tracer = tracer
@@ -357,8 +379,12 @@ class _RunWrapper:
                 agent.monitor.total_input_token_count
                 + agent.monitor.total_output_token_count,
             )
+            if model_usage.recorded:
+                # The model spans have these tokens; a total counts them there.
+                span.set_attribute(SpanAttributes.FI_USAGE_CONTRIBUTION, "none")
 
-        token = context_api.attach(trace_api.set_span_in_context(span))
+        model_usage = _ModelUsage()
+        token = context_api.attach(model_usage.attach_to(trace_api.set_span_in_context(span)))
         streaming = False
         try:
             # Keep SDK initialization and validation eager, including errors.
@@ -597,6 +623,7 @@ class _ModelWrapper:
                 span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
             if isinstance(input_tokens, int) and isinstance(output_tokens, int):
                 span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + output_tokens)
+                _ModelUsage.current().recorded = True
             if (model_id := getattr(model, "model_id", None)) is not None:
                 span.set_attribute(GEN_AI_REQUEST_MODEL, model_id)
             _record(span.set_attributes, _attributes(_llm_output_messages, output_message))
@@ -617,6 +644,8 @@ class _ModelStreamAccumulator:
         self._tools: dict[int, dict[str, Any]] = {}
         self._input_tokens: Optional[int] = None
         self._output_tokens: Optional[int] = None
+        # Taken while the agent makes the call; the stream may end in another context.
+        self._run_usage = _ModelUsage.current()
 
     def add(self, chunk: Any) -> None:
         if isinstance(content := getattr(chunk, "content", None), str):
@@ -669,6 +698,7 @@ class _ModelStreamAccumulator:
             span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, self._output_tokens)
         if self._input_tokens is not None and self._output_tokens is not None:
             span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, self._input_tokens + self._output_tokens)
+            self._run_usage.recorded = True
 
 
 class _ModelStreamWrapper:
