@@ -1,8 +1,11 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { context, ROOT_CONTEXT } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { InMemorySpanExporter, SimpleSpanProcessor as OTelSimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import {
+  createSpanExporter,
   ProjectType,
   register,
   setSession,
@@ -146,12 +149,22 @@ describe("@traceai/anthropic context attribute propagation", () => {
     }
   });
 
-  it("propagates active FI context attributes onto native Anthropic SDK spans via register()", async () => {
+  it("sends active FI context attributes with native Anthropic SDK spans to Future AGI only", async () => {
+    let received: any;
+    const collector = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      received = JSON.parse(Buffer.concat(chunks).toString());
+      response.end("{}");
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const baseUrl = process.env.FI_BASE_URL;
+    process.env.FI_BASE_URL = `http://127.0.0.1:${(collector.address() as AddressInfo).port}`;
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "anthropic-native-context-test",
       projectType: ProjectType.OBSERVE,
-      spanProcessors: [new SimpleSpanProcessor(exporter as any)],
+      spanProcessors: [createSpanExporter(), exporter].map((destination) => new SimpleSpanProcessor(destination as any)),
     });
 
     try {
@@ -166,16 +179,22 @@ describe("@traceai/anthropic context attribute propagation", () => {
         });
         span.end();
       });
+      await provider.forceFlush();
 
-      const spans = exporter.getFinishedSpans();
-      expect(spans).toHaveLength(1);
-      const attrs = spans[0].attributes;
+      const [span] = received.resourceSpans[0].scopeSpans[0].spans;
+      const attrs = Object.fromEntries(span.attributes.map((item: any) => [item.key, item.value.stringValue]));
       expect(attrs["session.id"]).toBe("native-anth-sess");
       expect(attrs["gen_ai.conversation.id"]).toBe("native-anth-sess");
       expect(attrs["user.id"]).toBe("native-anth-user");
       expect(attrs["tag.tags"]).toBe('["native-1","native-2"]');
+      expect(exporter.getFinishedSpans().map((own) => own.attributes)).toEqual([
+        { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" },
+      ]);
     } finally {
       await provider.shutdown();
+      collector.close();
+      if (baseUrl === undefined) delete process.env.FI_BASE_URL;
+      else process.env.FI_BASE_URL = baseUrl;
     }
   });
 });
