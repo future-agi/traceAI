@@ -27,11 +27,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>Literal loopback ({@code localhost}, {@code 127.0.0.1}, {@code ::1}, exactly as written) may use plaintext.</li>
  *   <li>Future AGI hosts (the written host, one trailing dot ignored) are always sent to over https: an http address
  *       on the default port is used as https, one on another port is refused.</li>
- *   <li>A written host that differs from the parsed host, userinfo other than a plain name:password, a backslash, an escaped authority or an empty
- *       authority is refused.</li>
+ *   <li>A written host that differs from the parsed host, a backslash, an escaped host or an empty authority is refused.</li>
+ *   <li>User information in front of the host is left out: it is never sent and never logged. A user name that reads like a loopback or
+ *       Future AGI host is refused.</li>
  *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
  *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
- *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback.</li>
+ *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback, and HTTP/1.1 over plaintext.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
@@ -55,13 +56,13 @@ public final class KeyTransport {
     public static final class Target {
         private final String scheme, host, path;
         private final int port;
-        private final boolean plaintext, loopback, futureAgi;
-        Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback, boolean futureAgi) {
-            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback; this.futureAgi = futureAgi;
+        private final boolean plaintext, loopback;
+        Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback) {
+            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback;
         }
         public boolean plaintext() { return plaintext; }
         /** Whether the host is one of Future AGI, which accepts the API key only together with the secret key. */
-        boolean futureAgi() { return futureAgi; }
+        boolean futureAgi() { return KeyTransport.futureAgi(host); }
         /** The endpoint for {@code suffix} (starting with "/"), on exactly the approved host. */
         public URI endpoint(String suffix) {
             try { return new URI(scheme + "://" + host + (port < 0 ? "" : ":" + port) + path + suffix); }
@@ -93,9 +94,10 @@ public final class KeyTransport {
             if (c == '/' || c == '?' || c == '#') { end = i; break; }
         }
         String authority = url.substring(start, end);
-        // A plain name:password in front of the host is left out, and never sent. Anything else before an '@' is refused below.
+        // What stands in front of the last '@' is left out, and never sent.
         int at = authority.lastIndexOf('@');
-        if (at > 0 && plainCredentials(authority.substring(0, at))) {
+        if (at >= 0) {
+            if (readsLikeAHost(authority.substring(0, at))) throw new Refused("the target host is ambiguous");
             authority = authority.substring(at + 1);
             url = url.substring(0, start) + authority + url.substring(end);
             end = start + authority.length();
@@ -111,7 +113,7 @@ public final class KeyTransport {
         } else {
             for (int i = 0; i < authority.length(); i++) {
                 char c = authority.charAt(i);
-                if (c == '@' || c == '\\' || c == '%' || c <= ' ' || c >= 0x7f) throw new Refused("the target host is ambiguous");
+                if (c == '\\' || c == '%' || c <= ' ' || c >= 0x7f) throw new Refused("the target host is ambiguous");
             }
             int colon = authority.indexOf(':');
             written = colon < 0 ? authority : authority.substring(0, colon);
@@ -135,10 +137,7 @@ public final class KeyTransport {
         if (parsedHost.startsWith("[") && parsedHost.endsWith("]")) parsedHost = parsedHost.substring(1, parsedHost.length() - 1);
         if (!parsedHost.equalsIgnoreCase(written)) throw new Refused("the written and parsed hosts differ");
         boolean loopback = written.equals("localhost") || written.equals("127.0.0.1") || written.equals("::1");
-        String name = written.toLowerCase(Locale.ROOT);
-        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
-        boolean futureAgi = name.equals("futureagi.com") || name.endsWith(".futureagi.com");
-        if (!tls && futureAgi) {
+        if (!tls && futureAgi(written)) {
             if (port != -1 && port != 80) throw new Refused("plaintext http to a Future AGI host is not allowed");
             tls = true; port = -1;
             warnOnce("The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. "
@@ -154,27 +153,32 @@ public final class KeyTransport {
         }
         String host = written.indexOf(':') >= 0 ? "[" + written + "]" : written;
         String path = parsed.getRawPath() == null ? "" : parsed.getRawPath().replaceAll("/+$", "");
-        return new Target(tls ? "https" : "http", host, port, path, !tls, loopback, futureAgi);
+        return new Target(tls ? "https" : "http", host, port, path, !tls, loopback);
     }
 
     private static void warnOnce(String message) {
         if (WARNED.compareAndSet(false, true)) System.err.println("[traceai] " + message);
     }
 
+    private static boolean futureAgi(String host) {
+        String name = host.toLowerCase(Locale.ROOT);
+        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        return name.equals("futureagi.com") || name.endsWith(".futureagi.com");
+    }
+
     /**
-     * A user name and a password that no reader can take for a host: both are there, neither is empty, the name has no dot and is not
-     * localhost, and there is no backslash, escaped backslash, slash or second '@'.
+     * User information that a person or another parser can take for the host: a user name that is a loopback or Future AGI host, or a
+     * backslash (also escaped), bracket, space or control character anywhere.
      */
-    private static boolean plainCredentials(String text) {
-        int colon = text.indexOf(':');
-        if (colon <= 0 || colon == text.length() - 1) return false;
-        String name = text.substring(0, colon);
-        if (name.indexOf('.') >= 0 || name.equalsIgnoreCase("localhost") || text.toLowerCase(Locale.ROOT).contains("%5c")) return false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c <= ' ' || c >= 0x7f || c == '@' || c == '\\' || c == '/' || c == '[' || c == ']') return false;
+    private static boolean readsLikeAHost(String user) {
+        if (user.toLowerCase(Locale.ROOT).contains("%5c")) return true;
+        for (int i = 0; i < user.length(); i++) {
+            char c = user.charAt(i);
+            if (c <= ' ' || c == 0x7f || c == '\\' || c == '[' || c == ']') return true;
         }
-        return true;
+        int colon = user.indexOf(':');
+        String name = decodeLenient(colon < 0 ? user : user.substring(0, colon));
+        return futureAgi(name) || name.equalsIgnoreCase("localhost") || name.equals("127.0.0.1");
     }
 
     private static boolean plainNameWithUnderscore(String host) {
@@ -217,6 +221,8 @@ public final class KeyTransport {
     /** As {@link #client(Target, Duration)}, running on {@code executor} (which the caller shuts down with the exporter), when given. */
     public static HttpClient client(Target target, Duration connectTimeout, java.util.concurrent.Executor executor) {
         HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(connectTimeout).followRedirects(HttpClient.Redirect.NEVER);
+        // Over plaintext the JDK client offers an upgrade to HTTP/2 with the first request, and some servers then drop its body.
+        if (target.plaintext()) builder.version(HttpClient.Version.HTTP_1_1);
         if (target.plaintext() && target.loopback) builder.proxy(NO_PROXY);
         if (executor != null) builder.executor(executor);
         return builder.build();
