@@ -125,6 +125,11 @@ public class PairRuleSharedSpecTests : InitIsolation
     [InlineData("{\"m\":\"cfg " + Bs + Bs + Bs + "\"password" + Bs + Bs + Bs + "\": " + Bs + Bs + Bs + "\"hunter2" + Bs + Bs + Bs + "\"\"}", "{\"m\":\"cfg " + Bs + Bs + Bs + "\"password" + Bs + Bs + Bs + "\": " + Bs + Bs + Bs + "\"" + R + Bs + Bs + Bs + "\"\"}")]
     // Cut JSON is read to its cut.
     [InlineData("{\"model\": \"m\", \"api_key\": \"q7Xk2Lm", "{\"model\": \"m\", \"api_key\": \"" + R + "\"")]
+    // An unbalanced round bracket does not end a hidden value; one that stays open takes the rest of the text with it.
+    [InlineData("{\"credentials\": [1) ab12cd34ef56, 2) gh78ij90kl12], \"x\"", "{\"credentials\": \"" + R + "\", \"x\"")]
+    [InlineData("{\"credentials\": {a) ab12cd34ef56, b) [gh78ij90kl12]}, \"x\"", "{\"credentials\": \"" + R + "\", \"x\"")]
+    [InlineData("{\"credentials\": [(a) ab12cd34ef56], \"x\"", "{\"credentials\": \"" + R + "\", \"x\"")]
+    [InlineData("{\"credentials\": [(ab12cd34ef56], \"x\"", "{\"credentials\": \"" + R + "\"")]
     public void CredentialsAreReplacedAndTheRestOfTheTextStays(string text, string expected)
     {
         Assert.Equal(expected, Export(text));

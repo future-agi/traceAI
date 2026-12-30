@@ -463,16 +463,17 @@ internal static partial class CredentialRule
         }
         return -1;
     }
-    /// <summary>The end of the object, array or group at at.</summary>
-    private static int MemberEnd(Scan scan,string text,int at)
+    /// <summary>The end of the object, array or group at at; the end of the text when it stays open. Without groups a round bracket is a
+    /// character like any other.</summary>
+    private static int MemberEnd(Scan scan,string text,int at,bool groups=true)
     {
         int depth=0,first=at;
         while(at<text.Length)
         {
             char c=text[at];
             if(c is '"' or '\'') { at=QuotedEnd(text,at) is var end&&end>0?end:text.Length; continue; }
-            if(c is '{' or '[' or '(') depth++;
-            else if(c is '}' or ']' or ')'&&--depth==0) { at++; break; }
+            if(c is '{' or '['||groups&&c=='(') depth++;
+            else if((c is '}' or ']'||groups&&c==')')&&--depth==0) { at++; break; }
             at++;
         }
         scan.Charge(at-first);
@@ -498,6 +499,8 @@ internal static partial class CredentialRule
             if(page.At(colon)==':'&&page.Scan.PatternName(text[(at+1)..(end-1)]))
             {
                 int value=JsonBlanks(text,colon+1),stop=MemberValue(page.Scan,text,value);
+                // An unbalanced round bracket in an object or an array does not end it.
+                if(page.At(value) is '{' or '[') stop=Math.Max(stop,MemberEnd(page.Scan,text,value,groups:false));
                 found.Add(new(value,stop,text[at]+Mark+text[at]));
                 end=stop;
             }
