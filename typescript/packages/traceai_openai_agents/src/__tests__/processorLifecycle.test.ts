@@ -174,7 +174,33 @@ describe("processor semantics and lifecycle", () => {
       expect(spans[spans.length - 1]).toBe(roots[0]);
       expect(roots[0].duration[0] * 1000 + roots[0].duration[1] / 1e6).toBeGreaterThanOrEqual(55);
       expect(roots[0].attributes["output.value"]).toBe("final answer");
+      // The workflow recovered. The step that failed keeps its error.
+      expect(roots[0].status.code).toBe(1);
+      expect(spans.filter(s => s.name === "first").map(s => s.status)).toEqual([{ code: 2, message: "rate limited" }]);
       agents.setTraceProcessors([]);
+    });
+
+    it.each([
+      ["a success after the error", ["first failed", undefined], { code: 1 }],
+      ["an error after the success", [undefined, "last failed"], { code: 2, message: "last failed" }],
+      ["another error after a recovery", ["first failed", undefined, "last failed"], { code: 2, message: "last failed" }],
+      ["two errors", ["first failed", "last failed"], { code: 2, message: "first failed" }],
+    ])("gives the root the outcome of %s when the trace ends", (_name, outcomes, status) => {
+      fixture.processor.onTraceStart(ROOT);
+      outcomes.forEach((error, index) => run(`run ${index}`, error));
+      fixture.processor.onTraceEnd(ROOT);
+      expect(fixture.exporter.getFinishedSpans().find(s => s.name === ROOT.name)?.status).toEqual(status);
+    });
+
+    it("keeps the error on the root when the trace does not end, also after another run succeeded", () => {
+      fixture.processor.onTraceStart(ROOT);
+      const other = agentSpan("other");
+      fixture.processor.onSpanStart(other);
+      run("first", "first failed");
+      fixture.processor.onSpanEnd(other);
+      fixture.instrumentation.disable();
+      const root = fixture.exporter.getFinishedSpans().find(s => s.name === ROOT.name);
+      expect(root?.status.code).toBe(2);
     });
 
     describe("and the application neither goes on nor shuts down", () => {

@@ -136,6 +136,8 @@ export class FITracingProcessor implements TracingProcessor {
   private _traceOutputs: Map<string, unknown> = new Map();
   private _traceErrors: Map<string, string> = new Map();
   private _traceFallbackErrors: Map<string, string> = new Map();
+  /** Traces with an error after which an agent ended successfully. */
+  private _recoveredTraces: Set<string> = new Set();
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private _openSpans: Map<string, number> = new Map();
   /** Traces whose last open span failed; see `_scheduleFailedTraceEnd`. */
@@ -216,6 +218,7 @@ export class FITracingProcessor implements TracingProcessor {
     this._traceOutputs.delete(traceId);
     this._traceErrors.delete(traceId);
     this._traceFallbackErrors.delete(traceId);
+    this._recoveredTraces.delete(traceId);
     this._handoffs.delete(traceId);
   }
 
@@ -247,7 +250,9 @@ export class FITracingProcessor implements TracingProcessor {
 
     const traceError = this._traceErrors.get(traceId);
     const fallbackError = this._traceFallbackErrors.get(traceId);
-    const rootError = traceError ?? (!output ? fallbackError : undefined);
+    // A workflow that went on after the error and ended regularly has succeeded.
+    const recovered = endTime === undefined && this._recoveredTraces.has(traceId);
+    const rootError = recovered ? undefined : traceError ?? (!output ? fallbackError : undefined);
     if (rootError !== undefined) {
       rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
     } else {
@@ -346,7 +351,8 @@ export class FITracingProcessor implements TracingProcessor {
       span.setStatus({ code: SpanStatusCode.ERROR, message });
       const spanType = agentSpan.spanData.type;
       if (spanType === "agent" || spanType === "generation" || spanType === "response") {
-        if (!this._traceErrors.has(agentSpan.traceId)) {
+        // The first error counts, or the first one after a recovery.
+        if (this._recoveredTraces.delete(agentSpan.traceId) || !this._traceErrors.has(agentSpan.traceId)) {
           this._traceErrors.set(agentSpan.traceId, message);
         }
       } else if (!this._traceFallbackErrors.has(agentSpan.traceId)) {
@@ -354,6 +360,9 @@ export class FITracingProcessor implements TracingProcessor {
       }
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
+      if (data.type === "agent" && this._traceErrors.has(agentSpan.traceId)) {
+        this._recoveredTraces.add(agentSpan.traceId);
+      }
     }
 
     span.end(nativeTime(agentSpan.endedAt));
@@ -510,6 +519,7 @@ export class FITracingProcessor implements TracingProcessor {
     this._traceOutputs.clear();
     this._traceErrors.clear();
     this._traceFallbackErrors.clear();
+    this._recoveredTraces.clear();
     this._handoffs.clear();
   }
 }
