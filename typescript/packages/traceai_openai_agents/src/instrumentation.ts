@@ -82,7 +82,13 @@ interface SpanData {
  */
 export const SUPPORTED_AGENTS_VERSIONS = [">=0.4.0 <0.22.0"];
 
-/** How many early-ended root spans stay available as parents. */
+/**
+ * How long a trace stays open after a failure without any new span. Workflows that
+ * catch an error may wait before they retry, so this is minutes, not moments.
+ */
+const FAILED_TRACE_QUIET_MS = 5 * 60 * 1000;
+
+/** How many root spans ended after that wait stay available as parents. */
 const MAX_ENDED_ROOTS = 1024;
 
 interface TracingProcessor {
@@ -133,8 +139,8 @@ export class FITracingProcessor implements TracingProcessor {
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private _openSpans: Map<string, number> = new Map();
   /** Traces whose last open span failed; see `_scheduleFailedTraceEnd`. */
-  private _failedTraces: Map<string, NodeJS.Immediate> = new Map();
-  /** Root spans ended early, kept (bounded) as parents if the trace continues. */
+  private _failedTraces: Map<string, { timer: NodeJS.Timeout; failedAt: Date }> = new Map();
+  /** Root spans ended without a trace end, kept (bounded) as parents if the trace continues. */
   private _endedRoots: Map<string, Span> = new Map();
   private readonly _traceMetadataKeys: readonly string[];
   private _shutdown = false;
@@ -171,35 +177,39 @@ export class FITracingProcessor implements TracingProcessor {
   }
 
   /**
-   * The SDK reports no trace end when a run rejects, so its root span would stay
-   * open. End it once the last open span of the trace has failed. Wait one turn of
-   * the event loop: a run that starts from the caller's catch in the same trace, or
-   * a regular trace end, cancels this.
+   * The SDK reports no trace end when an error leaves the trace, so its root span
+   * would stay open. The processor cannot see whether the caller caught the error
+   * and goes on, so the root stays open too: a new span or a regular trace end
+   * cancels this. It ends, with the time of the failure, on shutdown or when the
+   * trace has been quiet for long enough.
    */
-  private _scheduleFailedTraceEnd(traceId: string): void {
+  private _scheduleFailedTraceEnd(traceId: string, failedAt: Date): void {
     this._cancelFailedTraceEnd(traceId);
-    this._failedTraces.set(traceId, setImmediate(() => {
+    const timer = setTimeout(() => {
       this._failedTraces.delete(traceId);
       const rootSpan = this._rootSpans.get(traceId);
-      this._endTrace(traceId);
+      this._endTrace(traceId, failedAt);
       if (!rootSpan) return;
       this._endedRoots.set(traceId, rootSpan);
       if (this._endedRoots.size > MAX_ENDED_ROOTS) {
         this._endedRoots.delete(this._endedRoots.keys().next().value as string);
       }
-    }));
+    }, FAILED_TRACE_QUIET_MS);
+    // Waiting for a retry must not keep the application's process alive.
+    timer.unref?.();
+    this._failedTraces.set(traceId, { timer, failedAt });
   }
 
   private _cancelFailedTraceEnd(traceId: string): void {
     const pending = this._failedTraces.get(traceId);
     if (pending === undefined) return;
-    clearImmediate(pending);
+    clearTimeout(pending.timer);
     this._failedTraces.delete(traceId);
   }
 
-  private _endTrace(traceId: string): void {
+  private _endTrace(traceId: string, endTime?: Date): void {
     const rootSpan = this._rootSpans.get(traceId);
-    if (rootSpan) this._finishRootSpan(rootSpan, traceId);
+    if (rootSpan) this._finishRootSpan(rootSpan, traceId, endTime);
 
     this._rootSpans.delete(traceId);
     this._traceInputs.delete(traceId);
@@ -209,7 +219,7 @@ export class FITracingProcessor implements TracingProcessor {
     this._handoffs.delete(traceId);
   }
 
-  private _finishRootSpan(rootSpan: Span, traceId: string): void {
+  private _finishRootSpan(rootSpan: Span, traceId: string, endTime?: Date): void {
     const input = this._traceInputs.get(traceId);
     if (input) {
       if (typeof input === "string") {
@@ -243,7 +253,7 @@ export class FITracingProcessor implements TracingProcessor {
     } else {
       rootSpan.setStatus({ code: SpanStatusCode.OK });
     }
-    rootSpan.end();
+    rootSpan.end(endTime);
   }
 
   async onSpanStart(agentSpan: AgentSpan): Promise<void> {
@@ -354,7 +364,9 @@ export class FITracingProcessor implements TracingProcessor {
       return;
     }
     this._openSpans.delete(agentSpan.traceId);
-    if (agentSpan.error) this._scheduleFailedTraceEnd(agentSpan.traceId);
+    if (agentSpan.error) {
+      this._scheduleFailedTraceEnd(agentSpan.traceId, nativeTime(agentSpan.endedAt) ?? new Date());
+    }
   }
 
   private handleResponseSpan(span: Span, agentSpan: AgentSpan): void {
@@ -479,9 +491,9 @@ export class FITracingProcessor implements TracingProcessor {
     // The SDK has no removeTraceProcessor API and may retain these callbacks.
     this._shutdown = true;
     // A failed run whose root is still pending keeps its own error.
-    for (const [traceId, pending] of this._failedTraces) {
-      clearImmediate(pending);
-      this._endTrace(traceId);
+    for (const [traceId, { timer, failedAt }] of this._failedTraces) {
+      clearTimeout(timer);
+      this._endTrace(traceId, failedAt);
     }
     this._failedTraces.clear();
     this._endedRoots.clear();

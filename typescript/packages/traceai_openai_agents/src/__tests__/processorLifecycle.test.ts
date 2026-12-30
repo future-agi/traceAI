@@ -140,7 +140,7 @@ describe("processor semantics and lifecycle", () => {
         span.end();
         throw failure;
       })).rejects.toBe(failure);
-      await turn();
+      fixture.instrumentation.disable();
       const [child, root] = fixture.exporter.getFinishedSpans();
       expect(root.name).toBe("failing workflow");
       expect(root.status).toEqual({ code: 2, message: "model failed" });
@@ -148,32 +148,79 @@ describe("processor semantics and lifecycle", () => {
       agents.setTraceProcessors([]);
     });
 
-    it("keeps the trace open when another run starts from the caller's catch", async () => {
-      fixture.processor.onTraceStart(ROOT);
-      run("first", "first failed");
-      run("second");
-      await turn();
-      expect(fixture.exporter.getFinishedSpans().map(s => s.name)).toEqual(["first", "second"]);
-      fixture.processor.onTraceEnd(ROOT);
-      expect(fixture.exporter.getFinishedSpans()).toHaveLength(3);
+    it("keeps one root with the full duration and the last output when a workflow retries after a wait", async () => {
+      agents.setTracingDisabled(false);
+      fixture.instrumentation.manuallyInstrument(agents);
+      const attempt = (root: AgentsSDK.Trace, error?: string) => {
+        const span = agents.createAgentSpan({ data: { name: error ? "first" : "second" } }, root);
+        span.start();
+        const response = agents.createResponseSpan({}, span);
+        response.start();
+        if (error) response.setError({ message: error });
+        else Object.assign(response.spanData, { _response: { output: [{ type: "message", content: [{ type: "output_text", text: "final answer" }] }] } });
+        response.end();
+        if (error) span.setError({ message: error });
+        span.end();
+      };
+      await agents.withTrace("retry workflow", async root => {
+        attempt(root, "rate limited");
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(fixture.exporter.getFinishedSpans().map(s => s.name)).not.toContain("retry workflow");
+        attempt(root);
+      });
+      const spans = fixture.exporter.getFinishedSpans();
+      const roots = spans.filter(s => s.name === "retry workflow");
+      expect(roots).toHaveLength(1);
+      expect(spans[spans.length - 1]).toBe(roots[0]);
+      expect(roots[0].duration[0] * 1000 + roots[0].duration[1] / 1e6).toBeGreaterThanOrEqual(55);
+      expect(roots[0].attributes["output.value"]).toBe("final answer");
+      agents.setTraceProcessors([]);
     });
 
-    it("keeps later spans of the same trace under the ended root", async () => {
-      fixture.processor.onTraceStart(ROOT);
-      run("first", "first failed");
-      await turn();
-      run("late");
-      fixture.processor.onTraceEnd(ROOT);
-      const [, root, late] = fixture.exporter.getFinishedSpans();
-      expect(late.parentSpanId).toBe(root.spanContext().spanId);
-      expect(fixture.exporter.getFinishedSpans()).toHaveLength(3);
+    describe("and the application neither goes on nor shuts down", () => {
+      const minutes = (n: number) => jest.advanceTimersByTime(n * 60_000);
+      const fail = () => {
+        const span = { ...agentSpan("first", "first failed"), startedAt: new Date().toISOString() };
+        fixture.processor.onSpanStart(span);
+        jest.advanceTimersByTime(200);
+        fixture.processor.onSpanEnd({ ...span, endedAt: new Date().toISOString() });
+      };
+      const rootSpans = () => fixture.exporter.getFinishedSpans().filter(s => s.name === ROOT.name);
+      beforeEach(() => { jest.useFakeTimers(); fixture.processor.onTraceStart(ROOT); });
+      afterEach(() => { jest.useRealTimers(); });
+
+      it("ends the root after a quiet period, with the time of the failure", () => {
+        fail();
+        minutes(4);
+        expect(rootSpans()).toHaveLength(0);
+        minutes(2);
+        const [root] = rootSpans();
+        expect(root.status).toEqual({ code: 2, message: "first failed" });
+        expect(root.duration[0]).toBe(0);
+        run("late");
+        fixture.processor.onTraceEnd(ROOT);
+        expect(rootSpans()).toHaveLength(1);
+        const late = fixture.exporter.getFinishedSpans().find(s => s.name === "late");
+        expect(late?.parentSpanId).toBe(root.spanContext().spanId);
+      });
+
+      it("starts waiting again when a new span arrives, and only after another failure", () => {
+        fail();
+        minutes(4);
+        run("second");
+        minutes(60);
+        expect(rootSpans()).toHaveLength(0);
+        fixture.processor.onTraceEnd(ROOT);
+        expect(rootSpans()).toHaveLength(1);
+      });
     });
 
     it("ends the root span with the run's error when disabled right away", async () => {
       fixture.processor.onTraceStart(ROOT);
       run("first", "first failed");
-      fixture.instrumentation.disable();
       await turn();
+      expect(fixture.exporter.getFinishedSpans()).toHaveLength(1);
+      fixture.instrumentation.disable();
       const spans = fixture.exporter.getFinishedSpans();
       expect(spans).toHaveLength(2);
       expect(spans[1].status).toEqual({ code: 2, message: "first failed" });
