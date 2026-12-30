@@ -475,8 +475,9 @@ or a guarantee about every exporter/provider path.
 
 The internal scan-admission limit is **1,048,576 UTF-16 units per string value**,
 independent of the caller's image cap. Above it, the complete value is replaced
-with `[image-redacted]`, including oversized JSON; no truncated prefix is passed
-through. Admitted work retains the **32 credits per original owning-scope unit**
+with `[image-redacted]` when it holds an image and with `[oversized-value-redacted]`
+otherwise, including oversized JSON; no truncated prefix is passed through. The
+first value of each kind logs a warning with its size. Admitted work retains the **32 credits per original owning-scope unit**
 budget. Raw JSON outer string tokens have independent budgets; their descendants
 share that budget. Repeated candidate scans are charged before work, and work
 exhaustion selects the whole owning-scope fallback. Run suffixes are cached and

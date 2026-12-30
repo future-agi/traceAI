@@ -2,11 +2,13 @@ import type { TraceConfig } from "../trace/trace-config/types";
 import { redactValue } from "../trace/trace-config/maskingRules";
 import fs from "node:fs";
 import path from "node:path";
+import { SpanStatusCode } from "@opentelemetry/api";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { privacyFilter } from "../export-privacy";
 import { FITracer } from "../trace/trace-config/FITracer";
 import {
   __resetOversizedWarningsForTest,
@@ -38,7 +40,7 @@ function sampleSecrets() {
   };
 }
 
-describe("default-on secret redaction and oversized plain-text truncation", () => {
+describe("default-on secret redaction and oversized values", () => {
   const prevPii = process.env.FI_PII_REDACTION;
   const prevSecret = process.env.FI_SECRET_REDACTION;
 
@@ -99,15 +101,16 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     expect(nested.items[0]).not.toContain(secrets.openrouter);
   });
 
-  it("truncates >1 MiB plain text with byte count and redacts prefix secrets/PII", () => {
+  it.each([
+    ["text", (text: string) => text],
+    ["JSON", (text: string) => JSON.stringify({ document: text })],
+    ["base64", (text: string) => Buffer.from(text).toString("base64")],
+  ])("keeps no part of a %s value over 1 MiB", (_kind, encode) => {
     delete process.env.FI_PII_REDACTION;
     delete process.env.FI_SECRET_REDACTION;
 
-    const secrets = sampleSecrets();
-    const header = `Intro email bob@example.com key ${secrets.openrouter} ${secrets.bearer}\n`;
-    const plain2mb =
-      header + "Plain document paragraph line for long context testing.\n".repeat(40000);
-    expect(plain2mb.length).toBeGreaterThan(2_000_000);
+    const value = encode("Plain document paragraph line for long context testing.\n".repeat(40000));
+    expect(value.length).toBeGreaterThan(2_000_000);
 
     const exporter = new InMemorySpanExporter();
     const provider = new NodeTracerProvider({
@@ -115,19 +118,22 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     });
     const tracer = new FITracer({
       tracer: provider.getTracer("oversized-text"),
-      traceConfig: { piiRedaction: true },
     });
 
     const span = tracer.startSpan("huge-text");
-    span.setAttribute("input.value", plain2mb);
+    span.setAttribute("input.value", value);
+    span.recordException(new Error(value));
+    span.setStatus({ code: SpanStatusCode.ERROR, message: value });
     span.end();
 
-    const recorded = String(exporter.getFinishedSpans()[0].attributes["input.value"]);
-    expect(recorded).not.toBe("[image-redacted]");
-    expect(recorded).toContain(`[truncated, ${Buffer.byteLength(plain2mb, "utf8")} bytes]`);
-    expect(recorded).not.toContain("bob@example.com");
-    expect(recorded).toContain("<EMAIL_ADDRESS>");
-    expect(recorded).not.toContain(secrets.openrouter);
+    const [recorded] = exporter.getFinishedSpans();
+    const exported = privacyFilter().span(recorded);
+    for (const { attributes, events, status } of [recorded, exported]) {
+      expect(attributes["input.value"]).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(status.message).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(events[0].attributes?.["exception.message"]).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(events[0].attributes?.["exception.stacktrace"]).toBe(OVERSIZED_REDACTED_MARKER);
+    }
   });
 
   it("matches shared cross-SDK secret redaction vectors and key exemptions", () => {
@@ -189,9 +195,10 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
       warnSpy.mockClear();
       __resetOversizedWarningsForTest();
       const plain = "Readable plain text line.\n".repeat(50_000);
-      const truncated = String(capBase64Images(plain, 64));
-      expect(truncated).toContain(`[truncated, ${Buffer.byteLength(plain, "utf8")} bytes]`);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("truncating plain text"));
+      expect(capBase64Images(plain, 64)).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(capBase64Images(plain, 64)).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`(${plain.length} bytes)`));
     } finally {
       warnSpy.mockRestore();
     }

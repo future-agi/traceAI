@@ -203,8 +203,7 @@ test.each([100000, 110000])("R9 under-budget ordinary export stays populated and
   } else {
     expect(clean.attributes.password).toBe("<redacted>");
     expect(clean.attributes.echo).toBe("<redacted>");
-    expect(String(clean.attributes.note)).not.toBe("[image-redacted]");
-    expect(String(clean.attributes.note)).toContain("... [truncated, ");
+    expect(clean.attributes.note).toBe("[oversized-value-redacted]");
   }
   expect(getRegisteredSecrets()).toContain(secret); expect(raw.attributes.echo).toBe(secret);
 }, 30000);
@@ -217,9 +216,7 @@ test.each([65536, 131072])("R9 shared admission accounting still admits two long
   expect(clean).toEqual({ "exception.type": "Error", "exception.message": `${prose}password=<redacted>`, "exception.stacktrace": `${prose}password=<redacted>` });
   } else {
     expect(clean["exception.type"]).toBe("Error");
-    expect(String(clean["exception.message"])).not.toBe("[image-redacted]");
-    expect(String(clean["exception.message"])).toContain("... [truncated, ");
-    expect(String(clean["exception.stacktrace"])).not.toBe("[image-redacted]");
-    expect(String(clean["exception.stacktrace"])).toContain("... [truncated, ");
+    expect(clean["exception.message"]).toBe("[oversized-value-redacted]");
+    expect(clean["exception.stacktrace"]).toBe("[oversized-value-redacted]");
   }
 }, 30000);

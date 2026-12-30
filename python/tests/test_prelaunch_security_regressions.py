@@ -267,30 +267,25 @@ def test_ome1704_redacts_openrouter_bearer_github_slack_and_google_tokens():
     assert time.monotonic() - t0 < 0.5
 
 
-def test_ome1706_oversized_plain_text_truncates_with_byte_count_not_image_redacted():
-    """OME-1706: >1 MiB plain text truncates gracefully while >1 MiB images still fail closed."""
+def test_value_over_the_scan_cap_is_replaced_whole_with_a_marker_for_its_kind():
     from fi_instrumentation.instrumentation._image_cap import cap_base64_images
 
     plain_2mb = ("Hello traceAI plain text line.\n" * 70_000)
     assert len(plain_2mb) > 2_000_000
 
-    out = cap_base64_images(plain_2mb, 1024, "__REDACTED__")
-    assert out != "[image-redacted]"
-    assert out.startswith("Hello traceAI plain text line.\n")
-    assert out.endswith(f"... [truncated, {len(plain_2mb)} bytes]")
+    assert cap_base64_images(plain_2mb, 1024, "__REDACTED__") == "[oversized-value-redacted]"
 
     # End-to-end through FITracer span recording:
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(OTelSimpleSpanProcessor(exporter))
-    tracer = FITracer(provider.get_tracer("test-ome1706"), config=TraceConfig())
+    tracer = FITracer(provider.get_tracer("test-oversized"), config=TraceConfig())
     with tracer.start_as_current_span("huge-text", fi_span_kind="chain") as span:
         span.set_input(plain_2mb)
     recorded = exporter.get_finished_spans()[-1].attributes["input.value"]
-    assert recorded != "[image-redacted]"
-    assert f"[truncated, {len(plain_2mb)} bytes]" in recorded
+    assert recorded == "[oversized-value-redacted]"
 
-    # Actual >1 MiB image payloads MUST still fail closed to '[image-redacted]'.
+    # Image payloads over 1 MiB keep the image marker.
     huge_data_uri = "data:image/png;base64," + "QUJD" * 400_000
     assert cap_base64_images(huge_data_uri, 1024, "__REDACTED__") == "[image-redacted]"
 
