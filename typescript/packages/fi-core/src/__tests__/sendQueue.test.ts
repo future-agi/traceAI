@@ -2,12 +2,18 @@
 import * as http from "http";
 import { AddressInfo } from "net";
 import * as grpc from "@grpc/grpc-js";
-import { context, createContextKey } from "@opentelemetry/api";
+import { context, createContextKey, Tracer } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { ExportResult, ExportResultCode, isTracingSuppressed } from "@opentelemetry/core";
-import { BasicTracerProvider, ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { ExportResult, ExportResultCode, isTracingSuppressed, loggingErrorHandler, setGlobalErrorHandler } from "@opentelemetry/core";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-grpc";
+import { BasicTracerProvider, ReadableSpan, SimpleSpanProcessor as OTelSimpleSpanProcessor, SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { setFlagsFromString } from "v8";
+import { runInNewContext } from "vm";
 import { createSpanExporter, register, SimpleSpanProcessor, Transport } from "../otel";
-import { MAX_WAITING_CHARACTERS, MAX_WAITING_SPANS, SendQueue, withSendQueue } from "../send-queue";
+import { MAX_WAITING_CHARACTERS, MAX_WAITING_SPANS, MAX_WAITING_UNREPORTED, SendQueue, withSendQueue } from "../send-queue";
+
+setFlagsFromString("--expose-gc");
+const collectGarbage: () => void = runInNewContext("gc");
 
 const saved = { ...process.env };
 let warnings: string[];
@@ -21,6 +27,8 @@ beforeEach(() => {
 afterEach(() => { jest.restoreAllMocks(); process.env = { ...saved }; });
 
 interface Collector { url: string; names: string[]; requests: number; mostAtOnce: number; close(): Promise<void> }
+/** Both collectors refuse a request that holds a span with this name. */
+const REFUSED = "refused span";
 async function collector(answerAfterMs = 0): Promise<Collector> {
   const seen: Collector = { url: "", names: [], requests: 0, mostAtOnce: 0, close: async () => {} };
   let open = 0;
@@ -30,7 +38,9 @@ async function collector(answerAfterMs = 0): Promise<Collector> {
     req.on("data", chunk => body.push(chunk));
     req.on("end", () => setTimeout(() => {
       open -= 1;
-      for (const resource of JSON.parse(Buffer.concat(body).toString()).resourceSpans)
+      const text = Buffer.concat(body).toString();
+      if (text.includes(REFUSED)) return void res.writeHead(400).end();
+      for (const resource of JSON.parse(text).resourceSpans)
         for (const scope of resource.scopeSpans) for (const span of scope.spans) seen.names.push(span.name);
       res.writeHead(200, { "content-type": "application/json" }).end("{}");
     }, answerAfterMs).unref());
@@ -47,7 +57,11 @@ async function grpcCollector(answerAfterMs: number): Promise<{ sent: Buffer[]; c
   const sent: Buffer[] = [];
   server.addService({ export: { path: "/opentelemetry.proto.collector.trace.v1.TraceService/Export", requestStream: false, responseStream: false,
     requestSerialize: bytes, requestDeserialize: bytes, responseSerialize: bytes, responseDeserialize: bytes } } as any,
-  { export: (call: any, done: any) => { setTimeout(() => { sent.push(call.request); done(null, Buffer.alloc(0)); }, answerAfterMs); } });
+  { export: (call: any, done: any) => { setTimeout(() => {
+    if (call.request.includes(REFUSED)) return done({ code: grpc.status.INVALID_ARGUMENT });
+    sent.push(call.request);
+    done(null, Buffer.alloc(0));
+  }, answerAfterMs).unref(); } });
   const port = await new Promise<number>((resolve, reject) => server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, bound) => (error ? reject(error) : resolve(bound))));
   process.env.FI_GRPC_URL = `http://127.0.0.1:${port}`;
   return { sent, close: () => server.forceShutdown() };
@@ -177,8 +191,51 @@ describe("forceFlush()", () => {
     const flushes = await Promise.allSettled([app.provider.forceFlush(), app.provider.forceFlush()]);
     expect(Date.now() - startedAt).toBeLessThan(3_000);
     expect(flushes.map(flush => flush.status)).toEqual(["rejected", "rejected"]);
-    expect(warnings).toEqual([expect.stringContaining("the collector does not answer")]);
+    expect(warnings).toEqual([expect.stringContaining("the collector does not accept spans")]);
     await app.close().catch(() => undefined);
+  });
+
+  // A server that flushes at the end of each of its requests while the collector does not answer.
+  const processors: Array<[string, () => { forceFlush(): Promise<void>; shutdown(): Promise<void>; getTracer(name: string): Tracer }]> = [
+    ["register()", () => register({ projectName: "flush", setGlobalTracerProvider: false })],
+    ["register(), gRPC", () => register({ projectName: "flush", transport: Transport.GRPC, setGlobalTracerProvider: false })],
+    ["SimpleSpanProcessor with an exporter of OpenTelemetry", () => new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(new OTLPTraceExporter({ url: process.env.FI_GRPC_URL }))] })],
+    ["SimpleSpanProcessor of OpenTelemetry, createSpanExporter()", () => new BasicTracerProvider({ spanProcessors: [new OTelSimpleSpanProcessor(createSpanExporter())] })],
+    ["SimpleSpanProcessor of OpenTelemetry, withSendQueue()", () => new BasicTracerProvider({ spanProcessors: [new OTelSimpleSpanProcessor(withSendQueue(new OTLPTraceExporter({ url: process.env.FI_GRPC_URL })))] })],
+  ];
+  test.each(processors)("many flushes and many waiting spans do not fill the memory: %s", async (_name, create) => {
+    process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "4000";
+    const http = await collector(60_000), overGrpc = await grpcCollector(60_000);
+    process.env.FI_BASE_URL = http.url;
+    const provider = create(), tracer = provider.getTracer("flush");
+    for (let i = 0; i < 1_500; i += 1) tracer.startSpan("waits").end();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    collectGarbage();
+    const before = process.memoryUsage().heapUsed;
+    const flushes = Array.from({ length: 600 }, () => { tracer.startSpan("waits").end(); return provider.forceFlush().then(() => "ended", () => "ended"); });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    collectGarbage();
+    // One entry for each of the 1,500 to 2,100 waiting spans in each flush would be more than 80 MB.
+    expect((process.memoryUsage().heapUsed - before) / 1024 / 1024).toBeLessThan(30);
+    expect(new Set(await Promise.all(flushes))).toEqual(new Set(["ended"]));
+    await provider.shutdown().catch(() => undefined);
+    await http.close();
+    overGrpc.close();
+  }, 30_000);
+
+  test.each(processors.slice(0, 3))("is rejected when only a span that waited is lost: %s", async (_name, create) => {
+    const target = await collector(20), overGrpc = await grpcCollector(20);
+    process.env.FI_BASE_URL = target.url;
+    const provider = create(), tracer = provider.getTracer("flush");
+    const flush = () => provider.forceFlush().then(() => "resolved", () => "rejected");
+    for (let i = 0; i < 600; i += 1) tracer.startSpan("span").end();
+    const earlier = flush();
+    for (let i = 0; i < 400; i += 1) tracer.startSpan(i === 100 ? REFUSED : "span").end();
+    const later = flush();
+    expect([await earlier, await later, await flush()]).toEqual(["resolved", "rejected", "resolved"]);
+    await provider.shutdown();
+    await target.close();
+    overGrpc.close();
   });
 
   test("resolves again after an export that failed", async () => {
@@ -240,17 +297,18 @@ describe("an exporter of the application", () => {
 
 describe("limits", () => {
   const span = (text = "") => ({ name: "span", attributes: { text }, events: [], links: [] }) as unknown as ReadableSpan;
-  function manual(limit = 30) {
+  function manual(limit = 30, everyResult = true) {
     const open: Array<{ spans: ReadableSpan[]; done: (result: ExportResult) => void; suppressed: boolean }> = [];
     const results: ExportResult[] = [];
     const queue = new SendQueue((spans, done) => { open.push({ spans, done, suppressed: isTracingSuppressed(context.active()) }); }, limit);
+    if (everyResult) queue.reportEveryResult();
     /** Ends every open request, and those that follow, until nothing is left. */
     const settle = async (result: ExportResult) => {
       let idle = false;
       void queue.idle().then(() => { idle = true; });
       while (!idle) { for (const request of open.splice(0)) request.done(result); await turn(); }
     };
-    return { open, results, settle, add: (text?: string) => queue.export([span(text)], result => results.push(result)) };
+    return { open, results, settle, queue, add: (text?: string) => queue.export([span(text)], result => results.push(result)) };
   }
   const turn = () => new Promise(resolve => setImmediate(resolve));
   const ok: ExportResult = { code: ExportResultCode.SUCCESS };
@@ -265,6 +323,42 @@ describe("limits", () => {
     expect(warnings).toEqual([expect.stringContaining("Spans are dropped: more spans end than the collector takes")]);
     await settle(ok);
     expect(results.filter(result => result.code === ExportResultCode.SUCCESS)).toHaveLength(30 + MAX_WAITING_SPANS);
+  });
+
+  test("a processor waits for a limited number of exports; a batch processor is told every result", async () => {
+    const lost: unknown[] = [];
+    setGlobalErrorHandler(error => { lost.push(error); });
+    try {
+      const single = manual(30, false), batches = manual();
+      for (let i = 0; i < 1_000; i += 1) { single.add(); batches.add(); }
+      expect(single.results).toEqual(Array(1_000 - 30 - MAX_WAITING_UNREPORTED).fill(ok));
+      expect(batches.results).toEqual([]);
+      const flushed = single.queue.flush();
+      await batches.settle(ok);
+      await single.settle(bad);
+      expect(batches.results).toEqual(Array(1_000).fill(ok));
+      // Each export is answered once. What was lost after the answer is reported to the flush and the error handler.
+      expect(single.results).toHaveLength(1_000);
+      expect(await flushed).toBe(bad.error);
+      expect(new Set(lost)).toEqual(new Set([bad.error]));
+      expect(await single.queue.flush()).toBeUndefined();
+    } finally { setGlobalErrorHandler(loggingErrorHandler()); }
+  });
+
+  test("a flush ends with the last export before it, in whatever order they end", async () => {
+    const { open, add, queue } = manual();
+    const ended: string[] = [];
+    add(); add(); add();
+    void queue.flush().then(() => ended.push("first"));
+    add();
+    void queue.flush().then(() => ended.push("second"));
+    for (const [index, expected] of [[3, []], [0, []], [2, []], [1, ["first", "second"]]] as const) {
+      open[index].done(ok);
+      await turn();
+      expect(ended).toEqual(expected);
+    }
+    add();
+    await expect(Promise.race([queue.flush().then(() => "ended"), turn().then(() => "waits")])).resolves.toBe("waits");
   });
 
   test("the text of waiting spans is limited", () => {
@@ -307,7 +401,7 @@ describe("limits", () => {
     expect(open).toHaveLength(1); // Nothing new is sent while the last of them may still be answered.
     await settle(bad);
     expect(results).toHaveLength(5_000);
-    expect(warnings).toEqual([expect.stringContaining("the collector does not answer")]);
+    expect(warnings).toEqual([expect.stringContaining("the collector does not accept spans")]);
   });
 
   test("one answer is enough to go on", async () => {

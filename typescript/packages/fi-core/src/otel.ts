@@ -45,7 +45,7 @@ import { isFiEndpoint, sameEndpointTarget, type EndpointTransport } from "./fi-e
 import { assertNoKeysInAmbientHeaders, fiKeyHeaderValues, decideFiRequest, metadataKeyValues, metadataStrings, FiKeyRefusal, hostClass, type FiDecision, type FiRequest } from "./fi-request-policy";
 import { credentialSecrets } from "./privacy-runtime";
 import { seedSecrets } from "./secrets";
-import { markQueued, SendQueue, withSendQueue } from "./send-queue";
+import { flushWithQueue, markQueued, queueOf, SendQueue, withSendQueue } from "./send-queue";
 import { DefaultBatchSpanProcessor, DefaultSimpleSpanProcessor, SpanProcessorRegistry } from "./spanProcessorRegistry";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances } from "./runtime-metadata";
@@ -83,6 +83,7 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
     forceFlush: () => exporter.forceFlush?.() ?? Promise.resolve(),
     shutdown: () => exporter.shutdown(),
   };
+  markQueued(guarded, queueOf(exporter));
   privacyDestinations.add(guarded);
   return guarded;
 }
@@ -360,7 +361,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
       this.verbose = verbose;
       this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, {}, metadataKnown);
       this.queue = new SendQueue((_spans, done) => done({ code: ExportResultCode.SUCCESS }));
-      markQueued(this);
+      markQueued(this, this.queue);
       privacyDestinations.add(this);
       warnGrpcOff();
       return;
@@ -395,7 +396,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     this.verbose = verbose;
     this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, { ...callerStrings, ...headers }, metadataKnown);
     this.queue = new SendQueue((spans, done) => super.export(this.sanitize(spans), done), restOptions.concurrencyLimit, restOptions.timeoutMillis);
-    markQueued(this);
+    markQueued(this, this.queue);
     privacyDestinations.add(this);
 
     if (this.verbose) {
@@ -411,7 +412,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   }
 
   // Not the OTLP exporter's own forceFlush(): it waits for every request that is open, also for later ones.
-  forceFlush(): Promise<void> { return this.queue.flush(); }
+  async forceFlush(): Promise<void> { await this.queue.flush(); }
 
   async shutdown(): Promise<void> {
     if (this.verbose) {
@@ -584,7 +585,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
           error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
         }));
     });
-    markQueued(this);
+    markQueued(this, this.queue);
     privacyDestinations.add(this);
   }
   get oversizeSpansDropped(): number {
@@ -599,7 +600,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     this.queue.export(spans, callback);
   }
   // Not the OTLP exporter's own forceFlush(): it waits for every request that is open, also for later ones.
-  forceFlush(): Promise<void> { return this.queue.flush(); }
+  async forceFlush(): Promise<void> { await this.queue.flush(); }
   async shutdown(): Promise<void> {
     this.isShutdown = true; // Nothing new is accepted; what was accepted is still sent.
     await this.queue.idle();
@@ -715,10 +716,13 @@ class FITracerProvider extends BasicTracerProvider {
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
       let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy, maxRequestBytes: config.maxRequestBytes });
+      const queue = queueOf(exporter);
       if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
         : new DefaultSimpleSpanProcessor(exporter);
+      if (config.batch) queue?.reportEveryResult();
+      else markQueued(defaultProcessor, queue);
     }
     // Opt-in only. Omitted means no runtime processor, exactly as before;
     // a caller-supplied runtime processor is itself an explicit opt-in.
@@ -841,10 +845,16 @@ class SimpleSpanProcessor extends OTelSimpleSpanProcessor {
     const queued = withSendQueue(exporter);
     if (privacyDestinations.has(exporter)) privacyDestinations.add(queued);
     super(queued);
+    this.destination = queued;
   }
+  private readonly destination: SpanExporter;
+  forceFlush(): Promise<void> { return flushWithQueue(this.destination, () => super.forceFlush()); }
 }
 class BatchSpanProcessor extends OTelBatchSpanProcessor {
-  constructor(private readonly destination: SpanExporter, config?: ConstructorParameters<typeof OTelBatchSpanProcessor>[1]) { super(destination, config); }
+  constructor(private readonly destination: SpanExporter, config?: ConstructorParameters<typeof OTelBatchSpanProcessor>[1]) {
+    super(destination, config);
+    queueOf(destination)?.reportEveryResult();
+  }
   async forceFlush(): Promise<void> {
     await super.forceFlush();
     // SDK batching drains its own queue but does not flush a destination's

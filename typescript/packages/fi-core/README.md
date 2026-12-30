@@ -108,7 +108,7 @@ await provider.shutdown(); // Call once when the application exits, not after ea
 
 For manual `register()` and `FITracerProvider`, omitted `batch` and explicit `batch: false` select the standard OpenTelemetry `SimpleSpanProcessor`, preserving the dev default. Set `batch: true` for bounded `BatchSpanProcessor` queuing. The zero-code auto agent explicitly selects batching for its own export route; application-supplied processors retain their own policy. Both HTTP and gRPC support either policy.
 
-Without batching each span is sent when it ends. When more spans end than the 30 parallel requests of the exporter can take, the others wait and are sent next, up to 32 together. Up to 10,000 spans with 64 million characters of text can wait; beyond that, or when the collector does not answer, spans are dropped with one warning. For your own OTLP exporter with a `SimpleSpanProcessor` of OpenTelemetry, `withSendQueue(exporter)` does the same. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
+Without batching each span is sent when it ends. When more spans end than the 30 parallel requests of the exporter can take, the others wait and are sent next, up to 32 together. Up to 10,000 spans with 64 million characters of text can wait; beyond that, or when the collector does not accept spans, spans are dropped with one warning. For your own OTLP exporter with a `SimpleSpanProcessor` of OpenTelemetry, `withSendQueue(exporter)` does the same. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
 
 ### Configure your own processors
 
