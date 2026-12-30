@@ -107,7 +107,7 @@ class ExportFailureLogTest {
     }
 
     @Test void theMessageIsOneShortLineWithoutAKey() throws Exception {
-        String address = answering(400, status("key " + API_KEY + " refused\r\nSEVERE: \u001b[2Ja\u202eline of its own " + "x".repeat(20_000)));
+        String address = answering(400, status("key " + API_KEY + " refused\r\nSEVERE: \u001b[2Ja\u202eline of its own " + "x".repeat(200_000)));
         assertThat(exportOneSpan("http://" + address, API_KEY).getMessage()).hasSizeLessThan(1200)
             .contains("Error message: key <redacted> refused SEVERE: [2Ja line of its own xxx", "x...[truncated]. Collector: http://" + address)
             .doesNotContain("\n", "\r", "\u001b", "\u202e");

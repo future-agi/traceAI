@@ -84,7 +84,13 @@ final class ExportFailureLog {
                     case 5 -> in.getInt();
                     case 2 -> {
                         long length = varint(in);
-                        if (length < 0 || length > in.remaining()) return "";
+                        if (length < 0) return "";
+                        if (length > in.remaining()) {
+                            // Only the first bytes of an answer are read. The start of a long message is still shown; the end of what
+                            // was read, which could hold a part of a secret, is far behind what is shown.
+                            if (tag >>> 3 != 2 || in.remaining() < 32 * MAX_MESSAGE) return "";
+                            length = in.remaining();
+                        }
                         byte[] value = new byte[(int) length];
                         in.get(value);
                         if (tag >>> 3 == 2) return new String(value, StandardCharsets.UTF_8);
