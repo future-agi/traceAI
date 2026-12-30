@@ -136,7 +136,9 @@ public final class TraceAI {
                     .build();
 
                 providerBuilder.addSpanProcessor(batchProcessor);
-                logger.info("TraceAI OTLP HTTP exporter configured");
+                // The approved target holds no user info, query or fragment; a known key in the path is replaced.
+                logger.info("TraceAI OTLP HTTP exporter configured for endpoint: {}",
+                    loggable(exportTarget.endpoint("/tracer/v1/traces").toString()));
             }
 
             // Add console exporter if enabled
@@ -198,6 +200,11 @@ public final class TraceAI {
     private static void registerSecrets(TraceConfig config) {
         KnownSecrets.process().register(config.getApiKey());
         KnownSecrets.process().register(config.getSecretKey());
+    }
+
+    private static String loggable(String endpoint) {
+        KnownSecrets.Snapshot known = KnownSecrets.process().snapshot();
+        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint);
     }
 
     /**

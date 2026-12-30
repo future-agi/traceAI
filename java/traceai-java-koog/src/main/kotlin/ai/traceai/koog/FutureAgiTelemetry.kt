@@ -46,8 +46,8 @@ class FutureAgiTelemetry(
         /** Off by default. When true, prompts, responses, tool arguments/results and raw error text are exported. */
         val captureContent: Boolean = false,
         /**
-         * Allows plaintext http to a host other than localhost/127.0.0.1/::1, as FI_ALLOW_INSECURE_HTTP=1 does.
-         * Future AGI hosts always require https.
+         * Says that plaintext http to a host other than localhost/127.0.0.1/::1 is intended, as FI_ALLOW_INSECURE_HTTP=1
+         * does: it leaves out the warning. Future AGI hosts are always sent to over https.
          */
         val allowInsecureHttp: Boolean = false,
     ) {

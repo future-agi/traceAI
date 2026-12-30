@@ -72,13 +72,13 @@ class KeyTransportAmbientTest {
         TraceAI.shutdown();
     }
 
-    @Test void zoneLiteralsAreNeverLoopbackAndNeedTheOptInForPlaintext() {
+    @Test void zoneLiteralsAreNeverLoopback() {
         assertThat(KeyTransport.check("https://[fe80::1%25en0]:4318", true, Map.of(), false).plaintext()).isFalse();
-        assertThatThrownBy(() -> KeyTransport.check("http://[fe80::1%25eth0]:4318", true, Map.of(), false)).isInstanceOf(KeyTransport.Refused.class)
+        assertThatThrownBy(() -> KeyTransport.check("http://[fe80::1%25eth0]:4318", true, Map.of("FI_ALLOW_INSECURE_HTTP", "0"), false)).isInstanceOf(KeyTransport.Refused.class)
             .hasMessageContaining("FI_ALLOW_INSECURE_HTTP");
-        KeyTransport.Target target = KeyTransport.check("http://[fe80::1%25eth0]:4318", true, Map.of("FI_ALLOW_INSECURE_HTTP", "1"), false);
+        KeyTransport.Target target = KeyTransport.check("http://[fe80::1%25eth0]:4318", true, Map.of(), false);
         assertThat(target.plaintext()).isTrue();
-        assertThat(err.toString().split("FI_ALLOW_INSECURE_HTTP", -1)).hasSize(2);
+        assertThat(err.toString()).contains("without encryption");
         assertThat(target.endpoint("/x").toString()).startsWith("http://[fe80::1%25eth0]:4318");
         // Anything else about a zone stays ambiguous.
         for (String url : new String[] {"https://[fe80::1%eth0]:4318", "https://[fe80::1%41]:4318", "https://[fe80::1%25]:4318", "https://[fe80::1%25e/h]:4318", "https://fe80::1%25eth0:4318"})

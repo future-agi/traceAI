@@ -19,18 +19,13 @@ class KeyTransportTest {
 
     @BeforeEach
     fun noAmbientOptIn() {
-        assumeFalse(System.getenv("FI_ALLOW_INSECURE_HTTP") == "1", "the process environment opts in to plaintext http")
+        assumeFalse(System.getenv("FI_ALLOW_INSECURE_HTTP") == "0", "the process environment refuses plaintext http")
     }
 
     @Test
-    fun `plaintext http to a remote host is refused unless FI_ALLOW_INSECURE_HTTP is 1`() {
-        val error = assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", *keys))
-        }
-        assertFalse(error.message.orEmpty().contains("collector.example.com"), "the refusal must not name the target")
-        assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", "FI_ALLOW_INSECURE_HTTP" to "true", *keys))
-        }
+    fun `plaintext http to a remote host works`() {
+        val plain = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", *keys))
+        assertEquals("http://collector.example.com/tracer/v1/traces", plain.tracesEndpoint)
 
         val optedIn = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", "FI_ALLOW_INSECURE_HTTP" to "1", *keys))
         assertEquals("http://collector.example.com/tracer/v1/traces", optedIn.tracesEndpoint)
@@ -43,7 +38,7 @@ class KeyTransportTest {
             FutureAgiTelemetry.Config(url, "k", "s", "p")
         }
         assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config("http://api.futureagi.com", "k", "s", "p", allowInsecureHttp = true)
+            FutureAgiTelemetry.Config("http://api.futureagi.com:8080", "k", "s", "p", allowInsecureHttp = true)
         }
     }
 

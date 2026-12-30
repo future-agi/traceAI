@@ -12,6 +12,7 @@ import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -64,8 +65,8 @@ class KeyTransportWireTest {
     }
 
     @Test void futureAgiOverPlaintextIsRefusedBeforeAnyExporterExists() {
-        assertThatThrownBy(() -> TraceAI.init(config("http://api.futureagi.com").build())).isInstanceOf(KeyTransport.Refused.class);
-        assertThatThrownBy(() -> TraceAI.init(config("http://api.futureagi.com.").allowInsecureHttp(true).build())).isInstanceOf(KeyTransport.Refused.class);
+        assertThatThrownBy(() -> TraceAI.init(config("http://api.futureagi.com:8080").build())).isInstanceOf(KeyTransport.Refused.class);
+        assertThatThrownBy(() -> TraceAI.init(config("http://api.futureagi.com.:8080").allowInsecureHttp(true).build())).isInstanceOf(KeyTransport.Refused.class);
         assertThat(TraceAI.isInitialized()).isFalse();
     }
 
@@ -75,24 +76,47 @@ class KeyTransportWireTest {
         assertThat(TraceAI.isInitialized()).isFalse();
     }
 
-    @Test void selfHostedPlaintextIsRefusedByDefaultAndSendsNothing() throws Exception {
+    @Test void selfHostedPlaintextSendsWithOneWarningAndCanBeRefused() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         HttpServer target = server("127.0.0.2", 200, null, hits);
-        assertThatThrownBy(() -> TraceAI.init(config(url(target)).build())).isInstanceOf(KeyTransport.Refused.class);
+        assertThatThrownBy(() -> TraceAI.initWithEnvironment(config(url(target)).build(), Map.of("FI_ALLOW_INSECURE_HTTP", "0"))).isInstanceOf(KeyTransport.Refused.class);
         assertThat(hits).hasValue(0);
+        TraceAI.initWithEnvironment(config(url(target)).build(), Map.of());
+        exportOneSpan();
+        assertThat(hits).hasValue(1);
+        assertThat(err.toString().lines().filter(line -> line.contains("without encryption"))).hasSize(1);
     }
 
-    @Test void selfHostedPlaintextWithTheOptInSendsDirectlyAndWarnsOnce() throws Exception {
+    @Test void plaintextUsesTheProxyOfTheJvmExceptToLoopback() throws Exception {
         AtomicInteger hits = new AtomicInteger(), proxied = new AtomicInteger();
-        HttpServer target = server("127.0.0.2", 200, null, hits);
+        HttpServer loopback = server("127.0.0.1", 200, null, hits);
         HttpServer proxy = server("127.0.0.1", 200, null, proxied);
         System.setProperty("http.proxyHost", "127.0.0.1"); System.setProperty("http.proxyPort", String.valueOf(proxy.getAddress().getPort()));
         System.setProperty("http.nonProxyHosts", "");
-        TraceAI.init(config(url(target)).allowInsecureHttp(true).build());
+        // Neither name exists: only the proxy can answer.
+        for (String url : new String[] {"http://collector.invalid:4318", "http://otel_collector.invalid:4318"}) {
+            TraceAI.init(config(url).allowInsecureHttp(true).build());
+            exportOneSpan();
+        }
+        assertThat(proxied).hasValue(2);
+        TraceAI.init(config(url(loopback)).build());
         exportOneSpan();
         assertThat(hits).hasValue(1);
-        assertThat(proxied).hasValue(0);
-        assertThat(err.toString().split("FI_ALLOW_INSECURE_HTTP", -1)).hasSize(2);
+        assertThat(proxied).hasValue(2);
+        assertThat(keysSeen).containsExactly("synthetic-api-key", "synthetic-api-key", "synthetic-api-key");
+        assertThat(err.toString()).doesNotContain("without encryption");
+    }
+
+    @Test void aNameWithAnUnderscoreFollowsNoRedirectAndReportsTheStatus() throws Exception {
+        AtomicInteger first = new AtomicInteger(), second = new AtomicInteger();
+        HttpServer elsewhere = server("127.0.0.1", 200, null, second);
+        HttpServer proxy = server("127.0.0.1", 307, url(elsewhere) + "/x", first);
+        System.setProperty("http.proxyHost", "127.0.0.1"); System.setProperty("http.proxyPort", String.valueOf(proxy.getAddress().getPort()));
+        System.setProperty("http.nonProxyHosts", "");
+        int status = KeyTransport.postByName(java.net.URI.create("http://otel_collector.invalid:4318/t"), java.time.Duration.ofSeconds(5), Map.of("X-Api-Key", "k"), new byte[] {1});
+        assertThat(status).isEqualTo(307);
+        assertThat(first).hasValue(1);
+        assertThat(second).hasValue(0);
     }
 
     @Test void aRedirectIsNotFollowedAndTheKeysGoNowhereElse() throws Exception {
