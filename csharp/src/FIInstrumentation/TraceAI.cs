@@ -107,6 +107,18 @@ public static class TraceAI
                 ["project_version_name"] = options.ProjectVersionName!,
             });
 
+        // JSON text, as the Python and TypeScript SDKs send them.
+        if (options.EvalTags is { Count: > 0 } evalTags)
+            resourceBuilder.AddAttributes(new Dictionary<string, object>
+            {
+                ["eval_tags"] = FISpan.SafeJsonSerialize(evalTags.Select(tag => tag.ToDict()).ToList()),
+            });
+        if (options.Metadata is { Count: > 0 } metadata)
+            resourceBuilder.AddAttributes(new Dictionary<string, object>
+            {
+                ["metadata"] = FISpan.SafeJsonSerialize(metadata),
+            });
+
         // Build auth headers
         var headers = BuildHeaders(options);
 
