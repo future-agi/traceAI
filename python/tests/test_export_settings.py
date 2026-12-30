@@ -202,6 +202,29 @@ def test_the_image_setting_hides_messages_with_images_only(collector):
     assert "cat.png" not in str(image)
 
 
+@pytest.mark.parametrize("scope", ["livekit-agents", "pipecat.turn"])
+def test_the_image_setting_keeps_the_text_of_a_voice_agent(collector, scope):
+    provider = started(TraceConfig(hide_input_images=True))
+    tracer = provider.get_tracer(scope)
+    tracer.start_span("text", attributes={"input.value": MESSAGES % INPUT}).end()
+    tracer.start_span("image", attributes={"input.value": IMAGE}).end()
+    provider.get_tracer("some.library").start_span("other", attributes={"input.value": INPUT}).end()
+    provider.shutdown()
+    text, image, other = arrived(collector.bodies)
+    assert INPUT in str(text)
+    assert "cat.png" not in str(image)
+    # What another library puts here is not known.
+    assert INPUT not in str(other)
+
+
+def test_the_input_settings_hide_the_text_of_a_voice_agent(collector):
+    provider = started(TraceConfig(hide_input_images=True, hide_inputs=True))
+    provider.get_tracer("livekit-agents").start_span("text", attributes={"input.value": INPUT}).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert INPUT not in str(span)
+
+
 def native_spans(provider, exporter):
     """Spans with everything a span can have, written without FITracer."""
     provider.add_span_processor(SimpleSpanProcessor(exporter))

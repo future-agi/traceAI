@@ -139,6 +139,9 @@ _IMAGE_PART = re.compile(
     re.IGNORECASE,
 )
 
+# Their exporters write input.value from a text or a message list, so an image in it can be seen.
+_READABLE_INPUT = ("livekit-agents", "pipecat")
+
 _KEPT = "kept"
 _MAX_DECISIONS = 4096
 _SETTINGS = "_fi_export_settings"
@@ -199,7 +202,7 @@ class ContentSettings:
             return shown
         if (
             self.config.hide_input_images and isinstance(value, str)
-            and _content_side(scope, key) & _INPUT and _IMAGE_PART.search(value)
+            and (key == "input.value" or _content_side(scope, key) & _INPUT) and _IMAGE_PART.search(value)
         ):
             value = self.config.mask(key, value)
             return REDACTED_VALUE if _IMAGE_PART.search(str(value)) else value
@@ -217,6 +220,9 @@ class ContentSettings:
             shown = REDACTED_VALUE if whole and not key.endswith(".messages") else None
         elif self.config.hide_llm_invocation_parameters and key == "llm.invocation_parameters":
             shown = None
+        elif key == "input.value" and not self._hidden & _INPUT and scope.startswith(_READABLE_INPUT):
+            # The image setting removes images, and this value only when it has one.
+            shown = _KEPT
         else:
             # The names every traceAI span is masked by. The name alone decides if a value stays.
             shown = self.config.mask(key, _KEPT)
