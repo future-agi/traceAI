@@ -20,6 +20,7 @@ from traceai_dspy import DSPyInstrumentor
 if importlib.util.find_spec("dspy.utils.callback") is None:
     pytest.skip("this DSPy release has no callbacks", allow_module_level=True)
 
+from dspy.utils import callback
 from dspy.utils.callback import BaseCallback
 
 
@@ -149,6 +150,40 @@ def test_instrument_and_uninstrument_in_another_thread(tracing):
     run_in_thread(instrumentor.uninstrument)
     Local()(question="q")
     assert exporter.get_finished_spans() == ()
+
+
+@pytest.mark.skipif(
+    not hasattr(callback, "callback_context"),
+    reason="this DSPy release cannot pickle an adapter class of the application",
+)
+def test_adapter_class_pickled_in_another_process(tracing, tmp_path):
+    import cloudpickle
+
+    # Only a class from another process is rebuilt; its own process returns the original.
+    program = """
+import sys
+import cloudpickle
+import dspy
+
+class OwnAdapter(dspy.ChatAdapter):
+    def format(self, signature, demos, inputs):
+        return [{"role": "user", "content": inputs["question"]}]
+
+with open(sys.argv[1], "wb") as file:
+    cloudpickle.dump(OwnAdapter(), file)
+"""
+    path = tmp_path / "adapter.pkl"
+    done = subprocess.run(
+        [sys.executable, "-c", program, str(path)], capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr
+    adapter = cloudpickle.loads(path.read_bytes())
+    instrumentor, provider, exporter = tracing
+    instrumentor.instrument(tracer_provider=provider)
+    dspy.configure(callbacks=[BaseCallback()])
+    messages = adapter.format(dspy.Signature("question -> answer"), [], {"question": "q"})
+    assert messages == [{"role": "user", "content": "q"}]
+    assert [span.name for span in exporter.get_finished_spans()] == ["OwnAdapter.format"]
 
 
 def test_the_application_configures_dspy_first_in_another_thread():

@@ -26,8 +26,9 @@ def register(callback: Any) -> list[tuple[type, str, Any, Any, bool]]:
         value = read(key, default)
         if key != "callbacks" or not isinstance(value, list):
             return value
-        # The application reads its own list, without the callback in it.
-        if sys._getframe(1).f_globals is not vars(dspy_callback):
+        # The application reads its own list, without the callback in it. Compared by name:
+        # DSPy code that cloudpickle rebuilt with a class has a namespace of its own.
+        if sys._getframe(1).f_globals.get("__name__") != dspy_callback.__name__:
             return value
         return [callback, *value]
 
