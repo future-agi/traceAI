@@ -1,6 +1,7 @@
 package ai.traceai.cohere;
 
 import ai.traceai.*;
+import ai.traceai.privacy.RequestFields;
 import com.cohere.api.Cohere;
 import com.cohere.api.requests.*;
 import com.cohere.api.types.*;
@@ -209,7 +210,7 @@ public class TracedCohereClient {
             request.getInputType().ifPresent(inputType ->
                 span.setAttribute("cohere.input_type", inputType.toString()));
 
-            tracer.setRawInput(span, request);
+            tracer.setRawInput(span, RequestFields.withoutCredentials(tracer.toJson(request)));
 
             // Execute request
             EmbedResponse response = client.embed(request);
@@ -289,7 +290,7 @@ public class TracedCohereClient {
             request.getTopN().ifPresent(topN ->
                 span.setAttribute(SemanticConventions.GEN_AI_RERANKER_TOP_N, topN.longValue()));
 
-            tracer.setRawInput(span, request);
+            tracer.setRawInput(span, RequestFields.withoutCredentials(tracer.toJson(request)));
 
             // Execute request
             RerankResponse response = client.rerank(request);

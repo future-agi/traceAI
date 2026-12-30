@@ -98,6 +98,15 @@ class BedrockTracingTest {
     }
 
     @Test
+    void rawOutputOfCommandRKeepsTheArgumentsOfAToolCall() {
+        String call = "{\"name\":\"fetch\",\"parameters\":{\"headers\":{\"Accept\":\"text/html\"},\"password\":\"typed\",\"api_key\":\"typed too\"}}";
+        new TracedBedrockRuntimeClient(stub(InvokeModelResponse.builder().body(SdkBytes.fromUtf8String(
+            "{\"text\":\"\",\"finish_reason\":\"COMPLETE\",\"tool_calls\":[" + call + "]}")).build()), tracer(false))
+            .invokeModel(InvokeModelRequest.builder().modelId("cohere.command-r-v1:0").body(SdkBytes.fromUtf8String("{\"message\":\"question\"}")).build());
+        assertThat(value(otel.getSpans().get(0), SemanticConventions.RAW_OUTPUT)).contains(call);
+    }
+
+    @Test
     void hiddenContentDoesNotLeakThroughToolsOrRawAttributes() {
         new TracedBedrockRuntimeClient(stub(response()), tracer(true)).converse(request());
         SpanData span = otel.getSpans().get(0);

@@ -32,7 +32,7 @@ public final class RequestFields {
         "clientsecret", "secretkey", "secretaccesskey", "connectionstring", "password", "privatekey");
     /** Content of the call and schemas: nothing in it is a setting. */
     private static final Set<String> CONTENT = Set.of("messages", "message", "chathistory", "contents", "content", "parts", "system",
-        "systeminstruction", "instructions", "prompt", "input", "output", "choices", "candidates", "arguments", "args", "toolresults",
+        "systeminstruction", "instructions", "prompt", "input", "output", "choices", "candidates", "arguments", "args", "toolcalls", "toolresults",
         "documents", "inputschema", "inputexamples", "schema", "properties");
     /** Cheap test: most requests hold none of these names and are recorded without being parsed. */
     private static final Pattern CANDIDATE = Pattern.compile("\"[a-z_-]{0,20}(?:headers|query(?:_?parameters)?|authorization(?:_?token)?|"

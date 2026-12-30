@@ -47,6 +47,7 @@ class RequestFieldsTest {
         // Content of the call: messages, inputs and the arguments of tool calls.
         "{'messages':[{'role':'assistant','content':[{'type':'tool_use','input':{'headers':{'a':'b'},'password':'p'}}]}]}",
         "{'input':{'api_key':'x'},'output':[{'headers':{'a':'b'}}]}",
+        "{'text':'','tool_calls':[{'name':'call','parameters':{'url':'https://x.example','headers':{'Accept':'text/html'},'password':'p','api_key':'k'}}]}",
         // Tools, their examples and schemas: names, not values.
         "{'tools':[{'name':'call','input_schema':{'type':'object','properties':{'api_key':{'type':'string'},'headers':{'description':'d'}}},'input_examples':[{'headers':{'Accept':'text/html'},'password':'p'}]}]}",
         "{'tools':[{'type':'function','function':{'name':'f','parameters':{'properties':{'headers':{'anyOf':[]}}}},'headers':{'a':'b'},'server_url':'https://x.example/?k=1'}]}",
