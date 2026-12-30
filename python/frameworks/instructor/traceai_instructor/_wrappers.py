@@ -1,5 +1,6 @@
 """Trace extraction calls, not factories or SDK client objects."""
 
+import atexit
 import inspect
 import json
 import logging
@@ -20,6 +21,14 @@ from wrapt import FunctionWrapper, ObjectProxy
 # Only suppress our nested entry points, never provider instrumentation.
 _ACTIVE = ContextVar("traceai_instructor_request", default=False)
 logger = logging.getLogger(__name__)
+# Requests whose stream is open. The program ends them at exit; _exit_tracer is the tracer it was set up for.
+_OPEN_STREAMS = set()
+_exit_tracer = None
+
+
+def _end_open_streams():
+    for request in list(_OPEN_STREAMS):
+        request.finish(closed=True)
 
 
 def _json_value(value: Any) -> Any:
@@ -49,7 +58,8 @@ def _content(span, key, mime_key, value):
 
 class _Request:
     def __init__(self, tracer, name, kwargs, hooks_class, config):
-        self.span = tracer.start_span(name, attributes={
+        self.tracer = tracer
+        self.span =tracer.start_span(name, attributes={
             SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.CHAIN.value,
             "fi.usage.contribution": "none",
         })
@@ -170,6 +180,17 @@ class _Request:
         self.finish()
         return value
 
+    def stream_opened(self):
+        global _exit_tracer
+        _OPEN_STREAMS.add(self)
+        # Exit functions run in reverse order. finalize() has one for the whole program, and other libraries may
+        # have used it before the tracer provider was made: then it runs after the provider has stopped.
+        # A span that records shows that the provider exists by now.
+        if self.tracer is not _exit_tracer and self.span.is_recording():
+            _exit_tracer = self.tracer
+            atexit.unregister(_end_open_streams)
+            atexit.register(_end_open_streams)
+
     def chunk(self, value):
         self.chunks += 1
         # Bounded memory for arbitrarily long streams; don't accumulate chunks.
@@ -180,6 +201,7 @@ class _Request:
         if self.finished:
             return
         self.finished = True
+        _OPEN_STREAMS.discard(self)
         if not self.span.is_recording():
             return  # Not sampled, or the provider ended it at the end of the program.
         if self.chunks:
@@ -205,6 +227,7 @@ class _Request:
 class _Stream:
     def __init__(self, stream, request):
         self._stream, self._request = stream, request
+        request.stream_opened()
 
     def __iter__(self):
         return self
@@ -245,6 +268,7 @@ class _Stream:
 class _AsyncStream:
     def __init__(self, stream, request):
         self._stream, self._request = stream, request
+        request.stream_opened()
 
     def __aiter__(self):
         return self

@@ -213,6 +213,61 @@ def test_stream_open_at_the_end_of_the_program_ends_its_span(before):
     assert ("instructor.stream.closed_early" in program.stdout) is ("ended" not in before)
 
 
+OPEN_AT_THE_END_AFTER_ANOTHER_LIBRARY = """
+import asyncio, sys, weakref
+weakref.finalize(sys, int)  # requests, boto3 and SQLAlchemy use finalize too
+
+import instructor
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+from traceai_instructor import InstructorInstrumentor
+
+kind, first = sys.argv[1:]
+
+class Stream:
+    def __iter__(self): return self
+    def __next__(self): return 1
+
+class AsyncStream:
+    def __aiter__(self): return self
+    async def __anext__(self): return 1
+
+async def items():
+    yield 1
+
+async def acreate(**_):
+    return items() if kind == "async generator" else AsyncStream()
+
+def create(**_):
+    return (item for item in (1, 2)) if kind == "generator" else Stream()
+
+if first == "instrument":
+    InstructorInstrumentor().instrument()
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+trace.set_tracer_provider(provider)
+if first == "provider":
+    InstructorInstrumentor().instrument()
+async_ = kind.startswith("async")
+stream = instructor.patch(create=acreate if async_ else create, mode=instructor.Mode.JSON)(
+    model="m", messages=[{"role": "user", "content": "Ada"}], stream=True, response_model=None)
+if async_:
+    stream = asyncio.run(stream)
+else:
+    next(stream)
+"""
+
+
+@pytest.mark.parametrize("first", ["provider", "instrument"])
+@pytest.mark.parametrize("kind", ["generator", "async generator", "stream", "async stream"])
+def test_stream_open_at_the_end_has_its_span_when_a_library_used_finalize_first(kind, first):
+    program = subprocess.run([sys.executable, "-c", OPEN_AT_THE_END_AFTER_ANOTHER_LIBRARY, kind, first],
+                             capture_output=True, text=True, timeout=60)
+    assert program.returncode == 0, program.stderr
+    assert program.stdout.count('"instructor.stream.closed_early": true') == 1
+
+
 def test_other_iterators_keep_their_proxy(traces):  # noqa: F811
     exporter, provider, _ = traces
     assert list(request(provider).result(iter([1, 2]))) == [1, 2]
