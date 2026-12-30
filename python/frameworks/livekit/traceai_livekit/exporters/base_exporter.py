@@ -8,7 +8,7 @@ LiveKit attributes to Future AGI conventions.
 import json
 import logging
 import threading
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import Event
@@ -441,12 +441,20 @@ def _map_attributes_to_fi_conventions(
 class BaseMappedSpanExporter(SpanExporter):
     """Base class for span exporters that map LiveKit attributes to Future AGI conventions.
 
-    ``config`` holds the content settings for the exported spans. Without it they come
-    from the ``FI_HIDE_*`` environment variables.
+    ``config`` holds the content settings for the exported spans, or several of them that
+    all apply. Without it they come from the ``FI_HIDE_*`` environment variables.
     """
 
-    def __init__(self, *args: Any, config: Optional[TraceConfig] = None, **kwargs: Any):
-        self._content_policy = ContentPolicy(config if config is not None else TraceConfig())
+    def __init__(
+        self,
+        *args: Any,
+        config: Union[TraceConfig, Tuple[TraceConfig, ...], None] = None,
+        **kwargs: Any,
+    ):
+        configs = config if isinstance(config, tuple) else (config,)
+        self._content_policy = ContentPolicy(
+            *([c for c in configs if c is not None] or [TraceConfig()])
+        )
         super().__init__(*args, **kwargs)
 
     def _convert_attributes(self, attributes, *, recording_snapshot=False):
@@ -510,7 +518,7 @@ class BaseMappedSpanExporter(SpanExporter):
             if not original:
                 return policy.withhold_events_and_status(span)
             mapped = policy.convert(original, lambda kept: self._convert_attributes(dict(kept)))
-            if isinstance(span, _TranscriptRoot):
+            if isinstance(span, _TranscriptRoot) and policy.allows_transcript:
                 mapped["fi.conversation.transcript"] = span._self_transcript
             return policy.withhold_events_and_status(
                 span if mapped == original else _copy_span(span, attributes=mapped)

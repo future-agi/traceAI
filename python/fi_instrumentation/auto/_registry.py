@@ -279,7 +279,8 @@ def _livekit_route_mapper(module: Any, config: Any) -> Optional[Callable[[Any], 
     The package's mapped exporter maps attributes and, for recording snapshots, rechecks the
     reserved keys of the span, its events and its links against the policies the recording scope
     carries (the environment's TraceConfig when it carries none). The agent adds its TraceConfig to
-    those policies, so hide settings from futureagi.toml or init(config=) apply as well. Returns
+    those policies, so hide settings from futureagi.toml or init(config=) apply as well. The
+    exporter applies the environment's and the agent's settings to all other spans. Returns
     None for a package release without recordings, which only maps attributes.
     """
     try:
@@ -289,7 +290,10 @@ def _livekit_route_mapper(module: Any, config: Any) -> Optional[Callable[[Any], 
         return None
     from fi_instrumentation import TraceConfig
 
-    exporter = module.BaseMappedSpanExporter()
+    try:
+        exporter = module.BaseMappedSpanExporter(config=(TraceConfig(), config))
+    except TypeError:  # a package release that takes no settings
+        exporter = module.BaseMappedSpanExporter()
 
     def mapper(span: Any) -> Any:
         scope = span.instrumentation_scope

@@ -49,7 +49,11 @@ ignored. To keep conversation content out of your traces, set `LIVEKIT_TELEMETRY
 
 The [Future AGI content settings](../../README.md#context-and-privacy) (`FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS` and the others, or
 `register(trace_config=...)`) apply to the spans sent to Future AGI only: LiveKit Cloud still receives what LiveKit's own setting allows.
-They need no change in LiveKit and work with every supported livekit-agents release.
+They need no change in LiveKit and work with every supported livekit-agents release. `register(trace_config=...)` needs
+fi-instrumentation-otel 1.5.3 or later. `FI_HIDE_INPUT_IMAGES` removes image parts from message lists and keeps the text.
+
+Participant identity and room name are exported as given, also as `user.id` and `gen_ai.conversation.id`, because traces are grouped
+by them. If your application puts a phone number there, `LIVEKIT_TELEMETRY_ALLOW_PII=false` is the setting that removes them.
 
 ### Conversation turns on the call root
 

@@ -96,6 +96,20 @@ def test_any_hide_flag_skips_history_and_preserves_root(call, monkeypatch, flag)
     assert root.attributes["ordinary"] == "kept" and KEY not in root.attributes
 
 
+@pytest.mark.parametrize("flag", FLAGS)
+def test_settings_given_to_register_omit_the_transcript(call, monkeypatch, flag):
+    # register(trace_config=) keeps the settings on the provider; FI_HIDE_* stays unset.
+    make = call.setup.__closure__[call.setup.__code__.co_freevars.index("make_provider")].cell_contents
+    provider = make(batch=False)
+    provider.trace_config = TraceConfig(**{flag: True})
+    assert enable_http_attribute_mapping()
+    monkeypatch.setattr(agents, "get_job_context", lambda *, required: call.ctx)
+    provider.get_tracer("livekit-agents").start_span("job_entrypoint", attributes=ATTRS).end()
+    call.messages.assert_not_called()
+    root, = call.received
+    assert root.attributes["ordinary"] == "kept" and KEY not in root.attributes
+
+
 @pytest.mark.parametrize("allowed", [False, True])
 def test_policy_precedes_history_and_empty_history_writes_nothing(call, monkeypatch, allowed):
     policy = Mock(return_value=allowed)

@@ -1795,6 +1795,27 @@ def test_voice_route_rechecks_recordings_with_the_agent_config(fresh_state, monk
     assert "mapped" not in app_exporter.get_finished_spans()[0].attributes
 
 
+@pytest.mark.parametrize("takes_settings", [True, False])
+def test_voice_route_gives_its_settings_to_the_package_exporter(fresh_state, takes_settings):
+    from fi_instrumentation import TraceConfig
+
+    packages = dict(FAKE_LIVEKIT)
+    if takes_settings:
+        packages["traceai_livekit"] = packages["traceai_livekit"].replace(
+            "class BaseMappedSpanExporter:\n",
+            "class BaseMappedSpanExporter:\n"
+            "    def __init__(self, config=None):\n"
+            "        SEEN.append(config)\n\n",
+        )
+    _write_packages(fresh_state, packages)
+    import traceai_livekit
+
+    config = TraceConfig(hide_inputs=True)
+    # An older package release takes no settings and is still mapped.
+    assert _registry._livekit_route_mapper(traceai_livekit, config) is not None
+    assert traceai_livekit.SEEN == ([(TraceConfig(), config)] if takes_settings else [])
+
+
 def test_flush_and_shutdown_honor_deadlines(fresh_state, monkeypatch):
     import threading
     import time

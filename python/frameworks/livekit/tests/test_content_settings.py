@@ -104,6 +104,56 @@ def test_a_users_transcript_is_hidden_by_either_side():
         assert mapped == {"lk.transcript_confidence": 0.9}
 
 
+def test_the_image_setting_removes_images_and_keeps_text():
+    messages = [{"role": "user", "parts": [
+        {"type": "text", "content": SAID},
+        {"type": "uri", "modality": "image", "uri": "https://example.com/private.png"},
+    ]}]
+    items = {"items": [{"content": [SAID, {"type": "image_content", "image": "private.png"}]}]}
+    exporter = _Exporter(config=TraceConfig(hide_input_images=True))
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("livekit-agents")
+    tracer.start_span("llm_request", attributes={
+        "gen_ai.request.model": "m", "gen_ai.input.messages": json.dumps(messages)}).end()
+    tracer.start_span("llm_node", attributes={"lk.pii.chat_ctx": json.dumps(items)}).end()
+    tracer.start_span("llm_node", attributes={"lk.pii.chat_ctx": "not a message list"}).end()
+    request, node, unreadable = exporter.get_finished_spans()
+    for span in (request, node):
+        assert "private.png" not in span.to_json()
+    assert SAID in request.attributes["gen_ai.input.messages"]
+    assert SAID in node.attributes["input.value"]
+    assert "not a message list" not in unreadable.to_json()
+
+
+def test_several_configurations_all_apply():
+    text = _text(_export((TraceConfig(hide_inputs=True), TraceConfig(hide_outputs=True))))
+    assert SAID not in text and REPLIED not in text
+
+
+@pytest.mark.parametrize("source", ["agent", "environment"])
+def test_automatic_instrumentation_applies_its_settings(monkeypatch, source):
+    import inspect
+
+    import traceai_livekit
+    from fi_instrumentation.auto import _registry
+
+    if "config=(" not in inspect.getsource(_registry._livekit_route_mapper):
+        pytest.skip("this core release does not pass its settings on")
+    agent = TraceConfig(hide_inputs=True, hide_outputs=True) if source == "agent" else TraceConfig()
+    if source == "environment":
+        monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+        monkeypatch.setenv("FI_HIDE_OUTPUTS", "true")
+    mapper = _registry._livekit_route_mapper(traceai_livekit, agent)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    for name, attributes in SPANS.items():
+        provider.get_tracer("livekit-agents").start_span(name, attributes=attributes).end()
+    text = "".join(mapper(span).to_json() for span in exporter.get_finished_spans())
+    assert SAID not in text and REPLIED not in text
+
+
 def test_a_new_livekit_content_attribute_is_hidden():
     policy = _Exporter(config=TraceConfig(hide_inputs=True))._content_policy
     assert policy.convert({"lk.pii.added_later": SAID, "lk.pii.room_name": "r"}, dict) == {
