@@ -6,6 +6,7 @@ this instrumentor for the same request; those paths would create duplicate spans
 from __future__ import annotations
 
 import json
+import logging
 from importlib import import_module
 from typing import Any, Collection
 
@@ -17,6 +18,9 @@ from opentelemetry.trace import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
 from .version import __version__
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 _ENDPOINTS = (
     ("openrouter.chat", "Chat", "chat", "send"),
@@ -186,6 +190,13 @@ class _Stream:
         return getattr(self._source, name)
 
     def _observe(self, chunk: Any) -> None:
+        try:
+            self._record(chunk)
+        except Exception as error:
+            # The application gets every chunk, also one that tracing cannot read.
+            logger.warning("Could not record an OpenRouter chunk (%s)", type(error).__name__)
+
+    def _record(self, chunk: Any) -> None:
         # Responses SSE events carry final usage on response.completed, not on
         # the event itself. The final response supersedes individual deltas.
         event_type = _field(chunk, "type")
@@ -318,7 +329,11 @@ def _wrap(tracer: Any, operation: str, config: TraceConfig, is_async: bool):
             return _AsyncStream(result, span, capture_output)
         if hasattr(result, "__next__"):
             return _Stream(result, span, capture_output)
-        _result(span, result, capture_output)
+        try:
+            _result(span, result, capture_output)
+        except Exception as error:
+            # The request succeeded: the application gets its answer.
+            logger.warning("Could not record the OpenRouter answer (%s)", type(error).__name__)
         span.end()
         return result
 

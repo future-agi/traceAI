@@ -9,6 +9,7 @@ from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from traceai_openrouter import OpenRouterInstrumentor
 
@@ -221,6 +222,22 @@ def test_chat_tool_calls_are_recorded(spans, stream):
     a = attributes(spans)
     assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
     assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_answer_that_tracing_cannot_read_reaches_the_application(spans, monkeypatch, stream):
+    def unreadable(self, value):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr("traceai_openrouter._ToolCalls.observe", unreadable)
+    client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    else:
+        assert result.choices[0].message.tool_calls[0].id == "call-1"
+    assert attributes(spans)["gen_ai.response.model"] == "vendor/served"
+    assert spans.get_finished_spans()[0].status.status_code is not StatusCode.ERROR
 
 
 def test_responses_function_call_is_recorded(spans):
