@@ -496,6 +496,64 @@ def wrap_agent_on_messages_stream(original_method: Callable, tracer: trace_api.T
     )
 
 
+def _tool_attributes(tool, args, kwargs, config):
+    arguments = _mask_content(config, safe_serialize(kwargs.get("args", args[0] if args else None)))
+    attributes = {
+        SpanAttributes.GEN_AI_SPAN_KIND: "TOOL",
+        SpanAttributes.GEN_AI_TOOL_NAME: tool.name,
+        SpanAttributes.INPUT_VALUE: arguments,
+        "autogen.span_kind": "tool_call",
+        "autogen.tool.name": tool.name,
+        "autogen.tool.args": arguments,
+    }
+    if tool.description:
+        attributes["autogen.tool.description"] = tool.description[:500]
+    if kwargs.get("call_id"):
+        attributes[SpanAttributes.GEN_AI_TOOL_CALL_ID] = kwargs["call_id"]
+    return attributes
+
+
+def _record_tool_result(span, result, config):
+    serialized = _mask_content(config, safe_serialize(result), output=True)
+    span.set_attribute(SpanAttributes.OUTPUT_VALUE, serialized)
+    span.set_attribute("autogen.tool.result", serialized)
+
+
+def wrap_tool_run_json(original_method: Callable, tracer: trace_api.Tracer, config=None) -> Callable:
+    config = config or TraceConfig()
+    @functools.wraps(original_method)
+    async def async_wrapper(self, *args, **kwargs):
+        start_time = time.time()
+        with tracer.start_as_current_span(
+            f"{TOOL_CALL_SPAN_NAME}.{self.name}", kind=SpanKind.INTERNAL,
+            attributes=_tool_attributes(self, args, kwargs, config),
+            record_exception=False, set_status_on_exception=False,
+        ) as span:
+            try:
+                result = await original_method(self, *args, **kwargs)
+                _record_tool_result(span, result, config)
+                span.set_attribute("autogen.tool.is_error", False)
+                span.set_status(Status(StatusCode.OK))
+                return result
+            except BaseException as error:
+                span.set_attribute("autogen.tool.is_error", True)
+                _record_error(span, error, config)
+                raise
+            finally:
+                span.set_attribute("autogen.tool.duration_ms", (time.time() - start_time) * 1000)
+    return async_wrapper
+
+
+def wrap_tool_run_json_stream(original_method: Callable, tracer: trace_api.Tracer, config=None) -> Callable:
+    config = config or TraceConfig()
+    return _wrap_stream(
+        original_method, tracer,
+        lambda tool: f"{TOOL_CALL_SPAN_NAME}.{tool.name}",
+        lambda tool, args, kwargs: _tool_attributes(tool, args, kwargs, config),
+        lambda args, kwargs: functools.partial(_record_tool_result, config=config), SpanKind.INTERNAL, config,
+    )
+
+
 def wrap_team_run(original_method: Callable, tracer: trace_api.Tracer, method_name: str = "run", config=None) -> Callable:
     config = config or TraceConfig()
     if method_name == "run_stream":
