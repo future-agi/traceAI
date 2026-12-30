@@ -303,15 +303,16 @@ def test_a_request_that_tracing_cannot_read_still_succeeds(traced, monkeypatch, 
 
 
 @pytest.mark.parametrize("name,asynchronous", METHODS)
-def test_input_holds_no_transport_options(traced, name, asynchronous):
+def test_input_holds_the_arguments_without_extra_headers(traced, name, asynchronous):
     exporter = traced()
     # No text to record, so the input is the request itself.
     image = {"type": "image", "source": {"type": "url", "url": "http://localhost/image.png"}}
     message = {"role": "user", "content": [image]}
-    call(name, asynchronous, messages=[message], extra_headers={"X-Synthetic": "transport-value"})
-    recorded = only_span(exporter).attributes[SpanAttributes.INPUT_VALUE]
-    assert "transport-value" not in recorded
-    assert "local-test" in recorded
+    options = {"extra_headers": {"X-Synthetic": "header-value"}, "extra_body": {"option": "body-value"}, "timeout": 7}
+    call(name, asynchronous, messages=[message], **options)
+    recorded = json.loads(only_span(exporter).attributes[SpanAttributes.INPUT_VALUE])
+    assert "header-value" not in str(recorded)
+    assert (recorded["model"], recorded["extra_body"], recorded["timeout"]) == ("local-test", {"option": "body-value"}, 7)
 
 
 def test_mcp_servers_are_recorded_without_their_token():

@@ -695,12 +695,9 @@ def _get_inputs(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
     yield INPUT_MIME_TYPE, JSON
 
 
-_TRANSPORT_OPTIONS = frozenset({"extra_headers", "extra_query", "extra_body", "timeout"})
-
-
 def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """The fields of the request, without the options that only concern its transport."""
-    fields = {key: value for key, value in arguments.items() if key not in _TRANSPORT_OPTIONS}
+    """The arguments of the request, without its extra headers and the tokens of its MCP servers."""
+    fields = {key: value for key, value in arguments.items() if key != "extra_headers"}
     if servers := fields.pop("mcp_servers", None):
         servers = _to_jsonable(servers)
         fields["mcp_servers"] = [
