@@ -79,15 +79,20 @@ async function fixture(t, terminal = true) {
       timestamp: new Date().toISOString(), transcriptPath: file,
     }));
   });
-  return { config, file, spans, event, complete, hook };
+  const exported = async () => {
+    for (let i = 0; i < 120 && !spans.length; i++) await delay(100);
+    return spans.length;
+  };
+  return { config, file, spans, event, complete, hook, exported };
 }
 
-test("native SessionEnd waits for a six-second-late completion within its hook budget", { timeout: 15000 }, async (t) => {
+test("SessionEnd returns at once and still exports a completion written six seconds later", { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
-  const late = delay(6000).then(f.complete);
-  const [result] = await Promise.all([f.hook(), late]);
-  assert.deepEqual(result, { code: 0, signal: null, stdout: "", stderr: "" });
-  assert.equal(f.spans.length, 2, "one root and one generation, despite repeated transcript polls");
+  const late = delay(6000).then(f.complete), started = Date.now();
+  assert.deepEqual(await f.hook(), { code: 0, signal: null, stdout: "", stderr: "" });
+  assert.ok(Date.now() - started < 5000, "the hook does not wait for the completion record");
+  await late;
+  assert.equal(await f.exported(), 2, "one root and one generation, despite repeated transcript polls");
   const root = f.spans.find((s) => !s.parentSpanId);
   assert.equal(attrs(root)["fi.agent.outcome"], "success");
   const owners = f.spans.filter((s) => attrs(s)["gen_ai.usage.total_tokens"] !== undefined);
@@ -98,10 +103,10 @@ test("native SessionEnd waits for a six-second-late completion within its hook b
   assert.equal(f.spans.length, 2, "repeated terminal hooks cannot replay the claimed turn");
 });
 
-test("missing completion exports incomplete before the native deadline without invented usage", { timeout: 15000 }, async (t) => {
+test("missing completion exports incomplete after a bounded wait without invented usage", { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
   assert.deepEqual(await f.hook(), { code: 0, signal: null, stdout: "", stderr: "" });
-  assert.equal(f.spans.length, 2, "bounded wait must export rather than hit the process-exit timer");
+  assert.equal(await f.exported(), 2, "bounded wait must export rather than hit the process-exit timer");
   const root = f.spans.find((s) => !s.parentSpanId);
   assert.equal(attrs(root)["fi.agent.outcome"], "incomplete");
   assert.equal(attrs(root)["fi.agent.gap"], "MISSING_TURN_COMPLETION");
@@ -111,10 +116,10 @@ test("missing completion exports incomplete before the native deadline without i
   assert.equal(f.spans.length, 2, "an expired claimed turn is never ambiguously re-exported");
 });
 
-test("bare shutdown without a prompt terminal stays within Grok's 1.5-second shutdown cap", { timeout: 5000 }, async (t) => {
+test("bare shutdown without a prompt terminal stays within Grok's 1.5-second shutdown cap", { timeout: 20000 }, async (t) => {
   const f = await fixture(t, false);
   assert.deepEqual(await f.hook(1500), { code: 0, signal: null, stdout: "", stderr: "" });
-  assert.equal(f.spans.length, 2);
+  assert.equal(await f.exported(), 2);
   assert.equal(attrs(f.spans.find((s) => !s.parentSpanId))["fi.agent.outcome"], "incomplete");
   assert.ok(f.spans.every((s) => attrs(s)["gen_ai.usage.total_tokens"] === undefined));
 });

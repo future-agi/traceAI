@@ -83,9 +83,12 @@ async function prune(dir: string): Promise<void> {
   }
   if (entries.length >= 256) throw new Error("STATE_LIMIT");
 }
+/** Moves the export of a finished turn out of the calling hook process. */
+export type HandOff = (statePath: string, event: GrokEvent) => Promise<void>;
 export async function capture(
   event: GrokEvent,
   config: ResolvedConfig,
+  handOff?: HandOff,
 ): Promise<void> {
   // resolveConfig has just read the persistent disable fence for this hook.
   if (!config.enabled || !config.destinationApproved) return;
@@ -156,12 +159,22 @@ export async function capture(
   // Stop is a gate, not proof of completion: another hook can continue or cancel it.
   // The pinned host writes turn_completed after Stop returns. SessionEnd/idle notification
   // flush that turn without a service or requiring the next prompt.
-  await exportCompleted(statePath, event, config);
+  await exportCompleted(statePath, event, config, handOff);
+}
+/** Receives a handed-off turn; setup or a privacy change in between leaves it unsent. */
+export async function finishTurn(
+  statePath: string,
+  event: GrokEvent,
+  config: ResolvedConfig,
+): Promise<void> {
+  if (dirname(statePath) === directory(config))
+    await exportCompleted(statePath, event, config);
 }
 async function exportCompleted(
   statePath: string,
   event: GrokEvent,
   config: ResolvedConfig,
+  handOff?: HandOff,
 ): Promise<void> {
   {
     const state = await readJson<State>(statePath, true, 1024 * 1024);
@@ -174,6 +187,10 @@ async function exportCompleted(
         !state.claimed.includes(e.promptId),
     );
     if (!prompts.length) return;
+    // Grok kills every hook of a closing session after 1.5 seconds, less than the
+    // wait for turn_completed plus the start of the telemetry SDK can take.
+    if (handOff && event.event === "SessionEnd")
+      return handOff(statePath, structural(event));
     const rows: unknown[] = [];
     const completed = new Set<string>();
     const home = dirname(dirname(config.paths.user));
@@ -182,7 +199,7 @@ async function exportCompleted(
       .map(([sid, path]) => ({ path, cursor: new TranscriptCursor(sid, home) }));
     // Stop must return before the host persists completion. Only wait at SessionEnd
     // for a prompt whose terminal gate was observed. Grok's SIGINT shutdown omits
-    // that gate and completion, and caps its hooks at 1.5 seconds.
+    // that gate and completion.
     const settling = prompts.filter((prompt) =>
       state.events.some((e) =>
         e.sessionId === prompt.sessionId &&
@@ -237,6 +254,7 @@ async function exportCompleted(
     for (const prompt of prompts) {
       const turnId = prompt.promptId!;
       if (!completed.has(turnId) && event.event !== "SessionEnd") continue;
+      if (handOff) return handOff(statePath, structural(event));
       // Load the telemetry SDK only when a finalized turn is ready, never on every tool hook.
       const { collectionEnabled, createTurnTracer } = await import(
         "@traceai/agent-core"

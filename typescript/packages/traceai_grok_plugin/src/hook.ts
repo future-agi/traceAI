@@ -1,12 +1,34 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { resolveConfig, deliveryStatePath } from "@traceai/agent-core/config";
 import { updateJson } from "@traceai/agent-core/files";
 import type { DeliveryState } from "@traceai/agent-core";
 import { normalizeHook, record } from "./events.js";
-import { capture } from "./capture.js";
+import { capture, finishTurn, type HandOff } from "./capture.js";
+
+const FINISH = "--finish-turn";
+const HOOK_BUDGET_MS = 8000;
+const FINISH_BUDGET_MS = 20000;
+
+/** One short-lived process per finished turn. Only paths, IDs and times cross stdin. */
+const handOff = (cwd: unknown): HandOff => (statePath, event) =>
+  new Promise((resolve) => {
+    const child = spawn(process.execPath, [__filename, FINISH], {
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", () => resolve());
+    child.stdin.on("error", () => resolve());
+    child.stdin.end(JSON.stringify({ statePath, event, cwd }), () => resolve());
+    child.unref();
+  });
 
 export async function main(): Promise<void> {
-  const deadline = setTimeout(() => process.exit(0), 8000);
+  const finishing = process.argv[2] === FINISH;
+  const deadline = setTimeout(
+    () => process.exit(0),
+    finishing ? FINISH_BUDGET_MS : HOOK_BUDGET_MS,
+  );
   deadline.unref();
   let size = 0;
   const chunks: Buffer[] = [];
@@ -23,9 +45,13 @@ export async function main(): Promise<void> {
     projectDir:
       typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined,
   });
-  const event = normalizeHook(value, config);
+  const event = finishing ? value.event : normalizeHook(value, config);
   if (event)
-    await capture(event, config).catch(async (error) => {
+    await (
+      finishing
+        ? finishTurn(value.statePath, event, config)
+        : capture(event, config, handOff(cwd))
+    ).catch(async (error) => {
       const code =
         error instanceof Error && /^[A-Z][A-Z0-9_]{0,80}$/.test(error.message)
           ? error.message
