@@ -33,6 +33,7 @@ from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     SpanAttributes,
 )
+from traceai_bedrock.utils._long_conversation import set_request_attributes
 
 
 def _get_input_messages(content: Any) -> List[Message]:
@@ -271,11 +272,12 @@ def get_llm_output_attributes(response_body: Dict[str, Any]) -> Dict[str, Any]:
         - General output attributes
     """
     output_messages = _get_output_messages(response_body)
+    # The tokens first: a span that is nearly full may not take all of these.
     return {
-        **get_llm_output_message_attributes(output_messages),
-        **get_output_attributes(response_body),
-        **get_llm_model_name_attributes(response_body.get("model")),
         **dict(_get_llm_token_counts(response_body.get("usage") or {})),
+        **get_llm_model_name_attributes(response_body.get("model")),
+        **get_output_attributes(response_body),
+        **get_llm_output_message_attributes(output_messages),
     }
 
 
@@ -292,10 +294,9 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any], model_id: str
         model_id: The Bedrock model identifier
     """
     attributes = get_llm_input_attributes(request_body, model_id)
-    # A span holds a limited number of attributes and drops the oldest first. The messages go
-    # first, so that a long conversation does not push out the model and the parameters.
     message_prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}."
-    span.set_attributes(dict(sorted(attributes.items(), key=lambda item: not item[0].startswith(message_prefix))))
+    messages = [item for item in attributes.items() if item[0].startswith(message_prefix)]
+    set_request_attributes(span, messages, {key: attributes[key] for key in attributes if not key.startswith(message_prefix)})
 
 
 def set_response_attributes(span: Span, response_body: Dict[str, Any]) -> None:

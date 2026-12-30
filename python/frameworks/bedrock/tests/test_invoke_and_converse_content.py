@@ -145,11 +145,11 @@ CONVERSE_ANSWER = {
 }
 
 
-def long_conversation(tool_use, tool_result):
-    """Fifteen turns of text and three parallel tool calls."""
+def long_conversation(tool_use, tool_result, turns=15, calls_per_turn=3):
+    """A question, then turns of text, parallel tool calls and their results."""
     messages = [{"role": "user", "content": [{"text": PROMPT, "type": "text"}]}]
-    for turn in range(15):
-        calls = [f"t{turn}-{index}" for index in range(3)]
+    for turn in range(turns):
+        calls = [f"t{turn}-{index}" for index in range(calls_per_turn)]
         text = {"text": "checking", "type": "text"}
         messages.append({"role": "assistant", "content": [text, *(tool_use(call) for call in calls)]})
         messages.append({"role": "user", "content": [tool_result(call) for call in calls]})
@@ -164,38 +164,116 @@ def assert_request_is_identified(exporter, model, provider="aws"):
     assert "7" in attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
 
 
+def input_message(exporter, index):
+    prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}."
+    return {key[len(prefix):]: value for key, value in only_span(exporter).attributes.items() if key.startswith(prefix)}
+
+
+def assert_answer_and_start_are_there(exporter, first_messages):
+    attributes = only_span(exporter).attributes
+    assert ANSWER in attributes[SpanAttributes.OUTPUT_VALUE]
+    assert ANSWER in str({k: v for k, v in attributes.items() if k.startswith(SpanAttributes.GEN_AI_OUTPUT_MESSAGES)})
+    assert attributes[SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 11
+    assert attributes[SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 22
+    for index, text in enumerate(first_messages):
+        assert text in str(input_message(exporter, index))
+
+
+# The number of attributes a span holds is the same in every OpenTelemetry version. What happens beyond it is not:
+# before 1.46 the oldest attribute goes, from 1.46 on the new one is refused.
+LENGTHS = [(15, 3), (15, 1), (40, 1), (60, 5)]
+
+
+@pytest.mark.parametrize("turns,calls", LENGTHS)
 @pytest.mark.parametrize("streamed", [False, True])
-def test_a_long_converse_conversation_keeps_the_model(traced, streamed):
+def test_a_long_converse_conversation_keeps_its_start_model_tokens_and_answer(traced, monkeypatch, streamed, turns, calls):
     client, exporter = traced()
     messages = long_conversation(
         lambda call: {"toolUse": {"toolUseId": call, "name": "lookup", "input": {"city": "Oslo"}}},
         lambda call: {"toolResult": {"toolUseId": call, "content": [{"text": "sunny"}]}},
+        turns, calls,
     )
     for message in messages:
         for block in message["content"]:
             block.pop("type", None)
-    request = dict(modelId="amazon.nova-lite-v1:0", messages=messages, inferenceConfig={"maxTokens": 7})
-    with Stubber(client) as stub:
-        if streamed:
-            # The stubber cannot build an event stream; a refused request records the same input.
-            stub.add_client_error("converse_stream", "ThrottlingException", expected_params=request)
-            with pytest.raises(client.exceptions.ThrottlingException):
-                client.converse_stream(**request)
-        else:
-            stub.add_response("converse", CONVERSE_ANSWER, request)
+    usage = {"inputTokens": 11, "outputTokens": 22, "totalTokens": 33}
+    request = dict(modelId="amazon.nova-lite-v1:0", messages=messages, system=[{"text": "synthetic system"}],
+                   inferenceConfig={"maxTokens": 7})
+    if streamed:
+        events = [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": ANSWER}}},
+            {"messageStop": {"stopReason": "end_turn"}},
+            {"metadata": {"usage": usage}},
+        ]
+        monkeypatch.setattr(client, "_make_api_call", lambda operation, parameters: {"stream": iter(events)})
+        assert list(client.converse_stream(**request)["stream"]) == events
+    else:
+        with Stubber(client) as stub:
+            stub.add_response("converse", {**CONVERSE_ANSWER, "usage": usage}, request)
             client.converse(**request)
     assert_request_is_identified(exporter, "amazon.nova-lite-v1:0")
+    assert_answer_and_start_are_there(exporter, ["synthetic system", PROMPT])
+    assert only_span(exporter).dropped_attributes == 0
+    # Of the history, the tool calls go first and the latest messages last.
+    assert input_message(exporter, len(messages))["message.role"] == "user"
+    assert "checking" in str(input_message(exporter, len(messages) - 1))
 
 
-def test_a_long_claude_conversation_keeps_the_model(traced):
+@pytest.mark.parametrize("turns,calls", LENGTHS)
+def test_a_long_claude_conversation_keeps_its_start_model_tokens_and_answer(traced, turns, calls):
     client, exporter = traced()
     messages = long_conversation(
         lambda call: {"type": "tool_use", "id": call, "name": "lookup", "input": {"city": "Oslo"}},
         lambda call: {"type": "tool_result", "tool_use_id": call, "content": "sunny"},
+        turns, calls,
     )
-    answer = {"role": "assistant", "content": [{"type": "text", "text": ANSWER}]}
+    answer = {
+        "role": "assistant", "content": [{"type": "text", "text": ANSWER}], "usage": {"input_tokens": 11, "output_tokens": 22},
+    }
     invoke(client, "anthropic.claude-3-haiku-20240307-v1:0", {"messages": messages, "max_tokens": 7}, answer)
     assert_request_is_identified(exporter, "claude-3-haiku-20240307-v1:0", provider="anthropic")
+    assert_answer_and_start_are_there(exporter, [PROMPT, "checking"])
+    assert only_span(exporter).dropped_attributes == 0
+
+
+def test_a_short_conversation_keeps_every_tool_call(traced):
+    client, exporter = traced()
+    messages = long_conversation(
+        lambda call: {"type": "tool_use", "id": call, "name": "lookup", "input": {"city": "Oslo"}},
+        lambda call: {"type": "tool_result", "tool_use_id": call, "content": "sunny"},
+        turns=3,
+    )
+    invoke(client, "anthropic.claude-3-haiku-20240307-v1:0", {"messages": messages, "max_tokens": 7}, {"content": []})
+    assert str(dict(only_span(exporter).attributes)).count("tool_call.function.name") == 9
+
+
+@pytest.mark.parametrize(
+    "body,answer",
+    [
+        ([{"generated_text": ANSWER}], ANSWER),
+        ({"generated_text": ANSWER}, ANSWER),
+        ({"output": ANSWER}, ANSWER),
+        ({"results": ANSWER}, None),
+        ({"choices": [ANSWER]}, None),
+        ({"output": {"message": ANSWER}}, None),
+        ([1, 2], None),
+        (ANSWER, None),
+    ],
+)
+def test_the_tokens_are_recorded_whatever_the_shape_of_the_body(traced, monkeypatch, body, answer):
+    client, exporter = traced()
+    raw = json.dumps(body).encode()
+    headers = {"x-amzn-bedrock-input-token-count": "21", "x-amzn-bedrock-output-token-count": "22"}
+    monkeypatch.setattr(
+        client, "_unwrapped_invoke_model",
+        lambda **kwargs: {"body": StreamingBody(io.BytesIO(raw), len(raw)), "ResponseMetadata": {"HTTPHeaders": headers}},
+    )
+    assert client.invoke_model(modelId="custom.model", body=json.dumps({"prompt": PROMPT}))["body"].read() == raw
+    attributes = only_span(exporter).attributes
+    assert attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == 43
+    assert attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "custom.model"
+    assert attributes.get(SpanAttributes.OUTPUT_VALUE) == answer
 
 
 def test_a_converse_answer_that_tracing_cannot_read_reaches_the_application(traced, monkeypatch):

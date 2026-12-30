@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import wrapt
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
-from fi_instrumentation import get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import safe_json_dumps
 from fi_instrumentation.fi_types import (
     FiLLMProviderValues,
     FiSpanKindValues,
@@ -19,6 +19,7 @@ from fi_instrumentation.fi_types import (
     ToolCallAttributes,
 )
 from traceai_bedrock.utils import _EventStream, _use_span
+from traceai_bedrock.utils._long_conversation import set_request_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -145,12 +146,13 @@ class _ConverseStreamCallback:
             blocks = [block for _, block in sorted(self._blocks.items())]
             message = {"role": self._role, "content": blocks}
             prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0"
-            _set_message_attributes(self._span, prefix, message)
             texts = [block["text"] for block in blocks if "text" in block]
             if texts:
                 text = "\n".join(texts)
                 self._span.set_attribute(SpanAttributes.OUTPUT_VALUE, text)
                 self._span.set_attribute(f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}", text)
+            for key, value in message_attributes(prefix, message):
+                self._span.set_attribute(key, value)
         except Exception:
             logger.warning("Could not extract ConverseStream output attributes")
         try:
@@ -169,17 +171,17 @@ class _ConverseStreamCallback:
                 logger.warning("Could not end ConverseStream span")
 
 
-def _set_message_attributes(span: Span, prefix: str, message: dict[str, Any]) -> None:
+def message_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     # Reuse the Converse text/image schema. Import lazily because __init__ installs
     # this wrapper before defining its existing message helpers.
     from traceai_bedrock import _get_attributes_from_message_param
 
     for key, value in _get_attributes_from_message_param(message):
-        span.set_attribute(f"{prefix}.{key}", value)
-    _set_tool_call_attributes(span, prefix, message)
+        yield f"{prefix}.{key}", value
+    yield from tool_call_attributes(prefix, message)
 
 
-def _set_tool_call_attributes(span: Span, prefix: str, message: dict[str, Any]) -> None:
+def tool_call_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     tool_index = 0
     for block in message.get("content", []):
         if not isinstance(block, dict) or not isinstance(tool := block.get("toolUse"), dict):
@@ -194,36 +196,36 @@ def _set_tool_call_attributes(span: Span, prefix: str, message: dict[str, Any]) 
             if (value := tool.get(field)) is not None:
                 if field == "input" and not isinstance(value, str):
                     value = safe_json_dumps(value)
-                span.set_attribute(f"{tool_prefix}.{attribute}", value)
+                yield f"{tool_prefix}.{attribute}", value
 
 
 def _set_request_attributes(span: Span, request: dict[str, Any]) -> None:
-    try:
-        _set_input_attributes(span, request)
-    finally:
-        # A span holds a limited number of attributes and drops the oldest first. These
-        # follow the messages, so that a long conversation does not push them out.
-        span.set_attribute(SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.LLM.value)
-        span.set_attribute(SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
-        span.set_attributes(dict(get_attributes_from_context()))
-        if model := request.get("modelId"):
-            span.set_attribute(SpanAttributes.GEN_AI_REQUEST_MODEL, model)
-        if config := request.get("inferenceConfig"):
-            span.set_attribute(SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(config))
-
-
-def _set_input_attributes(span: Span, request: dict[str, Any]) -> None:
     messages = []
     if system := request.get("system"):
         messages.append({"role": "system", "content": system})
-    messages.extend(request.get("messages", []))
-    for index, message in enumerate(messages):
-        if isinstance(message, dict):
-            _set_message_attributes(span, f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}", message)
-    if messages and isinstance(messages[-1], dict):
-        text = "\n".join(
-            block.get("text", "") for block in messages[-1].get("content", [])
-            if isinstance(block, dict)
-        ).strip("\n")
-        if text:
-            span.set_attribute(SpanAttributes.INPUT_VALUE, text)
+    set_converse_request(span, request, messages)
+
+
+def set_converse_request(span: Span, request: dict[str, Any], messages: list[Any]) -> None:
+    """Set the request attributes of Converse and ConverseStream; *messages* holds the system prompt, if any."""
+    identity: dict[str, Any] = {
+        SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.LLM.value,
+        SpanAttributes.GEN_AI_PROVIDER_NAME: FiLLMProviderValues.AWS.value,
+        SpanAttributes.GEN_AI_REQUEST_MODEL: request.get("modelId"),
+    }
+    if config := request.get("inferenceConfig"):
+        identity[SpanAttributes.GEN_AI_REQUEST_PARAMETERS] = safe_json_dumps(config)
+    attributes: list[tuple[str, Any]] = []
+    try:
+        messages.extend(request.get("messages", []))
+        for index, message in enumerate(messages):
+            if isinstance(message, dict):
+                attributes.extend(message_attributes(f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}", message))
+        if messages and isinstance(messages[-1], dict):
+            identity[SpanAttributes.INPUT_VALUE] = "\n".join(
+                block.get("text", "") for block in messages[-1].get("content") or []
+                if isinstance(block, dict)
+            ).strip("\n")
+    finally:
+        # Also what was read before an invalid part of the request.
+        set_request_attributes(span, attributes, identity)

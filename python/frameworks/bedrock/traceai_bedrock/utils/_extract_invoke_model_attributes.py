@@ -14,7 +14,7 @@ The module supports multiple model providers including:
 - And other Bedrock-supported models
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span
@@ -93,28 +93,39 @@ def _set_model_name_attributes(
     _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, _output_text(response_body))
 
 
-def _output_text(response_body: Dict[str, Any]) -> str:
+def _object(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _objects(value: Any) -> List[Dict[str, Any]]:
+    """The objects in a list of a response body; none when the body has another shape there."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _output_text(response_body: Any) -> str:
     """The generated text of an invoke_model response.
 
     Read from the shape of the body, not from the model ID: an inference profile ID or an ARN
     does not start with the vendor's name.
     """
-    for key in ("generation", "completion", "text"):  # Meta; Anthropic text completions; Cohere Command R
+    if not isinstance(response_body, dict):
+        return "\n".join(filter(None, map(_output_text, _objects(response_body))))  # Text generation endpoints
+    # Meta; Anthropic text completions; Cohere Command R; imported models
+    for key in ("generation", "completion", "text", "generated_text", "output"):
         if isinstance(text := response_body.get(key), str):
             return text
     for key in ("generations", "completions"):  # Cohere Command; AI21
         if response_body.get(key):
             return str(response_body[key])
-    message = (response_body.get("output") or {}).get("message") or {}
-    content = response_body.get("content")
+    message = _object(_object(response_body.get("output")).get("message"))
     parts = (
-        *(block.get("text") for block in (content if isinstance(content, list) else [])),  # Claude behind an ARN
-        *(result.get("outputText") for result in response_body.get("results") or []),  # Titan
-        *(output.get("text") for output in response_body.get("outputs") or []),  # Mistral
-        *(block.get("text") for block in message.get("content") or []),  # Nova
+        *(block.get("text") for block in _objects(response_body.get("content"))),  # Claude behind an ARN
+        *(result.get("outputText") for result in _objects(response_body.get("results"))),  # Titan
+        *(output.get("text") for output in _objects(response_body.get("outputs"))),  # Mistral
+        *(block.get("text") for block in _objects(message.get("content"))),  # Nova
         *(
-            (choice.get("message") or {}).get("content") or choice.get("text")  # OpenAI chat; DeepSeek completions
-            for choice in response_body.get("choices") or []
+            _object(choice.get("message")).get("content") or choice.get("text")  # OpenAI chat; DeepSeek completions
+            for choice in _objects(response_body.get("choices"))
         ),
     )
     return "\n".join(part for part in parts if isinstance(part, str))
@@ -198,9 +209,10 @@ def set_response_attributes(
         response_body: The response body from the Bedrock model
         response: The complete response object including metadata
     """
-    _set_model_name_attributes(span, response_body, kwargs)
+    # The tokens come from the headers, whatever the shape of the body.
     if metadata := response.get("ResponseMetadata"):
         _set_token_count_attributes(span, metadata)
+    _set_model_name_attributes(span, response_body, kwargs)
 
 
 def is_claude_message_api(model_id: str) -> bool:
