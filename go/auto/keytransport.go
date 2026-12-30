@@ -28,8 +28,8 @@ import (
 //  5. A send uses the environment proxy, except to loopback. For https that is a
 //     CONNECT tunnel, with the host verified against the written name.
 //  6. A 3xx answer to a key-carrying send is refused.
-//  7. Ambient OTLP headers (OTEL_EXPORTER_OTLP_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS) that name a
-//     Future AGI key header or carry a Future AGI key value refuse the configuration.
+//  7. OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS belong to the application's own
+//     OpenTelemetry exporters: the agent sends its own headers only, whatever these variables hold.
 
 // insecureWarned is set by the first http:// address that logs the one warning.
 var insecureWarned atomic.Bool
@@ -185,55 +185,4 @@ func checkDialAddress(written, addr string) error {
 		return refuse("connected peer is not loopback")
 	}
 	return nil
-}
-
-// ambientHeaderKeys refuses a configuration whose ambient OTLP headers name a Future AGI key header (X-Api-Key, X-Secret-Key,
-// any case, percent-decoded) or carry a Future AGI key value (this configuration's keys and FI_API_KEY / FI_SECRET_KEY, as written
-// or percent-decoded). Other headers, other vendors' keys and other credential variables are not judged. The error names no value.
-func ambientHeaderKeys(c Config) error {
-	var keys []string
-	for _, v := range []string{c.APIKey, c.SecretKey, os.Getenv("FI_API_KEY"), os.Getenv("FI_SECRET_KEY")} {
-		if len(strings.TrimSpace(v)) >= 8 {
-			keys = append(keys, v, strings.TrimSpace(v))
-		}
-	}
-	for _, name := range []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"} {
-		raw := os.Getenv(name)
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		forms := []string{raw}
-		if d, err := url.PathUnescape(raw); err == nil {
-			forms = append(forms, d)
-		}
-		if d, err := url.QueryUnescape(raw); err == nil {
-			forms = append(forms, d)
-		}
-		for _, pair := range strings.Split(raw, ",") {
-			key, value, _ := strings.Cut(pair, "=")
-			for _, n := range []string{key, unescapeHeader(key)} {
-				if l := strings.ToLower(strings.TrimSpace(n)); l == "x-api-key" || l == "x-secret-key" {
-					return refuse("ambient OTLP headers name a Future AGI key header")
-				}
-			}
-			// Each pair is decoded on its own, as the OpenTelemetry environment parser does: an escape that cannot be
-			// decoded in one pair does not hide a key value in another.
-			forms = append(forms, value, strings.TrimSpace(value), unescapeHeader(value), unescapeHeader(strings.TrimSpace(value)))
-		}
-		for _, form := range forms {
-			for _, key := range keys {
-				if strings.Contains(form, key) {
-					return refuse("ambient OTLP headers carry a Future AGI key")
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func unescapeHeader(s string) string {
-	if d, err := url.PathUnescape(s); err == nil {
-		return d
-	}
-	return s
 }
