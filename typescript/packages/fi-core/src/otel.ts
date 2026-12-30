@@ -589,6 +589,9 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
   transport?: Transport; // Transport type
   sampler?: Sampler;
   spanProcessors?: SpanProcessor[];
+  /** True keeps the default export to Future AGI next to the processors that `addSpanProcessor()` adds. False lets the
+   * first of them replace it. Omitted does the same as false and says so once on the console. */
+  keepDefaultProcessor?: boolean;
   /** See `createSpanExporter`. */
   allowInsecureHttp?: boolean;
   /**
@@ -605,15 +608,11 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
   maxRequestBytes?: number;
 }
 
-const KEEP_DEFAULT_PROCESSOR = Symbol("traceai.keepDefaultProcessor");
-type InternalFITracerProviderOptions = FITracerProviderOptions & {
-  [KEEP_DEFAULT_PROCESSOR]?: boolean;
-};
-
 class FITracerProvider extends BasicTracerProvider {
   private readonly processorRegistry: SpanProcessorRegistry;
   private shutdownPromise?: Promise<void>;
   private defaultProcessorAttached: boolean = false;
+  private readonly keepDefaultProcessor?: boolean;
   private readonly batch: boolean;
   private verbose: boolean;
   private endpoint: string; // This will store the fully constructed endpoint
@@ -664,14 +663,11 @@ class FITracerProvider extends BasicTracerProvider {
       : config.runtimeAttributes === true
         ? suppliedRuntime ?? new FutureAGIRuntimeAttributesSpanProcessor({ traceConfig: config.traceConfig })
         : suppliedRuntime;
-    const keepDefaultProcessor = Boolean(
-      (config as InternalFITracerProviderOptions)[KEEP_DEFAULT_PROCESSOR],
-    );
     const processorRegistry = new SpanProcessorRegistry(
       runtimeProcessor
         ? (config.spanProcessors ?? []).filter(processor => !runtimeProcessorInstances.has(processor))
         : config.spanProcessors ?? [],
-      keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
+      config.keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
       // A user-supplied runtime processor is moved ahead of the registry. It
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
@@ -686,7 +682,8 @@ class FITracerProvider extends BasicTracerProvider {
     super({ resource: applicationResource(config.resource), idGenerator, sampler: config.sampler,
       spanProcessors: [...runtimeProcessors, ...(defaultProcessor ? [defaultProcessor, processorRegistry] : [processorRegistry])] });
     this.processorRegistry = processorRegistry;
-    this.defaultProcessorAttached = config.spanProcessors === undefined && !keepDefaultProcessor;
+    this.defaultProcessorAttached = config.spanProcessors === undefined;
+    this.keepDefaultProcessor = config.keepDefaultProcessor;
     this.batch = config.batch ?? false;
     this.verbose = verbose;
     this.endpoint = endpoint;
@@ -707,7 +704,12 @@ class FITracerProvider extends BasicTracerProvider {
     // First legacy add stops new default deliveries but retains its queued work.
     // Constructor processors are copied by the registry and are never replaced.
     this.processorRegistry.add(spanProcessor);
+    if (!this.defaultProcessorAttached || this.keepDefaultProcessor) return;
     this.defaultProcessorAttached = false;
+    if (this.keepDefaultProcessor === undefined) {
+      console.warn("[@traceai/fi-core] addSpanProcessor() replaced the default export to Future AGI: new spans go only to the processors you add. " +
+        "Set keepDefaultProcessor: true in register() to send them to both, or false to hide this message.");
+    }
   }
 
   private printTracingDetails(): void {
@@ -812,6 +814,12 @@ export interface RegisterOptions extends ExportPrivacyOptions {
   sampler?: Sampler;
   /** When provided, use these processors instead of constructing the default exporter. */
   spanProcessors?: SpanProcessor[];
+  /** True keeps the default export to Future AGI next to the processors that `addSpanProcessor()` adds. False lets the
+   * first of them replace it. Omitted does the same as false and says so once on the console. */
+  keepDefaultProcessor?: boolean;
+  /** True installs the W3C trace context propagator for the whole program when it has none and this provider becomes
+   * the global one: instrumented HTTP clients then send `traceparent` to every server. Default false. */
+  propagateTraceContext?: boolean;
   /** Opt in to stamping skill/context scope attributes before exporter and application
    * processors (default false: no runtime processor, as before). A runtime processor
    * passed in `spanProcessors` is also an opt-in unless this is `false`. */
@@ -926,6 +934,7 @@ if (!projectName) {
     sampler: options.sampler,
     batch: options.batch ?? false,
     spanProcessors: options.spanProcessors,
+    keepDefaultProcessor: options.keepDefaultProcessor,
     runtimeAttributes: options.runtimeAttributes,
     traceConfig: options.traceConfig,
     resourceAttributes: options.resourceAttributes,
@@ -933,15 +942,13 @@ if (!projectName) {
     httpsProxy: options.httpsProxy,
     spanTransform: options.spanTransform,
     maxRequestBytes: options.maxRequestBytes,
-    [KEEP_DEFAULT_PROCESSOR]: true,
-  } as InternalFITracerProviderOptions);
+  });
 
   if (setGlobalTracerProvider) {
     if (trace.setGlobalTracerProvider(tracerProvider)) {
       ensureContextManager();
-      // The OTel API refuses to replace an application-owned propagator.
-      // Install a W3C default only when no propagator has already registered.
-      propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+      // The OTel API refuses to replace an application-owned propagator, and ours would refuse one set later.
+      if (options.propagateTraceContext) propagation.setGlobalPropagator(new W3CTraceContextPropagator());
       if (verbose) diag.info("register: Installed the global FI tracer provider.");
     } else {
       diag.warn(
