@@ -100,6 +100,10 @@ class ContactSampler(Sampler):
     Resolves ``contact_attribute`` (default ``"session.id"``) from the span's start
     attributes or active OpenTelemetry context, hashes it into ``0..9999``, and keeps
     every trace whose bucket is strictly below ``round(rate * 10_000)``.
+
+    ``fallback_to_trace_id``: a trace without a contact is sampled by its trace ID, at the
+    same rate. With ``False`` every trace without a contact is dropped at any rate below
+    1.0, also at 0.99 and also when it contains an error.
     """
 
     def __init__(
@@ -189,7 +193,11 @@ def parent_based_contact_sampler(
     fallback_to_trace_id: bool = True,
     stamp_bucket: bool = True,
 ) -> ParentBased:
-    """Return ``ParentBased(root=ContactSampler(...))`` so child spans follow their root."""
+    """Return ``ParentBased(root=ContactSampler(...))`` so child spans follow their root.
+
+    See :class:`ContactSampler` for the arguments; ``fallback_to_trace_id=False`` drops
+    every trace that has no contact when its root starts, at any rate below 1.0.
+    """
     return ParentBased(
         root=ContactSampler(
             rate,
@@ -202,7 +210,13 @@ def parent_based_contact_sampler(
 
 
 class SampleBucketSpanProcessor(SpanProcessor):
-    """Stamp ``fi.sample.bucket`` on every span on start for OTel Collector tail sampling."""
+    """Stamp ``fi.sample.bucket`` on every span on start for OTel Collector tail sampling.
+
+    ``fallback_to_trace_id``: a span without a contact and without a parent bucket gets the
+    bucket of its trace ID. With ``False`` it gets no bucket, so a policy on the bucket never
+    keeps it: a trace without a contact then reaches the destination only through another
+    policy, such as one for errors.
+    """
 
     def __init__(
         self,
@@ -258,7 +272,12 @@ class SampleBucketSpanProcessor(SpanProcessor):
 
 
 class ContactFilteringSpanProcessor(SpanProcessor):
-    """Filter spans for one exporter by contact bucket without affecting sibling exporters."""
+    """Filter spans for one exporter by contact bucket without affecting sibling exporters.
+
+    ``fallback_to_trace_id``: a trace without a contact is kept or dropped by its trace ID, at
+    the same rate. With ``False`` every span without a contact is dropped at any rate below
+    1.0, except error spans when ``keep_errors`` is on.
+    """
 
     def __init__(
         self,
