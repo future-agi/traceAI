@@ -106,6 +106,11 @@ test.each(["-r", "--import"])("R01 R04 named ESM imports and real %s preload", a
   const out = await child({ F4_TRANSPORT: "http" }, flag, "mjs");
   out.rows.forEach(assertParent);
 });
+test("header maps with an empty object as prototype still propagate", async () => {
+  const out = await child({ F4_EMPTY_HEADER_PROTOTYPE: "1" });
+  out.rows.forEach(assertParent);
+  expect(received).toHaveLength(out.rows.length);
+}, 30000);
 test("R02 cached native functions captured before manual init", async () => {
   const out = await child({ F4_MANUAL: "1" }); out.rows.forEach(assertParent);
 });

@@ -24,6 +24,11 @@ function array(value: unknown): unknown[] {
   for (let i = 0; i < value.length; i++) { const entry = own(value, String(i)); if (entry === absent) throw new Error("Sparse outgoing carrier"); result.push(entry); }
   return result;
 }
+/** No prototype, the ordinary one, or the empty object that Node 24.24 and 26 use in place of none. */
+function plainPrototype(proto: object | null): boolean {
+  return proto === null || proto === Object.prototype ||
+    !isProxy(proto) && Object.getPrototypeOf(proto) === null && Reflect.ownKeys(proto).length === 0;
+}
 interface Carrier { pairs: HeaderPairs; append(values: ReadonlyMap<OutgoingHeaderName, string>): unknown }
 function fields() {
   const pairs: [string, string][] = [];
@@ -64,8 +69,7 @@ function nativeCarrier(headers: unknown): Carrier {
     return { pairs: scan.pairs, append(values) { return [...copied, ...[...values].flat()]; } };
   }
   if (typeof headers !== "object" || isProxy(headers) || Object.isFrozen(headers)) throw new Error("Unsupported native headers");
-  const proto = Object.getPrototypeOf(headers);
-  if (proto !== null && proto !== Object.prototype) throw new Error("Unsupported native headers prototype");
+  if (!plainPrototype(Object.getPrototypeOf(headers))) throw new Error("Unsupported native headers prototype");
   const names = Reflect.ownKeys(headers);
   if (names.length > MAX_FIELDS) throw new Error("Unsupported header budget");
   // Node recognizes its private map by identity with request[kOutHeaders]. A
@@ -218,8 +222,7 @@ function dataMethod(object: object, key: string): unknown {
 }
 function optionData(object: unknown): Record<string, unknown> {
   if (!object || typeof object !== "object" || isProxy(object)) throw new Error("Unsupported connection options");
-  const proto = Object.getPrototypeOf(object);
-  if (proto !== null && proto !== Object.prototype) throw new Error("Unsupported connection options");
+  if (!plainPrototype(Object.getPrototypeOf(object))) throw new Error("Unsupported connection options");
   const keys = Reflect.ownKeys(object);
   if (keys.length > MAX_FIELDS) throw new Error("Unsupported connection options");
   const copy = Object.create(null);
