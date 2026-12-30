@@ -49,10 +49,10 @@ export FI_PROJECT_VERSION_NAME="v1.2.0"
 |----------|---------|-------------|
 | `FI_HIDE_INPUTS` | `false` | Hide all input values |
 | `FI_HIDE_OUTPUTS` | `false` | Hide all output values |
-| `FI_HIDE_INPUT_MESSAGES` | `false` | Hide input message content |
+| `FI_HIDE_INPUT_MESSAGES` | `false` | Hide input message content. In Python and TypeScript also completion prompts, system instructions, retrieval and reranker queries, reranker input documents and image prompts |
 | `FI_HIDE_OUTPUT_MESSAGES` | `false` | Hide output message content |
 | `FI_HIDE_INPUT_IMAGES` | `false` | Hide base64 images in inputs |
-| `FI_HIDE_INPUT_TEXT` | `false` | Hide text in input messages |
+| `FI_HIDE_INPUT_TEXT` | `false` | Hide text in input messages. In Python and TypeScript also the text listed for `FI_HIDE_INPUT_MESSAGES` |
 | `FI_HIDE_OUTPUT_TEXT` | `false` | Hide text in output messages |
 | `FI_HIDE_EMBEDDING_VECTORS` | `false` | Hide embedding vectors |
 | `FI_HIDE_LLM_INVOCATION_PARAMETERS` | `false` | Hide model parameters |

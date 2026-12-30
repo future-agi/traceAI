@@ -147,7 +147,11 @@ _INPUT_TEXT_PREFIXES = (
     SpanAttributes.GEN_AI_SYSTEM_INSTRUCTIONS,
     SpanAttributes.GEN_AI_RETRIEVAL_QUERY,
     SpanAttributes.GEN_AI_RERANKER_QUERY,
+    SpanAttributes.GEN_AI_RERANKER_INPUT_DOCUMENTS,
     "reranker.query",
+    "reranker.input_documents",
+    SpanAttributes.GEN_AI_IMAGE_PROMPT,
+    SpanAttributes.GEN_AI_IMAGE_NEGATIVE_PROMPT,
 )
 _OUTPUT_CONTENT_PREFIXES = (
     SpanAttributes.GEN_AI_TOOL_CALL_RESULT,

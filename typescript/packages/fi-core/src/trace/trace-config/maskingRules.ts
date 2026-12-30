@@ -95,7 +95,11 @@ const INPUT_TEXT_PREFIXES: readonly string[] = [
   "gen_ai.system_instructions",
   "gen_ai.retrieval.query",
   "gen_ai.reranker.query",
+  "gen_ai.reranker.input_documents",
   "reranker.query",
+  "reranker.input_documents",
+  "gen_ai.image.prompt",
+  "gen_ai.image.negative_prompt",
 ];
 const OUTPUT_CONTENT_PREFIXES: readonly string[] = [
   "gen_ai.tool.call.result",

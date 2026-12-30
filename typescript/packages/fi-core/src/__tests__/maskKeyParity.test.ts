@@ -20,6 +20,7 @@ const INPUT_KEYS = [
 // Python: _INPUT_TEXT_PREFIXES.
 const INPUT_TEXT_KEYS = [
   "gen_ai.prompts", "gen_ai.system_instructions", "gen_ai.retrieval.query", "gen_ai.reranker.query", "reranker.query",
+  "gen_ai.reranker.input_documents", "reranker.input_documents", "gen_ai.image.prompt", "gen_ai.image.negative_prompt",
 ];
 const OUTPUT_KEYS = [
   "gen_ai.tool.call.result", "gen_ai.image.revised_prompt", "gen_ai.image.output_urls",

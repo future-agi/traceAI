@@ -31,6 +31,8 @@ def test_opaque_payloads_are_not_evaluated(flag, keys):
 @pytest.mark.parametrize("key", [
     "gen_ai.prompts", "gen_ai.prompts.0", "gen_ai.system_instructions",
     "gen_ai.retrieval.query", "gen_ai.reranker.query", "reranker.query",
+    "gen_ai.reranker.input_documents", "reranker.input_documents.0.document.content",
+    "gen_ai.image.prompt", "gen_ai.image.negative_prompt",
 ])
 def test_input_text_outside_messages_follows_every_text_setting(flag, key):
     assert TraceConfig(**{flag: True}).mask(key, "private") == REDACTED_VALUE
