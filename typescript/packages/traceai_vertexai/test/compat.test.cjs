@@ -217,6 +217,40 @@ test('the plain request keeps its members, without media, file addresses and ret
   assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
 });
 
+test('functions and schemas may use the names of media parts for their own members', async () => {
+  instrument();
+  const named = { type: 'OBJECT', properties: { fileData: { type: 'STRING' }, inlineData: { type: 'STRING' } } };
+  const request = {
+    contents: [
+      { role: 'user', parts: [{ text: 'q' }] },
+      { role: 'model', parts: [{ functionCall: { name: 'save', args: { fileData: 'line one', inlineData: { rows: 3 } } } }] },
+      { role: 'function', parts: [{ functionResponse: { name: 'save', response: { inlineData: { rows: 3 }, fileData: 'line one' } } }] },
+    ],
+    tools: [{ functionDeclarations: [{ name: 'save', parameters: named }] }],
+    generationConfig: { responseSchema: named },
+    labels: { fileData: 'blue' },
+  };
+  await model().generateContent(request);
+  assert.deepEqual(JSON.parse(exporter.getFinishedSpans()[0].attributes[S.INPUT_VALUE]), request);
+});
+
+test('media is replaced in chat parts, system instructions and next to function results', async () => {
+  instrument();
+  const part = (data) => ({ inlineData: { mimeType: 'image/png', data } });
+  const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
+  const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
+  const message = (value) => ['look', part(value), file(value), result([part(value)])];
+  await model().startChat().sendMessage(message('MEDIA_SENTINEL'));
+  const generate = (value) => ({
+    contents: [{ role: 'user', parts: [{ text: 'q' }] }],
+    systemInstruction: { role: 'system', parts: [part(value), file(value)] },
+  });
+  await model().generateContent(generate('MEDIA_SENTINEL'));
+  const inputs = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]));
+  assert.deepEqual(inputs, [message('<omitted: media>'), generate('<omitted: media>')]);
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL/);
+});
+
 test('countTokens records its plain request and result', async () => {
   instrument();
   await model().countTokens('count me');

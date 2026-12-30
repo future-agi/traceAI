@@ -214,18 +214,31 @@ function inputAttributes(instance: SDKObject, request: any, method: string): Att
 
 const OMITTED_MEDIA = "<omitted: media>"; // the text fi-core puts in place of media
 
+// Members with names of the application's own below them: arguments and results of functions, schemas, labels.
+const APPLICATION_DATA = new Set(["functionCall", "response", "tools", "generationConfig", "labels"]);
+
 /** The request as the application passed it, without media, file addresses and retrieval resource names. */
 function plainInput(request: any): string | undefined {
   try {
-    return JSON.stringify(request, function (this: unknown, name: string, value: any) {
-      if (name === "inlineData" && value) return { mimeType: value.mimeType, data: OMITTED_MEDIA };
-      if (name === "fileData" && value) return { mimeType: value.mimeType, fileUri: OMITTED_MEDIA };
-      if (name === "tools" && this === request && Array.isArray(value)) return value.map(safeTool);
-      return value;
-    });
+    const plain = withoutMedia(request);
+    if (Array.isArray(request?.tools)) plain.tools = request.tools.map(safeTool);
+    return JSON.stringify(plain);
   } catch {
     return undefined; // Not JSON data: the messages still describe the call.
   }
+}
+
+/** A copy in which inlineData and fileData of a part hold only their type. */
+function withoutMedia(value: any): any {
+  if (typeof value?.toJSON === "function") value = value.toJSON();
+  if (Array.isArray(value)) return value.map(withoutMedia);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries<any>(value).map(([name, member]) => {
+    if (APPLICATION_DATA.has(name)) return [name, member];
+    if (name === "inlineData" && member) return [name, { mimeType: member.mimeType, data: OMITTED_MEDIA }];
+    if (name === "fileData" && member) return [name, { mimeType: member.mimeType, fileUri: OMITTED_MEDIA }];
+    return [name, withoutMedia(member)];
+  }));
 }
 
 /** Capture supported tool kinds, never retrieval resource names or unknown payloads. */
