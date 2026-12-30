@@ -154,7 +154,7 @@ const explicitAdapters: AdapterRelease[] = [
     packageName: "@traceai/oh-my-pi-plugin",
     version: "0.1.0",
     mechanism: "omp install",
-    hostRange: ">=18.17.0 <19.0.0",
+    hostRange: ">=18.17.0 <20.0.0",
     qualified: true,
     reason: "OMP_18_17_0_NATIVE_PACKAGE_E2B",
   },
