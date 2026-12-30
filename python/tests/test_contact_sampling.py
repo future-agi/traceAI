@@ -356,8 +356,60 @@ def test_bucket_processor_stamps_descendants_with_the_contact_bucket_of_the_root
     for trace in _by_trace(exporter.get_finished_spans()):
         root = next(span for span in trace if span.name == "root")
         expected = contact_sample_bucket(root.attributes["session.id"])
+        # The root started before its contact was known, so it carries the trace id bucket.
+        trace_bucket = contact_sample_bucket(f"{root.context.trace_id:032x}")
+        assert root.attributes[SAMPLE_BUCKET_ATTRIBUTE] == trace_bucket
         descendants = [span for span in trace if span.name != "root"]
         assert [span.attributes[SAMPLE_BUCKET_ATTRIBUTE] for span in descendants] == [expected] * 2
+    provider.shutdown()
+
+
+def _root_without_session_and_children_inside_one(tracer, session_id):
+    with tracer.start_as_current_span("root"):
+        with using_session(session_id):
+            with tracer.start_as_current_span("child"):
+                with tracer.start_as_current_span("grandchild"):
+                    pass
+
+
+@pytest.mark.parametrize("fallback_to_trace_id", [True, False])
+def test_a_root_started_before_the_session_does_not_get_the_contact_bucket(fallback_to_trace_id):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(
+        SampleBucketSpanProcessor(fallback_to_trace_id=fallback_to_trace_id)
+    )
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    _root_without_session_and_children_inside_one(provider.get_tracer("test.late"), "late-session")
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    contact_bucket = contact_sample_bucket("late-session")
+    assert spans["child"].attributes[SAMPLE_BUCKET_ATTRIBUTE] == contact_bucket
+    assert spans["grandchild"].attributes[SAMPLE_BUCKET_ATTRIBUTE] == contact_bucket
+    root = spans["root"]
+    expected = (
+        contact_sample_bucket(f"{root.context.trace_id:032x}") if fallback_to_trace_id else None
+    )
+    assert root.attributes.get(SAMPLE_BUCKET_ATTRIBUTE) == expected
+    provider.shutdown()
+
+
+def test_filter_without_fallback_drops_a_root_started_before_a_kept_session():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(
+        ContactFilteringSpanProcessor(
+            SimpleSpanProcessor(exporter), rate=0.5, fallback_to_trace_id=False
+        )
+    )
+    tracer = provider.get_tracer("test.late.filter")
+    kept = next(f"s-{i}" for i in range(100) if contact_sample_bucket(f"s-{i}") < 5_000)
+    dropped = next(f"s-{i}" for i in range(100) if contact_sample_bucket(f"s-{i}") >= 5_000)
+
+    _root_without_session_and_children_inside_one(tracer, dropped)
+    assert exporter.get_finished_spans() == ()
+    _root_without_session_and_children_inside_one(tracer, kept)
+    assert [span.name for span in exporter.get_finished_spans()] == ["grandchild", "child"]
     provider.shutdown()
 
 
