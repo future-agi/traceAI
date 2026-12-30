@@ -118,7 +118,7 @@ public static class TraceAI
         FiKeyDecision? decision;
         try
         {
-            decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
+            decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : Settings.TracesAddress(target),
                 options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
         }
         catch (FiKeyRefusedException refused) when (options.Endpoint == null && options.Transport != Transport.Grpc && Settings.GetTracesUrl() != null)
@@ -213,7 +213,7 @@ public static class TraceAI
         s_tracer = new FITracer(s_activitySource, traceConfig);
 
         if (options.Verbose)
-            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint ?? "no export"}");
+            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint?.Split('?')[0] ?? "no export"}");
 
         return s_tracer;
     }

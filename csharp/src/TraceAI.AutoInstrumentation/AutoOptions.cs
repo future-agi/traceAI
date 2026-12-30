@@ -56,6 +56,8 @@ internal sealed class AutoConfig
     internal readonly Dictionary<string, string> Values;
     internal readonly AutoOptions Options;
     internal readonly bool HasSampleRate;
+    /// <summary>The collector address came from FI_TRACES_URL, which an error about it then names.</summary>
+    internal readonly bool FromTracesUrl;
     // Authentication chooses one complete pair, but privacy covers every FI value
     // supplied at initialization, including incomplete and overridden sources.
     internal readonly string[] CredentialValues;
@@ -102,6 +104,7 @@ internal sealed class AutoConfig
         // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
         var tracesUrl=FIInstrumentation.Settings.GetTracesUrl();
         Values.Remove("FI_TRACES_URL");
+        FromTracesUrl=options.BaseUrl==null&&tracesUrl!=null;
         Set("BASE_URL",options.BaseUrl??tracesUrl);
         Set("PROJECT_NAME",options.ProjectName); Set("PROJECT_TYPE",options.ProjectType);
         Set("PROJECT_VERSION_NAME",options.ProjectVersionName); Set("PROJECT_VERSION_ID",options.ProjectVersionId);
@@ -127,7 +130,7 @@ internal sealed class AutoConfig
         Values["FI_WIRE_MAX_BODY_BYTES"]=MaxBody.ToString(CultureInfo.InvariantCulture);
         if (Options.Exporter==null && Options.Provider==null &&
             (!Uri.TryCreate(Get("BASE_URL"),UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo)))
-            throw CollectorAddressException.Unusable(options.BaseUrl==null&&tracesUrl!=null?"FI_TRACES_URL":"FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)");
+            throw CollectorAddressException.Unusable(FromTracesUrl?"FI_TRACES_URL":"FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)");
         if(Get("PROJECT_TYPE") is not ("observe" or "experiment"))
         {
             if(Options.Exporter==null && Options.Provider==null) throw new ArgumentException("Invalid project type");

@@ -18,15 +18,46 @@ public static class Settings
 
     /// <summary>
     /// The base URL in FI_TRACES_URL, which names the trace collector when its address is not FI_BASE_URL, as on
-    /// self-hosted Docker installs. The variable may hold the full address with the traces path. Null when it is not
-    /// set or blank.
+    /// self-hosted Docker installs. The variable may hold the full address: a path that ends with /tracer/v1/traces, or
+    /// with /v1/traces as in OpenTelemetry settings, loses that ending. A path in front of it and a query stay. Null when
+    /// it is not set or blank.
     /// </summary>
     public static string? GetTracesUrl()
     {
-        const string path = "/tracer/v1/traces";
-        var url = Environment.GetEnvironmentVariable("FI_TRACES_URL")?.Trim().TrimEnd('/');
-        if (string.IsNullOrEmpty(url)) return null;
-        return url.EndsWith(path, StringComparison.Ordinal) ? url[..^path.Length].TrimEnd('/') : url;
+        var (url, query) = SplitQuery(Environment.GetEnvironmentVariable("FI_TRACES_URL")?.Trim() ?? "");
+        url = url.TrimEnd('/');
+        if (url.Length == 0) return null;
+        // Only the path is read: in http://tracer/v1/traces, "tracer" is the host.
+        var host = url.IndexOf("://", StringComparison.Ordinal);
+        var path = host < 0 ? -1 : url.IndexOf('/', host + 3);
+        if (path >= 0)
+        {
+            foreach (var ending in new[] { TracesPath, "/v1/traces" })
+            {
+                if (!url[path..].EndsWith(ending, StringComparison.Ordinal)) continue;
+                url = url[..^ending.Length].TrimEnd('/');
+                break;
+            }
+        }
+        return url + query;
+    }
+
+    private const string TracesPath = "/tracer/v1/traces";
+
+    /// <summary>The address that spans are posted to for a base URL: the traces path goes behind its path, in front of a query.</summary>
+    internal static string TracesAddress(string baseUrl)
+    {
+        var (url, query) = SplitQuery(baseUrl);
+        return url.TrimEnd('/') + TracesPath + query;
+    }
+
+    /// <summary>The address without query and fragment, and the query with its question mark. A fragment is never sent.</summary>
+    private static (string Url, string Query) SplitQuery(string address)
+    {
+        var fragment = address.IndexOf('#');
+        if (fragment >= 0) address = address[..fragment];
+        var query = address.IndexOf('?');
+        return query < 0 ? (address, "") : (address[..query], address[query..]);
     }
 
     public static string GetGrpcEndpoint() =>

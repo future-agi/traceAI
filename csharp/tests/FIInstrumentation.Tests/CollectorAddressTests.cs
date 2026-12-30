@@ -33,12 +33,29 @@ public class CollectorAddressTests : IDisposable
     [InlineData("http://localhost:8100/tracer/v1/traces/", null, "http://localhost:8100")]
     [InlineData("https://host/collector", null, "https://host/collector")]
     [InlineData("  ", "http://localhost:8000", "http://localhost:8000")]
+    [InlineData("http://localhost:8100/v1/traces", "http://localhost:8000", "http://localhost:8100")]
+    [InlineData("http://localhost:8100/v1/traces/", null, "http://localhost:8100")]
+    [InlineData("http://localhost:8100/otel/v1/traces", null, "http://localhost:8100/otel")]
+    [InlineData("http://localhost:8100/otel/tracer/v1/traces/", null, "http://localhost:8100/otel")]
+    [InlineData("http://localhost:8100/v1/tracesx", null, "http://localhost:8100/v1/tracesx")]
+    [InlineData("http://localhost:8100/v1/traces?tenant=a/b", null, "http://localhost:8100?tenant=a/b")]
+    [InlineData("http://tracer/v1/traces", null, "http://tracer")]
+    [InlineData("http://v1/traces", null, "http://v1/traces")]
+    // An address with a traces path in FI_BASE_URL is used as it is written.
+    [InlineData(null, "http://localhost:8000/v1/traces", "http://localhost:8000/v1/traces")]
     public void TheTracesUrlNamesTheHttpCollector(string? traces, string? baseUrl, string expected)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
         Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
         Assert.Equal(expected, Settings.GetCollectorEndpoint());
     }
+
+    [Theory]
+    [InlineData("http://localhost:8100", "http://localhost:8100/tracer/v1/traces")]
+    [InlineData("http://localhost:8100/", "http://localhost:8100/tracer/v1/traces")]
+    [InlineData("http://localhost:8100/otel?tenant=a/b", "http://localhost:8100/otel/tracer/v1/traces?tenant=a/b")]
+    [InlineData("http://localhost:8100/?tenant=a#top", "http://localhost:8100/tracer/v1/traces?tenant=a")]
+    public void TheTracesPathGoesInFrontOfAQuery(string baseUrl, string expected) => Assert.Equal(expected, Settings.TracesAddress(baseUrl));
 
     [Theory]
     [InlineData(null, null, null, "https://grpc.futureagi.com")]

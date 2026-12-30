@@ -352,6 +352,23 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     [Fact]
+    public void TheTracesUrlMayHoldTheFullAddressAndIsNamedWhenItIsRefused()
+    {
+        var traces = Environment.GetEnvironmentVariable("FI_TRACES_URL");
+        try
+        {
+            Environment.SetEnvironmentVariable("FI_TRACES_URL", "http://127.0.0.1:4318/otel/v1/traces?tenant=a");
+            Assert.Equal("http://127.0.0.1:4318/otel/tracer/v1/traces?tenant=a", Agent.FiRouteOptions(Config(null)).Endpoint.ToString());
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
+            Environment.SetEnvironmentVariable("FI_TRACES_URL", "http://collector.example:4318/v1/traces");
+            var refused = Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(null)));
+            Assert.StartsWith("FI_TRACES_URL: ", refused.Message); Assert.DoesNotContain("collector.example", refused.Message);
+            Assert.DoesNotContain("FI_TRACES_URL", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318"))).Message);
+        }
+        finally { Environment.SetEnvironmentVariable("FI_TRACES_URL", traces); Restore(); }
+    }
+
+    [Fact]
     public void InitReportsARefusedRouteWithTheSettingToChangeAndNoValue()
     {
         try

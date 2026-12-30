@@ -62,6 +62,7 @@ public class BlankEnvironmentTests
     [InlineData("http://localhost:8100", "http://localhost:8000")]
     [InlineData("http://localhost:8100/tracer/v1/traces", null)]
     [InlineData(" http://localhost:8100/ ", "")]
+    [InlineData("http://localhost:8100/v1/traces/", "http://localhost:8000")]
     public void TheTracesUrlNamesTheCollector(string traces, string? baseUrl)
     {
         var file = TempFile("base_url = \"http://from-file.example\"\n");

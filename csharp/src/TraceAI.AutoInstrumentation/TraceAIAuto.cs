@@ -293,7 +293,9 @@ internal sealed class Agent : IDisposable
     {
         // The Future AGI exporter is built on the OTLP exporter, which merges OTEL_EXPORTER_OTLP_(TRACES_)HEADERS: those carry no key header and no known secret.
         FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
-        var decision=FiKeyTransport.Decide(config.Get("BASE_URL").TrimEnd('/')+"/tracer/v1/traces",grpc:false,keys:true,allowInsecureHttp:config.Options.AllowInsecureHttp==true);
+        FiKeyDecision decision;
+        try { decision=FiKeyTransport.Decide(FIInstrumentation.Settings.TracesAddress(config.Get("BASE_URL")),grpc:false,keys:true,allowInsecureHttp:config.Options.AllowInsecureHttp==true); }
+        catch(FiKeyRefusedException refused) when(config.FromTracesUrl) { throw new FiKeyRefusedException(refused.Code,"FI_TRACES_URL: "+refused.Message); }
         return new OtlpExporterOptions {
             Endpoint=new Uri(decision.Endpoint), Protocol=OtlpExportProtocol.HttpProtobuf,
             Headers="X-Api-Key="+Uri.EscapeDataString(config.Get("API_KEY"))+",X-Secret-Key="+Uri.EscapeDataString(config.Get("SECRET_KEY"))+",fi-project-name="+Uri.EscapeDataString(config.Get("PROJECT_NAME")),
