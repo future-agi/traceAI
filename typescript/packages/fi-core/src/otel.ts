@@ -45,6 +45,7 @@ import { isFiEndpoint, sameEndpointTarget, type EndpointTransport } from "./fi-e
 import { assertNoKeysInAmbientHeaders, fiKeyHeaderValues, decideFiRequest, metadataKeyValues, metadataStrings, FiKeyRefusal, hostClass, type FiDecision, type FiRequest } from "./fi-request-policy";
 import { credentialSecrets } from "./privacy-runtime";
 import { seedSecrets } from "./secrets";
+import { markQueued, SendQueue, withSendQueue } from "./send-queue";
 import { DefaultBatchSpanProcessor, DefaultSimpleSpanProcessor, SpanProcessorRegistry } from "./spanProcessorRegistry";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances } from "./runtime-metadata";
@@ -331,6 +332,7 @@ function metadataSecrets(metadata: unknown): string[] {
 class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   private verbose: boolean;
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
+  private readonly queue: SendQueue;
 
   constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; verbose?: boolean; allowInsecureHttp?: boolean; [key: string]: any }) {
     const { endpoint: givenEndpoint, url: givenUrl, metadata: callerMetadata, credentials: callerCredentials, headers: callerHeaders,
@@ -370,6 +372,8 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     
     this.verbose = verbose;
     this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, { ...callerStrings, ...headers }, metadataKnown);
+    this.queue = new SendQueue((spans, done) => super.export(this.sanitize(spans), done), restOptions.concurrencyLimit);
+    markQueued(this);
     privacyDestinations.add(this);
 
     if (this.verbose) {
@@ -379,13 +383,19 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   }
 
   export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
-    super.export(this.sanitize(spans), callback);
+    this.queue.export(spans, callback);
+  }
+
+  async forceFlush(): Promise<void> {
+    await this.queue.idle();
+    return super.forceFlush();
   }
 
   async shutdown(): Promise<void> {
     if (this.verbose) {
       diag.info("GRPCSpanExporter: Shutting down...");
     }
+    await this.queue.idle();
     return super.shutdown();
   }
 }
@@ -493,6 +503,7 @@ function constructFullEndpoint(customEndpoint?: string): string {
 class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
   private readonly batchSplitter: OtlpHttpBatchSplitter;
+  private readonly queue: SendQueue;
   private isShutdown = false;
   constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string; maxRequestBytes?: number } = {}) {
     const maxRequestBytes = resolveHttpMaxRequestBytes(options.maxRequestBytes);
@@ -511,6 +522,16 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
       maxRequestBytes,
       serialize: resolveExporterSerializer(this),
     });
+    // One export holds one request at a time, also when it is split.
+    this.queue = new SendQueue((spans, done) => {
+      void this.batchSplitter
+        .exportBatch(this.sanitize(spans), (chunk, cb) => super.export(chunk, cb), () => false)
+        .then(done, (error) => done({
+          code: ExportResultCode.FAILED,
+          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
+        }));
+    });
+    markQueued(this);
     privacyDestinations.add(this);
   }
   get oversizeSpansDropped(): number {
@@ -522,22 +543,15 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
       callback({ code: ExportResultCode.FAILED });
       return;
     }
-    const sanitized = this.sanitize(spans);
-    void this.batchSplitter
-      .exportBatch(
-        sanitized,
-        (chunk, cb) => super.export(chunk, cb),
-        () => this.isShutdown,
-      )
-      .then(callback, (error) => {
-        callback({
-          code: ExportResultCode.FAILED,
-          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
-        });
-      });
+    this.queue.export(spans, callback);
+  }
+  async forceFlush(): Promise<void> {
+    await this.queue.idle();
+    return super.forceFlush();
   }
   async shutdown(): Promise<void> {
-    this.isShutdown = true;
+    this.isShutdown = true; // Nothing new is accepted; what was accepted is still sent.
+    await this.queue.idle();
     return super.shutdown();
   }
 }
@@ -770,7 +784,13 @@ function ensureContextManager(): void {
   // disable it; the application owns teardown of global OTel state.
 }
 
-class SimpleSpanProcessor extends OTelSimpleSpanProcessor {}
+class SimpleSpanProcessor extends OTelSimpleSpanProcessor {
+  constructor(exporter: SpanExporter) {
+    const queued = withSendQueue(exporter);
+    if (privacyDestinations.has(exporter)) privacyDestinations.add(queued);
+    super(queued);
+  }
+}
 class BatchSpanProcessor extends OTelBatchSpanProcessor {
   constructor(private readonly destination: SpanExporter, config?: ConstructorParameters<typeof OTelBatchSpanProcessor>[1]) { super(destination, config); }
   async forceFlush(): Promise<void> {

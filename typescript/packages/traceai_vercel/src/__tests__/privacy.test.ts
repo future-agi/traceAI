@@ -1,5 +1,5 @@
 import { Attributes, SpanStatusCode } from '@opentelemetry/api';
-import { BasicTracerProvider, InMemorySpanExporter, ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider, InMemorySpanExporter, ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 import { FIBatchSpanProcessor, FISimpleSpanProcessor } from '../FISpanProcessor';
 import { isFISpan } from '../utils';
 
@@ -11,6 +11,27 @@ afterEach(() => {
   for (const [key, value] of Object.entries(originalEnv)) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
+});
+
+test('FISimpleSpanProcessor loses nothing when many spans end together', async () => {
+  const arrived: string[] = [];
+  let open = 0;
+  // As the OTLP exporters of OpenTelemetry do it: 30 requests at a time, any further one is refused.
+  const exporter: SpanExporter = {
+    export(spans, done) {
+      if (open >= 30) return done({ code: 1, error: new Error('Concurrent export limit reached') });
+      open += 1;
+      setTimeout(() => { open -= 1; arrived.push(...spans.map(span => span.name)); done({ code: 0 }); }, 5);
+    },
+    shutdown: async () => {},
+  };
+  const provider = new BasicTracerProvider();
+  provider.addSpanProcessor(new FISimpleSpanProcessor({ exporter }));
+  for (let i = 0; i < 200; i += 1) provider.getTracer('burst').startSpan(`span ${i}`).end();
+  await provider.forceFlush();
+  expect(new Set(arrived).size).toBe(200);
+  expect(arrived).toHaveLength(200);
+  await provider.shutdown();
 });
 
 for (const Processor of [FISimpleSpanProcessor, FIBatchSpanProcessor]) {
