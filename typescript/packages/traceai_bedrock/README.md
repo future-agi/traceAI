@@ -47,6 +47,12 @@ Run your application's SDK calls after this setup. Call
 spans. For ESM, follow the documentation for your OpenTelemetry loader and SDK
 instead of assuming import order alone enables automatic patching.
 
+## Model calls
+
+`InvokeModelCommand`, `InvokeModelWithResponseStreamCommand`, `ConverseCommand` and
+`ConverseStreamCommand` sent with `BedrockRuntimeClient` are traced. A streamed call has one span,
+which ends when your code has read the stream to the end, the stream fails, or you stop reading.
+
 ## Bedrock Agents
 
 `InvokeAgentCommand` and `InvokeInlineAgentCommand` sent with
