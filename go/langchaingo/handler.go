@@ -4,6 +4,7 @@ package traceailangchaingo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -180,11 +181,13 @@ func (h *Handler) finish(ctx context.Context, kind string, err error, attrs ...a
 	}
 	f.span.End()
 }
+
+// clipped never ends in half a character.
 func clipped(s string) string {
 	if len(s) > 4096 {
-		return s[:4096]
+		s = s[:4096]
 	}
-	return s
+	return strings.ToValidUTF8(s, "")
 }
 func (h *Handler) HandleChainStart(ctx context.Context, _ map[string]any) {
 	h.start(ctx, "chain", "langchaingo.chain")
@@ -222,17 +225,62 @@ func (h *Handler) HandleLLMGenerateContentStart(ctx context.Context, ms []llms.M
 		attrs = append(attrs, attribute.String("gen_ai.request.model", h.model))
 	}
 	if !h.hideInputs {
-	messages:
-		for _, m := range ms {
-			for _, p := range m.Parts {
-				if t, ok := p.(llms.TextContent); ok {
-					attrs = append(attrs, attribute.String("input.value", safeContent(t.Text)))
-					break messages
-				}
-			}
-		}
+		attrs = append(attrs, inputAttributes(ms)...)
 	}
 	h.start(ctx, "llm", "langchaingo.chat", attrs...)
+}
+
+// maxInputMessages keeps the most recent messages of a long conversation.
+const maxInputMessages = 32
+
+// inputAttributes records the text of each message with its role. input.value is the
+// last human message, or the first text when the conversation has no human message.
+func inputAttributes(ms []llms.MessageContent) []attribute.KeyValue {
+	if len(ms) > maxInputMessages {
+		ms = ms[len(ms)-maxInputMessages:]
+	}
+	var attrs []attribute.KeyValue
+	var first, lastHuman string
+	index := 0
+	for _, m := range ms {
+		var parts []string
+		for _, p := range m.Parts {
+			if t, ok := p.(llms.TextContent); ok {
+				parts = append(parts, t.Text)
+			}
+		}
+		text := safeContent(strings.Join(parts, "\n"))
+		if text == "" {
+			continue
+		}
+		if first == "" {
+			first = text
+		}
+		if m.Role == llms.ChatMessageTypeHuman {
+			lastHuman = text
+		}
+		prefix := fmt.Sprintf("gen_ai.input.messages.%d.message.", index)
+		attrs = append(attrs, attribute.String(prefix+"role", messageRole(m.Role)), attribute.String(prefix+"content", text))
+		index++
+	}
+	if lastHuman == "" {
+		lastHuman = first
+	}
+	if lastHuman != "" {
+		attrs = append(attrs, attribute.String("input.value", lastHuman))
+	}
+	return attrs
+}
+
+func messageRole(role llms.ChatMessageType) string {
+	switch role {
+	case llms.ChatMessageTypeHuman:
+		return "user"
+	case llms.ChatMessageTypeAI:
+		return "assistant"
+	default:
+		return string(role)
+	}
 }
 func (h *Handler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	// Some providers (Mistral v0.1.15) signal a nil end BEFORE either the
