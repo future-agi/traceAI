@@ -35,7 +35,7 @@ def _examples():
 
 def test_every_shared_example_gives_its_exact_result(privacy):
     examples = list(_examples())
-    assert len(examples) == 7587
+    assert len(examples) == 7606
     failures = []
     for number, key, value, expected in examples:
         actual = privacy.scrub(value, key)
@@ -74,6 +74,61 @@ def test_ordinary_text_stays_byte_for_byte(privacy, text):
 ])
 def test_a_credential_is_hidden_and_the_text_around_it_stays(privacy, text, clean):
     assert privacy.scrub(text, "input.value") == clean
+
+
+LINE ='{"ts":2,"level":"info","msg":"request done","status":200}'
+
+
+@pytest.mark.parametrize("pair, clean", [
+    ("/cb?token=abc12345", "/cb?token=" + R),
+    ("login failed for ann password=hunter22", "login failed for ann password=" + R),
+    ("password='hunter22", "password='" + R),
+    ("api_key: abc123DEF456ghi", "api_key: " + R),
+])
+@pytest.mark.parametrize("name, value, hidden", [
+    ("cookie", "theme=dark; sid=f3k2j9d8w1", R),
+    ("Authorization", "Basic f3k2j9d8w1", R),
+    ("Authorization", 'Digest username="ann", response="f3k2j9d8w1"', R),
+    ("dsn", "postgres://ann:f3k2j9d8w1@db.example.com/x", "postgres://" + R + "@db.example.com/x"),
+], ids=["cookie", "basic", "digest", "url"])
+@pytest.mark.parametrize("frame", [
+    "%s\n" + LINE, LINE + "\r\n%s\r\n", "Log:\n%s\n" + LINE, "Log: %s", "2026-12-31 10:00:00 INFO %s", "```json\n%s\n```", "%s,",
+])
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_value_ends_with_the_string_it_stands_in(privacy, pair, clean, name, value, hidden, frame, nested):
+    """The members of a JSON line behind a pair are read on their own, and everything else stays."""
+    # In JSON inside JSON an open ' may close at the next one, so the note there has none.
+    note = "all fine" if nested else "it's fine"
+
+    def line(message, member):
+        text = json.dumps({"msg": message, "note": note, name: member, "user": "ann"}, separators=(",", ":"))
+        return frame % (json.dumps({"body": text}) if nested else text)
+
+    assert privacy.scrub(line(pair, value), "output.value") == line(clean, hidden)
+
+
+@pytest.mark.parametrize("text, clean", [
+    ('Log: {"set-cookie": ["a=b; Path=/", "sid=f3k2j9d8w1; Path=/"], "n": 1}', 'Log: {"set-cookie": ["a=b; Path=/", "' + R + '"], "n": 1}'),
+    ("got {'Authorization': ['Basic f3k2j9d8w1'], 'Accept': ['*/*']}", "got {'Authorization': ['" + R + "'], 'Accept': ['*/*']}"),
+    ("got {'cookie': (b'sid=f3k2j9d8w1',), 'n': 1}", "got {'cookie': (b'" + R + "',), 'n': 1}"),
+    ('Log: {"cookie": ["theme=dark", "lang=en"], "n": [1, 2]}', 'Log: {"cookie": ["theme=dark", "lang=en"], "n": [1, 2]}'),
+    ('Log: {"cookie": ["theme=dark", "sid=f3k2j9d8w1', 'Log: {"cookie": ["theme=dark", "' + R),
+    ("Cookie: [see the docs], theme", "Cookie: [see the docs], theme"),
+    ("map[Cookie:[a=b; sid=f3k2j9d8w1] Accept:[*/*]]", "map[Cookie:[" + R + "] Accept:[*/*]]"),
+    ("cookie=(f3k2j9d8w1x) ok", "cookie=(" + R + ") ok"),
+    ("authorization=[f3k2j9d8w1x] ok", "authorization=[" + R + "] ok"),
+    ('Authorization: (Digest username="ann", response="f3k2j9d8w1") ok', "Authorization: (" + R + ") ok"),
+    ("Cookie: [\"a=b\", sid=f3k2j9d8w1] ok", "Cookie: [\"a=b\", " + R + "] ok"),
+    ("Authorization: [required], see below", "Authorization: [required], see below"),
+])
+def test_each_item_of_a_list_is_a_header_value_of_its_own(privacy, text, clean):
+    assert privacy.scrub(text, "output.value") == clean
+
+
+@pytest.mark.parametrize("header", ["Cookie: a=b; sid=f3k2j9d8w1", 'Authorization: Digest a="b", response="f3k2j9d8w1"'])
+def test_a_header_value_does_not_end_at_the_opening_quote_of_another_value(privacy, header):
+    assert privacy.scrub(f"he wrote 'see {header} password='hunter22'", "output.value") == (
+        f"he wrote 'see {header.split(':')[0]}: {R}")
 
 
 def test_json_keeps_its_spelling_around_a_hidden_value(privacy):
@@ -179,6 +234,11 @@ LONG_TEXTS = {
     "slashes and users": "a/b://c@",
     "schemes": "a:b://a:b/",
     "cookies": "cookie: theme=dark ",
+    "lists of cookies": '"cookie":["a=b",',
+    "open lists of cookies": "cookie:[",
+    "open quotes in strings": "\"password='x ",
+    "strings with open quotes": "{\"m\":\"password='x\",\"n\":\"it's\"},",
+    "headers with parameters": 'authorization: Digest a=\\"b\\", ',
     "settings": "PASSWORD=ab cd ",
     "headers": "Authorization: Bearer ",
     "flags": "--token x ",

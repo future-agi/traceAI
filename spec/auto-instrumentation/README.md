@@ -820,6 +820,15 @@ sentence or label. In quotes and right after `=` that is all. After `:` and a bl
 one plain word of small letters stays (`password: configured`), unless the line stands in a settings block, a
 user name stands before it, or the word has 24 letters or more.
 
+**Where a value ends.** Inside a string (`{"path": "/cb?token=x", "cookie": "a=b; sid=y"}`, also with text around
+the JSON or with escaped quotes) a value ends at the closing quote of that string at the latest, and the next
+member is read on its own. When the value has an opening quote of its own and no closing one, the string still
+ends it, if `,`, `:`, a closing bracket, a blank or the end of the line stands behind the string. A header value
+in quotes runs to its closing quote, with the parameters in it (`Digest username=\"ann\", response=\"y\"`); in a
+list of strings each string is a header value of its own, and in a list without quotes (`map[Cookie:[a=b; sid=y]]`)
+the value runs to the closing bracket. When the text ends before the closing quote, the rest
+of the line belongs to a header value, and the rest of the text to the value of a quoted name.
+
 **Known shapes** are hidden wherever they stand: `credentials.value_shapes`, private keys of every kind when
 key data follows the header, Stripe, GitHub, GitLab, Slack, Google and model provider keys, and `Bearer` with
 16 or more characters. Word boundaries are ASCII.

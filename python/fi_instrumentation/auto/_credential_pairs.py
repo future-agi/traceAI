@@ -12,7 +12,7 @@ Every method that looks back or ahead either reads its line once (``_Line``) or 
 import bisect
 import itertools
 import re
-from typing import Iterator, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 from urllib.parse import unquote
 
 from fi_instrumentation.auto._credential_words import (
@@ -68,7 +68,7 @@ _CURL_HEADER = re.compile("(?:-H|--header)[ \t]*[\"']\\Z")
 _HEADER_NAME = re.compile("[Xx]-")
 _SCHEME_WORD = re.compile("[A-Za-z][A-Za-z0-9-]*")
 _PARAMETER = re.compile("[A-Za-z][A-Za-z0-9_-]*=")
-_LONG_PARAMETER = re.compile("=[\"']?[^ \"',]{6,}")
+_LONG_PARAMETER = re.compile(r"""=\\*["']?(?:[^ "',\\]|\\[^"']){6,}""")
 _COOKIE_CHARACTERS = "!#$%&'*+.^_`|~0-9A-Za-z-"
 _COOKIE_PART = re.compile("([" + _COOKIE_CHARACTERS + "]+)=([^;" + BLANKS + "]+)")
 _COOKIE_PARTS = re.compile("(?<![" + _COOKIE_CHARACTERS + "])" + _COOKIE_PART.pattern)
@@ -106,6 +106,7 @@ _HOST = re.compile(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,12}")
 _PORT_BEFORE_PATH = re.compile(r":[0-9]{1,5}\Z")
 _ADDRESS_STOP = re.compile("<redacted>|[" + BLANKS + "\"<>\\\\'`]")
 _BEFORE_PAIR = frozenset(" \t\"'`*]")
+_AFTER_STRING = ("", ",", ":", "}", "]", ")", " ", "\r", "\n")
 _JOINS_QUOTES = ALNUM | frozenset("\"'\\")
 _TAG_START = LETTERS | frozenset("/!%")
 _DIGIT = frozenset(DIGITS)
@@ -312,7 +313,7 @@ class PairReader:
         self._plain_word: Tuple[int, int, Optional[int]] = (0, 0, None)
         self._first_section: Optional[int] = None
         self._cookies = (0, -1, 0)  # read from, read to, and where the first credential between them stands
-        self._closed: Tuple[str, int, int, int] = ("", 0, -1, 0)  # quote, read from, limit, where it closes
+        self._closed: Dict[str, Tuple[int, int, int]] = {}  # for each quote: read from, limit, where it closes
         self._work = 1_000_000 + 64 * len(text)
 
     def spend(self, characters: int) -> None:
@@ -368,13 +369,21 @@ class PairReader:
 
     def quote_close(self, quote: str, start: int, limit: int) -> int:
         """The closing quote after ``start``, or -1; one that stays open for more than three lines closes nowhere."""
-        last_quote, read_from, read_limit, close = self._closed
-        if quote == last_quote and limit == read_limit and read_from <= start and (close < 0 or start <= close):
+        read_from, read_limit, close = self._closed.get(quote, (0, -1, 0))
+        if limit == read_limit and read_from <= start and (close < 0 or start <= close):
             return close
         close = self._find_close(quote, start, limit)
         if close >= 0 or self.text.find("\n", start, limit) < 0:
-            self._closed = (quote, start, limit, close)
+            self._closed[quote] = (start, limit, close)
         return close
+
+    def _string_end(self, open_quote: str, start: int) -> int:
+        """Where the string closes that the pair stands in, or the end of the text: a value goes no further."""
+        if open_quote:
+            close = self.quote_close(open_quote, start, self.line.end(start))
+            if close >= 0 and self.text[close + 1:close + 2] in _AFTER_STRING:
+                return close
+        return len(self.text)
 
     def _find_close(self, quote: str, start: int, limit: int) -> int:
         text = self.text
@@ -755,13 +764,19 @@ class PairReader:
             return []
         return [(first, last, MARK) for first, last in spans]
 
-    def _quoted(self, pair: _Pair, at: int, quote: str) -> Tuple[List[Edit], int]:
+    def _quoted(self, pair: _Pair, at: int, quote: str, open_quote: str) -> Tuple[List[Edit], int]:
         """The edits of a value in quotes, and where the reader goes on when there is none."""
         text, words, kind = self.text, self.words, pair.kind
         start = at + len(quote)
-        end = self.quote_close(quote, start, len(text))
+        limit = self._string_end(open_quote if open_quote != quote else "", start)
+        end = self.quote_close(quote, start, limit)
         if end < 0:
-            end = self.word_end(start, self.line.end(at))
+            limit = min(limit, self.line.end(at))
+            self.spend((limit - start) // 16 + 1)
+            # A text that was cut off inside the value: all of the rest belongs to it.
+            cut = kind.cls in (AUTHORIZATION, COOKIE) or (pair.quote != "" and not pair.bracket and limit == len(text)
+                                                          and words.hides_quoted(text[start:limit], kind))
+            end = limit if cut else self.word_end(start, limit)
         value, after = text[start:end], end + len(quote)
         if value == MARK:
             return [], end
@@ -1136,11 +1151,15 @@ class PairReader:
                 return [], 0  # a tag or <your key>
         pair = _Pair(sign, start, end, value, quote, bracket, kind, name, tight, dash)
         if value_quote:
-            return self._quoted(pair, at, value_quote)
+            return self._quoted(pair, at, value_quote, open_quote)
         if typed:
             return self._defaults(at, limit, kind), 0
         if sign in _COMPARISONS:
             return [], 0
+        if kind.cls in (AUTHORIZATION, COOKIE) and text.startswith(("[", "("), at) and not url:
+            edits = self._header_list(at, kind, tight)
+            if edits:
+                return edits, 0
         if kind.cls == AUTHORIZATION:
             return self._bare_authorization(pair, at, limit, url, open_quote), 0
         if kind.cls == COOKIE:
@@ -1184,14 +1203,50 @@ class PairReader:
         tag = _VALUE_TAG.match(text, at) if sign in (":", "=>") else None  # !!str x, &anchor x, string(9) "x"
         return (tag.end() if tag else at), joined
 
+    def _header_list(self, start: int, kind: Kind, tight: bool) -> List[Edit]:
+        """{"set-cookie": ["a=b; Path=/", "sid=x"]}: each string of the list is a header value of its own. Without quotes
+        (map[Cookie:[a=b; sid=x]]) the value runs to the closing bracket."""
+        text = self.text
+        closer = "]" if text[start] == "[" else ")"
+        edits: List[Edit] = []
+        at = start
+        while at < len(text) and (at == start or text[at] == ","):
+            at += 1
+            while at < len(text) and text[at] in SPACE:
+                at += 1
+            prefix = _QUOTED_VALUE.match(text, at)
+            if prefix is None:
+                limit = line_end(text, at)
+                close = text.find(closer, at, limit)
+                end = close if close >= 0 else limit
+                self.spend((end - at) // 16 + 1)
+                edits += self.authorization(at, end, False, tight, True) if kind.cls == AUTHORIZATION else self.cookie(at, end)
+                break
+            first = prefix.end() + 1
+            close = self.quote_close(text[first - 1], first, len(text))
+            end = close if close >= 0 else line_end(text, first)
+            edits += self.authorization(first, end, True, False, True) if kind.cls == AUTHORIZATION else self.cookie(first, end)
+            self.spend(end - at)
+            at = end + 1
+            while at < len(text) and text[at] in SPACE:
+                at += 1
+        return edits
+
+    def _header_end(self, open_quote: str, start: int, limit: int) -> int:
+        """Where a header value without quotes ends: with the string it stands in, or with the line."""
+        close = self.quote_close(open_quote, start, limit) if open_quote else -1
+        if close < 0 or self.text[close - 1] == "=" and self.text[close + 1:close + 2] in ALNUM:
+            return limit  # the quote opens the value of another pair
+        return close
+
     def _bare_authorization(self, pair: _Pair, start: int, limit: int, url: Optional[Span], open_quote: str) -> List[Edit]:
         if url:
             return []
-        close = self.quote_close(open_quote, start, limit) if open_quote else -1
+        end = self._header_end(open_quote, start, limit)
         line = self.line.before(pair.start)
         header = bool(open_quote) or line in (">", "<", "--header", "-H") or not line.strip("*`\"'- ")
         curl = _CURL_HEADER.search(self.text[max(0, pair.start - 24):pair.start]) is not None
-        edits = self.authorization(start, close if close >= 0 else limit, False, pair.tight, header, curl)
+        edits = self.authorization(start, end, False, pair.tight, header, curl)
         return [(first, last, pair.quote + mark + pair.quote) for first, last, mark in edits]
 
     def _bare_cookie(self, pair: _Pair, start: int, limit: int, url: Optional[Span], open_quote: str) -> List[Edit]:
@@ -1203,8 +1258,7 @@ class PairReader:
             self.spend(start - limit)
             return self.cookie(start, line_end(text, start))
         if not pair.tight and not url:
-            close = self.quote_close(open_quote, start, limit) if open_quote else -1
-            return self.cookie(start, close if close >= 0 else limit)
+            return self.cookie(start, self._header_end(open_quote, start, limit))
         end = self.word_end(start, limit)
         if url:
             stop = _URL_VALUE_END.search(text, start, end)
