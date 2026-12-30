@@ -33,7 +33,8 @@ class MappedSpanExporter(BaseMappedSpanExporter, _DelegatingSpanExporter):
     do not also attach or shut down the original exporter separately.
 
     Mapping uses the same policy as the existing mapped HTTP/gRPC exporters.
-    Native content is preserved by default; the hide settings of TraceConfig remove it.
+    Native content is preserved by default. The README says which hide settings
+    remove which content.
     """
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:

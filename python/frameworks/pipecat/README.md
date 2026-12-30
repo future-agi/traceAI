@@ -19,7 +19,14 @@ export FI_SECRET_KEY="your-futureagi-secret-key"
 
 For self-hosted Future AGI, also set `FI_BASE_URL` to your collector origin.
 
-**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. They are exported unless a setting hides them. `MappedSpanExporter` and the helpers below follow `FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUTS`, `FI_HIDE_OUTPUT_TEXT`, `FI_HIDE_OUTPUT_MESSAGES` and `FI_HIDE_ERROR_DETAILS`: set them to `true` before you create the exporter, and hidden content is removed from the native attributes as well. They apply to the spans of this exporter only; any other exporter on the same provider receives the original spans.
+**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. They are exported unless a setting hides them. To remove all of this content, also from the native attributes, set **both** `FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS` to `true` before you create the exporter, and use `fi-instrumentation-otel` 1.2.2 or newer. With 1.1.0, system instructions and the arguments and results of tools are still exported.
+
+- One of the two settings is not enough. What the caller said is the *output* of the speech-to-text span, so `FI_HIDE_INPUTS` alone still exports it. Synthesized text is the *input* of the text-to-speech span.
+- `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` cover the text of messages, transcripts and synthesized speech only. System instructions and the arguments and results of tools can still be exported.
+- Each of these settings also hides error details. `FI_HIDE_ERROR_DETAILS` hides error details only.
+- With every setting, the names and definitions of tools, the settings and parameters of services, and identifiers are still exported.
+
+The settings apply to `MappedSpanExporter` and to the exporters and helpers below. Any other exporter on the same provider receives the original spans.
 
 ## Configure one exporter
 
@@ -76,4 +83,4 @@ These compatibility helpers inspect OpenTelemetry processor internals. Prefer ex
 - **No spans:** enable native tracing in your pipeline and use one global provider. Mapping does not create spans itself.
 - **No matching exporter:** for compatibility helpers, call `register()` first with `set_global_tracer_provider=True` and choose the matching HTTP or gRPC helper.
 - **Last spans are missing:** let the runner finish, then flush and shut down the provider. Do not shut it down after each conversation in a shared process.
-- **Sensitive content appears:** set the `FI_HIDE_*` settings listed under content privacy before you create the exporter. If no such data may leave your application in any form, leave native tracing off.
+- **Sensitive content appears:** set both `FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS` to `true` before you create the exporter, with `fi-instrumentation-otel` 1.2.2 or newer. See content privacy above for what each setting covers and what stays. If no such data may leave your application in any form, leave native tracing off.
