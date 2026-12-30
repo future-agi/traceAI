@@ -22,6 +22,7 @@ from temporalio.contrib.opentelemetry import (
 )
 from typing_extensions import Self
 
+from ._http import NoRedirectSession
 from ._privacy import SafeSpanExporter
 from ._session import WorkflowIdAsSession
 
@@ -234,6 +235,7 @@ def configure(
                 compression=Compression.Gzip
                 if compression == "gzip"
                 else Compression.NoCompression,
+                session=NoRedirectSession(),
             )
         safe = SafeSpanExporter(
             exporter,

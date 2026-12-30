@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NoOpTracer
 
 from ._exporter import GrafiExporter
+from ._session import NoRedirectSession
 
 __version__ = "0.1.0"  # x-release-please-version
 __all__ = ["GrafiExporter", "Handle", "configure", "create_tracer_provider"]
@@ -79,6 +80,7 @@ def create_tracer_provider(
         headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key},
         compression=Compression.NoCompression,
         timeout=10,
+        session=NoRedirectSession(),
     )
     # Do not run environment/host/process resource detection.
     provider = TracerProvider(

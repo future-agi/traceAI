@@ -239,6 +239,8 @@ def setup_traceai_exporter(
     """
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
+    from ._http import NoRedirectSession
+
     if not endpoint:
         raise ValueError("endpoint must be a complete OTLP traces URL.")
     resource = Resource.create(
@@ -249,7 +251,9 @@ def setup_traceai_exporter(
             "semantic_convention": "openinference",
         }
     )
-    exporter = OTLPSpanExporter(endpoint=endpoint, headers=dict(headers or {}))
+    exporter = OTLPSpanExporter(
+        endpoint=endpoint, headers=dict(headers or {}), session=NoRedirectSession()
+    )
     provider = SDKTracerProvider(resource=resource)
     processor = (
         BatchSpanProcessor(exporter)
