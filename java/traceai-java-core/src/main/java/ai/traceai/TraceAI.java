@@ -248,6 +248,20 @@ public final class TraceAI {
     }
 
     /**
+     * Sends the spans that are waiting in a TraceAI-owned provider, for up to ten seconds, and keeps tracing on.
+     * Does nothing before initialization, and for an application-owned SDK, which the application flushes itself.
+     */
+    public static void flush() {
+        SdkTracerProvider provider;
+        synchronized (lock) {
+            provider = ownedTracerProvider;
+        }
+        if (provider != null) {
+            provider.forceFlush().join(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
      * Flushes and closes a TraceAI-owned provider, or detaches a borrowed instance.
      * Does not change global OpenTelemetry or flush/close an application-owned SDK.
      * Subsequent initialization is allowed; obtain a new FITracer after reinitializing.

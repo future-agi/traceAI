@@ -43,8 +43,8 @@ class TransportRefusalTest {
 
     private String refusedTarget() { return target().replace("http://", "http://user@"); }
 
-    @Test void aRefusedTargetFailsTheContextByDefaultWithAValueFreeMessage() {
-        configured(refusedTarget()).run(context -> {
+    @Test void aRefusedTargetFailsTheContextOnRequestWithAValueFreeMessage() {
+        configured(refusedTarget(), "traceai.fail-on-refused-transport=true").run(context -> {
             assertThat(context).hasFailed();
             String message = String.valueOf(context.getStartupFailure());
             assertThat(message).contains("Key-carrying export refused").doesNotContain("synthetic-api-key").doesNotContain("synthetic-secret-key").doesNotContain("127.0.0.2");
@@ -64,13 +64,13 @@ class TransportRefusalTest {
     }
 
     @Test void thePropertyDoesNotAllowPlaintextToAFutureAgiHost() {
-        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true").run(context -> assertThat(context).hasFailed());
-        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true", "traceai.fail-on-refused-transport=false").run(context -> assertThat(context).hasNotFailed());
+        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true", "traceai.fail-on-refused-transport=true").run(context -> assertThat(context).hasFailed());
+        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true").run(context -> assertThat(context).hasNotFailed());
         assertThat(hits).hasValue(0);
     }
 
-    @Test void theFailureModePropertyOnlyChoosesHowARefusalShowsAndExportsNothing() {
-        configured(refusedTarget(), "traceai.fail-on-refused-transport=false").run(context -> {
+    @Test void byDefaultARefusedTargetDoesNotStopTheApplicationAndExportsNothing() {
+        configured(refusedTarget()).run(context -> {
             assertThat(context).hasNotFailed();
             context.getBean(FITracer.class).startSpan("probe", ai.traceai.FISpanKind.CHAIN).end();
             TraceAI.shutdown();

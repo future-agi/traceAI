@@ -15,7 +15,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *   hide-inputs: false
  *   hide-outputs: false
  *   allow-insecure-http: false
- *   fail-on-refused-transport: true
+ *   fail-on-refused-transport: false
+ *   use-application-opentelemetry: false
  * </pre>
  */
 @ConfigurationProperties(prefix = "traceai")
@@ -39,10 +40,16 @@ public class TraceAIProperties {
 
     /**
      * What a refused key transport (a target that may not receive the keys) does while the context starts:
-     * true (the default) fails the startup with a value-free error, false logs one value-free warning and disables export. Either way
+     * false (the default) logs one value-free warning and disables export, true fails the startup with a value-free error. Either way
      * nothing is sent to a refused target.
      */
-    private boolean failOnRefusedTransport = true;
+    private boolean failOnRefusedTransport = false;
+
+    /**
+     * Whether traces, with prompts and answers, go to the application's own OpenTelemetry when the base URL and the API key
+     * are not both set. Off by default: then nothing is sent.
+     */
+    private boolean useApplicationOpentelemetry = false;
 
     /**
      * The API key for authentication.
@@ -210,4 +217,6 @@ public class TraceAIProperties {
     public void setAllowInsecureHttp(boolean allowInsecureHttp) { this.allowInsecureHttp = allowInsecureHttp; }
     public boolean isFailOnRefusedTransport() { return failOnRefusedTransport; }
     public void setFailOnRefusedTransport(boolean failOnRefusedTransport) { this.failOnRefusedTransport = failOnRefusedTransport; }
+    public boolean isUseApplicationOpentelemetry() { return useApplicationOpentelemetry; }
+    public void setUseApplicationOpentelemetry(boolean useApplicationOpentelemetry) { this.useApplicationOpentelemetry = useApplicationOpentelemetry; }
 }
