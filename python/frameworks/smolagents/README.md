@@ -47,7 +47,7 @@ SmolagentsInstrumentor().instrument(tracer_provider=trace_provider)
 ```
 
 ### One instrumentor per model call
-This package already records every model call Smolagents makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Use `SmolagentsInstrumentor` for an application that calls its models through Smolagents, and the provider's instrumentor for one that calls the provider directly.
+This package already records every chat model call Smolagents makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted once more in the trace. Use `SmolagentsInstrumentor` for an application that calls its models through Smolagents, and the provider's instrumentor for one that calls the provider directly.
 
 ### Create Smolagents Components
 Set up your Smolagents client with built-in observability.
