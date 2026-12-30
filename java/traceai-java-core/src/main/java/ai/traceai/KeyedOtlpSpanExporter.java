@@ -49,15 +49,15 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
         try {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             TraceRequestMarshaler.create(spans).writeBinaryTo(body);
-            KeyTransport.post(client, executor, endpoint, TIMEOUT, headers, body.toByteArray()).whenComplete((status, failure) -> {
+            KeyTransport.ask(client, executor, endpoint, TIMEOUT, headers, body.toByteArray()).whenComplete((answer, failure) -> {
                 // The send ends before its result completes: a callback of the result may call shutdown() and must not wait for this send.
                 boolean ok = false;
                 try {
                     if (failure != null) failures.notSent(failure);
                     else {
                         // A redirect is refused like any other answer that is not a success.
-                        ok = status >= 200 && status < 300;
-                        if (!ok) failures.rejected(status);
+                        ok = answer.status() >= 200 && answer.status() < 300;
+                        if (!ok) failures.rejected(answer.status(), answer.body());
                     }
                 } finally { sends.end(); }
                 if (ok) result.succeed(); else result.fail();
@@ -74,6 +74,14 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     @Override public CompletableResultCode flush() {
         if (sends.closed()) return CompletableResultCode.ofFailure();
         return sends.awaitIdle(waitLimit) ? CompletableResultCode.ofSuccess() : CompletableResultCode.ofFailure();
+    }
+
+    /**
+     * For TraceAI when it stops waiting: says in the log when a send is still in flight. A batch processor that waits for that send does
+     * not reach {@link #shutdown()} in time.
+     */
+    void logUnanswered() {
+        if (!sends.awaitIdle(Duration.ZERO)) failures.unanswered();
     }
 
     /** Refuses further exports, waits for a send in flight up to the wait limit (failure when one still runs), then releases the client. */
