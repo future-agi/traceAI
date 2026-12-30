@@ -318,6 +318,15 @@ def test_hide_switches_override_content_opt_in(
         assert MARKER in attrs[f"{kept}.value"]
 
 
+def test_unknown_value_does_not_turn_capture_on(collector, monkeypatch):
+    received, options = collector
+    monkeypatch.setenv("FI_CAPTURE_CONTENT", "enabled")
+    with configure(**options) as handle:
+        asyncio.run(run(handle.runtime))
+    assert len(wire_spans(received)) == 4
+    assert all(MARKER.encode() not in row[2] for row in received)
+
+
 def test_native_payload_disable_overrides_content_opt_in(collector, monkeypatch):
     received, options = collector
     monkeypatch.setenv("FI_CAPTURE_CONTENT", "1")

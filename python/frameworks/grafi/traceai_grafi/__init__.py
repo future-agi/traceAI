@@ -36,14 +36,13 @@ def create_tracer_provider(
 
     No global provider is registered. The caller must flush/shutdown this provider.
     FI_CAPTURE_CONTENT enables input/output only; capture_errors is a separate
-    explicit opt-in, with FI_HIDE_ERROR_DETAILS=true taking precedence. The
-    FI_HIDE_INPUT* and FI_HIDE_OUTPUT* switches take precedence over content capture.
+    explicit opt-in. The FI_HIDE_INPUT* and FI_HIDE_OUTPUT* switches take precedence
+    over both, and FI_HIDE_ERROR_DETAILS decides for error text when it is set.
     """
     project_name = project_name or os.getenv("FI_PROJECT_NAME") or "graphite-app"
     capture_content = (
         _enabled("FI_CAPTURE_CONTENT") if capture_content is None else capture_content
     )
-    capture_errors = capture_errors and not _enabled("FI_HIDE_ERROR_DETAILS")
     base_url = (
         base_url or os.getenv("FI_BASE_URL") or "https://api.futureagi.com"
     ).rstrip("/")
