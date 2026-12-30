@@ -7,6 +7,7 @@ import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -65,7 +66,7 @@ final class ExportFailureLog {
 
     /** TraceAI stops waiting for an answer. How the request ends after this line is not written any more. */
     void unanswered() {
-        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, the request was still running when TraceAI was shut down. Collector:" + collector, null);
+        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, the request was still running when TraceAI was shut down. Collector: " + collector, null);
         synchronized (this) { closed = true; }
     }
 
@@ -129,6 +130,8 @@ final class ExportFailureLog {
             if (part.equals(last)) continue;
             text.append(text.length() == 0 ? "" : ", caused by ").append(part);
             last = part;
+            // Below a timeout come only the steps in which the JDK client then closed the connection.
+            if (next instanceof HttpTimeoutException) break;
         }
         return text.toString();
     }
