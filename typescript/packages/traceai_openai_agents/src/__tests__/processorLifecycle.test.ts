@@ -117,6 +117,69 @@ describe("processor semantics and lifecycle", () => {
     expect(span.parentSpanId).toBe(root.spanContext().spanId);
   });
 
+  describe("when a run rejects and the SDK reports no trace end", () => {
+    const turn = () => new Promise(resolve => setImmediate(resolve));
+    const agentSpan = (id: string, error?: string): CallbackSpan => ({
+      traceId: ROOT.traceId, spanId: id, startedAt: START, endedAt: END,
+      spanData: { type: "agent", name: id }, error: error ? { message: error } : null,
+    });
+    const run = (id: string, error?: string) => {
+      const span = agentSpan(id, error);
+      fixture.processor.onSpanStart(span);
+      fixture.processor.onSpanEnd(span);
+    };
+
+    it("ends the root span with the run's error", async () => {
+      agents.setTracingDisabled(false);
+      fixture.instrumentation.manuallyInstrument(agents);
+      const failure = new Error("model failed");
+      await expect(agents.withTrace("failing workflow", async root => {
+        const span = agents.createAgentSpan({ data: { name: "assistant" } }, root);
+        span.start();
+        span.setError({ message: failure.message });
+        span.end();
+        throw failure;
+      })).rejects.toBe(failure);
+      await turn();
+      const [child, root] = fixture.exporter.getFinishedSpans();
+      expect(root.name).toBe("failing workflow");
+      expect(root.status).toEqual({ code: 2, message: "model failed" });
+      expect(child.parentSpanId).toBe(root.spanContext().spanId);
+      agents.setTraceProcessors([]);
+    });
+
+    it("keeps the trace open when another run starts from the caller's catch", async () => {
+      fixture.processor.onTraceStart(ROOT);
+      run("first", "first failed");
+      run("second");
+      await turn();
+      expect(fixture.exporter.getFinishedSpans().map(s => s.name)).toEqual(["first", "second"]);
+      fixture.processor.onTraceEnd(ROOT);
+      expect(fixture.exporter.getFinishedSpans()).toHaveLength(3);
+    });
+
+    it("keeps later spans of the same trace under the ended root", async () => {
+      fixture.processor.onTraceStart(ROOT);
+      run("first", "first failed");
+      await turn();
+      run("late");
+      fixture.processor.onTraceEnd(ROOT);
+      const [, root, late] = fixture.exporter.getFinishedSpans();
+      expect(late.parentSpanId).toBe(root.spanContext().spanId);
+      expect(fixture.exporter.getFinishedSpans()).toHaveLength(3);
+    });
+
+    it("ends the root span with the run's error when disabled right away", async () => {
+      fixture.processor.onTraceStart(ROOT);
+      run("first", "first failed");
+      fixture.instrumentation.disable();
+      await turn();
+      const spans = fixture.exporter.getFinishedSpans();
+      expect(spans).toHaveLength(2);
+      expect(spans[1].status).toEqual({ code: 2, message: "first failed" });
+    });
+  });
+
   it("falls back safely for invalid timestamps", () => {
     const before = Date.now();
     const child = { traceId: ROOT.traceId, spanId: "bad-time", startedAt: "not-a-date", endedAt: "invalid", spanData: { type: "agent" } };

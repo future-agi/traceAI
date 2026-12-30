@@ -82,6 +82,9 @@ interface SpanData {
  */
 export const SUPPORTED_AGENTS_VERSIONS = [">=0.4.0 <0.22.0"];
 
+/** How many early-ended root spans stay available as parents. */
+const MAX_ENDED_ROOTS = 1024;
+
 interface TracingProcessor {
   onTraceStart(trace: AgentTrace): Promise<void>;
   onTraceEnd(trace: AgentTrace): Promise<void>;
@@ -128,6 +131,11 @@ export class FITracingProcessor implements TracingProcessor {
   private _traceErrors: Map<string, string> = new Map();
   private _traceFallbackErrors: Map<string, string> = new Map();
   private _handoffs: Map<string, Map<string, string>> = new Map();
+  private _openSpans: Map<string, number> = new Map();
+  /** Traces whose last open span failed; see `_scheduleFailedTraceEnd`. */
+  private _failedTraces: Map<string, NodeJS.Immediate> = new Map();
+  /** Root spans ended early, kept (bounded) as parents if the trace continues. */
+  private _endedRoots: Map<string, Span> = new Map();
   private readonly _traceMetadataKeys: readonly string[];
   private _shutdown = false;
 
@@ -156,10 +164,53 @@ export class FITracingProcessor implements TracingProcessor {
 
   async onTraceEnd(agentTrace: AgentTrace): Promise<void> {
     if (this._shutdown) return;
-    const rootSpan = this._rootSpans.get(agentTrace.traceId);
-    if (!rootSpan) return;
+    this._cancelFailedTraceEnd(agentTrace.traceId);
+    this._endTrace(agentTrace.traceId);
+    this._endedRoots.delete(agentTrace.traceId);
+    this._openSpans.delete(agentTrace.traceId);
+  }
 
-    const input = this._traceInputs.get(agentTrace.traceId);
+  /**
+   * The SDK reports no trace end when a run rejects, so its root span would stay
+   * open. End it once the last open span of the trace has failed. Wait one turn of
+   * the event loop: a run that starts from the caller's catch in the same trace, or
+   * a regular trace end, cancels this.
+   */
+  private _scheduleFailedTraceEnd(traceId: string): void {
+    this._cancelFailedTraceEnd(traceId);
+    this._failedTraces.set(traceId, setImmediate(() => {
+      this._failedTraces.delete(traceId);
+      const rootSpan = this._rootSpans.get(traceId);
+      this._endTrace(traceId);
+      if (!rootSpan) return;
+      this._endedRoots.set(traceId, rootSpan);
+      if (this._endedRoots.size > MAX_ENDED_ROOTS) {
+        this._endedRoots.delete(this._endedRoots.keys().next().value as string);
+      }
+    }));
+  }
+
+  private _cancelFailedTraceEnd(traceId: string): void {
+    const pending = this._failedTraces.get(traceId);
+    if (pending === undefined) return;
+    clearImmediate(pending);
+    this._failedTraces.delete(traceId);
+  }
+
+  private _endTrace(traceId: string): void {
+    const rootSpan = this._rootSpans.get(traceId);
+    if (rootSpan) this._finishRootSpan(rootSpan, traceId);
+
+    this._rootSpans.delete(traceId);
+    this._traceInputs.delete(traceId);
+    this._traceOutputs.delete(traceId);
+    this._traceErrors.delete(traceId);
+    this._traceFallbackErrors.delete(traceId);
+    this._handoffs.delete(traceId);
+  }
+
+  private _finishRootSpan(rootSpan: Span, traceId: string): void {
+    const input = this._traceInputs.get(traceId);
     if (input) {
       if (typeof input === "string") {
         rootSpan.setAttribute(SemanticConventions.INPUT_VALUE, input);
@@ -172,7 +223,7 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    const output = this._traceOutputs.get(agentTrace.traceId);
+    const output = this._traceOutputs.get(traceId);
     if (output) {
       rootSpan.setAttribute(
         SemanticConventions.RAW_OUTPUT,
@@ -184,8 +235,8 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    const traceError = this._traceErrors.get(agentTrace.traceId);
-    const fallbackError = this._traceFallbackErrors.get(agentTrace.traceId);
+    const traceError = this._traceErrors.get(traceId);
+    const fallbackError = this._traceFallbackErrors.get(traceId);
     const rootError = traceError ?? (!output ? fallbackError : undefined);
     if (rootError !== undefined) {
       rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
@@ -193,21 +244,16 @@ export class FITracingProcessor implements TracingProcessor {
       rootSpan.setStatus({ code: SpanStatusCode.OK });
     }
     rootSpan.end();
-
-    this._rootSpans.delete(agentTrace.traceId);
-    this._traceInputs.delete(agentTrace.traceId);
-    this._traceOutputs.delete(agentTrace.traceId);
-    this._traceErrors.delete(agentTrace.traceId);
-    this._traceFallbackErrors.delete(agentTrace.traceId);
-    this._handoffs.delete(agentTrace.traceId);
   }
 
   async onSpanStart(agentSpan: AgentSpan): Promise<void> {
     if (this._shutdown || !agentSpan.startedAt || this._otelSpans.has(agentSpan.spanId)) return;
+    this._cancelFailedTraceEnd(agentSpan.traceId);
+    this._openSpans.set(agentSpan.traceId, (this._openSpans.get(agentSpan.traceId) ?? 0) + 1);
 
     const parentSpan = agentSpan.parentId
       ? this._otelSpans.get(agentSpan.parentId)
-      : this._rootSpans.get(agentSpan.traceId);
+      : this._rootSpans.get(agentSpan.traceId) ?? this._endedRoots.get(agentSpan.traceId);
 
     const parentContext = parentSpan
       ? trace.setSpan(context.active(), parentSpan)
@@ -302,6 +348,13 @@ export class FITracingProcessor implements TracingProcessor {
 
     span.end(nativeTime(agentSpan.endedAt));
     this._otelSpans.delete(agentSpan.spanId);
+    const open = (this._openSpans.get(agentSpan.traceId) ?? 1) - 1;
+    if (open > 0) {
+      this._openSpans.set(agentSpan.traceId, open);
+      return;
+    }
+    this._openSpans.delete(agentSpan.traceId);
+    if (agentSpan.error) this._scheduleFailedTraceEnd(agentSpan.traceId);
   }
 
   private handleResponseSpan(span: Span, agentSpan: AgentSpan): void {
@@ -425,6 +478,14 @@ export class FITracingProcessor implements TracingProcessor {
     if (this._shutdown) return;
     // The SDK has no removeTraceProcessor API and may retain these callbacks.
     this._shutdown = true;
+    // A failed run whose root is still pending keeps its own error.
+    for (const [traceId, pending] of this._failedTraces) {
+      clearImmediate(pending);
+      this._endTrace(traceId);
+    }
+    this._failedTraces.clear();
+    this._endedRoots.clear();
+    this._openSpans.clear();
     const endTime = new Date();
     // Children are started after their parents. Close deepest spans first.
     for (const span of [...this._otelSpans.values()].reverse().concat([...this._rootSpans.values()])) {
