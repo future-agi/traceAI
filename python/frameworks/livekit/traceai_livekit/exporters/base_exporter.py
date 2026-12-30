@@ -180,11 +180,11 @@ def _map_attributes_to_fi_conventions(
     LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response")
     LK_RPC_ERROR_CODE = "lk.rpc.error_code"
 
-    # SIP (LiveKit 1.8 emits camelCase attributes on session spans)
+    # SIP (LiveKit 1.8 emits camelCase attributes on session spans). The caller's number is not
+    # mapped: LiveKit marks it as personal data, so it stays in lk.pii.sip.phoneNumber alone.
     LK_SIP_CALL_ID = "lk.sip.callID"
     LK_SIP_TRUNK_ID = "lk.sip.trunkID"
     LK_SIP_CALL_STATUS = "lk.sip.callStatus"
-    LK_SIP_PHONE_NUMBER = ("lk.pii.sip.phoneNumber", "lk.sip.phoneNumber")
 
     # AMD (Answering Machine Detection)
     LK_AMD_CATEGORY = "lk.amd.category"
@@ -286,10 +286,6 @@ def _map_attributes_to_fi_conventions(
         raw_output_val = rpc_response
 
     # Case H: SIP attributes (emitted on session spans in LiveKit 1.8)
-    found, sip_phone = _first(attributes, LK_SIP_PHONE_NUMBER)
-    if found and _present(sip_phone) and raw_input_val is None:
-        input_val = sip_phone
-        raw_input_val = sip_phone
     sip_status = attributes.get(LK_SIP_CALL_STATUS)
     if _present(sip_status) and raw_output_val is None:
         output_val = sip_status
@@ -380,7 +376,7 @@ def _map_attributes_to_fi_conventions(
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
         LK_FUNCTION_TOOL_IS_ERROR,
         LK_RPC_REQUEST_ID, LK_RPC_CALLER_IDENTITY, LK_RPC_DESTINATION, LK_RPC_PAYLOAD_SIZE, LK_RPC_ERROR_CODE,
-        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS,
         LK_AMD_CATEGORY, LK_AMD_REASON,
     ]
     if is_lk_rpc:
