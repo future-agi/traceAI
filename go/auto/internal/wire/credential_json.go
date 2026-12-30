@@ -452,9 +452,12 @@ func quotedEnd(s string, i int) int {
 	}
 }
 
-// memberEnd is the end of the brackets that open at s[i], or the end of the text.
-func memberEnd(s string, i int) int {
+// memberEnd is the end of the brackets that open at s[i], or the end of the text. round says whether round brackets count.
+func memberEnd(s string, i int, round bool) int {
 	for depth := 0; i < len(s); i++ {
+		if !round && (s[i] == '(' || s[i] == ')') {
+			continue
+		}
 		switch s[i] {
 		case '"', '\'':
 			end := quotedEnd(s, i)
@@ -485,7 +488,7 @@ func memberValueEnd(s string, i int) int {
 		}
 		return len(s)
 	case '{', '[', '(':
-		return memberEnd(s, i)
+		return memberEnd(s, i, true)
 	}
 	for i < len(s) && strings.IndexByte(",}] \t\r\n\v\f", s[i]) < 0 {
 		i++
@@ -515,6 +518,9 @@ func memberEdits(s string, put putEdit) {
 		if colon := skipJSONSpace(s, end); colon < len(s) && s[colon] == ':' && publishedName(s[i+1:end-1]) {
 			start := skipJSONSpace(s, colon+1)
 			end = memberValueEnd(s, start)
+			if start < len(s) && (s[start] == '{' || s[start] == '[') {
+				end = max(end, memberEnd(s, start, false)) // a single round bracket in it does not end the value
+			}
 			put(start, end, s[i:i+1]+CredentialRedacted+s[i:i+1])
 		}
 		i = max(end, i+1)

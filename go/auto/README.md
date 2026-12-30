@@ -215,8 +215,12 @@ EOF or close their bodies: that is when the wire span completes.
   this does not recognize another library's private suppression key.
 - `ContextWithSessionID`, `ContextWithUserID`, and `ContextWithAttributes` carry
   context attributes to child wire spans. The session id set with
-  `ContextWithSessionID` is exported as its value, with known secrets and
-  credential-shaped values inside it still redacted; a `session.id` passed to
+  `ContextWithSessionID` is exported as its value. A session, user or
+  conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`,
+  `conversation.id`) that holds a known secret or a credential-shaped value
+  becomes a marker of its own, such as `<API_KEY:4d2c56fac0e3>`: the credential
+  is hidden, and two sessions stay two sessions. The digits are made with the
+  secret key the agent sends with. A `session.id` passed to
   `ContextWithAttributes`, or set or replaced on the wire span by another span
   processor, is redacted like any credential-named key. Other
   modules' context keys are private, so their session/user helpers do not
@@ -415,9 +419,9 @@ of `spec/auto-instrumentation/`; one catalog-loaded name predicate and one media
 predicate serve every recognition site. Credential markers include session/cookie
 fields (including `session.id` from headers, bodies, other attributes and other
 span processors; only the session id the agent writes from `ContextWithSessionID`
-keeps its value, and only while the wire span still carries that value, with
-known secrets and credential shapes in it still redacted and a value cut by a
-value-length limit scrubbed like any other cut value), while token usage/limits, token timing and
+keeps its value, and only while the wire span still carries that value; an id
+that holds a credential becomes a marker, and a value cut by a value-length
+limit is scrubbed like any other cut value), while token usage/limits, token timing and
 throughput names (`time_to_first_token`, `tokens_per_second`, ...) and key
 identifiers retain the catalog's explicit, component-local exemptions. A `token`
 field inside logprobs is redacted like any other token field. Catalog value
@@ -514,8 +518,8 @@ In the fourth, by design, Go removes less:
   instead of yielding attribute capacity to content.
 - **Session id from `auto.ContextWithSessionID`:** by design, the session id
   set with `auto.ContextWithSessionID` is exported as its value, although the
-  catalog treats session names as credentials. Known secrets and credential
-  shapes inside it are still redacted. A `session.id` from any other source is
+  catalog treats session names as credentials. An id that holds a known secret
+  or a credential shape becomes a marker of its own. A `session.id` from any other source is
   redacted by name.
 
 ## Coverage and dedicated middleware

@@ -338,6 +338,12 @@ func wholeShape(v string) bool {
 	return false
 }
 
+// HoldsCredentialShape reports that s holds a known shape of a credential.
+func HoldsCredentialShape(s string) (found bool) {
+	shapeEdits(s, func(int, int) { found = true })
+	return found
+}
+
 // shapeEdits are the known shapes in s, each shape read left to right without overlap.
 func shapeEdits(s string, put func(start, end int)) {
 	var next [shapeCount]int

@@ -135,6 +135,11 @@ func TestCredentialRuleExports(t *testing.T) {
 		{name: "secret in a URL", in: "https://h.invalid/x?a=SECRETAAAABBBBCCCC&token=T1", want: "https://h.invalid/x?a=" + r + "&token=" + r, secrets: []string{"SECRETAAAABBBB", "AAAABBBBCCCC"}},
 		{name: "secret across two members", in: `{"x": "SEC12345", "y": "RET67890"}`, want: `{"x": "` + r + `"}`, secrets: []string{`SEC12345", "y": "RET67890`}},
 		{name: "a URL with a no-break space", in: "https://h.invalid/?token=ab\u00a0cd&x=1", want: "https://h.invalid/?token=" + r + "&x=1"},
+		{name: "a single round bracket in cut JSON", in: `{"secret": {"a": one), "b": "two"}, "city": "Pune", "note": "the`, want: `{"secret": "` + r + `", "city": "Pune", "note": "the`},
+		{name: "lines of JSON", in: "Log:\n" + `{"path":"/cb?token=abc12345&page=2","cookie":"theme=dark; sid=abc123","n":1.50}` + "\r\n\r\n" + `{"message":"login with password=Xk9q2mZr7","city":"Zürich"}`,
+			want: "Log:\n" + `{"path":"/cb?token=` + r + `&page=2","cookie":"` + r + `","n":1.50}` + "\r\n\r\n" + `{"message":"login with password=` + r + `","city":"Zürich"}`},
+		{name: "nothing but lines of JSON", in: `{"path":"/cb?token=abc12345","cookie":"theme=dark; sid=abc123"}` + "\n" + `{"message":"fast","rows":[1, 2]}`,
+			want: `{"path":"/cb?token=` + r + `","cookie":"` + r + `"}` + "\n" + `{"message":"fast","rows":[1, 2]}`},
 		{name: "a data URI beside a credential", in: "see data:image/png;base64,QUJDRA== password=Xk9q2mZr7", want: "see <omitted: 8 base64 chars> password=" + r},
 	})
 }

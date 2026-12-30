@@ -459,19 +459,24 @@ func (s *spanSanitizer) registered() []string {
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
 // Its name is not a credential marker only while it is still the exact value
 // the agent wrote (*s.session), or that value cut by the provider's
-// value-length limit. Known secrets and credential shapes in it are redacted,
-// and a cut value takes the same fail-closed text path as any other cut
-// attribute. Any other value reports false, and the name rule applies.
+// value-length limit. An id that holds a known secret or a credential shape
+// becomes a marker of its own (see identifierMarker), and a cut value takes the
+// same fail-closed text path as any other cut attribute. Any other value
+// reports false, and the name rule applies.
 func (s *spanSanitizer) sessionID(value string) (string, bool) {
-	switch {
-	case value == *s.session:
-		return s.text("", value), true
-	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
-		s.spend(1, len(value), 0)
-		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
-		return sanitize(value, s.config.TraceConfig).(string), true
+	whole := value == *s.session
+	if !whole && !(s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value)) {
+		return "", false
 	}
-	return "", false
+	if marker, ok := s.marked(value); ok {
+		return marker, true
+	}
+	if whole {
+		return s.text("", value), true
+	}
+	s.spend(1, len(value), 0)
+	value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
+	return sanitize(value, s.config.TraceConfig).(string), true
 }
 
 // walk is the catalog walk of one attribute object, in the fail-closed media
@@ -489,7 +494,7 @@ func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int,
 	// hints. The catalog walker is shared with JSON bodies, not reimplemented here.
 	values := make(map[string]any, len(attrs))
 	original := make(map[string]attribute.Value, len(attrs))
-	var session map[string]string
+	var ids map[string]string // finished already (see identifier)
 	for _, kv := range attrs {
 		key := string(kv.Key)
 		s.spend(0, len(key), depth)
@@ -500,9 +505,12 @@ func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int,
 		if !keep {
 			continue
 		}
-		if s.session != nil && depth == 0 && key == "session.id" && kv.Value.Type() == attribute.STRING {
-			if value, ok := s.sessionID(kv.Value.AsString()); ok {
-				session = map[string]string{key: value}
+		if depth == 0 && kv.Value.Type() == attribute.STRING {
+			if value, ok := s.identifier(key, kv.Value.AsString()); ok {
+				if ids == nil {
+					ids = map[string]string{}
+				}
+				ids[key] = value
 				continue
 			}
 		}
@@ -559,9 +567,9 @@ func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int,
 	out := make([]attribute.KeyValue, 0, len(attrs))
 	for _, kv := range attrs {
 		key := string(kv.Key)
-		if value, ok := session[key]; ok {
+		if value, ok := ids[key]; ok {
 			out = append(out, attribute.String(key, value))
-			delete(session, key)
+			delete(ids, key)
 			continue
 		}
 		// The catalog walk scrubs keys as it scrubs text; keys that are one

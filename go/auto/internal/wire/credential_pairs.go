@@ -694,7 +694,7 @@ var schemaMember = regexp.MustCompile(`(?:type|description|minLength|required|va
 // bracketEdits hides a value that begins with a bracket, up to the closing one, when a word in it is a credential.
 func (t *ruleText) bracketEdits(start int, kind credentialKind, mark string, tight bool, put putEdit) bool {
 	limit := min(len(t.s), start+longBracket)
-	end := memberEnd(t.s[:limit], start)
+	end := memberEnd(t.s[:limit], start, true)
 	t.charge(end - start)
 	if end > limit || strings.IndexByte(")]}", t.s[end-1]) < 0 {
 		return false
