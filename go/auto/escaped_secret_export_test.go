@@ -75,24 +75,3 @@ func TestExporterEscapedRegisteredSecret(t *testing.T) {
 		t.Fatalf("second export changed the result: %q %v -> %q %v", first.Name, first.Attributes, second.Name, second.Attributes)
 	}
 }
-
-// Final emission charges the span's own byte budget. Exhaustion redacts each
-// escaped value it reaches, never the whole span; text without a backslash
-// takes the unchanged path and is not charged.
-func TestEmitterBudgetRedactsEnclosingValue(t *testing.T) {
-	const plain = "no backslash here, and longer than the remaining budget"
-	s := &spanSanitizer{secrets: noSecrets, nodes: 16384, bytes: 8}
-	got := s.emitter().attrs([]attribute.KeyValue{
-		attribute.String("plain", plain),
-		attribute.String("escaped", `a\/b runs past the remaining budget`),
-		attribute.StringSlice("list", []string{"keep", `x\/y runs past the remaining budget`}),
-	})
-	want := []attribute.KeyValue{
-		attribute.String("plain", plain),
-		attribute.String("escaped", wire.CredentialRedacted),
-		attribute.StringSlice("list", []string{"keep", wire.CredentialRedacted}),
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v; want %v", got, want)
-	}
-}

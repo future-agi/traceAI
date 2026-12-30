@@ -551,7 +551,11 @@ func (t *wireTransport) finish(ctx context.Context, start, end time.Time, m *wir
 		for _, kv := range extra {
 			switch kv.Value.Type() {
 			case attribute.STRING:
-				kv = attribute.String(string(kv.Key), captureString(kv.Value.AsString(), cfg))
+				capture := captureString
+				if identifierName(string(kv.Key)) {
+					capture = captureIdentifier
+				}
+				kv = attribute.String(string(kv.Key), capture(kv.Value.AsString(), cfg))
 			case attribute.STRINGSLICE:
 				ss := append([]string(nil), kv.Value.AsStringSlice()...)
 				for i := range ss {
@@ -616,8 +620,9 @@ func (t *wireTransport) finish(ctx context.Context, start, end time.Time, m *wir
 
 // withSessionID writes the session id set with ContextWithSessionID as
 // session.id, in place of any session.id from other context attributes. Its
-// name is not treated as a credential marker: the value gets structural and
-// credential-shape scrubbing here and known-secret scrubbing at export. The
+// name is not treated as a credential marker: the value gets structural
+// scrubbing here, and an id that holds a credential shape (here) or a known
+// secret (at export) becomes a marker of its own (see identifierMarker). The
 // span's privacy record keeps the value, so a session.id that another span
 // processor sets or replaces is still redacted by name at export.
 func withSessionID(values []attribute.KeyValue, id string, cfg Config, operation string) []attribute.KeyValue {
@@ -627,7 +632,7 @@ func withSessionID(values []attribute.KeyValue, id string, cfg Config, operation
 			out = append(out, kv)
 		}
 	}
-	if kv, keep := cfg.TraceConfig.mask(attribute.String("session.id", captureString(id, cfg)), operation); keep {
+	if kv, keep := cfg.TraceConfig.mask(attribute.String("session.id", captureIdentifier(id, cfg)), operation); keep {
 		out = append(out, kv)
 	}
 	return out

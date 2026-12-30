@@ -15,12 +15,11 @@ import (
 //go:embed privacy-fixtures.json
 var privacyFixturesJSON []byte
 
-// The fixture models a single export, not SDK capture. Use the same emit
-// functions as the typed OTel view on the walk's final native value.
-func privacyExportWalk(value any, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) any {
-	base := privacyWalk(value, path, secrets, budget, depth, inherited, hints, framed)
-	return budget.emitRoot(base, orderedSecrets(secrets), false)
-}
+// The shared fixtures of catalog version 4 state what its rule for pairs in text did. Where the shared credential rule
+// (credential-rule-fixtures.jsonl) decides otherwise, this file holds the value this package exports now, by fixture name.
+//
+//go:embed testdata/credential-rule-changes.json
+var ruleChangesJSON []byte
 
 type privacyFixture struct {
 	Name  string
@@ -62,19 +61,33 @@ func readPrivacyFixtures(t *testing.T) []privacyFixture {
 }
 
 func TestPrivacyFixtures(t *testing.T) {
+	var changes map[string]any
+	if err := json.Unmarshal(ruleChangesJSON, &changes); err != nil {
+		t.Fatal(err)
+	}
 	for _, fixture := range readPrivacyFixtures(t) {
+		expected := fixture.goExpected()
+		if changed, ok := changes[fixture.Name]; ok {
+			if reflect.DeepEqual(changed, expected) {
+				t.Errorf("%s: the shared fixture states the same value; remove it from the changes", fixture.Name)
+			}
+			expected = changed
+			delete(changes, fixture.Name)
+		}
 		t.Run(fixture.Name, func(t *testing.T) {
 			in := fixture.Input
-			budget := newPrivacyBudget()
-			got := privacyExportWalk(in.Value, in.Path, in.Secrets, budget, 0, mediaHint{}, indexHints(in.Siblings, "", nil), in.Site != "free_text_urls")
-			if expected := fixture.goExpected(); !reflect.DeepEqual(got, expected) {
+			got := privacyWalk(in.Value, in.Path, in.Secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(in.Siblings, "", nil), in.Site != "free_text_urls")
+			if !reflect.DeepEqual(got, expected) {
 				t.Fatalf("site %s path %q: got %s; want %s", in.Site, in.Path, dump(got), dump(expected))
 			}
-			again := privacyExportWalk(got, in.Path, in.Secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(in.Siblings, "", nil), in.Site != "free_text_urls")
+			again := privacyWalk(got, in.Path, in.Secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(in.Siblings, "", nil), in.Site != "free_text_urls")
 			if !reflect.DeepEqual(got, again) {
 				t.Fatalf("not idempotent: %s -> %s", dump(got), dump(again))
 			}
 		})
+	}
+	for name := range changes {
+		t.Errorf("%s: no shared fixture has this name", name)
 	}
 }
 
@@ -102,7 +115,7 @@ func TestPrivacyEscapedSpellings(t *testing.T) {
 		{"query-value", "", url + "s" + bs + "u0076=demo&model=ok#f", url + "s" + bs + "u0076=" + r + "&model=ok#f"},
 		{"control-double-escaped", fable, `a FABLE\\/123 b F` + bs + a + "BLE/123 c", ""},
 		{"control-case", fable, `fABLE\/123 and F` + bs + "u0061BLE/123", ""},
-		{"control-double-escaped-url", "", `go https:\\/\\/user:pass@host/ now`, ""},
+		{"double-escaped-userinfo", "", `go https:\\/\\/user:pass@host/ now`, `go https:\\/\\/` + r + `@host/ now`},
 		{"control-userinfo-name-only", "", `go https:\/\/name@h.invalid\/p now`, ""},
 		{"control-plain-backslashes", fable, `C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2`, ""},
 		{"control-budget-at-max", "", depthName(privacyRules.Limits.Depth - 1), ""},
@@ -157,12 +170,12 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 		{"raw-overlap", "ABCDEFGHIJ0123456 x", r + " x", []string{long, short}},
 		{"raw-three", "ABCDEFGHIJKLMNOPQRST z", r + " z", []string{"ABCDEFGH", "FGHIJKLMNO", "MNOPQRST"}},
 		{"raw-self", "ABABABABAB q", r + " q", []string{"ABABABAB"}},
-		{"pair-protect-1", "D1XDZ11Bauth=TAILV6", r + "th=" + r, []string{"XDZ11Bau", "D1XDZ11B"}},
-		{"pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + r + " " + r, []string{"api_key:", "YXXBDC1ap"}},
+		{"pair-protect-1", "D1XDZ11Bapi_key=Xk9q2mZr7tLw84Qa", r + "i_key=" + r, []string{"XDZ11Bap", "D1XDZ11B"}},
+		{"pair-protect-2", "note YXXBDC1api_key: Xk9q2mZr7tLw84Qa tail", "note " + r + " " + r + " tail", []string{"api_key:", "YXXBDC1ap"}},
 		{"raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", r + " z", []string{"ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST"}},
 		{"control-raw-touching", "ABCDEFGHIJK0123456 x", r + r + " x", []string{long, "K0123456"}},
 		// Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
-		{"url-path-run", "see " + pathURL + " next", "see https://h.invalid/" + r + "/password=" + r, []string{long, short}},
+		{"url-path-run", "see " + pathURL + " next", "see https://h.invalid/" + r + "/password=" + r + "/b next", []string{long, short}},
 	} {
 		for _, site := range []string{"prose", "json"} {
 			t.Run("escaped-spelling-joined-"+c.label+"-"+site, func(t *testing.T) {
@@ -177,7 +190,7 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 	}
 	// The same URL as the whole text in prose, and as a whole URL value at a JSON site.
 	t.Run("escaped-spelling-joined-url-whole-value-run-prose", func(t *testing.T) {
-		checkSpellingExport(t, pathURL, "https://h.invalid/"+r+"/password="+r, []string{long, short}, false)
+		checkSpellingExport(t, pathURL, "https://h.invalid/"+r+"/password="+r+"/b", []string{long, short}, false)
 	})
 	t.Run("escaped-spelling-joined-url-whole-value-run-json", func(t *testing.T) {
 		checkSpellingExport(t, map[string]any{"url": pathURL}, map[string]any{"url": "https://h.invalid/" + r + "/password=" + r + "/b"}, []string{long, short}, true)
@@ -190,15 +203,9 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 		checkSpellingExport(t, map[string]any{"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
 			map[string]any{r + " x": "keep", "model": "keep"}, []string{long, short}, true)
 	})
-	// A second export may hide more, never less: the pair rule read "monkey" (an excluded name) before the union shortened it to
-	// "key", which the second export reads as a credential name.
-	t.Run("overlap-union-monotonic-second-export", func(t *testing.T) {
-		secrets := []string{"ABCDEFGH", "DEFGHmon"}
-		once := privacyExportWalk("ABCDEFGHmonkey=val", "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, false)
-		twice := privacyExportWalk(once, "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, false)
-		if once != r+"key=val" || twice != r+"key="+r {
-			t.Fatalf("exports %q then %q", once, twice)
-		}
+	// Names are read in the original text, not in what the union leaves of "monkey".
+	t.Run("overlap-union-second-export", func(t *testing.T) {
+		checkSpellingExport(t, "ABCDEFGHmonkey=val", r+"key=val", []string{"ABCDEFGH", "DEFGHmon"}, false)
 	})
 	t.Run("secret-ending-at-pair-separator", func(t *testing.T) {
 		eq := bs + "u003d"
@@ -207,17 +214,17 @@ func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
 			secrets           []string
 			framed            bool
 		}{
-			{"equals-included", "password=TOPSECRET", r + r, []string{"password="}, false},
-			{"equals-before", "password=TOPSECRET", r + "=" + r, []string{"password"}, false},
-			{"equals-spaced", "password = TOPSECRET", r + " " + r, []string{"password ="}, false},
-			{"equals-suffix-name", "api_key_ABCDEFGH=TOPSECRET", "api_key_" + r + "=" + r, []string{"ABCDEFGH"}, false},
-			{"equals-quoted", `cfg "password"=TOPSECRET`, "cfg " + r + r, []string{`"password"=`}, false},
-			{"equals-percent", "cfg api_key%3DTOPSECRET", "cfg " + r + r, []string{"api_key%3D"}, false},
-			{"equals-crossing", "password=TOPSECRET", r, []string{"password=TOP"}, false},
-			{"equals-overlap", "a=1 password=TOPSECRET", "a=1 " + r, []string{"password=", "d=TOPSEC"}, false},
-			{"escaped-before", "password" + eq + "TOPSECRET", r + eq + r, []string{"password"}, false},
-			{"escaped-included", "password" + eq + "TOPSECRET", r + r, []string{"password" + eq}, false},
-			{"whole-url", "https://e.invalid/?q=password=TOPSECRET", "https://e.invalid/?q=" + r + r, []string{"password="}, true},
+			{"equals-included", "password=T0PSECRET", r + r, []string{"password="}, false},
+			{"equals-before", "password=T0PSECRET", r + "=" + r, []string{"password"}, false},
+			{"equals-spaced", "password = T0PSECRET", r + " " + r, []string{"password ="}, false},
+			{"equals-suffix-name", "ABCDEFGH_api_key=T0PSECRET", r + "_api_key=" + r, []string{"ABCDEFGH"}, false},
+			{"equals-quoted", `cfg "password"=T0PSECRET`, "cfg " + r + r, []string{`"password"=`}, false},
+			{"equals-percent", "cfg api_key%3DT0PSECRET", "cfg " + r + r, []string{"api_key%3D"}, false},
+			{"equals-crossing", "password=T0PSECRET", r, []string{"password=T0P"}, false},
+			{"equals-overlap", "a=1 password=T0PSECRET", "a=1 " + r, []string{"password=", "d=T0PSEC"}, false},
+			{"escaped-before", "password" + eq + "T0PSECRET", r + eq + r, []string{"password"}, false},
+			{"escaped-included", "password" + eq + "T0PSECRET", r + r, []string{"password" + eq}, false},
+			{"whole-url", "https://e.invalid/?q=password=T0PSECRET", "https://e.invalid/?q=" + r + r, []string{"password="}, true},
 			{"control-non-credential", "model_name=keepvalue", r + "keepvalue", []string{"model_name="}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -247,8 +254,7 @@ func TestPrivacyOverlapUnionMasker(t *testing.T) {
 		}
 		v := c.input
 		for pass := 1; pass <= 2; pass++ {
-			base := PrivacyAttributeStringWithMasker("message", v, mask, c.registered...)
-			v = (PrivacyEmitter{Registered: c.registered}).String(base)
+			v = PrivacyAttributeStringWithMasker("message", v, mask, c.registered...)
 			if v != c.want {
 				t.Fatalf("%q export %d: %q; want %q", c.input, pass, v, c.want)
 			}
@@ -259,7 +265,7 @@ func TestPrivacyOverlapUnionMasker(t *testing.T) {
 func checkSpellingExport(t *testing.T, input, expected any, secrets []string, framed bool) {
 	t.Helper()
 	for pass := 1; pass <= 2; pass++ {
-		input = privacyExportWalk(input, "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, framed)
+		input = privacyWalk(input, "", secrets, newPrivacyBudget(), 0, mediaHint{}, nil, framed)
 		if !reflect.DeepEqual(input, expected) {
 			t.Fatalf("export %d: got %s; want %s", pass, dump(input), dump(expected))
 		}
@@ -279,31 +285,32 @@ func TestSpellingOwnership(t *testing.T) {
 			url + r + `\/p ` + url + "h/?" + name + r + "&n=ok", []string{"pw@h.invalid"}},
 		{"overlapping occurrences", strings.Repeat(bs+"u0041", 9), r, []string{"AAAAAAAA"}},
 		{"all short controls", `pre A\b\f\n\r\t\/Z post`, "pre " + r + " post", []string{"A\b\f\n\r\t/Z"}},
-		{"omission inside value", url + "h/?" + name + "X<omitted: media>", url + "h/?" + name + r + "<omitted: media>", nil},
+		{"omission inside value", url + "h/?" + name + "X<omitted: media>", url + "h/?" + name + r, nil},
 		{"media query value", url + "h/?v=" + bs + "u0069VBORw0KGgo=", url + "h/?v=<omitted: 12 base64 chars>", nil},
-		{"second question", url + "h/?q=pub?%74oken=" + bs + "u0058&n=1", url + "h/?q=pub?%74oken=" + r + "&n=1", nil},
-		{"escaped separator and marker", "log password" + bs + "u003d" + hit + " tail, model=ok", "log password" + bs + "u003d" + r + ", model=ok", []string{"FABLE/123"}},
-		{"literal separator and new piece tail", `log "token=` + hit + `" tail, model=ok`, `log "token=` + r + `, model=ok`, []string{"FABLE/123"}},
+		{"second question", url + "h/?q=pub?%74oken=" + bs + "u0058&n=1", url + "h/?q=pub?%74oken=" + bs + "u0058&n=1", nil},
+		{"escaped separator and marker", "log password" + bs + "u003d" + hit + " tail, model=ok", "log password" + bs + "u003d" + r + " tail, model=ok", []string{"FABLE/123"}},
+		{"literal separator in quotes", `log "token=` + hit + `" tail, model=ok`, `log "token=` + r + `" tail, model=ok`, []string{"FABLE/123"}},
 		{"marker blocks secret", `foo\/bar<redacted>end`, `foo\/bar<redacted>end`, []string{"foo/bar<redacted>end"}},
 		{"no decoded prose heuristics", "p" + bs + "u0077d=x and sk-" + bs + "u0061bcdefghijklmnop", "p" + bs + "u0077d=x and sk-" + bs + "u0061bcdefghijklmnop", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			emit := PrivacyEmitter{Registered: c.secrets}
-			got := emit.String(c.text)
-			if got != c.want || emit.String(got) != got {
-				t.Fatalf("first export %q; want stable %q", got, c.want)
+			mask := func(s string) string { return s }
+			got := PrivacyAttributeStringWithMasker("message", c.text, mask, c.secrets...)
+			if again := PrivacyAttributeStringWithMasker("message", got, mask, c.secrets...); got != c.want || again != got {
+				t.Fatalf("exports %q then %q; want stable %q", got, again, c.want)
 			}
 		})
 	}
 	t.Run("native collision", func(t *testing.T) {
 		checkSpellingExport(t, map[string]any{hit: "one", r: "two"}, map[string]any{r: r}, []string{"FABLE/123"}, true)
 	})
-	t.Run("document collision and sibling", func(t *testing.T) {
+	// A JSON text keeps every member, repeated names included.
+	t.Run("document names and siblings", func(t *testing.T) {
 		checkSpellingExport(t, `{"FABLE\\/123":"one","<redacted>":"two","public":"a  b"}`,
-			`{"<redacted>":"<redacted>","public":"a  b"}`, []string{"FABLE/123"}, true)
+			`{"<redacted>":"one","<redacted>":"two","public":"a  b"}`, []string{"FABLE/123"}, true)
 	})
-	t.Run("discarded document member", func(t *testing.T) {
-		checkSpellingExport(t, `{"m":"FABLE\\/123","m":"public"}`, `{"m":"public"}`, []string{"FABLE/123"}, true)
+	t.Run("repeated document member", func(t *testing.T) {
+		checkSpellingExport(t, `{"m":"FABLE\\/123","m":"public"}`, `{"m":"<redacted>","m":"public"}`, []string{"FABLE/123"}, true)
 	})
 	t.Run("unchanged document whitespace", func(t *testing.T) {
 		const doc = ` { "m" : "public\\/text", "n": 1.00 } `
@@ -326,8 +333,7 @@ func TestSpellingMaskerSnapshot(t *testing.T) {
 	} {
 		v := c.input
 		for pass := 1; pass <= 2; pass++ {
-			base := PrivacyAttributeStringWithMasker("message", v, mask, registered...)
-			v = (PrivacyEmitter{Registered: registered}).String(base)
+			v = PrivacyAttributeStringWithMasker("message", v, mask, registered...)
 			if v != c.want {
 				t.Fatalf("export %d: %q; want %q", pass, v, c.want)
 			}
@@ -352,20 +358,8 @@ func TestSpellingReadBounds(t *testing.T) {
 	}
 	budget := newPrivacyBudget()
 	budget.bytes = len(s)
-	if got := budget.emitRoot(s, []string{"NOT-PRESENT"}, false); got != s || budget.bytes != 0 {
-		t.Fatal("one mapped pass should fit the exact byte budget")
-	}
-	budget.bytes = len(s) - 1
-	if got := budget.emitRoot(map[string]any{"message": s}, nil, false); got != CredentialRedacted {
-		t.Fatal("text exhaustion must redact the enclosing value")
-	}
-	left := len(s)
-	emit := PrivacyEmitter{TakeText: func(size int) bool {
-		left -= size
-		return left >= 0
-	}}
-	if got := emit.Value([]any{s, s}); got != CredentialRedacted || left != -len(s) {
-		t.Fatal("outer budget must be shared by siblings and discard the whole value")
+	if got := privacyWalk(s, "", []string{"NOT-PRESENT"}, budget, 0, mediaHint{}, nil, false); got != s || budget.bytes != 0 {
+		t.Fatal("one export should fit the exact byte budget")
 	}
 }
 

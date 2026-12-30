@@ -195,9 +195,10 @@ func ContextWithAttributes(ctx context.Context, kvs ...attribute.KeyValue) conte
 // ContextWithSessionID sets the session id the agent writes as session.id on
 // wire spans under ctx. It is exported as its value: unlike a session-like
 // name from headers, bodies or other attributes, it is not redacted for its
-// name. Known secrets and credential-shaped values inside it are still
-// redacted, and a value cut by the provider's value-length limit is scrubbed
-// like any other cut value. It replaces a session.id set with
+// name. An id that holds a known secret or a credential-shaped value becomes a
+// marker of its own, such as <API_KEY:4d2c56fac0e3>, so two sessions stay two
+// sessions. A value cut by the provider's value-length limit is scrubbed like
+// any other cut value. It replaces a session.id set with
 // ContextWithAttributes. A session.id that another span processor sets or
 // replaces on the wire span is redacted.
 func ContextWithSessionID(ctx context.Context, id string) context.Context {

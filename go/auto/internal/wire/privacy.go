@@ -9,14 +9,21 @@ import (
 const CredentialRedacted = "<redacted>"
 
 // HeaderCredentialValues also serves native httptrace callbacks, which see the
-// actual headers after auth RoundTrippers have cloned/modified a request.
+// actual headers after auth RoundTrippers have cloned/modified a request. A
+// value under a name such as pass is learned only when it looks like a
+// credential: {"pass": "The answer is right."} must not hide that sentence
+// everywhere after it.
 func HeaderCredentialValues(name string, values []string) []string {
 	if !CredentialAttributeKey(name) {
 		return nil
 	}
+	certain := len(pathParts(name)) > privacyRules.Limits.Depth || publishedName(name)
 	var secrets []string
 	for _, value := range values {
 		value = strings.TrimSpace(value)
+		if !certain && !kindHides(value, kindOfName(name)) {
+			continue
+		}
 		secrets = append(secrets, value)
 		if strings.HasSuffix(privacyLeaf(name), "authorization") {
 			if fields := strings.Fields(value); len(fields) > 1 {
@@ -40,10 +47,17 @@ func CredentialValues(h http.Header, rawURL string) []string {
 
 type privacyBudget struct {
 	nodes, bytes int
-	emitNodes    int // separate traversal of the already-walked final tree
-	takeEmitText func(int) bool
 	mask         func(string) string
-	registered   []string // admitted values of mask, for mapping an already-masked piece
+	registered   []string // the values that mask replaces
+	// published reads by the rules of the published packages alone (see
+	// partialPrivacy).
+	published bool
+	// ruleOnly reads by the shared credential rule alone, without media, known
+	// secrets and partialPrivacy: the shared examples state its results.
+	ruleOnly bool
+	// siblings are the members of the object being walked: a user name among
+	// them says whose "pass" or "pin" stands beside it.
+	siblings map[string]any
 	// degraded is the fail-closed media mode (see PrivacyValueFailClosed): a
 	// limit or fallback may have separated MIME/type context from its payload.
 	degraded bool
@@ -55,15 +69,6 @@ type privacyBudget struct {
 
 func newPrivacyBudget() *privacyBudget {
 	return &privacyBudget{nodes: privacyRules.Limits.Nodes, bytes: privacyRules.Limits.Text}
-}
-func (b *privacyBudget) text(value string, secrets []string, framed, structured bool) string {
-	// Registered secrets are masked whole with the listed known secrets, before
-	// the value shapes and the pair rule can split them around punctuation.
-	value = privacyText(value, secrets, framed, structured, b.cutText, b, true)
-	if b.cutText {
-		value = truncatedPrivacyText(value)
-	}
-	return value
 }
 
 func (b *privacyBudget) take(bytes, depth int) bool {
@@ -158,90 +163,77 @@ func privacyStringToken(raw string, cut bool) (token string, ok bool) {
 	return "", false
 }
 
-func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int) string {
-	var out strings.Builder
-	last := 0
-	for i := 0; i < len(s); i++ {
+// partialPrivacy reads "name": value in any text, also where the text around it
+// is no JSON: the value of a published credential name is hidden whatever it
+// is, and every other string in double quotes is decoded and read on its own.
+// The shared rule alone would show weak values under ambiguous names there
+// (result: {"token": "word"}), which this package has always hidden.
+func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int) (edits []sourceEdit) {
+	outer := budget.published
+	budget.published = true
+	defer func() { budget.published = outer }()
+	for i := strings.IndexByte(s, '"'); i >= 0 && i < len(s); i++ {
 		if s[i] != '"' {
-			continue
+			next := strings.IndexByte(s[i:], '"')
+			if next < 0 {
+				break
+			}
+			i += next
 		}
 		end := stringEnd(s, i)
-		var token string
-		complete := json.Unmarshal([]byte(s[i:end]), &token) == nil
-		colon := end
-		for colon < len(s) && jsonSpace(s[colon]) {
-			colon++
-		}
 		key := ""
 		start, stop := i, end
-		if complete && colon < len(s) && s[colon] == ':' {
-			key = token
-			start = colon + 1
-			for start < len(s) && jsonSpace(s[start]) {
-				start++
-			}
-			if CredentialAttributeKey(key) {
-				// The pair rule reads a credential member's value to its end by
-				// the quoted-name ruling, over the whole text. It does not decode the
-				// escapes of a name, so the value of a member whose name is written
-				// with an escape is replaced here, whatever the pair rule did.
-				nameEscaped := strings.Contains(s[i:end], "\\")
-				i = end - 1
-				if nameEscaped {
-					if stop := partialValueEnd(s, start); stop > start {
-						if value := s[start:stop]; value != CredentialRedacted && value != dump(CredentialRedacted) {
-							out.WriteString(s[last:start])
-							if value[0] == '"' {
-								out.WriteString(dump(CredentialRedacted))
-							} else {
-								out.WriteString(CredentialRedacted)
-							}
-							last, i = stop, stop-1
-						}
+		if colon := skipJSONSpace(s, end); colon < len(s) && s[colon] == ':' {
+			if name, _, complete := decodeString(s[:end], i, false); complete {
+				key = name.text
+				start = skipJSONSpace(s, colon+1)
+				if len(pathParts(key)) > privacyRules.Limits.Depth || publishedName(key) {
+					stop = partialValueEnd(s, start)
+					if value := s[start:stop]; value != "" && value != CredentialRedacted && value != `"`+CredentialRedacted+`"` {
+						edits = append(edits, sourceEdit{start, stop, `"` + CredentialRedacted + `"`})
 					}
+					i = max(stop, end) - 1
+					continue
 				}
-				continue
+				if start == len(s) || s[start] != '"' {
+					i = end - 1
+					continue
+				}
+				stop = stringEnd(s, start)
 			}
-			if start == len(s) || s[start] != '"' {
-				i = end - 1
-				continue
-			}
-			stop = stringEnd(s, start)
 		}
-		raw := s[start:stop]
-		var ok bool
-		if token, ok = privacyStringToken(raw, budget.cutText); !ok {
+		token, ok := quotedToken(s[:stop], start, budget.cutText)
+		if !ok {
 			break
 		}
-		if scrubbed := privacyWalk(token, key, secrets, budget, depth+1, mediaHint{}, nil, true).(string); scrubbed != token {
-			written := dump(scrubbed)
-			// The piece walker already hides some escaped secrets/URLs. Keep
-			// its privacy floor, but don't re-encode the whole piece just to
-			// replace userinfo (or manufacture a quote on an open piece).
-			if strings.Contains(raw, `\`) {
-				registered := budget.registered
-				if registered == nil {
-					registered = orderedSecrets(secrets)
-				}
-				edits := budget.spellingEdits(raw, registered)
-				if len(edits) > 0 {
-					mapped := applySourceEdits(raw, edits)
-					if decoded, ok := privacyStringToken(mapped, budget.cutText); ok && decoded == scrubbed {
-						written = mapped
-					}
-				}
+		pathBudget(key)
+		budget.nodes++ // a string inside a text is no node of the value; its characters are charged
+		for _, e := range budget.stringEdits(token.text, key, secrets, depth+1, mediaHint{}, nil, true) {
+			if e.start == 0 && e.end == len(token.text) {
+				// A string that is replaced whole is closed, also where the text ends in it.
+				edits = append(edits, sourceEdit{start, stop, `"` + jsonText(e.text) + `"`})
+				break
 			}
-			out.WriteString(s[last:start])
-			out.WriteString(written)
-			last = stop
+			edits = append(edits, sourceEdit{token.place(e.start), token.place(e.end), jsonText(e.text)})
 		}
 		i = stop - 1
 	}
-	if last == 0 {
-		return s
+	return edits
+}
+
+// quotedToken decodes the string that begins at start, complete or open. See
+// privacyStringToken for a text that a length limit has cut.
+func quotedToken(s string, start int, cut bool) (decodedString, bool) {
+	if token, _, ok := decodeString(s, start, true); ok {
+		return token, true
 	}
-	out.WriteString(s[last:])
-	return out.String()
+	if at := strings.LastIndexByte(s[start:], '\\'); cut && at >= 0 {
+		if _, ok := privacyStringToken(s[start:], true); ok {
+			token, _, ok := decodeString(s[:start+at], start, true)
+			return token, ok
+		}
+	}
+	return decodedString{}, false
 }
 
 // Only walk already-parsed JSON/native form values. Credential ancestry is kept

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Shared adversarial-input sizes and budget; reuse across SDK ports.
@@ -17,8 +15,9 @@ const (
 	shapeBestOf            = 3
 	// Under the race detector wall-clock time is several times slower and varies with the machine, so the
 	// scan is judged by how its time grows when the input doubles.
-	shapeMaxGrowth   = 3.0
-	shapeGrowthFloor = 10 * time.Millisecond
+	shapeMaxGrowth      = 3.0
+	shapeGrowthFloor    = 10 * time.Millisecond
+	shapeGrowthAttempts = 3
 )
 
 // Each case is a repeated start that stresses one catalog value shape; build(n) repeats it n times the base size.
@@ -66,16 +65,20 @@ func TestValueShapesBoundedTime(t *testing.T) {
 			elapsed := bestOfScrub(input)
 			t.Logf("best_of_%d_elapsed_ms=%.1f input_len=%d race=%v", shapeBestOf, float64(elapsed.Microseconds())/1000, len(input), raceEnabled)
 			if raceEnabled {
-				doubled := bestOfScrub(tc.build(2))
-				t.Logf("doubled_elapsed_ms=%.1f growth=%.2f", float64(doubled.Microseconds())/1000, float64(doubled)/float64(elapsed))
-				base := elapsed
-				if base < shapeGrowthFloor {
-					base = shapeGrowthFloor
+				// The scan takes a few milliseconds, so other work on the machine can slow one of the two measurements.
+				// Time that is not linear grows too much in every attempt.
+				var doubled time.Duration
+				for attempt := 1; attempt <= shapeGrowthAttempts; attempt++ {
+					doubled = bestOfScrub(tc.build(2))
+					t.Logf("doubled_elapsed_ms=%.1f growth=%.2f", float64(doubled.Microseconds())/1000, float64(doubled)/float64(elapsed))
+					if float64(doubled) < shapeMaxGrowth*float64(max(elapsed, shapeGrowthFloor)) {
+						return
+					}
+					if attempt < shapeGrowthAttempts {
+						elapsed = bestOfScrub(input)
+					}
 				}
-				if float64(doubled) >= shapeMaxGrowth*float64(base) {
-					t.Fatalf("doubling the input took %v after %v: time is not linear in the text", doubled, elapsed)
-				}
-				return
+				t.Fatalf("doubling the input took %v after %v: time is not linear in the text", doubled, elapsed)
 			}
 			if elapsed > shapeBudget {
 				t.Fatalf("scrub took %v, budget %v", elapsed, shapeBudget)
@@ -137,12 +140,19 @@ func TestValueShapesLargeJWTsReplacedWhole(t *testing.T) {
 				if strings.Contains(got, "eyJ") || strings.Contains(got, sig) {
 					t.Fatalf("token characters left: %q", truncate(got))
 				}
-				if got2 := redactValueShapes(in); got2 != want && got2 != CredentialRedacted {
+				if got2 := hideShapes(in); got2 != want && got2 != CredentialRedacted {
 					t.Fatalf("value-shape function: got %q", truncate(got2))
 				}
 			})
 		}
 	}
+}
+
+// hideShapes hides the known shapes alone.
+func hideShapes(s string) string {
+	var edits []sourceEdit
+	shapeEdits(s, func(start, end int) { edits = append(edits, sourceEdit{start, end, CredentialRedacted}) })
+	return applySourceEdits(s, joinEdits(edits))
 }
 
 func truncate(s string) string {
@@ -156,11 +166,9 @@ func truncate(s string) string {
 // Strings built from the pieces cannot trigger any other value shape. Besides
 // random pieces it feeds near-misses of a valid token: one character replaced
 // by a non-run character, a dot removed or added, runs mixing '.', '-' and '_',
-// and a non-ASCII letter next to eyJ. The word boundary is the shared reference's (Python 3 re, Unicode: a non-ASCII letter is
-// a word character), not Go's ASCII \b, so the plain regex's candidates are kept only where that boundary holds.
+// and a non-ASCII letter next to eyJ. The word boundary is ASCII, as Go's \b: a key right after an accented letter is a key.
 func TestValueShapesJWTDifferentialAgainstUnboundedReference(t *testing.T) {
-	plain := regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
-	ref := unicodeBoundaryRegexp{plain}
+	ref := regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
 	pieces := []string{"eyJ", "eyJaaaaaaaa", "aaaaaaaa", ".", "-", "_", " ", "x", "\u00e9", "\u00e9eyJ", "eyJ-", "a.", ".a", "..", "eyJ.eyJ-"}
 	rng := rand.New(rand.NewSource(20260721))
 	hits, rounds := 0, 0
@@ -171,7 +179,7 @@ func TestValueShapesJWTDifferentialAgainstUnboundedReference(t *testing.T) {
 			hits++
 		}
 		rounds++
-		if got := redactValueShapes(in); got != want {
+		if got := hideShapes(in); got != want {
 			t.Fatalf("input %q: got %q want %q", truncate(in), truncate(got), truncate(want))
 		}
 	}
@@ -217,35 +225,4 @@ func TestValueShapesJWTDifferentialAgainstUnboundedReference(t *testing.T) {
 	check(big)
 	check("\u00e9eyJ" + strings.Repeat("a", 100000) + "." + strings.Repeat("b", 100000) + "." + strings.Repeat("c", 100000))
 	t.Logf("rounds=%d rounds_with_redaction=%d large_input_bytes=%d", rounds, hits, len(big))
-}
-
-// unicodeBoundaryRegexp replaces the matches of a pattern that starts with \b where Python's Unicode word boundary holds before
-// the match: the character before it is no letter, number or '_'. A dropped candidate is retried from its next character.
-type unicodeBoundaryRegexp struct{ re *regexp.Regexp }
-
-func (u unicodeBoundaryRegexp) ReplaceAllLiteralString(in, with string) string {
-	var out strings.Builder
-	last := 0
-	for pos := 0; pos <= len(in); {
-		loc := u.re.FindStringIndex(in[pos:])
-		if loc == nil {
-			break
-		}
-		start, end := pos+loc[0], pos+loc[1]
-		before := false
-		if start > 0 {
-			r, _ := utf8.DecodeLastRuneInString(in[:start])
-			before = r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
-		}
-		if !before {
-			out.WriteString(in[last:start])
-			out.WriteString(with)
-			last, pos = end, end
-			continue
-		}
-		_, size := utf8.DecodeRuneInString(in[start:])
-		pos = start + size
-	}
-	out.WriteString(in[last:])
-	return out.String()
 }

@@ -215,8 +215,12 @@ EOF or close their bodies: that is when the wire span completes.
   this does not recognize another library's private suppression key.
 - `ContextWithSessionID`, `ContextWithUserID`, and `ContextWithAttributes` carry
   context attributes to child wire spans. The session id set with
-  `ContextWithSessionID` is exported as its value, with known secrets and
-  credential-shaped values inside it still redacted; a `session.id` passed to
+  `ContextWithSessionID` is exported as its value. A session, user or
+  conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`,
+  `conversation.id`) that holds a known secret or a credential-shaped value
+  becomes a marker of its own, such as `<API_KEY:4d2c56fac0e3>`: the credential
+  is hidden, and two sessions stay two sessions. The digits are made with the
+  secret key the agent sends with. A `session.id` passed to
   `ContextWithAttributes`, or set or replaced on the wire span by another span
   processor, is redacted like any credential-named key. Other
   modules' context keys are private, so their session/user helpers do not
@@ -415,50 +419,58 @@ of `spec/auto-instrumentation/`; one catalog-loaded name predicate and one media
 predicate serve every recognition site. Credential markers include session/cookie
 fields (including `session.id` from headers, bodies, other attributes and other
 span processors; only the session id the agent writes from `ContextWithSessionID`
-keeps its value, and only while the wire span still carries that value, with
-known secrets and credential shapes in it still redacted and a value cut by a
-value-length limit scrubbed like any other cut value), while token usage/limits, token timing and
+keeps its value, and only while the wire span still carries that value; an id
+that holds a credential becomes a marker, and a value cut by a value-length
+limit is scrubbed like any other cut value), while token usage/limits, token timing and
 throughput names (`time_to_first_token`, `tokens_per_second`, ...) and key
 identifiers retain the catalog's explicit, component-local exemptions. A `token`
 field inside logprobs is redacted like any other token field. Catalog value
 shapes (long `sk-` keys, AWS access key IDs, JWTs (a signature ending in `-` is replaced whole), `Bearer`/`Basic` values and
-private-key PEM blocks) are redacted in any text, whatever the key; the
+private-key PEM blocks) and the key formats of GitHub, GitLab, Slack, Google,
+Stripe and of model providers (Groq, xAI, Replicate, Together, Voyage, Hugging
+Face, Fireworks, Cerebras, Perplexity) are redacted in any text, whatever the key; the
 `Bearer`/`Basic` shape is case-insensitive, so `basic` followed by a word of
 eight or more letters is redacted too. The exact usage counters the catalog
 declares as metrics, such as `gen_ai.usage.input_tokens.audio`, keep valid
 numeric values even though their names contain `audio`.
-After known secrets and value shapes, every exported string goes through the
-catalog's credential pair rule. The value of a credential-named `name=value`,
-`name: value`, `name%3Dvalue`, `"name": value` (also `"name"=value`, with the
-name quoted by `"`, `'`, `\"` or `&quot;`), `--name value` or `-password value`
-is replaced with `<redacted>` to the true end of its value: the next pair
-(`,`, `;` or a line break, or a space, followed by another name and separator)
-outside brackets, or the end of the text, and the rest of the line after
-`cookie`, `set-cookie`, `authorization` and `proxy-authorization`. A `<redacted>`
-already in the value does not end it. After a quoted name, a quoted string ends
-at its closing quote and a number, `true`, `false` or `null` before `,`, `}`,
-`]` or the end of the text; any other value runs to its true end. The name is
-read back from the separator over at most 128 characters (130 for a quoted
-name) and up to 8 plain spaces. A longer name, a tab or other whitespace, or
-encoded whitespace (`%20`, `%09`, `%0A`-`%0D`, `%C2%A0`, `\t`, `\n`, `\u00a0`, ...)
-between the name and its separator leaves the name undecided, and its value is
-replaced. A name that ends at a percent escape is decoded once first
-(`user%5Bpassword%5D=`). A `--name` takes its next word; after one line break
-it takes the first word of the next line unless that line starts a pair or
-another flag, and a blank line ends it. In URLs, credential-named pairs after
-`#`, after a second `?` in a query value, and in a path segment
-(`/password=value/`, `%3D` included) are replaced as query pairs are; a name
-after a `?` that holds more than eight `?` is undecided. In a whole URL value
-the pair rule also reads the URL text, skipping only what the catalog replaced
-there. The catalog's vocabulary words (`pwd`, `pass`, `passphrase`, `passwd`,
-`passcode`, `pin`) are credential names as a whole name or as a segment
-(`dbPass`, `db.pwd`, `user-pin`, `X-Pin`) at every site. Map and attribute keys
-go through the same text rules; keys that become equal keep one key whose value
-is `<redacted>`. A path, key or name of more than 32 components (`.`, `[` and
-`]` separate them) makes its whole value `<redacted>`. A JSON string is scrubbed
-leaf by leaf and written back compactly with its members in their original
-order; the pair rule does not read that text again. A base64 line after a data
-URI belongs to it only if its `=` characters are trailing base64 padding.
+Pairs in text are read by the credential rule that all SDKs share
+(`spec/auto-instrumentation/credential-rule.json` holds its word lists,
+`credential-rule-fixtures.jsonl` its examples). The name and the value decide
+together, so ordinary sentences stay whole:
+
+| Text | Exported |
+|---|---|
+| `DB_PASSWORD=Xk9q2mZr7 npm start` | `DB_PASSWORD=<redacted> npm start` |
+| `password: hunter22` | `password: <redacted>` |
+| `mysql --password Xk9q2mZr7 --host db` | `mysql --password <redacted> --host db` |
+| `postgres://bob:Xk9q2mZr7@db/app` | `postgres://<redacted>@db/app` |
+| `Password: choose at least 12 characters` | unchanged |
+| `{"pass": true, "score": 0.9}` | unchanged |
+| `password: swordfish` | unchanged |
+
+- A clear name (`password`, `api_key`, `client_secret`, `DB_PASS`) hides a value
+  that is written like a setting, stands in quotes or mixes letters and digits.
+  One plain word of letters after `password:` in a sentence stays, because
+  `password: configured` looks the same.
+- A name such as `token`, `secret` or `STRIPE_KEY` hides a value that looks like
+  a key. `key`, `session`, `pass`, `pin`, `signature` and similar words hide only
+  a value that is a credential by its look alone, or, for `pass` and `pin`, one
+  beside a user name.
+- Flags (`--password x`), `Authorization` and cookie headers, credentials in URLs
+  of any scheme, XML elements, argument lists, `.env`, YAML and INI lines are read
+  too, also with JSON, URL or HTML escapes, up to four levels deep.
+- In JSON and in attributes the value of a name with `token`, `secret`, `key`,
+  `auth`, `password`, `passwd`, `credential`, `signature`, `session` or `cookie`
+  in it is hidden whatever it is, except the names the catalog exempts. In a text
+  the same holds for `"name": value` with the name in double quotes.
+
+Everything else in the text stays as it was written: blanks, the spelling of
+numbers, the order of members and repeated names. A text that would need far more
+work than its length allows is replaced whole. Map and attribute keys go through
+the same rules; keys that become equal keep one key whose value is `<redacted>`.
+An attribute path or key of more than 32 components (`.`, `[` and `]` separate
+them) makes its whole value `<redacted>`. A base64 line after a data URI belongs
+to it only if its `=` characters are trailing base64 padding.
 Inline base64 media uses `<omitted: N base64 chars>`. Magic-byte media is recognized
 under any key, including short PNG/JPEG/GIF/WAV/WEBP/MP3/Ogg/FLAC/MP4/PDF values;
 only unrecognized base64 in catalog media fields uses the >256-character threshold.
@@ -506,8 +518,8 @@ In the fourth, by design, Go removes less:
   instead of yielding attribute capacity to content.
 - **Session id from `auto.ContextWithSessionID`:** by design, the session id
   set with `auto.ContextWithSessionID` is exported as its value, although the
-  catalog treats session names as credentials. Known secrets and credential
-  shapes inside it are still redacted. A `session.id` from any other source is
+  catalog treats session names as credentials. An id that holds a known secret
+  or a credential shape becomes a marker of its own. A `session.id` from any other source is
   redacted by name.
 
 ## Coverage and dedicated middleware
