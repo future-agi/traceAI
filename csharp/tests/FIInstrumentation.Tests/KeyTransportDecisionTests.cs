@@ -39,9 +39,55 @@ public class KeyTransportDecisionTests : IDisposable
     [InlineData("127.0.0.1.")]
     public void OnlyTheLiteralLoopbackSpellingsAreLoopback(string host)
     {
+        Assert.True(FiKeyTransport.Decide($"http://{host}:4318", grpc: false, keys: true).PlaintextOptIn);
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
         Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide($"http://{host}:4318", grpc: false, keys: true));
-        var decision = FiKeyTransport.Decide($"http://{host}:4318", grpc: false, keys: true, allowInsecureHttp: true);
-        Assert.True(decision.PlaintextOptIn);
+    }
+
+    [Theory]
+    [InlineData("http://api.futureagi.com/tracer/v1/traces")]
+    [InlineData("http://api.futureagi.com:80/tracer/v1/traces")]
+    [InlineData("http://API.FutureAGI.com/tracer/v1/traces")]
+    public void AnHttpAddressOfAFutureAgiHostIsUsedAsHttps(string target)
+    {
+        foreach (var setting in new[] { null, "0", "1" })
+        {
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", setting);
+            var decision = FiKeyTransport.Decide(target, grpc: false, keys: true);
+            Assert.True(decision.Tls);
+            Assert.Equal("https://api.futureagi.com/tracer/v1/traces", decision.Endpoint);
+        }
+        Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide("http://api.futureagi.com:8080", false, true, allowInsecureHttp: true)).Code);
+    }
+
+    [Theory]
+    [InlineData("http://collector.example:4318")]
+    [InlineData("http://otel_collector:4318")]
+    [InlineData("http://user:pass@collector.example:4318")]
+    [InlineData("http://10.0.0.5:4318")]
+    public void ASelfHostedPlaintextTargetIsAllowedWithOneWarning(string target)
+    {
+        var errors = Captured(() => { FiKeyTransport.Decide(target, false, true); Assert.True(FiKeyTransport.Decide(target, false, true).PlaintextOptIn); });
+        Assert.Single(errors.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("without encryption", errors);
+        Assert.Contains("a later version may refuse", errors);
+        Assert.DoesNotContain("pass", errors);
+    }
+
+    [Fact]
+    public void TheSettingOrTheOptionLeavesTheWarningOut()
+    {
+        Assert.Empty(Captured(() => FiKeyTransport.Decide("http://collector.example:4318", false, true, allowInsecureHttp: true)));
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
+        Assert.Empty(Captured(() => FiKeyTransport.Decide("http://collector.example:4318", false, true)));
+    }
+
+    private static string Captured(Action run)
+    {
+        var field = typeof(FiKeyTransport).GetField("s_warned", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var saved = Console.Error; var errors = new StringWriter(); Console.SetError(errors); field.SetValue(null, 0);
+        try { run(); return errors.ToString(); }
+        finally { Console.SetError(saved); field.SetValue(null, 0); }
     }
 
     [Theory]
@@ -69,7 +115,8 @@ public class KeyTransportDecisionTests : IDisposable
     [Fact]
     public void TheRefusalsNameNoValue()
     {
-        foreach (var target in new[] { "http://api.futureagi.com", "http://collector.example:4318", "http:///x", "http://api.futureagi.com\\@collector.example" })
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
+        foreach (var target in new[] { "http://api.futureagi.com:8080", "http://collector.example:4318", "http:///x", "http://api.futureagi.com\\@collector.example" })
         {
             var error = Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide(target, grpc: false, keys: true));
             Assert.DoesNotContain("futureagi", error.Message);
@@ -79,30 +126,29 @@ public class KeyTransportDecisionTests : IDisposable
     }
 
     [Fact]
-    public void AKeyCarryingClientNeverFollowsRedirectsAndAPlaintextOptInClientNeverUsesAProxy()
+    public void AKeyCarryingClientNeverFollowsRedirectsAndKeepsTheNormalProxyBehaviour()
     {
         var https = FiKeyTransport.Decide("https://collector.example:4318", false, true);
-        var optIn = FiKeyTransport.Decide("http://127.1:4318", false, true, allowInsecureHttp: true);
-        var tls = FiKeyTransport.CreateHandler(https); var plain = FiKeyTransport.CreateHandler(optIn);
+        var http = FiKeyTransport.Decide("http://collector.example:4318", false, true, allowInsecureHttp: true);
+        var tls = FiKeyTransport.CreateHandler(https); var plain = FiKeyTransport.CreateHandler(http);
         Assert.False(tls.AllowAutoRedirect); Assert.False(plain.AllowAutoRedirect);
         Assert.True(tls.UseProxy);
-        Assert.False(plain.UseProxy);
+        Assert.True(plain.UseProxy);
     }
 
     [Theory]
-    [InlineData("http://127.0.0.1:4318", false)]
-    [InlineData("http://localhost:4318", false)]
-    [InlineData("http://[::1]:4318", false)]
-    [InlineData("http://127.1:4318", true)]
-    [InlineData("http://collector.example:4318", true)]
-    public void NoPlaintextKeyCarryingClientEverUsesAProxy(string target, bool optIn)
+    [InlineData("http://127.0.0.1:4318")]
+    [InlineData("http://localhost:4318")]
+    [InlineData("http://[::1]:4318")]
+    public void ALoopbackClientUsesNoProxy(string target)
     {
-        var decision = FiKeyTransport.Decide(target, false, true, allowInsecureHttp: optIn);
-        Assert.False(decision.Tls);
-        Assert.False(FiKeyTransport.CreateHandler(decision).UseProxy);
-        Assert.False(FiKeyTransport.CreateHandler(decision).AllowAutoRedirect);
-        // The same targets with the opt-in set do not change it for loopback either.
-        if (!optIn) Assert.False(FiKeyTransport.CreateHandler(FiKeyTransport.Decide(target, false, true, allowInsecureHttp: true)).UseProxy);
+        foreach (var option in new[] { false, true })
+        {
+            var decision = FiKeyTransport.Decide(target, false, true, allowInsecureHttp: option);
+            Assert.False(decision.Tls);
+            Assert.False(FiKeyTransport.CreateHandler(decision).UseProxy);
+            Assert.False(FiKeyTransport.CreateHandler(decision).AllowAutoRedirect);
+        }
     }
 
     [Fact]
@@ -227,42 +273,30 @@ public class KeyTransportDecisionTests : IDisposable
     [Theory]
     [InlineData("http://[fe80::1%25eth0]:4318")]
     [InlineData("http://[::1%25lo]:4318")]
-    public void AZoneLiteralIsNotLoopbackAndIsRefusedWithoutTheOptIn(string target)
+    public void AZoneLiteralIsNotLoopbackAndCanBeRefused(string target)
     {
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
         Assert.Equal("FI_PLAINTEXT_NOT_ALLOWED", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide(target, false, true)).Code);
     }
 
     [Theory]
     [InlineData("http://[fe80::1%25eth0]:4318")]
     [InlineData("http://[::1%25lo]:4318")]
-    public void AZoneLiteralWithTheOptInIsAPlaintextNonLoopbackTargetWithOneWarningAndNoProxy(string target)
+    public void AZoneLiteralIsAPlaintextNonLoopbackTargetWithOneWarning(string target)
     {
-        var field = typeof(FiKeyTransport).GetField("s_warned", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-        var saved = Console.Error; var errors = new StringWriter(); Console.SetError(errors); field.SetValue(null, 0);
-        try
-        {
-            var decision = FiKeyTransport.Decide(target, false, true, allowInsecureHttp: true);
-            FiKeyTransport.Decide(target, false, true, allowInsecureHttp: true);
-            Assert.True(decision.Keys); Assert.False(decision.Tls); Assert.True(decision.PlaintextOptIn);
-            Assert.False(FiKeyTransport.CreateHandler(decision).UseProxy);
-            Assert.Single(errors.ToString().Split('\n').Where(l => l.Contains("AllowInsecureHttp")));
-        }
-        finally { Console.SetError(saved); field.SetValue(null, 0); }
+        FiKeyDecision? decision = null;
+        var errors = Captured(() => { decision = FiKeyTransport.Decide(target, false, true); FiKeyTransport.Decide(target, false, true); });
+        Assert.True(decision!.Keys); Assert.False(decision.Tls); Assert.True(decision.PlaintextOptIn);
+        Assert.Single(errors.Split('\n').Where(l => l.Contains("without encryption")));
     }
 
     [Fact]
     public void TheWarningAndTheRefusalNameTheSettingsTheCodeReads()
     {
-        var field = typeof(FiKeyTransport).GetField("s_warned", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-        var saved = Console.Error; var errors = new StringWriter(); Console.SetError(errors); field.SetValue(null, 0);
-        try
-        {
-            FiKeyTransport.Decide("http://collector.example:4318", false, true, allowInsecureHttp: true);
-            var text = errors.ToString();
-            Assert.Contains("RegisterOptions.AllowInsecureHttp", text); Assert.Contains("AutoOptions.AllowInsecureHttp", text); Assert.Contains("FI_ALLOW_INSECURE_HTTP", text);
-            var refusal = Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide("http://collector.example:4318", false, true)).Message;
-            Assert.Contains("RegisterOptions.AllowInsecureHttp", refusal); Assert.Contains("AutoOptions.AllowInsecureHttp", refusal); Assert.Contains("FI_ALLOW_INSECURE_HTTP", refusal);
-        }
-        finally { Console.SetError(saved); field.SetValue(null, 0); }
+        var text = Captured(() => FiKeyTransport.Decide("http://collector.example:4318", false, true));
+        Assert.Contains("AllowInsecureHttp", text); Assert.Contains("FI_ALLOW_INSECURE_HTTP=1", text);
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
+        var refusal = Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.Decide("http://collector.example:4318", false, true)).Message;
+        Assert.Contains("RegisterOptions.AllowInsecureHttp", refusal); Assert.Contains("AutoOptions.AllowInsecureHttp", refusal); Assert.Contains("FI_ALLOW_INSECURE_HTTP", refusal);
     }
 }

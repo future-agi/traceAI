@@ -287,7 +287,7 @@ internal sealed class Agent : IDisposable
     }
     /// <summary>
     /// The options of the Future AGI route: the one decision (FiKeyTransport.Decide) is taken on the base URL before the keys are put in the headers, and the
-    /// route's HTTP client follows no redirect and, for a plaintext send under FI_ALLOW_INSECURE_HTTP, uses no proxy.
+    /// route's HTTP client follows no redirect and, for a plaintext send to loopback, uses no proxy.
     /// </summary>
     internal static OtlpExporterOptions FiRouteOptions(AutoConfig config)
     {

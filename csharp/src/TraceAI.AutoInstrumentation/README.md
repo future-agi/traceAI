@@ -192,8 +192,8 @@ debug = false
 | Environment | Default / meaning |
 | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Complete pair required for the default collector; optional with a supplied exporter or provider. |
-| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI keys go to a Future AGI host only over TLS and to a literal loopback host (`localhost`, `127.0.0.1`, `::1`) in plaintext. |
-| `FI_ALLOW_INSECURE_HTTP` | Unset. `1` (exactly) or `AutoOptions.AllowInsecureHttp` lets the keys go in plaintext to a self-hosted collector that is not a Future AGI host, with one warning naming the setting and the origin; a plaintext request that carries the keys, loopback included, goes direct and never through a proxy (https keeps the normal proxy behaviour). Key-carrying requests do not follow redirects. |
+| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI hosts are always sent to over `https://`. |
+| `FI_ALLOW_INSECURE_HTTP` | Unset: an `http://` collector works, with one warning that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` or `AutoOptions.AllowInsecureHttp` hides the warning, `0` refuses `http://`. Requests keep the normal proxy behaviour, except to loopback, which is reached directly. Key-carrying requests do not follow redirects. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, working directory name, then `DEFAULT_PROJECT_NAME`. |
 | `FI_PROJECT_TYPE` | `observe`; alternatively `experiment`. |
 | `FI_CONFIG_FILE` | `./futureagi.toml`. |

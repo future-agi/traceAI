@@ -7,8 +7,8 @@ namespace FIInstrumentation.Tests;
 
 /// <summary>
 /// What a key-carrying send does on the wire, through TraceAI.Register against local listeners: on the target as written and the host the transport
-/// connects to: loopback may be plaintext; a Future AGI host is TLS only; an ambiguous host is refused; any other host in plaintext needs
-/// FI_ALLOW_INSECURE_HTTP=1 and then goes direct, never through a proxy; no key-carrying request follows a redirect.
+/// connects to: a Future AGI host is TLS only; an ambiguous host is refused; any other host may be plaintext, with one warning unless it is
+/// loopback; loopback is reached without a proxy; no key-carrying request follows a redirect.
 /// </summary>
 public class KeyTransportSendTests : IDisposable
 {
@@ -98,11 +98,11 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Theory]
-    [InlineData("http://api.futureagi.com")]
-    [InlineData("http://api.futureagi.com./")]
+    [InlineData("http://api.futureagi.com:8080")]
+    [InlineData("http://api.futureagi.com.:4318/")]
     [InlineData("http://API.FUTUREAGI.COM:8080")]
-    [InlineData("http://eu.futureagi.com")]
-    public void APlaintextFutureAgiHostIsRefusedBeforeAnyRequest(string endpoint)
+    [InlineData("http://eu.futureagi.com:443")]
+    public void APlaintextFutureAgiHostOnAnotherPortIsRefusedBeforeAnyRequest(string endpoint)
     {
         Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => RegisterAndSend(endpoint)).Code);
         Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
@@ -126,13 +126,12 @@ public class KeyTransportSendTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AGrpcPlaintextSendIsDirectWhenAProxyIsConfigured(bool optIn)
+    public void AGrpcPlaintextSendToLoopbackIsDirectWhenAProxyIsConfigured(bool optIn)
     {
-        // gRPC to a plaintext target (loopback, or the opted-in self-hosted spelling): the connection goes to the target, not the proxy.
         using var target = new Listener(); using var proxy = new Listener();
         HttpClient.DefaultProxy = new WebProxy($"http://127.0.0.1:{proxy.Port}", BypassOnLocal: false);
         if (optIn) Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
-        var endpoint = optIn ? $"http://127.1:{target.Port}" : $"http://127.0.0.1:{target.Port}";
+        var endpoint = $"http://127.0.0.1:{target.Port}";
         try { RegisterAndSend(endpoint, grpc: true); } catch (FiKeyRefusedException) { throw; } catch { /* the listener never speaks gRPC; a failed export is not the point */ }
         Assert.True(target.Connections >= 1, "the gRPC connection went to the target");
         Assert.Equal(0, proxy.Connections);
@@ -151,25 +150,21 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Fact]
-    public void ASelfHostedPlaintextTargetIsRefusedUnlessTheOptInIsSet()
+    public void ASelfHostedPlaintextTargetCanBeRefused()
     {
-        // 127.1 is not the literal loopback (a parser reads it as 127.0.0.1): it needs the opt-in, and still reaches this machine.
+        // 127.1 is not the literal loopback (a parser reads it as 127.0.0.1), and still reaches this machine.
         using var sink = new Sink();
         var endpoint = $"http://127.1:{sink.Port}";
-        Assert.Equal("FI_PLAINTEXT_NOT_ALLOWED", Assert.Throws<FiKeyRefusedException>(() => RegisterAndSend(endpoint)).Code);
-        Assert.Equal(0, sink.Count);
-        TraceAI.Shutdown();
-        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "yes");
+        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
         Assert.Equal("FI_PLAINTEXT_NOT_ALLOWED", Assert.Throws<FiKeyRefusedException>(() => RegisterAndSend(endpoint)).Code);
         Assert.Equal(0, sink.Count);
     }
 
     [Fact]
-    public void TheOptInSendsInPlaintextWithOneWarningThatNamesTheSettingAndTheOrigin()
+    public void ASelfHostedPlaintextTargetIsSentToWithOneWarningThatNamesTheSettingAndTheOrigin()
     {
         using var sink = new Sink();
         var errors = new StringWriter(); Console.SetError(errors);
-        Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
         RegisterAndSend($"http://127.1:{sink.Port}");
         RegisterAndSend($"http://127.1:{sink.Port}");
         Assert.Equal(2, sink.Count);
@@ -180,14 +175,14 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Fact]
-    public void ThePlaintextOptInGoesDirectWhenAProxyIsConfigured()
+    public void ASelfHostedPlaintextTargetIsReachedThroughTheConfiguredProxy()
     {
-        using var sink = new Sink(); using var proxy = new Listener();
+        using var proxy = new Listener();
         HttpClient.DefaultProxy = new WebProxy($"http://127.0.0.1:{proxy.Port}", BypassOnLocal: false);
         Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
-        RegisterAndSend($"http://127.1:{sink.Port}");
-        Assert.Equal(1, sink.Count);
-        Assert.Equal(0, proxy.Connections);
+        RegisterAndSend("http://collector.invalid:4318");
+        Assert.True(proxy.Connections >= 1, "the http request goes to the proxy");
+        lock (proxy.FirstLines) Assert.Contains(proxy.FirstLines, l => l.StartsWith("POST http://collector.invalid:4318/tracer/v1/traces"));
     }
 
     [Fact]

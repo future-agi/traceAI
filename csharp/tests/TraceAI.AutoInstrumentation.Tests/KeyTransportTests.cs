@@ -12,9 +12,9 @@ using Xunit;
 namespace TraceAI.AutoInstrumentation.Tests;
 
 /// <summary>
-/// The Future AGI route the agent builds is decided in one place (FiKeyTransport.Decide) before any key header is attached: loopback may be
-/// plaintext; a Future AGI host is TLS only; an ambiguous host is refused; another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 and then
-/// goes direct, never through a proxy; no key-carrying request follows a redirect (either transport the agent uses).
+/// The Future AGI route the agent builds is decided in one place (FiKeyTransport.Decide) before any key header is attached: a Future AGI host is
+/// TLS only; an ambiguous host is refused; any other host may be plaintext, with one warning unless it is loopback; loopback is reached
+/// without a proxy; no key-carrying request follows a redirect (either transport the agent uses).
 /// </summary>
 public class KeyTransportAutoTests : InitIsolation
 {
@@ -109,13 +109,14 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     [Theory]
-    [InlineData("http://api.futureagi.com")]
-    [InlineData("http://api.futureagi.com./")]
+    [InlineData("http://api.futureagi.com:8080")]
+    [InlineData("http://api.futureagi.com.:4318/")]
     [InlineData("http://EU.FutureAGI.com:8080")]
-    public void APlaintextFutureAgiHostIsRefusedWithAndWithoutTheOptIn(string baseUrl)
+    public void APlaintextFutureAgiHostOnAnotherPortIsRefusedWithAndWithoutTheOptIn(string baseUrl)
     {
         try
         {
+            Assert.Equal("https://api.futureagi.com/tracer/v1/traces", Agent.FiRouteOptions(Config("http://api.futureagi.com")).Endpoint.ToString());
             Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(baseUrl))).Code);
             Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
             Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(baseUrl))).Code);
@@ -153,15 +154,14 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     [Fact]
-    public void ASelfHostedPlaintextBaseUrlIsRefusedUnlessTheOptInIsSet()
+    public void ASelfHostedPlaintextBaseUrlWorksWithOneWarningAndCanBeRefused()
     {
         try
         {
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
             Assert.Equal("FI_PLAINTEXT_NOT_ALLOWED", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318"))).Code);
-            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "true");
-            Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318")));
-            var errors = new StringWriter(); Console.SetError(errors);
-            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", null);
+            var errors = new StringWriter(); Console.SetError(errors); ResetWarning();
             Agent.FiRouteOptions(Config("http://collector.example:4318"));
             Agent.FiRouteOptions(Config("http://other.example:4318"));
             var warnings = errors.ToString().Split('\n').Where(l => l.Contains("FI_ALLOW_INSECURE_HTTP")).ToArray();
@@ -173,14 +173,15 @@ public class KeyTransportAutoTests : InitIsolation
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ThePlaintextOptInGoesDirectWhenAProxyIsConfigured(bool compatibility)
+    public void ASelfHostedPlaintextRouteIsReachedThroughTheConfiguredProxy(bool compatibility)
     {
         try
         {
-            using var sink = new Sink(); using var proxy = new Listener();
+            using var proxy = new Listener();
             HttpClient.DefaultProxy = new WebProxy($"http://127.0.0.1:{proxy.Port}", BypassOnLocal: false);
-            Send(Config($"http://127.1:{sink.Port}", allow: true), compatibility);
-            Assert.Equal(1, sink.Count); Assert.Equal(0, proxy.Connections);
+            Send(Config("http://collector.invalid:4318", allow: true), compatibility);
+            Assert.True(proxy.Connections >= 1);
+            lock (proxy.FirstLines) Assert.Contains(proxy.FirstLines, l => l.StartsWith("POST http://collector.invalid:4318/"));
         }
         finally { Restore(); }
     }
@@ -354,6 +355,7 @@ public class KeyTransportAutoTests : InitIsolation
     {
         try
         {
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
             var errors = new StringWriter(); Console.SetError(errors);
             TraceAIAuto.Init(o => { o.ApiKey = "synthetic-fi-key-0001"; o.SecretKey = "synthetic-fi-secret-0001"; o.BaseUrl = "http://collector.example:4318"; o.ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml"); });
             var text = errors.ToString();

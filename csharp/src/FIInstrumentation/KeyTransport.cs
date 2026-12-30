@@ -13,8 +13,8 @@ public sealed class FiKeyRefusedException : InvalidOperationException
 /// <summary>What <see cref="FiKeyTransport.Decide"/> decided for one request.</summary>
 /// <param name="Keys">The request carries Future AGI keys.</param>
 /// <param name="Tls">The request is encrypted.</param>
-/// <param name="PlaintextOptIn">A plaintext request that carries keys to a non-loopback host was allowed by FI_ALLOW_INSECURE_HTTP or the option.</param>
-/// <param name="Endpoint">The endpoint to use: the target, with the scheme made https for a Future AGI gRPC host.</param>
+/// <param name="PlaintextOptIn">The request carries keys in plaintext to a host that is not loopback.</param>
+/// <param name="Endpoint">The endpoint to use: the target, with the scheme made https for a Future AGI host.</param>
 public sealed record FiKeyDecision(bool Keys, bool Tls, bool PlaintextOptIn, bool FiHost, string Endpoint, string Origin);
 
 /// <summary>
@@ -22,10 +22,10 @@ public sealed record FiKeyDecision(bool Keys, bool Tls, bool PlaintextOptIn, boo
 /// transport will connect to (the two must agree), before any key header is attached:
 /// <list type="bullet">
 /// <item>a literal loopback host (localhost, 127.0.0.1, ::1, exactly as written) may use plaintext;</item>
-/// <item>a Future AGI host (*.futureagi.com, one trailing dot allowed) always uses TLS: gRPC is made https, plaintext HTTP is refused;</item>
+/// <item>a Future AGI host (*.futureagi.com, one trailing dot allowed) always uses TLS: gRPC, and HTTP on the default port, are made https; plaintext HTTP on another port is refused;</item>
 /// <item>a target whose written and parsed host disagree is refused: a backslash or %5C in the authority, an @ in the path, query or fragment, an empty authority, or a host name whose Host and IdnHost differ (non-ASCII letters, full-width dots);</item>
-/// <item>any other host over plaintext is refused unless FI_ALLOW_INSECURE_HTTP is exactly 1 or the option is set, with one warning per process;</item>
-/// <item>a plaintext request that carries keys is sent with proxies off (loopback or opted in), and no key-carrying request follows a redirect (see <see cref="CreateHttpClient"/>).</item>
+/// <item>any other host may use plaintext, with one warning per process; FI_ALLOW_INSECURE_HTTP=1 or the option leaves the warning out, FI_ALLOW_INSECURE_HTTP=0 refuses plaintext;</item>
+/// <item>a request to loopback is sent with proxies off, every other one keeps the normal proxy behaviour, and no key-carrying request follows a redirect (see <see cref="CreateHttpClient"/>).</item>
 /// </list>
 /// </summary>
 public static class FiKeyTransport
@@ -39,7 +39,9 @@ public static class FiKeyTransport
     private const string EmptyAuthorityMessage = "The endpoint has an empty host, so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.";
     private const string UnreadableMessage = "The endpoint is not an http or https URL, so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.";
     private const string PlaintextFiMessage = "Future AGI keys are sent only over TLS: use an https:// endpoint for a Future AGI host.";
-    private const string PlaintextNotAllowedMessage = "Future AGI keys are sent over a plaintext channel only to loopback. For a self-hosted collector without TLS, set FI_ALLOW_INSECURE_HTTP=1, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp.";
+    private const string PlaintextNotAllowedMessage = "FI_ALLOW_INSECURE_HTTP switches http:// off, so no Future AGI key is sent to this endpoint. Use https://, or for a self-hosted collector without TLS set FI_ALLOW_INSECURE_HTTP=1, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp.";
+    private const string PlaintextWarning = "starts with http://, so your Future AGI keys and traces travel without encryption. Use https:// if your collector supports it; a later version may refuse http://. Set FI_ALLOW_INSECURE_HTTP=1 (or AllowInsecureHttp in the options) to hide this warning, or =0 to refuse http://.";
+    private const string FutureAgiHttpWarning = "The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. Write https:// in your settings.";
     private const string AmbientMessage = "OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_TRACES_HEADERS carries a Future AGI key header or a known credential, so no exporter is created for this collector. Remove it from those variables, or send the traces to Future AGI.";
 
     /// <summary>Whether <paramref name="host"/> (any case, one trailing dot allowed) is futureagi.com or one of its subdomains.</summary>
@@ -122,40 +124,48 @@ public static class FiKeyTransport
         var endpoint = target;
         if (fiParsed)
         {
-            // A Future AGI host always uses TLS: gRPC is made https, plaintext HTTP is refused and no option changes that.
-            if (!tls && !grpc) throw new FiKeyRefusedException("FI_PLAINTEXT_FI_HOST", PlaintextFiMessage);
+            // A Future AGI host always uses TLS and no option changes that: gRPC, and HTTP on the default port, are made https.
+            if (!tls && !grpc)
+            {
+                if (!uri.IsDefaultPort) throw new FiKeyRefusedException("FI_PLAINTEXT_FI_HOST", PlaintextFiMessage);
+                WarnOnce(FutureAgiHttpWarning);
+            }
             if (!tls) { endpoint = new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = uri.IsDefaultPort ? -1 : uri.Port }.Uri.ToString(); tls = true; origin = $"https://{Comparable(uri.Host)}:{(uri.IsDefaultPort ? 443 : uri.Port)}"; }
             return new FiKeyDecision(true, true, false, true, endpoint, origin);
         }
         if (tls) return new FiKeyDecision(true, true, false, false, endpoint, origin);
         if (IsLiteralLoopback(target, uri)) return new FiKeyDecision(true, false, false, false, endpoint, origin);
-        if (!allowInsecureHttp && Environment.GetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP") != "1") throw new FiKeyRefusedException("FI_PLAINTEXT_NOT_ALLOWED", PlaintextNotAllowedMessage);
-        WarnOnce(origin);
+        if (!allowInsecureHttp)
+        {
+            var setting = Environment.GetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP")?.Trim().ToLowerInvariant();
+            if (setting is "0" or "false" or "no" or "off") throw new FiKeyRefusedException("FI_PLAINTEXT_NOT_ALLOWED", PlaintextNotAllowedMessage);
+            if (setting != "1") WarnOnce($"The trace collector address {origin} {PlaintextWarning}");
+        }
         return new FiKeyDecision(true, false, true, false, endpoint, origin);
     }
 
-    private static void WarnOnce(string origin)
+    private static void WarnOnce(string message)
     {
         lock (Gate)
         {
             if (s_warned == 1) return;
             s_warned = 1;
         }
-        try { Console.Error.WriteLine($"[traceAI] Sending Future AGI keys in plaintext to {origin} because FI_ALLOW_INSECURE_HTTP, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp is set."); } catch { }
+        try { Console.Error.WriteLine("[traceAI] " + message); } catch { }
     }
 
     /// <summary>
     /// An HTTP client for a request that carries keys: it never follows a redirect (a 3xx answer is a failed export and nothing
-    /// goes to the redirect target) and, for a plaintext request sent under the opt-in, it never uses a proxy.
+    /// goes to the redirect target) and, for a plaintext request to loopback, it uses no proxy.
     /// </summary>
     public static HttpClient CreateHttpClient(FiKeyDecision decision) => new(CreateHandler(decision), disposeHandler: true);
 
-    /// <summary>The handler behind <see cref="CreateHttpClient"/>: no redirect, and no proxy for any plaintext request that carries keys. An https request keeps the normal proxy behaviour.</summary>
+    /// <summary>The handler behind <see cref="CreateHttpClient"/>: no redirect, and no proxy for a plaintext request to loopback. Any other request keeps the normal proxy behaviour.</summary>
     internal static SocketsHttpHandler CreateHandler(FiKeyDecision decision)
     {
         var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
-        // No plaintext request that carries keys goes through a proxy, loopback or not, with or without the opt-in.
-        if (decision.Keys && !decision.Tls) handler.UseProxy = false;
+        // A proxy cannot reach the loopback of this machine.
+        if (decision.Keys && !decision.Tls && !decision.PlaintextOptIn) handler.UseProxy = false;
         return handler;
     }
 

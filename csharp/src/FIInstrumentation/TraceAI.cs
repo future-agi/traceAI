@@ -110,12 +110,14 @@ public static class TraceAI
         // Build auth headers
         var headers = BuildHeaders(options);
 
-        // The destination of the keys is decided before anything is attached to a request: loopback may be plaintext, a Future AGI host is TLS
-        // only, another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 (or the option), and the client follows no redirect.
+        // The destination of the keys is decided before anything is attached to a request: a Future AGI host is TLS only, another host may be
+        // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and the client follows no redirect.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
             ?? (options.Transport == Transport.Grpc ? Settings.GetGrpcEndpoint() : Settings.GetCollectorEndpoint());
-        var decision = FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
+        const string tracesPath = "/tracer/v1/traces";
+        var requested = options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + tracesPath;
+        var decision = FiKeyTransport.Decide(requested,
             options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
 
         // The exporter merges OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what it sends: refuse when they carry a Future AGI
@@ -135,7 +137,8 @@ public static class TraceAI
         // Add exporter based on transport
         var endpoint = options.Transport == Transport.Grpc
             ? decision.Endpoint
-            : target;
+            // The decision makes the http:// address of a Future AGI host https://.
+            : decision.Endpoint == requested ? target : decision.Endpoint[..^tracesPath.Length];
 
         if (options.Transport == Transport.Grpc)
         {
@@ -254,7 +257,7 @@ public class RegisterOptions
     public Sampler? Sampler { get; set; }
     public bool Verbose { get; set; } = true;
     public bool EnableConsoleExporter { get; set; }
-    /// <summary>Allows the Future AGI keys to go in plaintext to a self-hosted collector that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same).
+    /// <summary>Says that a self-hosted collector with an http:// address is intended, which leaves out the warning (FI_ALLOW_INSECURE_HTTP=1 does the same).
     /// Loopback needs no setting and a Future AGI host is always TLS.</summary>
     public bool AllowInsecureHttp { get; set; }
 }
