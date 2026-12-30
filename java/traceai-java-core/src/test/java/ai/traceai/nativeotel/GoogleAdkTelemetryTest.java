@@ -111,6 +111,40 @@ class GoogleAdkTelemetryTest {
         assertEquals(1, destination.shutdowns);
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void aRefusedKeyIsReplacedInErrorTextAndAKnownKeyInAllContent(boolean captureContent) {
+        String known = "adkcontentkey0123456789", formed = "sk-proj-Synthetic0123456789Synthetic0123456789";
+        ai.traceai.privacy.KnownSecrets.process().register(known);
+        Capture capture = new Capture();
+        OpenTelemetrySdk sdk = GoogleAdkTelemetry.build(CONFIG, capture, captureContent);
+        Span span = sdk.getTracer("gcp.vertex.agent").spanBuilder("call_llm").startSpan();
+        span.setAttribute("gcp.vertex.agent.llm_request", "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"my key is " + known + " keep it\"}]}]}");
+        span.setAttribute("gcp.vertex.agent.llm_response", "{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"noted " + known + "\"}]}}");
+        span.setAttribute("error.message", "401: " + formed);
+        span.setStatus(StatusCode.ERROR, "401: Incorrect API key provided: " + formed + " or " + known);
+        span.recordException(new IllegalStateException("401: " + formed, new RuntimeException("cause " + known)));
+        span.addEvent("plain", io.opentelemetry.api.common.Attributes.of(AttributeKey.stringKey("note"), "ordinary text"));
+        span.end();
+        GoogleAdkTelemetry.shutdown(sdk);
+
+        SpanData data = capture.spans.get(0);
+        String all = data.getAttributes() + " " + data.getStatus() + " " + data.getEvents();
+        assertFalse(all.contains(known), all);
+        assertFalse(all.contains(formed), all);
+        assertEquals(captureContent ? 2 : 0, data.getEvents().size());
+        if (captureContent) {
+            assertEquals("401: Incorrect API key provided: <redacted> or <redacted>", data.getStatus().getDescription());
+            assertEquals("401: <redacted>", value(data, "error.message"));
+            assertTrue(value(data, "gen_ai.input.messages").contains("my key is <redacted> keep it"));
+            assertTrue(value(data, "gen_ai.output.messages").contains("noted <redacted>"));
+            var exception = data.getEvents().get(0).getAttributes();
+            assertEquals("401: <redacted>", exception.get(AttributeKey.stringKey("exception.message")));
+            assertEquals("java.lang.IllegalStateException", exception.get(AttributeKey.stringKey("exception.type")));
+            assertTrue(exception.get(AttributeKey.stringKey("exception.stacktrace")).contains("\tat "));
+            assertEquals("ordinary text", data.getEvents().get(1).getAttributes().get(AttributeKey.stringKey("note")));
+        }
+    }
+
     @Test void mapsToolsRatherThanEmptyAdkLlmPlaceholdersAndPreservesExistingInput() {
         Capture capture = new Capture();
         OpenTelemetrySdk sdk = GoogleAdkTelemetry.build(CONFIG, capture, true);
