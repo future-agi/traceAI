@@ -32,7 +32,15 @@ test.each(cases.not_secret)("the value of $name stays readable: $value", ({ name
 
 const folder = "/home/me/my-app";
 const text = `at run (${folder}/src/index.ts:4:2)`;
-const tool = (content: unknown) => ({ "input.value": JSON.stringify({ messages: [{ role: "tool", content: JSON.stringify(content) }] }) });
+const spanContext = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1 };
+/** How one filter exports the text of two spans, one after the other. */
+const inOrder = (first: string, later: string) => {
+  const filter = privacyFilter();
+  return [first, later].map(value => filter.span({ spanContext: () => spanContext, name: "call", kind: 2, attributes: { "input.value": value },
+    startTime: [1, 0], endTime: [2, 0], duration: [1, 0], ended: true, status: { code: 1 }, resource: { attributes: {} },
+    instrumentationScope: { name: "test" }, events: [], links: [] } as any).attributes["input.value"]);
+};
+const tool = (content: unknown) => JSON.stringify({ messages: [{ role: "tool", content: JSON.stringify(content) }] });
 
 test.each([
   ["a result with the folder", { pwd: folder, files: 3 }],
@@ -40,11 +48,10 @@ test.each([
   ["a list", { pwd: [folder] }],
   ["a link", { url: `https://example.com/run?pwd=${encodeURIComponent(folder)}` }],
 ])("%s leaves the folder readable in later text", (_, content) => {
-  const filter = privacyFilter();
-  const recorded = filter.attributes(tool(content))["input.value"];
+  const [recorded, later] = inOrder(tool(content), text);
   expect(recorded).toContain("<redacted>"); // the field itself is hidden by its name
   expect(recorded).not.toContain(folder);
-  expect(filter.attributes({ "input.value": text })).toEqual({ "input.value": text });
+  expect(later).toBe(text);
   expect(getRegisteredSecrets()).toEqual([]);
 });
 
@@ -54,26 +61,28 @@ test.each([
   [{ pass_dir: "/srv/passwords" }, "see /srv/passwords/index.ts"],
   [{ SINGLE_PASS_MODE: "streaming" }, "it is streaming now"],
 ])("%j is no secret in later text", (content, later) => {
-  const filter = privacyFilter();
-  filter.attributes(tool(content));
-  expect(filter.attributes({ "input.value": later })).toEqual({ "input.value": later });
+  expect(inOrder(tool(content), later)[1]).toBe(later);
 });
 
 test.each([
-  { pwd: "synthetic-password" }, { db: { pass: "synthetic-password" } }, { pass: { value: "synthetic-password" } }, { dbPass: "synthetic-password" },
-  { pin: 81973264 }, { password: "/synthetic/password" }, { DB_PASS_WORD: "/synthetic/password" }, { secrets: { pwd: "/synthetic/password" } },
-  { mode_pass: "synthetic-password" }, { url: "https://example.com/?pwd=synthetic-password" },
-])("%j is a secret in later text", content => {
-  const filter = privacyFilter();
-  filter.attributes(tool(content));
-  expect(getRegisteredSecrets()).toHaveLength(1);
-  const [secret] = getRegisteredSecrets();
-  expect(filter.attributes({ "input.value": `sent ${secret} twice` })).toEqual({ "input.value": "sent <redacted> twice" });
+  [{ pwd: "synthetic-password" }, "synthetic-password"],
+  [{ db: { pass: "synthetic-password" } }, "synthetic-password"],
+  [{ pass: { value: "synthetic-password" } }, "synthetic-password"],
+  [{ dbPass: "synthetic-password" }, "synthetic-password"],
+  [{ pass: "synthetic/password" }, "synthetic/password"],
+  [{ pin: 81973264 }, "81973264"],
+  [{ url: "https://example.com/?pwd=synthetic-password" }, "synthetic-password"],
+  // Another word of the name says so: a path, too.
+  [{ password: "/synthetic/password" }, "/synthetic/password"],
+  [{ DB_PASS_WORD: "/synthetic/password" }, "/synthetic/password"],
+  [{ secrets: { pwd: "/synthetic/password" } }, "/synthetic/password"],
+])("%j is a secret in later text", (content, secret) => {
+  expect(inOrder(tool(content), `sent ${secret} twice`)[1]).toBe("sent <redacted> twice");
+  expect(getRegisteredSecrets()).toEqual([secret]);
 });
 
-test("a key under a name that is no secret is still found", () => {
-  const filter = privacyFilter();
-  filter.attributes(tool({ SINGLE_PASS_MODE: JSON.stringify({ api_key: "synthetic-provider-key" }), pwd: "/run?token=synthetic-token" }));
+test("a key inside a value that is no secret is still found", () => {
+  inOrder(tool({ SINGLE_PASS_MODE: JSON.stringify({ api_key: "synthetic-provider-key" }), pwd: "/run?token=synthetic-token" }), "");
   expect([...getRegisteredSecrets()].sort()).toEqual(["synthetic-provider-key", "synthetic-token"]);
 });
 

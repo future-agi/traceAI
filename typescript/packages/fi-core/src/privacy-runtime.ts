@@ -139,32 +139,15 @@ const excluded = (folded: string) => exclusions.some(({ regex, guards }) => rege
  * initialization contract protects every credential-marked environment value.
  */
 export function isCredentialName(name: string, query: boolean | "environment" = false): boolean {
-  return namesCredential(name, query, vocabulary);
-}
-function namesCredential(name: string, query: boolean | "environment", hasWord: (name: string) => boolean): boolean {
   // A name of more than limits.max_depth components is not read: it fails closed.
   if (typeof name === "string" && isPathOverBudget(name)) return true;
   const folded = normalizePrivacyName(name);
   if (query && query !== "environment" && signed.has(folded)) return true;
   // Most prose assignments and attribute names contain no credential marker
   // (a pattern or a vocabulary word). Reject those before path splitting/exclusions.
-  if (!patterns.some(pattern => folded.includes(pattern)) && !hasWord(name)) return false;
+  if (!patterns.some(pattern => folded.includes(pattern)) && !vocabulary(name)) return false;
   if (query === "environment") return true;
-  return credentialName(name, hasWord);
-}
-export const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
-/** Whether the value under a name is a secret wherever it stands, so that it is replaced in all other text too. Under a name that
- * is a credential name only because of a vocabulary word (pwd, pass, pin, ...) the word must be the last one of the name or of a
- * component of it, and the value no path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name
- * every shell gives the current folder. In recorded data a relative path under pwd is a folder as well. */
-export function isSecretValue(name: string, value: string, query: boolean | "environment" = false): boolean {
-  if (!isCredentialName(name, query)) return false;
-  if (namesCredential(name, query, () => false)) return true;
-  if (PATH_START.test(value)) return false;
-  return components(name).some(part => {
-    const last = part.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
-    return vocabulary(last) && (query === "environment" || !/pwd$/i.test(last) || !/[\\/]/.test(value));
-  });
+  return credentialName(name);
 }
 /** Compatibility/test inventory, not a second recognition list. */
 export const CREDENTIAL_HEADERS: readonly string[] = Object.freeze([...catalog.credentials.seed_names]);
@@ -844,24 +827,39 @@ function vocabulary(name: string): boolean {
   }
   return false;
 }
-const markedName = (name: string, hasWord = vocabulary) => { const folded = normalizePrivacyName(name); return patterns.some(pattern => folded.includes(pattern)) || hasWord(name); };
+const markedName = (name: string) => { const folded = normalizePrivacyName(name); return patterns.some(pattern => folded.includes(pattern)) || vocabulary(name); };
 /** The catalog's credential name rule, path budget included: patterns, exclusions and vocabulary words per component, then on
  * the whole name. Throws PrivacyPathBudget for a name of more than max_depth components. */
-function credentialName(name: string, hasWord = vocabulary): boolean {
+function credentialName(name: string): boolean {
   pathBudget(name);
-  if (!markedName(name, hasWord)) return false;
+  if (!markedName(name)) return false;
   const context: string[] = [];
   let exempt = false;
   for (const part of components(name)) {
     const folded = normalizePrivacyName(part);
     context.push(folded);
     if (javaExcluded(folded) || contextual.some(regex => regex.test(context.join(".")))) exempt = true;
-    else if (patterns.some(pattern => folded.includes(pattern)) || hasWord(part)) return true;
+    else if (patterns.some(pattern => folded.includes(pattern)) || vocabulary(part)) return true;
   }
   if (exempt) return false;
   return !javaExcluded(normalizePrivacyName(name));
 }
 const queryName = (name: string) => signed.has(normalizePrivacyName(name)) || credentialName(name);
+export const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
+/** Whether the value under a name is a secret wherever it stands, so that it is replaced in all other text too. Under a name that
+ * is a credential name only because of a vocabulary word (pwd, pass, pin, ...) the word must be the last one of the name or of a
+ * component of it, and the value no path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name
+ * every shell gives the current folder. In recorded data a relative path under pwd is a folder as well. */
+export function isSecretValue(name: string, value: string, query: boolean | "environment" = false): boolean {
+  if (!isCredentialName(name, query)) return false;
+  const folded = normalizePrivacyName(name);
+  if (isPathOverBudget(name) || patterns.some(pattern => folded.includes(pattern)) || query === true && signed.has(folded)) return true;
+  if (PATH_START.test(value)) return false;
+  return components(name).some(part => {
+    const last = part.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
+    return vocabulary(last) && (query === "environment" || !/pwd$/i.test(last) || !/[\\/]/.test(value));
+  });
+}
 
 const PAIR_NAME_CHARS = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-[]");
 const PAIR_NAME_START = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_");
