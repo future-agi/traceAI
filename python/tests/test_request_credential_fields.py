@@ -283,6 +283,7 @@ def test_everything_else_is_recorded_byte_for_byte(value):
         {"messages": [], "env": {"language": "en"}, "cookies": ["oat", "almond"], "token": "NOUN", "secret": "a surprise"},
         {"prompt": "Summarize this table", "table": {"headers": ["Name", "Age"], "rows": [["Ann", 3]], "credentials": "MD"}},
         {"model": "m", "messages": [], "headers": ["name", "born"], "table": {"headers": ["a"], "env": {"b": "c"}}},
+        {"messages": [["user", "Where?"]], "data_sources": [{"name": "crm", "token": "NOUN", "auth": "none", "headers": {"From": "Ann"}}], "auth": "none"},
         {"question": "Where?", "data_sources": [{"name": "crm", "token": "NOUN"}], "auth": "none", "lm": "large", "connector": {"type": "connector", "token": "a"}},
     ],
 )

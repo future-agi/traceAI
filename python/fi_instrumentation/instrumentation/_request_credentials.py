@@ -33,8 +33,6 @@ _CONNECTIONS = frozenset({
     "additionalbodyparameters", "additionalkwargs", "asyncclientargs", "clientargs", "clientkwargs", "exaaisearch", "extrabody",
     "httpoptions", "lm", "mcpservers", "parallelaisearch", "requestoptions", "streamablehttptransport", "wolframsettings",
 })
-# The same as a member of a request. In other data they are ordinary words.
-_CONNECTIONS_OF_A_REQUEST = frozenset({"datasources", "headers"})
 # Hidden only as a direct member of a request, a tool server or one of _CONNECTIONS. Elsewhere they are
 # ordinary words: the headers of a mail or of a table.
 _OPTIONS_OF_A_CONNECTION = frozenset({"headers", "cookies", "env"})
@@ -255,7 +253,7 @@ def _clean_fields(fields: Dict[str, Any], names: int, connection: int, depth: in
             servers = list(field.values())
             hidden = _clean(servers, _ALL_LEVELS, _SERVER, depth + 1)
             cleaned[name] = field if hidden is servers else dict(zip(field, hidden))
-        elif folded in _CONNECTIONS or (names and folded in _CONNECTIONS_OF_A_REQUEST):
+        elif folded in _CONNECTIONS or (names and folded == "headers") or (names >= _ALL_NAMES and folded == "datasources"):
             cleaned[name] = _clean(field, _ALL_LEVELS, _connection_in(folded), depth + 1)
         elif folded == "kwargs":
             # More arguments of the same call, or all of them.
