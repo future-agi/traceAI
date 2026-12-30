@@ -7,6 +7,9 @@ import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.URI;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -16,15 +19,18 @@ import java.util.logging.Logger;
  * Says in the log why spans did not reach the collector.
  *
  * <p>The lines go to {@code java.util.logging}, as those of the OpenTelemetry exporters do, so they also show in an
- * application without an SLF4J provider. They name the collector's scheme, host and port, never its path and never a
- * header; a known secret is replaced. After five lines in one minute, one line a minute is written.</p>
+ * application without an SLF4J provider. They name the collector's scheme, host and port, and the message it sent with a
+ * refusal, never the path of the address and never a header; a known secret is replaced. As in those exporters, after five
+ * lines in one minute one line a minute is written.</p>
  */
 final class ExportFailureLog {
     private static final Logger LOG = Logger.getLogger(KeyedOtlpSpanExporter.class.getName());
     private static final long MINUTE = TimeUnit.MINUTES.toNanos(1);
+    private static final int MAX_MESSAGE = 1000;
     private final String collector;
     private int limit = 5, written;
     private long minuteStart = System.nanoTime();
+    private boolean closed;
 
     ExportFailureLog(URI endpoint) {
         this.collector = endpoint.getScheme() + "://" + endpoint.getRawAuthority();
@@ -49,10 +55,67 @@ final class ExportFailureLog {
             + (cause instanceof ConnectException ? "Failed to connect to " + collector + " (" + error + ")" : error + ". Collector: " + collector), clean ? cause : null);
     }
 
-    /** The collector answered, but did not accept the spans. */
-    void rejected(int status) {
+    /** The collector answered, but did not accept the spans; {@code answer} is the body it sent. */
+    void rejected(int status, byte[] answer) {
+        String message = shown(statusMessage(answer));
         write(Level.WARNING, "Server responded with HTTP status code " + status
-            + (status >= 300 && status < 400 ? ", a redirect, which is not followed" : "") + ". Collector: " + collector, null);
+            + (status >= 300 && status < 400 ? ", a redirect, which is not followed" : "")
+            + (message.isEmpty() ? "" : ". Error message: " + message) + ". Collector: " + collector, null);
+    }
+
+    /** TraceAI stops waiting for an answer. How the request ends after this line is not written any more. */
+    void unanswered() {
+        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, no answer until TraceAI was shut down. Collector: " + collector, null);
+        synchronized (this) { closed = true; }
+    }
+
+    /**
+     * The message (field 2) of a {@code google.rpc.Status} in protobuf, which a collector sends with a refusal. Empty when the
+     * answer is something else, such as text, JSON or a page of a proxy.
+     */
+    private static String statusMessage(byte[] answer) {
+        ByteBuffer in = ByteBuffer.wrap(answer);
+        try {
+            while (in.hasRemaining()) {
+                long tag = varint(in);
+                switch ((int) tag & 7) {
+                    case 0 -> varint(in);
+                    case 1 -> in.getLong();
+                    case 5 -> in.getInt();
+                    case 2 -> {
+                        long length = varint(in);
+                        if (length < 0) return "";
+                        if (length > in.remaining()) {
+                            // Only the first bytes of an answer are read. The start of a long message is still shown; the end of what
+                            // was read, which could hold a part of a secret, is far behind what is shown.
+                            if (tag >>> 3 != 2 || in.remaining() < 32 * MAX_MESSAGE) return "";
+                            length = in.remaining();
+                        }
+                        byte[] value = new byte[(int) length];
+                        in.get(value);
+                        if (tag >>> 3 == 2) return new String(value, StandardCharsets.UTF_8);
+                    }
+                    default -> { return ""; }
+                }
+            }
+        } catch (BufferUnderflowException notAStatus) { return ""; }
+        return "";
+    }
+
+    private static long varint(ByteBuffer in) {
+        long value = 0;
+        for (int shift = 0; ; shift += 7) {
+            byte next = in.get();
+            value |= (long) (next & 0x7f) << shift;
+            if (next >= 0 || shift == 63) return value;
+        }
+    }
+
+    /** Text of another server as one short line without a known secret. */
+    private static String shown(String text) {
+        KnownSecrets.Snapshot known = KnownSecrets.process().snapshot();
+        if (known.isUnavailable()) return "";
+        return known.cap(known.scrub(text), MAX_MESSAGE).replaceAll("[\\s\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+", " ").trim();
     }
 
     /** Each exception of the chain with its message: the JDK client's own exceptions often have none. */
@@ -71,14 +134,21 @@ final class ExportFailureLog {
     }
 
     private void write(Level level, String reason, Throwable failure) {
-        boolean lastOfMany;
+        boolean tooMany = false;
         synchronized (this) {
+            if (closed) return;
             long now = System.nanoTime();
             if (now - minuteStart >= MINUTE) { minuteStart = now; written = 0; }
-            if (written >= limit) return;
-            lastOfMany = ++written == 5;
-            if (lastOfMany) limit = 1;
+            if (written == limit) {
+                if (limit == 1) return;
+                tooMany = true;
+                limit = 1;
+                written = 0;
+                minuteStart = now;
+            }
+            written++;
         }
-        LOG.log(level, "Failed to export spans. " + reason + (lastOfMany ? ". From now on one such line is written a minute" : ""), failure);
+        if (tooMany) LOG.log(level, "Too many log messages detected. Will only log once per minute from now on.");
+        LOG.log(level, "Failed to export spans. " + reason, failure);
     }
 }
