@@ -350,7 +350,10 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     const metadataKnown = metadataSecrets(callerMetadata);
     seedSecrets(process.env, metadataKnown);
     if (endpoint === undefined) {
-      super({ url: "http://localhost" }); // Never dialled: export() does not reach the OTLP exporter.
+      // Never dialled: export() does not reach the OTLP exporter. Nothing of the caller's is handed over, and the
+      // decision is made as for any other target.
+      const { metadata } = decide({ target: "http://localhost", transport: "grpc" });
+      super({ url: "http://localhost", metadata });
       this.off = true;
       this.verbose = verbose;
       this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, {}, metadataKnown);
@@ -427,8 +430,9 @@ function getEnvVerbose(): boolean | undefined {
  * exporter option; both may be given only when they name the same host and port, and the error names neither.
  */
 function resolveTarget(options: { endpoint?: unknown; url?: unknown }, grpcTransport: boolean): string | undefined {
-  const endpoint = typeof options.endpoint === "string" ? options.endpoint : undefined;
-  const url = typeof options.url === "string" ? options.url : undefined;
+  // A blank text counts as not given.
+  const endpoint = typeof options.endpoint === "string" && options.endpoint.trim() ? options.endpoint : undefined;
+  const url = typeof options.url === "string" && options.url.trim() ? options.url : undefined;
   if (endpoint !== undefined && url !== undefined && endpoint !== url && !sameEndpointTarget(endpoint, url, grpcTransport ? "grpc" : "http")) {
     throw new Error("Conflicting exporter options: endpoint and url name different targets. Pass only one of them.");
   }
@@ -445,12 +449,12 @@ function decide(request: Omit<FiRequest, "envRoute">): FiDecision {
 /**
  * The gRPC endpoint of the environment, else the Future AGI cloud's when no other host is named. Undefined when
  * neither gRPC variable is set and an HTTP address names another host: the gRPC address of that host is not
- * known, and its spans and keys must not go to another host.
+ * known, and its spans and keys must not go to another host. A blank variable counts as not set.
  */
 function getEnvGrpcCollectorEndpoint(): string | undefined {
   // Kept as written: an http:// prefix is a plaintext request and goes through the same decision as any other target.
-  return getEnv("FI_GRPC_COLLECTOR_ENDPOINT") ??
-         getEnv("FI_GRPC_URL") ??
+  return getEnv("FI_GRPC_COLLECTOR_ENDPOINT")?.trim() ||
+         getEnv("FI_GRPC_URL")?.trim() ||
          (otherHost() === undefined ? DEFAULT_FI_GRPC_COLLECTOR_BASE_URL : undefined);
 }
 
@@ -458,7 +462,7 @@ function getEnvGrpcCollectorEndpoint(): string | undefined {
 function otherHost(): { variables: string; host: string } | undefined {
   const addresses: Array<[string, string]> = [["FI_BASE_URL", "FI_BASE_URL or FI_TRACES_URL"], ["FI_TRACES_URL", "FI_BASE_URL or FI_TRACES_URL"]];
   // Read by the HTTP exporter only without FI_BASE_URL.
-  if (getEnv("FI_BASE_URL") === undefined) addresses.push(["FI_COLLECTOR_ENDPOINT", "FI_COLLECTOR_ENDPOINT"]);
+  if (!getEnv("FI_BASE_URL")?.trim()) addresses.push(["FI_COLLECTOR_ENDPOINT", "FI_COLLECTOR_ENDPOINT"]);
   for (const [name, variables] of addresses) {
     const address = getEnv(name)?.trim();
     if (!address) continue;

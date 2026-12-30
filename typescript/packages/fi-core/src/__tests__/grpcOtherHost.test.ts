@@ -68,7 +68,20 @@ test("the exporter classes follow the same rule", async () => {
   expect(warnings).toHaveLength(1);
 });
 
-test.each([{}, { FI_BASE_URL: "" }, { FI_BASE_URL: "https://api.futureagi.com" }, { FI_BASE_URL: "https://API.futureagi.com./", FI_TRACES_URL: " " }])(
+test("a blank FI_BASE_URL does not hide another host in FI_COLLECTOR_ENDPOINT", async () => {
+  Object.assign(process.env, { FI_BASE_URL: "", FI_COLLECTOR_ENDPOINT: "https://collector-g.test.invalid/v1/traces" });
+  expect(await application()).toBe(true);
+  expect(asked).toEqual([]);
+  expect(warnings).toHaveLength(1);
+});
+
+test("a blank or null endpoint counts as not given", async () => {
+  for (const endpoint of ["", " ", null]) await application({ endpoint });
+  expect([...new Set(asked)]).toEqual(["grpc.futureagi.com"]);
+  expect(warnings).toEqual([]);
+});
+
+test.each([{}, { FI_BASE_URL: "" }, { FI_GRPC_URL: "" }, { FI_GRPC_COLLECTOR_ENDPOINT: " ", FI_GRPC_URL: " " }, { FI_BASE_URL: "https://api.futureagi.com" }, { FI_BASE_URL: "https://API.futureagi.com./", FI_TRACES_URL: " " }])(
   "with no other host named (%j) the target stays the Future AGI gRPC endpoint", async env => {
     Object.assign(process.env, env);
     await application();

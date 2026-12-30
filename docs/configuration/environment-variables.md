@@ -19,7 +19,7 @@ export FI_SECRET_KEY="your-secret-key"
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FI_BASE_URL` | `https://api.futureagi.com` | HTTP collector endpoint |
-| `FI_GRPC_URL` | `https://grpc.futureagi.com` | gRPC collector endpoint |
+| `FI_GRPC_URL` | `https://grpc.futureagi.com` | gRPC collector endpoint. In TypeScript, set it when `FI_BASE_URL` or `FI_TRACES_URL` names a host other than `api.futureagi.com`: there is no default then, and nothing is sent over gRPC |
 | `FI_COLLECTOR_ENDPOINT` | - | Full collector URL (overrides FI_BASE_URL) |
 | `FI_GRPC_COLLECTOR_ENDPOINT` | - | Full gRPC collector URL |
 
