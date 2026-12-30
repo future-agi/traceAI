@@ -6,6 +6,7 @@ import { redact, redactStructured } from "@traceai/agent-core/privacy";
 import type { ResolvedConfig, UsageInput } from "@traceai/agent-core";
 import { goosePaths } from "./paths.js";
 
+const MAX_SUB_AGENTS = 32;
 export interface Row {
   id: number;
   message_id: string;
@@ -201,13 +202,64 @@ export function hasTerminalResponse(rows: Row[]): boolean {
   );
 }
 
-/** Only persisted provider-response records own billing. Agent/session totals are never added. */
-export async function exportTurn(
-  config: ResolvedConfig,
-  session: string,
-  state: SessionState,
-  rows: Row[],
-) {
+/** One conversation of the turn: the user's, or that of a sub-agent below the tool call that started it. */
+interface Conversation {
+  parsed: ReturnType<typeof parseRows>;
+  generations: ReturnType<typeof parseRows>;
+  /** Input of the next generation: the prompt, then each tool result. */
+  input?: string;
+  /** Prefix of span IDs; empty for the user's conversation. */
+  key: string;
+  parentId?: string;
+}
+function conversation(rows: Row[], key: string): Conversation {
+  const parsed = parseRows(rows);
+  return {
+    parsed,
+    key,
+    generations: parsed.filter((r) => r.role === "assistant" && r.meta.inference),
+  };
+}
+/** The session that Goose names in the result of a finished delegation. */
+function delegatedTo(part: any): string | undefined {
+  const id = part.toolResult?.value?._meta?.subagent_session_id;
+  return part.type === "toolResponse" && validSession(id) ? id : undefined;
+}
+/** Conversations of the sub-agents that this turn started, by session; also those of their sub-agents. */
+async function subAgents(
+  root: Conversation,
+  start: number,
+): Promise<{ found: Map<string, Conversation>; missing: boolean }> {
+  const found = new Map<string, Conversation>();
+  let missing = false;
+  const wanted = (c: Conversation) =>
+    c.parsed.flatMap((r) => r.parts).flatMap((p: any) => delegatedTo(p) ?? []);
+  const queue = wanted(root);
+  if (!queue.length) return { found, missing };
+  const db = await openTranscript();
+  try {
+    for (const id of queue) {
+      if (found.has(id)) continue;
+      if (found.size >= MAX_SUB_AGENTS) return { found, missing: true };
+      try {
+        const row = db.prepare("SELECT session_type FROM sessions WHERE id = ?").get(id);
+        if (row?.session_type !== "sub_agent") throw new Error("NOT_A_SUB_AGENT");
+        const rows = readRows(db, id);
+        // A later turn can name a sub-agent again. Its calls belong to the turn that started it.
+        if (!rows.length || (rows[0].created_timestamp + 1) * 1000 <= start) continue;
+        const child = conversation(rows, `${contentHash(id)}-`);
+        found.set(id, child);
+        queue.push(...wanted(child));
+      } catch {
+        missing = true;
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return { found, missing };
+}
+function parseRows(rows: Row[]) {
   const parsed = rows.map((r) => ({
     ...r,
     parts: JSON.parse(r.content_json),
@@ -230,6 +282,17 @@ export async function exportTurn(
     )
   )
     throw new Error("UNQUALIFIED_TRANSCRIPT_SCHEMA");
+  return parsed;
+}
+/** Only persisted provider-response records own billing. Agent/session totals are never added. */
+export async function exportTurn(
+  config: ResolvedConfig,
+  session: string,
+  state: SessionState,
+  rows: Row[],
+) {
+  const root = conversation(rows, "");
+  const { parsed, generations } = root;
   const prompt = parsed.find(
     (r) =>
       r.role === "user" &&
@@ -241,11 +304,14 @@ export async function exportTurn(
           (!state.promptHash || contentHash(p.text) === state.promptHash),
       ),
   );
-  const generations = parsed.filter(
-    (r) => r.role === "assistant" && r.meta.inference,
-  );
-  const detailCount = generations.reduce((n, row) => n + 1 + (row.meta.usage?.isCompaction ? 1 : 0)
-    + row.parts.filter((part: any) => part.type === "toolRequest").length, 0);
+  const { found, missing } = await subAgents(root, state.start).catch(() => ({
+    found: new Map<string, Conversation>(),
+    missing: true,
+  }));
+  const conversations = [root, ...found.values()];
+  const allGenerations = conversations.flatMap((c) => c.generations);
+  const detailCount = allGenerations.reduce((n, row) => n + 1 + (row.meta.usage?.isCompaction ? 1 : 0)
+    + row.parts.filter((part: any) => part.type === "toolRequest").length, found.size);
   const aggregateOnly = detailCount > 240;
   // Only a confirmed, unchanged Stop boundary owns the turn's end time.
   // Delivery on the next prompt must not include the user's idle time.
@@ -279,7 +345,7 @@ export async function exportTurn(
         : "incomplete";
   if (aggregateOnly) {
     const totals: UsageInput = { cacheInInput: true, reasoningInOutput: true };
-    for (const row of generations) {
+    for (const row of allGenerations) {
       const counters = usage(row.meta.usage);
       for (const field of ["input", "output", "cacheRead", "cacheWrite", "reasoning", "costUsd"] as const)
         if (counters?.[field] !== undefined) totals[field] = (totals[field] ?? 0) + counters[field]!;
@@ -289,12 +355,15 @@ export async function exportTurn(
     await tracer.shutdown();
     return;
   }
-  let input = prompt ? text(prompt.parts) : undefined;
+  if (missing) turn.gap("SUB_AGENT_MISSING");
+  root.input = prompt ? text(prompt.parts) : undefined;
   let children = 0;
-  for (const row of generations) {
+  for (const [scope, row] of conversations.flatMap((c) =>
+    c.generations.map((r) => [c, r] as const),
+  )) {
     children++;
     const inference = row.meta.inference;
-    const id = `model-${messageKey(row)}`;
+    const id = `${scope.key}model-${messageKey(row)}`;
     // Goose persists second-resolution message timestamps, not OTLP start/end IDs.
     // Do not present this as native request timing or a full model-context capture.
     const at = Math.max(
@@ -303,13 +372,14 @@ export async function exportTurn(
     );
     const model = turn.child({
       id,
+      parentId: scope.parentId,
       kind: "llm",
       name: "generation",
       model: inference.resolvedModel || inference.requestedModel,
       provider: inference.provider,
       fidelity: "recorded-request",
       sourceTiming: "message-interval",
-      input,
+      input: scope.input,
       startTime: at,
     });
     model.end({
@@ -335,7 +405,7 @@ export async function exportTurn(
       children++;
       turn
         .child({
-          id: `compaction-${messageKey(row)}`,
+          id: `${scope.key}compaction-${messageKey(row)}`,
           kind: "compaction",
           parentId: id,
           fidelity: "reconstructed-message",
@@ -346,9 +416,12 @@ export async function exportTurn(
     for (const part of Array.isArray(row.parts) ? row.parts : []) {
       if (part.type !== "toolRequest" || typeof part.id !== "string") continue;
       const source = part.toolCall;
-      const response = parsed
-        .flatMap((r) => (Array.isArray(r.parts) ? r.parts : []))
-        .find((p: any) => p.type === "toolResponse" && p.id === part.id);
+      const answer = scope.parsed.find((r) =>
+        r.parts.some((p: any) => p.type === "toolResponse" && p.id === part.id),
+      );
+      const response = answer?.parts.find(
+        (p: any) => p.type === "toolResponse" && p.id === part.id,
+      );
       const result = response?.toolResult;
       const timing = state.tools[contentHash(part.id)];
       const failed =
@@ -357,15 +430,23 @@ export async function exportTurn(
         result?.status === "error" ||
         result?.value?.isError === true;
       // The terminal cancellation owns the root outcome; individual tool failures
-      // and unfinished tools keep their own statuses without replacing it.
-      if (!state.interrupted) {
+      // and unfinished tools keep their own statuses without replacing it. What fails
+      // inside a sub-agent reaches the turn only through the result of the delegation.
+      if (!state.interrupted && scope === root) {
         if (failed) outcome = "error";
         else if (!response && outcome !== "error") outcome = "incomplete";
       }
       const toolStart = timing?.start ?? at;
+      // Goose runs no tool hooks for a sub-agent; its answer's timestamp ends the call.
+      const toolEnd =
+        timing?.end ??
+        (scope === root || !answer
+          ? endedAt
+          : Math.max(at, Math.min(endedAt, answer.created_timestamp * 1000)));
+      const toolId = `${scope.key}tool-${messageKey(row)}-${contentHash(part.id)}`;
       children++;
       const tool = turn.child({
-        id: `tool-${messageKey(row)}-${contentHash(part.id)}`,
+        id: toolId,
         parentId: id,
         kind: "tool",
         toolCallId: part.id,
@@ -384,11 +465,33 @@ export async function exportTurn(
       tool.end({
         output,
         outcome: failed ? "error" : response ? "success" : "incomplete",
-        endTime: timing?.end ?? endedAt,
+        endTime: toolEnd,
       });
+      const child = found.get((response && delegatedTo(response)) ?? "");
+      if (child && !child.parentId) {
+        const task = child.parsed.find((r) => r.role === "user" && r.meta.userVisible);
+        child.parentId = `${child.key}agent`;
+        child.input = task && text(task.parts);
+        children++;
+        turn
+          .child({
+            id: child.parentId,
+            parentId: toolId,
+            kind: "agent",
+            name: "subagent",
+            input: child.input,
+            startTime: toolStart,
+            fidelity: "reconstructed-message",
+          })
+          .end({
+            output,
+            outcome: failed ? "error" : "success",
+            endTime: toolEnd,
+          });
+      }
       // Privacy applies before content crosses span boundaries, including successful
       // tool envelopes that carry isError=true.
-      input =
+      scope.input =
         config.hideOutputs || (failed && config.hideErrorDetails)
           ? undefined
           : output;
