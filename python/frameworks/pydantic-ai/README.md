@@ -26,7 +26,7 @@ print(result.output)
 
 ## Features
 
-- **Agent Run Tracing**: Automatic tracing for `run()`, `run_sync()`, and `run_stream()` methods
+- **Agent Run Tracing**: Automatic tracing for `run()`, `run_sync()`, `run_stream()`, and `iter()` methods
 - **Tool Call Tracking**: Traces tool function executions with inputs and outputs
 - **Model Attribution**: Automatic detection of model provider (OpenAI, Anthropic, Google, etc.)
 - **Usage Metrics**: Token usage tracking (input, output, total)
@@ -302,7 +302,7 @@ except Exception as e:
 |-----------|-------------|
 | `pydantic_ai.span_kind` | Type of span (agent_run, tool_call, stream) |
 | `pydantic_ai.run.id` | Unique identifier for the run |
-| `pydantic_ai.run.method` | Method used (run, run_sync, run_stream) |
+| `pydantic_ai.run.method` | Method used (run, run_sync, run_stream, iter) |
 | `pydantic_ai.run.prompt` | Input prompt |
 | `pydantic_ai.run.result` | Output result |
 | `pydantic_ai.run.is_structured` | Whether output is structured |

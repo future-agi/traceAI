@@ -9,6 +9,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, Optional, TypeVar, Union
 
@@ -160,6 +161,45 @@ def _parent_run_context():
 
 
 _ACTIVE_USAGE: ContextVar[Any] = ContextVar("pydantic_ai_operation_usage", default=None)
+
+# run() and run_stream() enter their agent's iter() once. That entry belongs to the
+# span the outer method already has.
+_ITER_OWNER: ContextVar[Optional[list]] = ContextVar("pydantic_ai_iter_owner", default=None)
+
+
+@contextmanager
+def _owns_iter(agent):
+    owner = [agent]
+    _ITER_OWNER.set(owner)
+    try:
+        yield
+    finally:
+        owner.clear()
+
+
+def _is_owned_iter(agent):
+    """Whether run() or run_stream() of this agent is the caller. True once per run."""
+    owner = _ITER_OWNER.get()
+    if not owner or owner[0] is not agent:
+        return False
+    owner.clear()
+    return True
+
+
+@contextmanager
+def _active_operation(operation):
+    """Make the current span the parent of a streamed run's model and tool spans.
+
+    SDKs with a no-op tracer replace the current span, see _parent_run_context().
+    """
+    operation.context = context_api.get_current()
+    token = _ACTIVE_USAGE.set(operation)
+    try:
+        yield
+    finally:
+        # A stream may be closed from another task, whose context never held the token.
+        with suppress(ValueError):
+            _ACTIVE_USAGE.reset(token)
 
 
 def wrap_legacy_usage_incr(original):
@@ -326,7 +366,8 @@ def wrap_agent_run(
         if method_name == "run" and _SYNC_DELEGATION.get() is self:
             token = _SYNC_DELEGATION.set(None)
             try:
-                return await original_method(self, *args, **kwargs)
+                with _owns_iter(self):
+                    return await original_method(self, *args, **kwargs)
             finally:
                 _SYNC_DELEGATION.reset(token)
 
@@ -345,7 +386,8 @@ def wrap_agent_run(
             try:
                 usage_token = _ACTIVE_USAGE.set(operation_usage)
                 try:
-                    result = await original_method(self, *args, **kwargs)
+                    with _owns_iter(self):
+                        result = await original_method(self, *args, **kwargs)
                 finally:
                     _ACTIVE_USAGE.reset(usage_token)
 

@@ -16,7 +16,9 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
 from ._agent_wrapper import (
+    _active_operation,
     _OperationUsage,
+    _owns_iter,
     _record_output_value,
     _record_usage,
     _run_attributes,
@@ -26,6 +28,7 @@ from ._agent_wrapper import (
 from ._attributes import PydanticAIAttributes, PydanticAISpanKind
 from ._privacy import _PydanticTraceConfig
 from ._execution_wrappers import wrap_model_request, wrap_tool_call
+from ._iter_wrapper import wrap_agent_iter
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -39,7 +42,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
     """OpenTelemetry Instrumentor for Pydantic AI.
 
     This instrumentor provides comprehensive tracing for Pydantic AI including:
-    - Agent run execution (run, run_sync, run_stream)
+    - Agent run execution (run, run_sync, run_stream, iter)
     - Tool function calls
     - Model requests with usage tracking
     - Structured output validation
@@ -178,6 +181,10 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         if hasattr(Agent, "run_stream"):
             Agent.run_stream = self._wrap_run_stream(Agent.run_stream)
 
+        if hasattr(Agent, "iter"):
+            self._original_methods["iter"] = Agent.iter
+            Agent.iter = wrap_agent_iter(Agent.iter, self._tracer, capture_legacy)
+
         self._patch_execution_methods()
 
         # Also patch in any modules that have already imported Agent
@@ -290,7 +297,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
                 attributes=attributes,
                 record_exception=False,
                 set_status_on_exception=False,
-            ) as span:
+            ) as span, _active_operation(_OperationUsage(kwargs.get("usage"))), _owns_iter(self):
                 try:
                     # Retain the original manager and its exit/suppression
                     # rules, including factories that return awaitable managers.
