@@ -372,7 +372,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     
     this.verbose = verbose;
     this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, { ...callerStrings, ...headers }, metadataKnown);
-    this.queue = new SendQueue((spans, done) => super.export(this.sanitize(spans), done), restOptions.concurrencyLimit);
+    this.queue = new SendQueue((spans, done) => super.export(this.sanitize(spans), done), restOptions.concurrencyLimit, restOptions.timeoutMillis);
     markQueued(this);
     privacyDestinations.add(this);
 
@@ -387,7 +387,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   }
 
   async forceFlush(): Promise<void> {
-    await this.queue.idle();
+    await this.queue.flush();
     return super.forceFlush();
   }
 
@@ -546,7 +546,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     this.queue.export(spans, callback);
   }
   async forceFlush(): Promise<void> {
-    await this.queue.idle();
+    await this.queue.flush();
     return super.forceFlush();
   }
   async shutdown(): Promise<void> {

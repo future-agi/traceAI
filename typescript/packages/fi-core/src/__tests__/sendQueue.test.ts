@@ -2,7 +2,7 @@
 import * as http from "http";
 import { AddressInfo } from "net";
 import * as grpc from "@grpc/grpc-js";
-import { context } from "@opentelemetry/api";
+import { context, createContextKey } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { ExportResult, ExportResultCode, isTracingSuppressed } from "@opentelemetry/core";
 import { BasicTracerProvider, ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
@@ -33,12 +33,24 @@ async function collector(answerAfterMs = 0): Promise<Collector> {
       for (const resource of JSON.parse(Buffer.concat(body).toString()).resourceSpans)
         for (const scope of resource.scopeSpans) for (const span of scope.spans) seen.names.push(span.name);
       res.writeHead(200, { "content-type": "application/json" }).end("{}");
-    }, answerAfterMs));
+    }, answerAfterMs).unref());
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   seen.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   seen.close = () => { server.closeAllConnections(); return new Promise(resolve => server.close(() => resolve())); };
   return seen;
+}
+/** A gRPC collector with the usual limit of 4 MiB for a request; FI_GRPC_URL names it. */
+async function grpcCollector(answerAfterMs: number): Promise<{ sent: Buffer[]; close(): void }> {
+  const server = new grpc.Server();
+  const bytes = (value: Buffer) => value;
+  const sent: Buffer[] = [];
+  server.addService({ export: { path: "/opentelemetry.proto.collector.trace.v1.TraceService/Export", requestStream: false, responseStream: false,
+    requestSerialize: bytes, requestDeserialize: bytes, responseSerialize: bytes, responseDeserialize: bytes } } as any,
+  { export: (call: any, done: any) => { setTimeout(() => { sent.push(call.request); done(null, Buffer.alloc(0)); }, answerAfterMs); } });
+  const port = await new Promise<number>((resolve, reject) => server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, bound) => (error ? reject(error) : resolve(bound))));
+  process.env.FI_GRPC_URL = `http://127.0.0.1:${port}`;
+  return { sent, close: () => server.forceShutdown() };
 }
 const names = (count: number) => Array.from({ length: count }, (_, i) => `span ${i}`);
 const inOrder = (list: string[]) => [...list].sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)));
@@ -81,24 +93,108 @@ describe("spans that end together, register() without options", () => {
   });
 
   test("over gRPC", async () => {
-    let calls = 0;
-    const server = new grpc.Server();
-    const bytes = (value: Buffer) => value;
-    const sent: Buffer[] = [];
-    server.addService({ export: { path: "/opentelemetry.proto.collector.trace.v1.TraceService/Export", requestStream: false, responseStream: false,
-      requestSerialize: bytes, requestDeserialize: bytes, responseSerialize: bytes, responseDeserialize: bytes } } as any,
-    { export: (call: any, done: any) => { calls += 1; sent.push(call.request); setTimeout(() => done(null, Buffer.alloc(0)), 20); } });
-    const port = await new Promise<number>((resolve, reject) => server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, bound) => (error ? reject(error) : resolve(bound))));
-    process.env.FI_GRPC_URL = `http://127.0.0.1:${port}`;
+    const { sent, close } = await grpcCollector(20);
     const provider = register({ projectName: "burst", transport: Transport.GRPC, setGlobalTracerProvider: false });
     for (let i = 0; i < 1_000; i += 1) provider.getTracer("burst").startSpan(`grpc-span-${String(i).padStart(4, "0")};`).end();
     await provider.forceFlush();
     const arrived = Buffer.concat(sent).toString("latin1").match(/grpc-span-\d{4};/g) ?? [];
     expect(new Set(arrived).size).toBe(1_000);
     expect(arrived).toHaveLength(1_000);
-    expect(calls).toBeLessThan(100);
+    expect(sent.length).toBeLessThan(100);
     await provider.shutdown();
-    server.forceShutdown();
+    close();
+  });
+
+  test("large texts that are not Latin fit into the 4 MiB that a gRPC collector takes", async () => {
+    const { sent, close } = await grpcCollector(5);
+    const provider = register({ projectName: "burst", transport: Transport.GRPC, setGlobalTracerProvider: false });
+    // 30 are sent alone; the others would be one request of 4.8 MB.
+    for (let i = 0; i < 62; i += 1) provider.getTracer("burst").startSpan(`grpc-span-${String(i).padStart(4, "0")};`, { attributes: { text: "漢".repeat(50_000) } }).end();
+    await provider.forceFlush();
+    expect(Buffer.concat(sent).toString("latin1").match(/grpc-span-\d{4};/g)).toHaveLength(62);
+    await provider.shutdown();
+    close();
+  });
+});
+
+describe("forceFlush()", () => {
+  const setups = [["HTTP", {}], ["HTTP, batch: true", { batch: true }], ["gRPC", { transport: Transport.GRPC }], ["gRPC, batch: true", { transport: Transport.GRPC, batch: true }]] as const;
+  async function application(options: object, answerAfterMs: number) {
+    const target = "transport" in options ? await grpcCollector(answerAfterMs) : await collector(answerAfterMs);
+    if ("url" in target) process.env.FI_BASE_URL = target.url;
+    const provider = register({ projectName: "flush", setGlobalTracerProvider: false, ...options });
+    let ended = 0;
+    return {
+      provider,
+      end: () => { provider.getTracer("flush").startSpan(`flush ${ended++};`).end(); },
+      ended: () => ended,
+      /** How many of the first spans have arrived. */
+      arrived: (count: number) => {
+        const seen = "names" in target ? target.names : Buffer.concat(target.sent).toString("latin1").match(/flush \d+;/g) ?? [];
+        expect(new Set(seen).size).toBe(seen.length); // None arrives twice.
+        return seen.filter(name => Number(name.slice(6, -1)) < count).length;
+      },
+      close: async () => { await provider.shutdown(); await target.close(); },
+    };
+  }
+
+  test.each(setups)("returns while other spans keep ending, with everything that ended before it: %s", async (_name, options) => {
+    const app = await application(options, 100);
+    // A request to the collector is open at any time.
+    const traffic = setInterval(app.end, 10);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      for (let i = 0; i < 5; i += 1) {
+        app.end();
+        const before = app.ended(), startedAt = Date.now();
+        // Several requests of a server flush at once.
+        await Promise.all([app.provider.forceFlush(), app.provider.forceFlush(), app.provider.forceFlush()]);
+        expect(Date.now() - startedAt).toBeLessThan(2_000);
+        expect(app.arrived(before)).toBe(before);
+      }
+    } finally { clearInterval(traffic); }
+    await app.close();
+    expect(app.arrived(app.ended())).toBe(app.ended());
+  });
+
+  test("waits for its own spans only, also when more wait than can be sent at once", async () => {
+    const app = await application({}, 100);
+    for (let i = 0; i < 500; i += 1) app.end();
+    const traffic = setInterval(app.end, 5);
+    await app.provider.forceFlush();
+    clearInterval(traffic);
+    expect(app.arrived(500)).toBe(500);
+    await app.close();
+  });
+
+  test("with a collector that does not answer it ends after one timeout, also a short one", async () => {
+    process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "500";
+    const app = await application({}, 60_000);
+    for (let i = 0; i < 2_000; i += 1) app.end();
+    const startedAt = Date.now();
+    const flushes = await Promise.allSettled([app.provider.forceFlush(), app.provider.forceFlush()]);
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(flushes.map(flush => flush.status)).toEqual(["rejected", "rejected"]);
+    expect(warnings).toEqual([expect.stringContaining("the collector does not answer")]);
+    await app.close().catch(() => undefined);
+  });
+
+  test("resolves again after an export that failed", async () => {
+    process.env.FI_BASE_URL = "http://127.0.0.1:9";
+    process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "500";
+    const own = createSpanExporter();
+    const failure = await new Promise<ExportResult>(resolve => own.export([], resolve));
+    expect(failure.code).toBe(ExportResultCode.FAILED);
+    await own.forceFlush?.();
+    await own.shutdown();
+  });
+
+  test.each(setups)("directly followed by shutdown() sends everything once: %s", async (_name, options) => {
+    const app = await application(options, 50);
+    for (let i = 0; i < 200; i += 1) app.end();
+    await Promise.all([app.provider.forceFlush(), app.provider.shutdown()]);
+    expect(app.arrived(200)).toBe(200);
+    await app.close();
   });
 });
 
@@ -180,7 +276,7 @@ describe("limits", () => {
   test("waiting spans are joined, but not into a large request", async () => {
     const { open, add } = manual(1);
     add();
-    for (let i = 0; i < 6; i += 1) add("x".repeat(1024 * 1024));
+    for (let i = 0; i < 6; i += 1) add("x".repeat(256 * 1024));
     for (let i = 0; i < 100; i += 1) add();
     open[0].done(ok);
     await turn();
@@ -232,7 +328,7 @@ describe("limits", () => {
     expect(warnings).toEqual([]);
   });
 
-  test("a waiting export is not traced", async () => {
+  test("an export that waited is not traced", async () => {
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
     try {
       const { open, add } = manual(1);
@@ -240,7 +336,20 @@ describe("limits", () => {
       add();
       open[0].done(ok);
       await turn();
-      expect(open.map(request => request.suppressed)).toEqual([true, true]);
+      expect(open.map(request => request.suppressed)).toEqual([false, true]);
+    } finally { context.disable(); }
+  });
+
+  test("an exporter of the application is still called in the context of the span", async () => {
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+    try {
+      const tenant = createContextKey("tenant");
+      const seen: unknown[] = [];
+      const exporter = { export: (_spans: ReadableSpan[], done: (result: ExportResult) => void) => { seen.push(context.active().getValue(tenant)); done(ok); }, shutdown: async () => {} } as SpanExporter;
+      const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+      context.with(context.active().setValue(tenant, "tenant-7"), () => provider.getTracer("own").startSpan("own").end());
+      await provider.shutdown();
+      expect(seen).toEqual(["tenant-7"]);
     } finally { context.disable(); }
   });
 

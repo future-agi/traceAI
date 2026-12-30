@@ -9,12 +9,21 @@ export const MAX_WAITING_SPANS = 10_000;
 export const MAX_WAITING_CHARACTERS = 64 * 1024 * 1024;
 /** Waiting spans go out together, up to this size, so a burst needs few further requests. */
 const MAX_JOINED_SPANS = 32;
-const MAX_JOINED_CHARACTERS = 4 * 1024 * 1024;
+/** At most 3 MiB in UTF-8: a gRPC collector takes 4 MiB by default. */
+const MAX_JOINED_CHARACTERS = 1024 * 1024;
 /**
  * After a request that failed only after this long, with none answered since it was sent, waiting spans
  * are held until another one is answered. They are dropped when all open requests end without an answer.
  */
 const UNANSWERED_MS = 5_000;
+/** The same for exporters that give up earlier. The timeout is read as OpenTelemetry's OTLP exporters read it. */
+function unansweredAfter(timeoutMillis: unknown): number {
+  for (const value of [timeoutMillis, process.env.OTEL_EXPORTER_OTLP_TRACES_TIMEOUT?.trim(), process.env.OTEL_EXPORTER_OTLP_TIMEOUT?.trim()]) {
+    const timeout = value === undefined || value === "" ? NaN : Number(value);
+    if (Number.isFinite(timeout) && timeout > 0) return Math.min(UNANSWERED_MS, timeout * 0.8);
+  }
+  return UNANSWERED_MS;
+}
 
 type Done = (result: ExportResult) => void;
 type Send = (spans: ReadableSpan[], done: Done) => void;
@@ -58,17 +67,38 @@ export class SendQueue {
   private warned = false;
   private scheduled = false;
   private readonly watchers: Array<() => void> = [];
+  /** One promise for each accepted export that has not ended. */
+  private readonly accepted = new Set<Promise<void>>();
+  private readonly unansweredMs: number;
 
-  constructor(private readonly send: Send, private limit = DEFAULT_PARALLEL_REQUESTS) {}
+  constructor(private readonly send: Send, private limit = DEFAULT_PARALLEL_REQUESTS, timeoutMillis?: number) {
+    this.unansweredMs = unansweredAfter(timeoutMillis);
+  }
 
-  export(spans: ReadableSpan[], done: Done): void {
-    if (this.open < this.limit && this.waiting.length === 0) this.start({ spans, done, size: 0 });
+  export(spans: ReadableSpan[], callback: Done): void {
+    // An exporter without a known limit might never report an export, so nothing is kept for it.
+    const done = this.limit === Infinity ? callback : this.track(callback);
+    // One that is sent now stays in the caller's context, as without a queue.
+    if (this.open < this.limit && this.waiting.length === 0) this.start({ spans, done, size: 0 }, send => send());
     else this.wait({ spans, done, size: sizeOf(spans) });
   }
 
+  private track(callback: Done): Done {
+    let ended!: () => void;
+    const accepted = new Promise<void>(resolve => { ended = resolve; });
+    this.accepted.add(accepted);
+    return result => { this.accepted.delete(accepted); ended(); callback(result); };
+  }
+
   /**
-   * Resolves when nothing waits and no request is open. As long as an exporter has not shown a limit,
-   * its open requests are not waited for: it might never report them.
+   * For forceFlush(): resolves when the exports accepted before the call have ended. Later ones are not
+   * waited for, so it also returns while spans keep ending.
+   */
+  async flush(): Promise<void> { await Promise.all([...this.accepted]); }
+
+  /**
+   * For shutdown(): resolves when nothing waits and no request is open. As long as an exporter has not shown
+   * a limit, its open requests are not waited for: it might never report them.
    */
   idle(): Promise<void> {
     return this.isIdle() ? Promise.resolve() : new Promise(resolve => { this.watchers.push(resolve); });
@@ -86,7 +116,8 @@ export class SendQueue {
     this.waitingCharacters += item.size;
   }
 
-  private start(item: Waiting): void {
+  /** An export that waited must not be traced, and must not keep the context it was made in. */
+  private start(item: Waiting, run: (send: () => void) => void = send => context.with(suppressTracing(ROOT_CONTEXT), send)): void {
     this.open += 1;
     const startedAt = Date.now();
     let ended = false;
@@ -96,15 +127,15 @@ export class SendQueue {
       this.open -= 1;
       if (atLimit(result) && this.open > 0) {
         // The exporter allows fewer requests than assumed: keep to its limit from here on.
+        const done = this.limit === Infinity ? this.track(item.done) : item.done;
         this.limit = this.open;
-        this.wait({ ...item, size: item.size || sizeOf(item.spans) }, true);
+        this.wait({ ...item, done, size: item.size || sizeOf(item.spans) }, true);
         return;
       }
       this.judge(result, startedAt);
       try { item.done(result); } finally { this.next(); }
     };
-    // An export must not be traced, and a waiting one must not keep the context it was made in.
-    try { context.with(suppressTracing(ROOT_CONTEXT), () => this.send(item.spans, end)); }
+    try { run(() => this.send(item.spans, end)); }
     catch (error) { end({ code: ExportResultCode.FAILED, error: error instanceof Error ? error : new Error("Span export failed") }); }
   }
 
@@ -141,7 +172,7 @@ export class SendQueue {
   private judge(result: ExportResult, startedAt: number): void {
     const now = Date.now();
     if (result.code === ExportResultCode.SUCCESS) { this.lastAnswer = now; this.unanswered = false; }
-    else if (now - startedAt >= UNANSWERED_MS && startedAt >= this.lastAnswer) this.unanswered = true;
+    else if (now - startedAt >= this.unansweredMs && startedAt >= this.lastAnswer) this.unanswered = true;
   }
 
   /** Not one timeout after another: the application may be waiting in a flush or at its end. */
@@ -179,7 +210,7 @@ export function withSendQueue<T extends object>(exporter: T): T {
   const queue = new SendQueue((spans, done) => target.export(spans, done), Infinity);
   const result: SpanExporter = {
     export: (spans, done) => queue.export(spans, done),
-    forceFlush: async () => { await queue.idle(); await target.forceFlush?.(); },
+    forceFlush: async () => { await queue.flush(); await target.forceFlush?.(); },
     shutdown: async () => { await queue.idle(); await target.shutdown(); },
   };
   queued.add(result);
