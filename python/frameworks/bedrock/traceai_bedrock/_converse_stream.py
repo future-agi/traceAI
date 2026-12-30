@@ -198,13 +198,21 @@ def _set_tool_call_attributes(span: Span, prefix: str, message: dict[str, Any]) 
 
 
 def _set_request_attributes(span: Span, request: dict[str, Any]) -> None:
-    span.set_attribute(SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.LLM.value)
-    span.set_attribute(SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
-    span.set_attributes(dict(get_attributes_from_context()))
-    if model := request.get("modelId"):
-        span.set_attribute(SpanAttributes.GEN_AI_REQUEST_MODEL, model)
-    if config := request.get("inferenceConfig"):
-        span.set_attribute(SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(config))
+    try:
+        _set_input_attributes(span, request)
+    finally:
+        # A span holds a limited number of attributes and drops the oldest first. These
+        # follow the messages, so that a long conversation does not push them out.
+        span.set_attribute(SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.LLM.value)
+        span.set_attribute(SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
+        span.set_attributes(dict(get_attributes_from_context()))
+        if model := request.get("modelId"):
+            span.set_attribute(SpanAttributes.GEN_AI_REQUEST_MODEL, model)
+        if config := request.get("inferenceConfig"):
+            span.set_attribute(SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(config))
+
+
+def _set_input_attributes(span: Span, request: dict[str, Any]) -> None:
     messages = []
     if system := request.get("system"):
         messages.append({"role": "system", "content": system})

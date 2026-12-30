@@ -212,9 +212,12 @@ def _validate_invocation_parameter(parameter: Any) -> bool:
         True if the parameter should be included in invocation parameters,
         False if it should be excluded
     """
+    # The messages and the system prompt are content: they are in the input attributes,
+    # where the input hide settings apply.
     excluded_params = (
         "messages",
         "modelId",
+        "system",
     )
     return parameter not in excluded_params
 
@@ -291,7 +294,11 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any], model_id: str
         request_body: The complete request body sent to the Anthropic model
         model_id: The Bedrock model identifier
     """
-    span.set_attributes(get_llm_input_attributes(request_body, model_id))
+    attributes = get_llm_input_attributes(request_body, model_id)
+    # A span holds a limited number of attributes and drops the oldest first. The messages go
+    # first, so that a long conversation does not push out the model and the parameters.
+    message_prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}."
+    span.set_attributes(dict(sorted(attributes.items(), key=lambda item: not item[0].startswith(message_prefix))))
 
 
 def set_response_attributes(span: Span, response_body: Dict[str, Any]) -> None:

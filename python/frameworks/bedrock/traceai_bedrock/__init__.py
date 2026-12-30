@@ -213,6 +213,10 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
                     model_id
                 )
 
+                if not is_claude_message_api:
+                    # Set before the call, so that a refused request has it too.
+                    _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("modelId"))
+
                 # Set input attributes only when the request can be captured.
                 if isinstance(request_body, dict):
                     try:
@@ -277,6 +281,26 @@ def _set_converse_input_attributes(span: trace_api.Span, request: Dict[str, Any]
         _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
 
 
+def _set_converse_response_attributes(span: trace_api.Span, response: Dict[str, Any]) -> None:
+    usage = response.get("usage") or {}
+    for field, attribute in (
+        ("inputTokens", SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS),
+        ("outputTokens", SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS),
+        ("totalTokens", SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS),
+    ):
+        if count := usage.get(field):
+            _set_span_attribute(span, attribute, count)
+
+    message = response.get("output", {}).get("message") or {}
+    if (role := message.get("role")) and (content := message.get("content")):
+        text = "\n".join(text for block in content if (text := block.get("text")))
+        _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, text)
+        prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0"
+        _set_span_attribute(span, f"{prefix}.message.role", role)
+        _set_span_attribute(span, f"{prefix}.message.content", text)
+        _set_tool_call_attributes(span, prefix, message)
+
+
 def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Callable[..., Any]]:
     def _converse_wrapper(wrapped_client: InstrumentedClient) -> Callable[..., Any]:
         """Instruments a bedrock client's `converse` method."""
@@ -287,62 +311,33 @@ def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Ca
                 return wrapped_client._unwrapped_converse(*args, **kwargs)  # type: ignore
 
             with tracer.start_as_current_span("bedrock.converse") as span:
-                span.set_attribute(
-                    SpanAttributes.GEN_AI_SPAN_KIND,
-                    FiSpanKindValues.LLM.value,
-                )
-                
-                _set_span_attribute(span, SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
-
-                if model_id := kwargs.get("modelId"):
-                    _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_MODEL, model_id)
-
-                if inference_config := kwargs.get("inferenceConfig"):
-                    invocation_parameters = safe_json_dumps(inference_config)
-                    _set_span_attribute(
-                        span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, invocation_parameters
-                    )
-
                 try:
                     _set_converse_input_attributes(span, kwargs)
                 except Exception as error:
                     # Invalid requests must still reach botocore's own validation.
                     logger.warning("Could not record the Converse request (%s)", type(error).__name__)
 
+                # A span holds a limited number of attributes and drops the oldest first. These
+                # follow the messages, so that a long conversation does not push them out.
+                span.set_attribute(
+                    SpanAttributes.GEN_AI_SPAN_KIND,
+                    FiSpanKindValues.LLM.value,
+                )
+                _set_span_attribute(span, SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
+                _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("modelId"))
+                if inference_config := kwargs.get("inferenceConfig"):
+                    _set_span_attribute(
+                        span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(inference_config)
+                    )
+
                 # The span records an exception that leaves this block and sets its status.
                 response = wrapped_client._unwrapped_converse(*args, **kwargs)
 
-                if (
-                    (response_message := response.get("output", {}).get("message"))
-                    and (response_role := response_message.get("role"))
-                    and (response_content := response_message.get("content", []))
-                ):
-                    response_text = "\n".join(
-                        text for content_input in response_content if (text := content_input.get("text"))
-                    )
-                    _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, response_text)
-
-                    span_prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0"
-                    _set_span_attribute(span, f"{span_prefix}.message.role", response_role)
-                    _set_span_attribute(span, f"{span_prefix}.message.content", response_text)
-                    _set_tool_call_attributes(span, span_prefix, response_message)
-
-                if usage := response.get("usage"):
-                    if input_token_count := usage.get("inputTokens"):
-                        _set_span_attribute(
-                            span, SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS, input_token_count
-                        )
-                    if response_token_count := usage.get("outputTokens"):
-                        _set_span_attribute(
-                            span,
-                            SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
-                            response_token_count,
-                        )
-                    if total_token_count := usage.get("totalTokens"):
-                        _set_span_attribute(
-                            span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total_token_count
-                        )
-
+                try:
+                    _set_converse_response_attributes(span, response)
+                except Exception as error:
+                    # The call succeeded: the application gets its answer.
+                    logger.warning("Could not record the Converse response (%s)", type(error).__name__)
                 span.set_attributes(dict(get_attributes_from_context()))
                 span.set_status(Status(StatusCode.OK))
                 return response  # type: ignore

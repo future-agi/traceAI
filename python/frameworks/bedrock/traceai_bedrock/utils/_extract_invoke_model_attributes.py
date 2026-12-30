@@ -21,7 +21,7 @@ from opentelemetry.trace import Span
 from opentelemetry.util.types import AttributeValue
 
 from fi_instrumentation import safe_json_dumps
-from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes, FiLLMProviderValues
+from fi_instrumentation.fi_types import FiLLMProviderValues, FiMimeTypeValues, FiSpanKindValues, SpanAttributes
 
 # Request body fields that hold the user's content in the Bedrock model schemas.
 _CONTENT_FIELDS = frozenset(
@@ -42,6 +42,22 @@ _CONTENT_FIELDS = frozenset(
         "text_prompts",
         "tools",
         "toolConfig",
+        "inputPrompt",
+        "mediaSource",
+        # Image and embedding requests, one object per task type
+        "textToImageParams",
+        "inPaintingParams",
+        "outPaintingParams",
+        "imageVariationParams",
+        "colorGuidedGenerationParams",
+        "backgroundRemovalParams",
+        "singleEmbeddingParams",
+        "segmentedEmbeddingParams",
+        "negative_prompt",
+        "image",
+        "init_image",
+        "mask",
+        "mask_image",
     }
 )
 
@@ -90,11 +106,16 @@ def _output_text(response_body: Dict[str, Any]) -> str:
         if response_body.get(key):
             return str(response_body[key])
     message = (response_body.get("output") or {}).get("message") or {}
+    content = response_body.get("content")
     parts = (
+        *(block.get("text") for block in (content if isinstance(content, list) else [])),  # Claude behind an ARN
         *(result.get("outputText") for result in response_body.get("results") or []),  # Titan
         *(output.get("text") for output in response_body.get("outputs") or []),  # Mistral
         *(block.get("text") for block in message.get("content") or []),  # Nova
-        *((choice.get("message") or {}).get("content") for choice in response_body.get("choices") or []),
+        *(
+            (choice.get("message") or {}).get("content") or choice.get("text")  # OpenAI chat; DeepSeek completions
+            for choice in response_body.get("choices") or []
+        ),
     )
     return "\n".join(part for part in parts if isinstance(part, str))
 
@@ -157,11 +178,13 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any]) -> None:
         request_body: The request body containing prompt and other parameters
     """
     content, parameters = split_request_body(request_body)
-    if len(content) == 1 and isinstance(text := next(iter(content.values())), str):
-        input_value = text
-    else:
-        input_value = safe_json_dumps(content) if content else None
-    _set_span_attribute(span, SpanAttributes.INPUT_VALUE, input_value)
+    if isinstance(prompt := content.get("prompt"), str):
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
+    elif len(content) == 1 and isinstance(text := next(iter(content.values())), str):
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, text)
+    elif content:
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, safe_json_dumps(content))
+        _set_span_attribute(span, SpanAttributes.INPUT_MIME_TYPE, FiMimeTypeValues.JSON.value)
     _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(parameters))
     _set_span_attribute(span, SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
     span.set_attribute(

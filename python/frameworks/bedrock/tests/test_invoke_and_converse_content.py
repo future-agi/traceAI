@@ -65,6 +65,11 @@ def only_span(exporter):
         ("cohere.command-r-v1:0", {"text": ANSWER}),
         ("openai.gpt-oss-20b-1:0", {"choices": [{"message": {"content": ANSWER}}]}),
         ("cohere.command-text-v14", {"generations": [{"text": ANSWER}]}),
+        ("us.deepseek.r1-v1:0", {"choices": [{"text": ANSWER}]}),
+        (
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc",
+            {"role": "assistant", "content": [{"type": "text", "text": ANSWER}]},
+        ),
     ],
 )
 def test_invoke_model_records_the_answer_of_each_response_shape(traced, model_id, response):
@@ -91,16 +96,114 @@ def test_embedding_model_has_the_embedding_kind(traced):
 
 @pytest.mark.parametrize("hidden", ["hide_inputs", "hide_input_messages", "hide_input_text"])
 @pytest.mark.parametrize(
-    "request_body",
+    "model_id,request_body",
     [
-        {"inputText": PROMPT, "textGenerationConfig": {"topP": 0.5}},
-        {"messages": [{"role": "user", "content": [{"text": PROMPT}]}], "inferenceConfig": {"topP": 0.5}},
+        ("amazon.titan-text-express-v1", {"inputText": PROMPT, "textGenerationConfig": {"topP": 0.5}}),
+        (
+            "amazon.nova-lite-v1:0",
+            {"messages": [{"role": "user", "content": [{"text": PROMPT}]}], "inferenceConfig": {"topP": 0.5}},
+        ),
+        (
+            "anthropic.claude-3-haiku-20240307-v1:0",
+            {"system": PROMPT, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 5},
+        ),
+        ("amazon.nova-canvas-v1:0", {"taskType": "TEXT_IMAGE", "textToImageParams": {"text": PROMPT}}),
+        (
+            "amazon.nova-2-multimodal-embeddings-v1:0",
+            {"taskType": "SINGLE_EMBEDDING", "singleEmbeddingParams": {"text": {"value": PROMPT}}},
+        ),
     ],
 )
-def test_request_parameters_hold_settings_and_no_prompt(traced, hidden, request_body):
+def test_request_parameters_hold_settings_and_no_prompt(traced, hidden, model_id, request_body):
     client, exporter = traced(TraceConfig(**{hidden: True}))
-    invoke(client, "amazon.titan-text-express-v1", request_body, {"results": []})
+    invoke(client, model_id, request_body, {"results": []})
     assert PROMPT not in only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
+
+
+def test_content_that_is_not_a_plain_prompt_is_recorded_as_json(traced):
+    client, exporter = traced()
+    body = {"taskType": "TEXT_IMAGE", "textToImageParams": {"text": PROMPT}}
+    invoke(client, "amazon.nova-canvas-v1:0", body, {"images": []})
+    attributes = only_span(exporter).attributes
+    assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == {"textToImageParams": {"text": PROMPT}}
+    assert attributes[SpanAttributes.INPUT_MIME_TYPE] == "application/json"
+
+
+def test_a_prompt_stays_the_input_next_to_other_content(traced):
+    client, exporter = traced()
+    invoke(client, "meta.llama3-2-11b-instruct-v1:0", {"prompt": PROMPT, "images": ["aGk="]}, {"generation": ANSWER})
+    assert only_span(exporter).attributes[SpanAttributes.INPUT_VALUE] == PROMPT
+
+
+CONVERSE_ANSWER = {
+    "output": {"message": {"role": "assistant", "content": [{"text": ANSWER}]}},
+    "stopReason": "end_turn",
+    "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+    "metrics": {"latencyMs": 1},
+}
+
+
+def long_conversation(tool_use, tool_result):
+    """Fifteen turns of text and three parallel tool calls."""
+    messages = [{"role": "user", "content": [{"text": PROMPT, "type": "text"}]}]
+    for turn in range(15):
+        calls = [f"t{turn}-{index}" for index in range(3)]
+        text = {"text": "checking", "type": "text"}
+        messages.append({"role": "assistant", "content": [text, *(tool_use(call) for call in calls)]})
+        messages.append({"role": "user", "content": [tool_result(call) for call in calls]})
+    return messages
+
+
+def assert_request_is_identified(exporter, model, provider="aws"):
+    attributes = only_span(exporter).attributes
+    assert attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == model
+    assert attributes[SpanAttributes.GEN_AI_PROVIDER_NAME] == provider
+    assert attributes[SpanAttributes.GEN_AI_SPAN_KIND] == "LLM"
+    assert "7" in attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_long_converse_conversation_keeps_the_model(traced, streamed):
+    client, exporter = traced()
+    messages = long_conversation(
+        lambda call: {"toolUse": {"toolUseId": call, "name": "lookup", "input": {"city": "Oslo"}}},
+        lambda call: {"toolResult": {"toolUseId": call, "content": [{"text": "sunny"}]}},
+    )
+    for message in messages:
+        for block in message["content"]:
+            block.pop("type", None)
+    request = dict(modelId="amazon.nova-lite-v1:0", messages=messages, inferenceConfig={"maxTokens": 7})
+    with Stubber(client) as stub:
+        if streamed:
+            # The stubber cannot build an event stream; a refused request records the same input.
+            stub.add_client_error("converse_stream", "ThrottlingException", expected_params=request)
+            with pytest.raises(client.exceptions.ThrottlingException):
+                client.converse_stream(**request)
+        else:
+            stub.add_response("converse", CONVERSE_ANSWER, request)
+            client.converse(**request)
+    assert_request_is_identified(exporter, "amazon.nova-lite-v1:0")
+
+
+def test_a_long_claude_conversation_keeps_the_model(traced):
+    client, exporter = traced()
+    messages = long_conversation(
+        lambda call: {"type": "tool_use", "id": call, "name": "lookup", "input": {"city": "Oslo"}},
+        lambda call: {"type": "tool_result", "tool_use_id": call, "content": "sunny"},
+    )
+    answer = {"role": "assistant", "content": [{"type": "text", "text": ANSWER}]}
+    invoke(client, "anthropic.claude-3-haiku-20240307-v1:0", {"messages": messages, "max_tokens": 7}, answer)
+    assert_request_is_identified(exporter, "claude-3-haiku-20240307-v1:0", provider="anthropic")
+
+
+def test_a_converse_answer_that_tracing_cannot_read_reaches_the_application(traced, monkeypatch):
+    client, exporter = traced()
+    odd = {"output": {"message": {"role": "assistant", "content": ["not a block"]}}, "usage": {"inputTokens": 3}}
+    monkeypatch.setattr(client, "_unwrapped_converse", lambda **kwargs: odd)
+    assert client.converse(modelId="amazon.nova-lite-v1:0", messages=[]) is odd
+    span = only_span(exporter)
+    assert span.status.status_code is StatusCode.OK
+    assert span.attributes[SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
 
 
 def test_request_parameters_keep_the_model_settings(traced):
@@ -118,6 +221,7 @@ def test_refused_call_records_the_error_once(traced):
     span = only_span(exporter)
     assert span.status.status_code is StatusCode.ERROR
     assert [event.name for event in span.events] == ["exception"]
+    assert span.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "meta.llama3-8b-instruct-v1:0"
 
 
 def test_converse_records_the_tool_call_of_the_answer_and_of_the_history(traced):
