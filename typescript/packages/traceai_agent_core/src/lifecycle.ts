@@ -67,6 +67,8 @@ export interface CoreAdapter {
   requiresWorker?: boolean;
   diagnostics?: Readonly<Record<string, string>>;
   setupErrors?: Readonly<Record<string, string>>;
+  /** Texts for failures that setup keeps reporting as INSTALLATION_FAILED. */
+  reasons?: Readonly<Record<string, string>>;
   detect(
     context: AdapterContext,
   ): Promise<{ supported: boolean; version?: string; reason?: string }>;
@@ -111,6 +113,9 @@ const knownDiagnostics: Readonly<Record<string, string>> = {
   HOOK_RUNTIME_MISSING: "Run update to restore the owned hook runtime.",
   HOOK_RUNTIME_CHANGED:
     "Review the runtime changes and run update to repair the integration.",
+};
+/** Added to a failed installation; its general code stays the same. */
+const settingsReasons: Readonly<Record<string, string>> = {
   UNSAFE_DIRECTORY:
     "A folder on the path of the settings is a symbolic link or not a folder. Use a real folder, then run setup again.",
   UNSAFE_DIRECTORY_MODE:
@@ -153,6 +158,18 @@ function unsupportedHost(
       ? "Install a supported version of the agent"
       : "Check the requirements in the README of this integration";
   return [{ code: reason, action: `${step}, then run setup again.` }];
+}
+function installationReason(
+  adapter: CoreAdapter | undefined,
+  error: unknown,
+): AdapterDiagnostic[] {
+  const { code, message } = (error ?? {}) as NodeJS.ErrnoException;
+  // Protected files are opened without following links, which fails with ELOOP.
+  const reason = code === "ELOOP" ? "UNSAFE_FILE" : (message ?? "");
+  const texts = { ...settingsReasons, ...adapter?.reasons };
+  return Object.hasOwn(texts, reason)
+    ? [{ code: reason, action: texts[reason] }]
+    : [];
 }
 const inspectionCodes = new Set(
   "AUGMENT_REGISTRATION_NEEDS_ATTENTION CLOUD_ENVIRONMENT_NOT_PREPARED CURSOR_IDE_SHARED_HOOKS_RETAINED DEVIN_SIGN_IN_AND_NATIVE_PLUGIN_TRUST_REQUIRED DEVIN_SIGN_IN_TRUST_OR_POLICY_REQUIRED ENABLE_PLUGIN_IN_AGY EXISTING_PLUGIN_REQUIRES_MANUAL_UPDATE_OR_ENABLE GUI_ACTIVATION_NOT_QUALIFIED HOOK_MODIFIED_PRESERVED HOOK_REMOVED_SHARED_PROFILE_RETAINED INSTALLED_CONTENT_MISMATCH KIRO_IDE_PROJECT_DIRECTORY_REQUIRED NATIVE_PLUGIN_NOT_VERIFIED NATIVE_SOURCE_VERIFICATION_REQUIRED_BEFORE_REMOVAL NODE_INTERPRETER_MISSING NOT_INSTALLED NOT_OWNED_OR_CHANGED_REMOVE_WITH_OMP NOT_OWNED_REMOVE_WITH_PI NOT_REGISTERED NO_OWNED_GUI_REGISTRATION NO_OWNED_REGISTRATION OWNERSHIP_CHANGED_NOT_REMOVED OWNERSHIP_REVIEW_REQUIRED PLUGIN_MODIFIED PROFILE_RETAINED PROJECT_HOOKS_MISSING PROJECT_PLUGIN_INSTALL_UNQUALIFIED REGISTRATION_CHANGED REMOVE_DUPLICATE_FUTUREAGI_HOOKS REMOVE_LEGACY_FUTUREAGI_HOOKS RUNTIME_MODIFIED_OR_OUTDATED SETUP_REQUIRED UNEXPECTED_INSTALL_LOCATION UNINSTALLED UNOWNED_PLUGIN_CONFLICT UNOWNED_PLUGIN_PRESERVED USER_PLUGIN_REQUIRED_USE_PROJECT_CONFIG_OVERRIDE USE_USER_HOOKS_AND_PROJECT_CONFIG_OVERRIDE".split(
@@ -562,16 +579,17 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
       ),
     };
   } catch (error) {
-    // Protected files are opened without following links, which fails with ELOOP.
-    const linked = (error as NodeJS.ErrnoException)?.code === "ELOOP";
-    const diagnostics = adapterDiagnostics(
+    const known = adapterDiagnostics(
       options.adapter,
-      linked ? "UNSAFE_FILE" : error instanceof Error ? error.message : undefined,
+      error instanceof Error ? error.message : undefined,
     );
+    const diagnostics = known.length
+      ? known
+      : installationReason(options.adapter, error);
     return {
       configured: true,
       registered: false,
-      code: diagnostics[0]?.code ?? "INSTALLATION_FAILED",
+      code: known[0]?.code ?? "INSTALLATION_FAILED",
       detail: diagnostics[0]?.action,
       diagnostics,
       validation,

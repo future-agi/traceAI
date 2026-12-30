@@ -364,11 +364,12 @@ test("setup says why it refuses the settings of a host", async (t) => {
   await fs.writeFile(path.join(f.home, "target.json"), "{}", { mode: 0o600 });
   await fs.symlink(path.join(f.home, "target.json"), settings);
   const linked = await install();
-  assert.equal(linked.code, "UNSAFE_FILE");
+  assert.equal(linked.code, "INSTALLATION_FAILED");
+  assert.equal(linked.diagnostics[0].code, "UNSAFE_FILE");
   assert.match(linked.detail, /regular file/);
   await fs.unlink(settings);
   await fs.writeFile(settings, "{ not json", { mode: 0o600 });
-  assert.equal((await install()).code, "INVALID_CONFIG_JSON");
+  assert.equal((await install()).diagnostics[0].code, "INVALID_CONFIG_JSON");
 });
 test("disable needs no credentials and fences stale tracer queues before export", async (t) => {
   const f = await fixture(t);

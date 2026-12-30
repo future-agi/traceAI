@@ -161,7 +161,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
     trust: registered ? "confirmed" : "required",
     detail: registered
       ? "RESTART_GROK; if hooks are absent, use /reload-plugins"
-      : undefined,
+      : `Approve the specific native plugin with: grok plugin install ${quote(receipt.root)} --trust`,
     recovery: registered
       ? undefined
       : `Approve the plugin with: grok plugin install ${quote(receipt.root)} --trust`,
