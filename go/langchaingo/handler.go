@@ -65,6 +65,7 @@ type Handler struct {
 	callbacks.SimpleHandler
 	tracer                  trace.Tracer
 	hideInputs, hideOutputs bool
+	hideInputMessages       bool
 	model                   string
 }
 type Option func(*Handler)
@@ -78,7 +79,7 @@ func WithHideOutputs(v bool) Option { return func(h *Handler) { h.hideOutputs = 
 // WithModel supplies the configured model when LangChainGo omits it from callbacks.
 func WithModel(model string) Option { return func(h *Handler) { h.model = model } }
 func NewHandler(opts ...Option) *Handler {
-	h := &Handler{tracer: otel.Tracer(ScopeName, trace.WithInstrumentationVersion(Version)), hideInputs: envTrue("FI_HIDE_INPUTS") || envTrue("FI_HIDE_INPUT_TEXT"), hideOutputs: envTrue("FI_HIDE_OUTPUTS") || envTrue("FI_HIDE_OUTPUT_TEXT")}
+	h := &Handler{tracer: otel.Tracer(ScopeName, trace.WithInstrumentationVersion(Version)), hideInputs: envTrue("FI_HIDE_INPUTS") || envTrue("FI_HIDE_INPUT_TEXT"), hideOutputs: envTrue("FI_HIDE_OUTPUTS") || envTrue("FI_HIDE_OUTPUT_TEXT"), hideInputMessages: envTrue("FI_HIDE_INPUT_MESSAGES")}
 	for _, o := range opts {
 		o(h)
 	}
@@ -220,28 +221,30 @@ func (h *Handler) HandleRetrieverEnd(ctx context.Context, _ string, docs []schem
 	h.finish(ctx, "retriever", nil, attribute.Int("retriever.documents", len(docs)))
 }
 func (h *Handler) HandleLLMGenerateContentStart(ctx context.Context, ms []llms.MessageContent) {
+	if _, ok := ctx.Value(stateKey{}).(*runState); !ok {
+		return // no span without ContextWithRun, so there is no text to read
+	}
 	attrs := []attribute.KeyValue{attribute.String("gen_ai.operation.name", "chat")}
 	if h.model != "" {
 		attrs = append(attrs, attribute.String("gen_ai.request.model", h.model))
 	}
 	if !h.hideInputs {
-		attrs = append(attrs, inputAttributes(ms)...)
+		attrs = append(attrs, h.inputAttributes(ms)...)
 	}
 	h.start(ctx, "llm", "langchaingo.chat", attrs...)
 }
 
-// maxInputMessages keeps the most recent messages of a long conversation.
+// maxInputMessages keeps the most recent messages of a long conversation that have text.
 const maxInputMessages = 32
 
 // inputAttributes records the text of each message with its role. input.value is the
-// last human message, or the first text when the conversation has no human message.
-func inputAttributes(ms []llms.MessageContent) []attribute.KeyValue {
-	if len(ms) > maxInputMessages {
-		ms = ms[len(ms)-maxInputMessages:]
-	}
-	var attrs []attribute.KeyValue
-	var first, lastHuman string
-	index := 0
+// last human message of the whole conversation, or its first text when it has no human
+// message. FI_HIDE_INPUT_MESSAGES leaves the messages out and keeps input.value.
+func (h *Handler) inputAttributes(ms []llms.MessageContent) []attribute.KeyValue {
+	type message struct{ role, text string }
+	var messages []message
+	var input string
+	hasHuman := false
 	for _, m := range ms {
 		var parts []string
 		for _, p := range m.Parts {
@@ -249,25 +252,31 @@ func inputAttributes(ms []llms.MessageContent) []attribute.KeyValue {
 				parts = append(parts, t.Text)
 			}
 		}
-		text := safeContent(strings.Join(parts, "\n"))
+		text := strings.Join(parts, "\n")
 		if text == "" {
-			continue
+			continue // tool calls, tool results and images take no place among the recorded messages
 		}
-		if first == "" {
-			first = text
+		human := m.Role == llms.ChatMessageTypeHuman
+		if human || (input == "" && !hasHuman) {
+			input, hasHuman = text, hasHuman || human
 		}
-		if m.Role == llms.ChatMessageTypeHuman {
-			lastHuman = text
-		}
-		prefix := fmt.Sprintf("gen_ai.input.messages.%d.message.", index)
-		attrs = append(attrs, attribute.String(prefix+"role", messageRole(m.Role)), attribute.String(prefix+"content", text))
-		index++
+		messages = append(messages, message{messageRole(m.Role), text})
 	}
-	if lastHuman == "" {
-		lastHuman = first
+	var attrs []attribute.KeyValue
+	if !h.hideInputMessages {
+		if len(messages) > maxInputMessages {
+			messages = messages[len(messages)-maxInputMessages:]
+		}
+		for i, m := range messages {
+			prefix := fmt.Sprintf("gen_ai.input.messages.%d.message.", i)
+			if m.role != "" {
+				attrs = append(attrs, attribute.String(prefix+"role", m.role))
+			}
+			attrs = append(attrs, attribute.String(prefix+"content", safeContent(m.text)))
+		}
 	}
-	if lastHuman != "" {
-		attrs = append(attrs, attribute.String("input.value", lastHuman))
+	if input != "" {
+		attrs = append(attrs, attribute.String("input.value", safeContent(input)))
 	}
 	return attrs
 }
