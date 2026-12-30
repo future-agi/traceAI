@@ -899,7 +899,7 @@ class UnsupportedFutureAGIEndpointError(ValueError):
         self.code = code
 
 
-def _finite_number(value: Any) -> Optional[Union[int, float]]:
+def _finite_number(value: Any) -> int | float | None:
     """``value`` as a builtin int (for a ``numbers.Integral``) or float, the types a socket timeout takes, or None.
 
     A number is any ``numbers.Real`` other than bool (int, float, ``fractions.Fraction``, numpy integer and

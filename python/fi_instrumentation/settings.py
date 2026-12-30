@@ -147,7 +147,11 @@ def get_custom_eval_template(
         base_url = get_env_collector_endpoint()
 
     url = f"{base_url}/tracer/custom-eval-config/get_custom_eval_by_name/"
-    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys, _setup_error_text
+    from fi_instrumentation.otel import (
+        _guard_future_agi_request,
+        _post_with_keys,
+        _setup_error_text,
+    )
 
     send_keys = _guard_future_agi_request(url, allow=allow_insecure_http, base=base_url, from_env=from_env)
 
