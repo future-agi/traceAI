@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 import requests
-
 from fi_instrumentation import otel, settings
 
 # The suite's autouse fixtures replace these with mocks; the originals are taken at import time.
