@@ -4,7 +4,9 @@ import type { AddressInfo } from "node:net";
 import * as grpc from "@grpc/grpc-js";
 import { type Attributes, context } from "@opentelemetry/api";
 import { BatchSpanProcessor, ConsoleSpanExporter, InMemorySpanExporter, type ReadableSpan, SimpleSpanProcessor, type SpanExporter, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { BatchSpanProcessor as FIBatchProcessor, createSpanExporter, FITracerProvider, FITracerProviderOptions, register, Transport, withExportPrivacy } from "../otel";
+import {
+  BatchSpanProcessor as FIBatchProcessor, createSpanExporter, FITracerProvider, FITracerProviderOptions, register, SimpleSpanProcessor as FISimpleProcessor, Transport, withExportPrivacy,
+} from "../otel";
 import { ContactFilteringSpanProcessor, SampleBucketSpanProcessor } from "../sampling";
 import { ProjectType } from "../fi_types";
 import { setMetadata, setSession, setTags, setUser } from "../trace/contextAttributes";
@@ -73,6 +75,7 @@ test.each<[string, () => Partial<FITracerProviderOptions>]>([
   ["the default exporter with batching", () => ({ batch: true })],
   ["a span transform", () => ({ spanTransform: (span) => spanWithAttributes(span, { ...span.attributes }) })],
   ["an own createSpanExporter()", () => ({ spanProcessors: [new SimpleSpanProcessor(createSpanExporter())] })],
+  ["the processors that this package exports", () => ({ spanProcessors: [new FIBatchProcessor(createSpanExporter()), new FISimpleProcessor(new InMemorySpanExporter())] })],
   ["a second privacy boundary", () => ({ spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(createSpanExporter()))] })],
 ])("Future AGI gets the context values through %s", async (_name, options) => {
   await application(options());
