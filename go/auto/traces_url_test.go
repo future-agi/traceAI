@@ -8,7 +8,7 @@ import (
 
 func TestTracesURLNamesTheCollector(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "futureagi.toml")
-	if err := os.WriteFile(file, []byte("base_url = \"http://file\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("base_url = \"https://file\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FI_CONFIG_FILE", file)
@@ -19,7 +19,7 @@ func TestTracesURLNamesTheCollector(t *testing.T) {
 		{"full address", "http://localhost:8100/tracer/v1/traces", "http://localhost:8000", collector},
 		{"full address and slash", "http://localhost:8100/tracer/v1/traces/", "", collector},
 		{"blank is not set", "  ", "http://localhost:8000", "http://localhost:8000/tracer/v1/traces"},
-		{"blank and the config file", "", "", "http://file/tracer/v1/traces"},
+		{"blank and the config file", "", "", "https://file/tracer/v1/traces"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FI_TRACES_URL", tc.traces)
