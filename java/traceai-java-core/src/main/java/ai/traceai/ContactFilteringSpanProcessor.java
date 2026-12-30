@@ -1,6 +1,7 @@
 package ai.traceai;
 
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
@@ -21,7 +22,9 @@ import java.util.Objects;
  *
  * <p>Preserves contact-consistent decisions even when {@code stampBucket} is {@code false}
  * by remembering per-span buckets in a bounded lock-guarded FIFO map between {@link #onStart}
- * and {@link #onEnd}.</p>
+ * and {@link #onEnd}. A span without a contact takes the contact, or else the bucket, of its local
+ * parent before the trace ID is used, so a trace is kept or dropped as a whole when only its root
+ * names the contact.</p>
  */
 public final class ContactFilteringSpanProcessor implements SpanProcessor {
 
@@ -82,12 +85,11 @@ public final class ContactFilteringSpanProcessor implements SpanProcessor {
     public void onStart(Context parentContext, ReadWriteSpan span) {
         if (span.isRecording()) {
             Attributes attrs = span.toSpanData().getAttributes();
-            String contactId = ContactSampling.extractContactId(
+            String contactId = ContactSampling.extractContactIdOrParents(
                     parentContext, attrs, contactAttribute, contextKey);
-            Integer bucket = null;
-            if (contactId != null) {
-                bucket = ContactSampling.contactSampleBucket(contactId, salt);
-            } else if (fallbackToTraceId) {
+            Integer bucket = contactId != null
+                    ? Integer.valueOf(ContactSampling.contactSampleBucket(contactId, salt)) : parentBucket(parentContext);
+            if (bucket == null && fallbackToTraceId) {
                 SpanContext spanContext = span.getSpanContext();
                 if (spanContext != null && spanContext.isValid()) {
                     bucket = ContactSampling.contactSampleBucket(spanContext.getTraceId(), salt);
@@ -146,8 +148,7 @@ public final class ContactFilteringSpanProcessor implements SpanProcessor {
         if (remembered != null) {
             return remembered;
         }
-        if (salt.isEmpty()
-                && ContactSampling.DEFAULT_CONTACT_ATTRIBUTE.equals(contactAttribute)) {
+        if (trustsStampedBucket()) {
             Long existing = attrs.get(ContactSampling.SAMPLE_BUCKET_KEY);
             if (ContactSampling.isValidBucket(existing)) {
                 return existing.intValue();
@@ -177,6 +178,35 @@ public final class ContactFilteringSpanProcessor implements SpanProcessor {
         }
         Integer bucket = resolveSpanBucket(span, remembered);
         return bucket != null && bucket < threshold;
+    }
+
+    /** A stamped bucket has this filter's meaning only for the default contact attribute and no salt. */
+    private boolean trustsStampedBucket() {
+        return salt.isEmpty() && ContactSampling.DEFAULT_CONTACT_ATTRIBUTE.equals(contactAttribute);
+    }
+
+    /** The bucket of the local parent span: remembered while it is open, else the one stamped on it. */
+    private Integer parentBucket(Context parentContext) {
+        if (parentContext == null) {
+            return null;
+        }
+        SpanContext parent = Span.fromContext(parentContext).getSpanContext();
+        Integer remembered;
+        synchronized (bucketLock) {
+            remembered = inflightBuckets.get(new SpanKey(parent.getTraceId(), parent.getSpanId()));
+        }
+        if (remembered != null || !trustsStampedBucket()) {
+            return remembered;
+        }
+        Long stamped = ContactSampling.parentBucket(parentContext);
+        return stamped == null ? null : stamped.intValue();
+    }
+
+    /** Spans that started and have not ended yet. */
+    int inflightCount() {
+        synchronized (bucketLock) {
+            return inflightBuckets.size();
+        }
     }
 
     private void rememberBucket(SpanContext spanContext, int bucket) {

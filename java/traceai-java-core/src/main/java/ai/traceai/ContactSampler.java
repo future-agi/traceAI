@@ -1,6 +1,8 @@
 package ai.traceai;
 
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.ContextKey;
@@ -18,6 +20,10 @@ import java.util.List;
  * attributes, an optional OpenTelemetry {@link ContextKey}, or {@link ContextAttributes},
  * hashes it into {@code 0..9999}, and keeps every trace whose bucket is strictly below
  * {@code round(rate * 10_000)}.</p>
+ *
+ * <p>A span without a contact follows the decision of its local parent, so a trace whose root
+ * alone names the contact is kept or dropped as a whole. A root without a contact uses its
+ * trace ID when {@code fallbackToTraceId} is on.</p>
  */
 public final class ContactSampler implements Sampler {
 
@@ -67,9 +73,15 @@ public final class ContactSampler implements Sampler {
             List<LinkData> parentLinks) {
         String contactId = ContactSampling.extractContactId(
                 parentContext, attributes, contactAttribute, contextKey);
+        SpanContext parent = parentContext == null
+                ? SpanContext.getInvalid() : Span.fromContext(parentContext).getSpanContext();
+        boolean followsParent = contactId == null && parent.isValid() && !parent.isRemote();
+        Long parentBucket = followsParent ? ContactSampling.parentBucket(parentContext) : null;
         Integer bucket = null;
         if (contactId != null) {
             bucket = ContactSampling.contactSampleBucket(contactId, salt);
+        } else if (parentBucket != null) {
+            bucket = parentBucket.intValue();
         } else if (fallbackToTraceId && traceId != null && !traceId.isEmpty()) {
             bucket = ContactSampling.contactSampleBucket(traceId, salt);
         }
@@ -77,6 +89,9 @@ public final class ContactSampler implements Sampler {
         SamplingDecision decision;
         if (threshold >= ContactSampling.SAMPLE_BUCKET_MODULUS) {
             decision = SamplingDecision.RECORD_AND_SAMPLE;
+        } else if (followsParent) {
+            decision = threshold > 0 && parent.isSampled()
+                    ? SamplingDecision.RECORD_AND_SAMPLE : SamplingDecision.DROP;
         } else if (threshold <= 0 || bucket == null) {
             decision = SamplingDecision.DROP;
         } else if (bucket < threshold) {
