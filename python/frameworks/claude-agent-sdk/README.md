@@ -72,11 +72,15 @@ The instrumentation captures comprehensive attributes:
 - `output.value` - Final answer on the conversation, message text on a turn, tool result on a tool
 - `gen_ai.request.model` - Model of a turn
 
-**Usage/Cost** (the run's totals, on the conversation span only, so that a trace counts them once):
+**Usage/Cost** (what this conversation used, on the conversation span only, so that a trace counts it once):
 - `gen_ai.usage.input_tokens` - Input token count
 - `gen_ai.usage.output_tokens` - Output token count
 - `gen_ai.usage.cache_read_tokens`, `gen_ai.usage.cache_creation_tokens` - Prompt cache token counts
+- `gen_ai.cost.total` - Cost in USD of this conversation
 - `claude_agent.cost.total_usd` - Cost in USD as the SDK reports it: a running total of the session
+- `claude_agent.usage.baseline_unknown` - `true` when a resumed session's earlier use is not known
+
+The token counts cover every model call of the conversation: the main loop, subagents, compaction and the side calls of Claude Code. They come from the SDK's `model_usage`, a running total of the session, and are what it grew by since the last result of the session in this process. When a session is resumed in another process, its earlier total is not known: the first result has no counts and `claude_agent.usage.baseline_unknown` is `true`. Older SDK releases without `model_usage` report the main loop only.
 
 ## Configuration
 
