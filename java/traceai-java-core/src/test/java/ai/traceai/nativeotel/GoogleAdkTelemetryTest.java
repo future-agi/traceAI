@@ -48,11 +48,20 @@ class GoogleAdkTelemetryTest {
         assertEquals("http://localhost:4318/tracer/v1/traces", CONFIG.tracesEndpoint());
         assertFalse(CONFIG.toString().contains("test-key"));
         assertFalse(CONFIG.toString().contains("test-secret"));
-        for (String url : List.of("not-a-url", "https://user:password@localhost", "https://localhost?q=secret", "ftp://localhost")) {
+        for (String url : List.of("not-a-url", "https://user:password@localhost", "https://localhost#top", "ftp://localhost")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> new GoogleAdkTelemetry.Config(url, "key", "secret", "project"));
             assertFalse(error.toString().contains(url));
+            if (url.contains("#")) continue; // FI_TRACES_URL loses a fragment
+            var environment = java.util.Map.of("FI_TRACES_URL", url, "FI_BASE_URL", "http://localhost", "FI_API_KEY", "key",
+                    "FI_SECRET_KEY", "secret", "FI_PROJECT_NAME", "project");
+            error = assertThrows(IllegalArgumentException.class, () -> GoogleAdkTelemetry.Config.fromEnv(environment::get));
+            assertTrue(error.getMessage().startsWith("FI_TRACES_URL must be"), error.getMessage());
+            assertFalse(error.toString().contains(url));
         }
+        assertEquals("http://localhost/otel/tracer/v1/traces?tenant=a", GoogleAdkTelemetry.Config.fromEnv(java.util.Map.of(
+                "FI_TRACES_URL", "http://localhost/otel/v1/traces?tenant=a", "FI_API_KEY", "key", "FI_SECRET_KEY", "secret",
+                "FI_PROJECT_NAME", "project")::get).tracesEndpoint());
         assertThrows(IllegalArgumentException.class,
                 () -> new GoogleAdkTelemetry.Config("http://localhost", "key", "secret", " "));
     }

@@ -119,7 +119,9 @@ public final class TraceAIAuto {
             catch (ai.traceai.KeyTransport.Refused refused) {
                 initialized = false;
                 STATUS.put("wire", "disabled (key transport refused)");
-                warn("Keys are sent only to a permitted target and without ambient OTLP key headers; auto-instrumentation is off");
+                warn(refused.getMessage().startsWith(ai.traceai.TracesUrl.VARIABLE)
+                    ? ai.traceai.TracesUrl.VARIABLE + " is not an address the agent may send keys to; it must start with http:// or https://. Auto-instrumentation is off"
+                    : "Keys are sent only to a permitted target and without ambient OTLP key headers; auto-instrumentation is off");
                 return;
             }
             OtlpJsonExporter exporter = new OtlpJsonExporter(config);

@@ -82,7 +82,7 @@ public final class TraceAI {
             if (config.isExportEnabled() && config.getBaseUrl() != null && config.getApiKey() != null) {
                 boolean complete = !config.getApiKey().isBlank() && config.getSecretKey() != null && !config.getSecretKey().isBlank();
                 if (complete) {
-                    exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
+                    exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
                     KeyTransport.checkAmbientHeaders(env, java.util.List.of(config.getApiKey(), config.getSecretKey(),
                         String.valueOf(env.get("FI_API_KEY")), String.valueOf(env.get("FI_SECRET_KEY"))));
                 } else {
@@ -204,7 +204,8 @@ public final class TraceAI {
 
     private static String loggable(String endpoint) {
         KnownSecrets.Snapshot known = KnownSecrets.process().snapshot();
-        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint);
+        // A query can hold a credential, so it is not logged.
+        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint.replaceFirst("\\?.*", ""));
     }
 
     /**

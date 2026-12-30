@@ -50,20 +50,27 @@ public final class KeyTransport {
     /** A refusal. The message never contains the target or any key. */
     public static final class Refused extends IllegalArgumentException {
         Refused(String reason) { super("Key-carrying export refused: " + reason); }
+        /** The same refusal, with the setting the address came from in front. */
+        Refused(String setting, Refused refusal) { super(setting + ": " + refusal.getMessage()); }
     }
 
     /** An approved target. */
     public static final class Target {
-        private final String scheme, host, path;
+        private final String scheme, host, path, query;
         private final int port;
         private final boolean plaintext, loopback;
         Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback) {
-            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback;
+            this(scheme, host, port, path, plaintext, loopback, "");
         }
+        private Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback, String query) {
+            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback; this.query = query;
+        }
+        /** The same target with a query, "?" included, behind the path of every endpoint. */
+        Target withQuery(String query) { return new Target(scheme, host, port, path, plaintext, loopback, query); }
         public boolean plaintext() { return plaintext; }
         /** The endpoint for {@code suffix} (starting with "/"), on exactly the approved host. */
         public URI endpoint(String suffix) {
-            try { return new URI(scheme + "://" + host + (port < 0 ? "" : ":" + port) + path + suffix); }
+            try { return new URI(scheme + "://" + host + (port < 0 ? "" : ":" + port) + path + suffix + query); }
             catch (URISyntaxException e) { throw new Refused("the target is not a valid URL"); }
         }
     }

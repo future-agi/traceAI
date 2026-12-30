@@ -93,7 +93,8 @@ public final class AutoConfig {
         // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
         String traces = ai.traceai.TracesUrl.base(environment.get(ai.traceai.TracesUrl.VARIABLE));
         result.remove(ai.traceai.TracesUrl.VARIABLE);
-        if (traces != null && !explicit.containsKey("FI_BASE_URL")) result.put("FI_BASE_URL", traces);
+        if (explicit.containsKey("FI_BASE_URL")) traces = null;
+        if (traces != null) result.put("FI_BASE_URL", traces);
         result.putIfAbsent("FI_BASE_URL", "https://api.futureagi.com");
         String directory = "DEFAULT_PROJECT_NAME";
         try { Path name = Path.of(System.getProperty("user.dir", "")).toAbsolutePath().getFileName(); if (name != null && !name.toString().isBlank()) directory = name.toString(); } catch (RuntimeException ignored) { }
@@ -106,6 +107,7 @@ public final class AutoConfig {
         result.putIfAbsent("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "false");
         result.put("FI_CONFIG_FILE", path);
         AutoConfig built = new AutoConfig(result, credentialValues);
+        built.tracesUrl = traces;
         String insecure = result.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING);
         built.insecureHttp = insecure == null ? "" : insecure.equals("true") ? "1" : insecure;
         Map<String, String> headerVariables = new LinkedHashMap<>();
@@ -238,6 +240,10 @@ public final class AutoConfig {
     private String insecureHttp = "";
     /** The ambient OTLP header variables, as the process environment had them. */
     private Map<String, String> ambient = Map.of();
+    /** The base URL that FI_TRACES_URL gave, or null when the address comes from another setting. */
+    private String tracesUrl;
+    /** The approved collector; a refusal names FI_TRACES_URL when the address came from it. */
+    ai.traceai.KeyTransport.Target target() { return ai.traceai.TracesUrl.check(get("FI_BASE_URL"), tracesUrl, credentials(), insecureSettings(), false); }
     /** The settings KeyTransport reads FI_ALLOW_INSECURE_HTTP from. */
     Map<String, String> insecureSettings() { return Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, insecureHttp); }
     /**
@@ -245,7 +251,7 @@ public final class AutoConfig {
      * The message names no value.
      */
     void checkKeyTransport() {
-        ai.traceai.KeyTransport.check(get("FI_BASE_URL"), credentials(), insecureSettings(), false);
+        target();
         List<String> keys = new ArrayList<>(credentialValues);
         for (String name : List.of("FI_API_KEY", "FI_SECRET_KEY")) if (get(name) != null) keys.add(get(name));
         ai.traceai.KeyTransport.checkAmbientHeaders(ambient, keys);

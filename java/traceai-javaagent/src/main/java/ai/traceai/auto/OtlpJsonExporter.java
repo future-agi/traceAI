@@ -30,7 +30,7 @@ final class OtlpJsonExporter implements SpanExporter {
         if (!sends.begin()) { lastExport = "refused (shut down)"; return CompletableResultCode.ofFailure(); }
         try {
             config.checkKeyTransport();
-            KeyTransport.Target target = KeyTransport.check(config.get("FI_BASE_URL"), config.credentials(), config.insecureSettings(), false);
+            KeyTransport.Target target = config.target();
             List<Object> resources = new ArrayList<>();
             for (SpanData span : spans) resources.add(serialize(span));
             if (client == null) client = KeyTransport.client(target, Duration.ofSeconds(2), executor);
