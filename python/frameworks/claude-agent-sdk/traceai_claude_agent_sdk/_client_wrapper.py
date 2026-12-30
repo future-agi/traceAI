@@ -636,8 +636,13 @@ def _set_conversation_result_attributes(
     span.set_attribute(ClaudeAgentAttributes.IS_ERROR, is_error)
 
 
-def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
-    """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing."""
+def wrap_claude_query(
+    original_query: Any, tracer: trace_api.Tracer, config: TraceConfig | None = None
+) -> Any:
+    """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing.
+
+    ``config`` is passed on to the tool hooks, as for ClaudeSDKClient.
+    """
 
     async def traced_query(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
         start_time = time.time()
@@ -646,7 +651,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
         options = kwargs.get("options") if "options" in kwargs else (args[1] if len(args) > 1 else None)
 
         if options is not None:
-            inject_tracing_hooks(options, tracer)
+            inject_tracing_hooks(options, tracer, config=config)
             mcp_servers = getattr(options, "mcp_servers", None)
             if mcp_servers:
                 set_mcp_servers(mcp_servers)

@@ -190,7 +190,9 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         # Also patch top-level query() entry point
         if hasattr(claude_agent_sdk, "query") and callable(claude_agent_sdk.query):
             self._original_query = claude_agent_sdk.query
-            wrapped_query = wrap_claude_query(self._original_query, self._tracer)
+            wrapped_query = wrap_claude_query(
+                self._original_query, self._tracer, config=self._config
+            )
             self._wrapped_query = wrapped_query
             claude_agent_sdk.query = wrapped_query
 
