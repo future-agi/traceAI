@@ -257,6 +257,8 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
 
   // Strict opt-in, separate from destination policy: "all" is not activation.
   const rawAdapters = value("propagateOutgoingAdapters", "propagate_outgoing_adapters", "TRACEAI_PROPAGATE_OUTGOING_ADAPTERS");
+  // The agent only sends traces, so the collector named apart from the platform API wins, as in fi-core.
+  const tracesUrl = env.FI_TRACES_URL?.trim() || undefined;
   const config: Config = {
     destination,
     ...(omegaEndpointPicked.value !== undefined ? { omegaEndpoint: omegaEndpointPicked.value } : {}),
@@ -266,8 +268,8 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     propagateOutgoingAdapters: rawAdapters === true || rawAdapters === "true",
     propagateOutgoing: outgoing.mode,
     ...pair,
-    baseUrl: value("baseUrl", "base_url") ?? profiles.find(p => typeof p.base_url === "string")?.base_url ?? "https://api.futureagi.com",
-    baseUrlSource: options.baseUrl != null ? "code" : env.FI_BASE_URL != null ? "environment" : file.base_url != null ? "config file" : profiles.some(p => typeof p.base_url === "string") ? "profile" : "default",
+    baseUrl: options.baseUrl ?? tracesUrl ?? value("baseUrl", "base_url") ?? profiles.find(p => typeof p.base_url === "string")?.base_url ?? "https://api.futureagi.com",
+    baseUrlSource: options.baseUrl != null ? "code" : (tracesUrl ?? env.FI_BASE_URL) != null ? "environment" : file.base_url != null ? "config file" : profiles.some(p => typeof p.base_url === "string") ? "profile" : "default",
     projectName: value("projectName", "project_name") ?? env.OTEL_SERVICE_NAME ?? profiles.find(p => typeof p.project === "string")?.project ?? (basename(process.cwd()) || "DEFAULT_PROJECT_NAME"),
     projectType: String(value("projectType", "project_type") ?? "observe").toLowerCase() === "experiment" ? "experiment" : "observe",
     instrumentations: names(value("instrumentations", "instrumentations")), disabledInstrumentations: names(value("disabledInstrumentations", "disabled_instrumentations")),

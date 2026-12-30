@@ -22,7 +22,7 @@ export interface FlueTracingOptions {
   apiKey?: string;
   /** Defaults to FI_SECRET_KEY. Never added to spans. */
   secretKey?: string;
-  /** Origin only; defaults to FI_BASE_URL, then https://api.futureagi.com. */
+  /** Origin only; defaults to FI_TRACES_URL, then FI_BASE_URL, then https://api.futureagi.com. */
   baseUrl?: string;
   /** Defaults to OTEL_SERVICE_NAME, then the project name. */
   serviceName?: string;
@@ -93,15 +93,18 @@ export function configure(options: FlueTracingOptions = {}): FlueTracing {
   if (!Number.isSafeInteger(timeoutMillis) || timeoutMillis < 1 || timeoutMillis > 60000) {
     throw new Error('timeoutMillis must be an integer between 1 and 60000');
   }
+  // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the platform API.
+  const tracesUrl = process.env.FI_TRACES_URL?.trim();
+  const baseName = options.baseUrl === undefined && tracesUrl ? 'FI_TRACES_URL' : 'FI_BASE_URL';
   let base: URL;
   try {
-    base = new URL(options.baseUrl ?? process.env.FI_BASE_URL ?? 'https://api.futureagi.com');
+    base = new URL(options.baseUrl ?? (tracesUrl || process.env.FI_BASE_URL) ?? 'https://api.futureagi.com');
   } catch {
-    throw new Error('FI_BASE_URL must be an HTTP(S) origin without credentials, path, query or fragment');
+    throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
   if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password ||
       base.pathname !== '/' || base.search || base.hash) {
-    throw new Error('FI_BASE_URL must be an HTTP(S) origin without credentials, path, query or fragment');
+    throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
   const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, base.origin]);
   if (active) {

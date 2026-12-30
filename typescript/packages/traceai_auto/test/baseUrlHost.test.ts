@@ -29,6 +29,15 @@ describe("the resolved base URL", () => {
     expect((resolveConfig({ configFile: file }, { FI_BASE_URL: "https://env.test.invalid" }) as any).baseUrlSource).toBe("environment");
     expect((resolveConfig({ configFile: join(dir, "missing.toml") }, {}) as any).baseUrlSource).toBe("default");
   });
+  test("FI_TRACES_URL names the trace collector before FI_BASE_URL, a file or a profile", () => {
+    writeFileSync(file, 'base_url = "https://file.test.invalid"\n');
+    const env = { FI_TRACES_URL: " https://traces.test.invalid:4318 ", FI_BASE_URL: "https://api.test.invalid" };
+    const resolved = (options: object, values: Record<string, string>) => { const { baseUrl, baseUrlSource } = resolveConfig(options, values); return [baseUrl, baseUrlSource]; };
+    expect(resolved({ configFile: file }, env)).toEqual(["https://traces.test.invalid:4318", "environment"]);
+    expect(resolved({ configFile: file }, { FI_TRACES_URL: env.FI_TRACES_URL })).toEqual(["https://traces.test.invalid:4318", "environment"]);
+    expect(resolved({ configFile: file, baseUrl: "https://code.test.invalid" }, env)).toEqual(["https://code.test.invalid", "code"]);
+    expect(resolved({ configFile: file }, { ...env, FI_TRACES_URL: " " })).toEqual(["https://api.test.invalid", "environment"]);
+  });
   test("from a config file, init() logs the host once and no other part of the URL", async () => {
     writeFileSync(file, `base_url = "${FILE_URL}"\n`);
     const stderr = await runInit({ FI_TEST_CONFIG_FILE: file });
@@ -43,14 +52,15 @@ describe("the resolved base URL", () => {
     expect(await runInit({ FI_BASE_URL: "https://env.test.invalid", FI_TEST_CONFIG_FILE: join(dir, "missing.toml") })).not.toContain("env.test.invalid");
   });
   test("a base URL without a scheme logs the host the exporter dials", async () => {
-    // The HTTP exporter cannot read a scheme-less base URL and uses the environment's or the default route, so that is the host named.
+    // The HTTP exporter cannot read a scheme-less base URL and uses the default route, so that is the host named.
     writeFileSync(file, 'base_url = "scheme-less.test.invalid:8443"\n');
     const stderr = await runInit({ FI_TEST_CONFIG_FILE: file });
     const lines = stderr.split("\n").filter(line => line.includes("Sending traces to"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("api.futureagi.com");
     expect(lines[0]).not.toContain("scheme-less.test.invalid");
+    // With FI_TRACES_URL the environment chose the collector, not the file, so there is nothing to announce.
     const withEnv = await runInit({ FI_TEST_CONFIG_FILE: file, FI_TRACES_URL: "https://traces.test.invalid:9443" });
-    expect(withEnv.split("\n").filter(line => line.includes("Sending traces to")).join("\n")).toContain("traces.test.invalid:9443");
+    expect(withEnv).not.toContain("Sending traces to");
   });
 });

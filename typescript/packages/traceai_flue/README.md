@@ -18,6 +18,8 @@ export FI_SECRET_KEY="your-futureagi-secret-key"
 export FI_PROJECT_NAME="weather-agent"
 # Self-hosted installations: an origin without a path.
 # export FI_BASE_URL="https://your-futureagi-host"
+# When traces have their own address (self-hosted Docker installs):
+# export FI_TRACES_URL="http://localhost:4318"
 ```
 
 Create one small setup module and import it before your agent runs:
@@ -72,7 +74,7 @@ The adapter also flushes on submission settlement, participates in `flue run` di
 | --- | --- |
 | `projectName` | `FI_PROJECT_NAME`, then `flue-agent` |
 | `apiKey`, `secretKey` | `FI_API_KEY`, `FI_SECRET_KEY` (both required) |
-| `baseUrl` | `FI_BASE_URL`, then `https://api.futureagi.com` |
+| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, then `https://api.futureagi.com` |
 | `serviceName` | `OTEL_SERVICE_NAME`, then the project name |
 | `captureContent` | `FI_CAPTURE_CONTENT=1/true/yes/on`, otherwise false |
 | `transform` | No additional redaction; stack traces always excluded |

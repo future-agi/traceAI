@@ -127,6 +127,29 @@ test('invalid settings and another native registration never leak an exit handle
   } finally { await sink.close(); }
 });
 
+test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async () => {
+  const traces = await recorder();
+  const api = await recorder();
+  const saved = { FI_TRACES_URL: process.env.FI_TRACES_URL, FI_BASE_URL: process.env.FI_BASE_URL };
+  const send = async (extra) => {
+    const handle = configure(settings(api, extra));
+    try { const fixture = events(); fixture.start(); fixture.end(); } finally { await handle.shutdown(); }
+  };
+  try {
+    process.env.FI_TRACES_URL = traces.url;
+    process.env.FI_BASE_URL = api.url;
+    await send({ baseUrl: undefined });
+    assert.deepEqual([traces.requests.length, api.requests.length], [1, 0]);
+    await send();
+    assert.deepEqual([traces.requests.length, api.requests.length], [1, 1]);
+    process.env.FI_TRACES_URL = `${traces.url}/path`;
+    assert.throws(() => configure(settings(api, { baseUrl: undefined })), /FI_TRACES_URL must be/);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await traces.close(); await api.close();
+  }
+});
+
 test('background export failure is diagnosed without breaking execution', async () => {
   const sink = await recorder({ hang: true });
   const messages = [];
