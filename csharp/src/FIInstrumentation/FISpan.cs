@@ -131,14 +131,15 @@ public class FISpan : IDisposable
 
         var type = ex.GetType().FullName ?? ex.GetType().Name;
         var hideDetails = _config.HideErrorDetails;
-        _activity.SetStatus(ActivityStatusCode.Error, hideDetails ? null : ex.Message);
+        var message = hideDetails ? null : CredentialText.Replace(ex.Message);
+        _activity.SetStatus(ActivityStatusCode.Error, message);
         SetAttribute(SemanticConventions.ErrorType, type);
         var tags = new ActivityTagsCollection { { "exception.type", type } };
         if (!hideDetails)
         {
-            SetAttribute(SemanticConventions.ErrorMessage, ex.Message);
-            tags.Add("exception.message", ex.Message);
-            tags.Add("exception.stacktrace", ex.StackTrace);
+            SetAttribute(SemanticConventions.ErrorMessage, message!);
+            tags.Add("exception.message", message);
+            tags.Add("exception.stacktrace", CredentialText.Replace(ex.StackTrace));
         }
         _activity.AddEvent(new ActivityEvent("exception", tags: tags));
     }

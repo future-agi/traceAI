@@ -107,6 +107,13 @@ without hiding inputs or outputs. An explicit `false` keeps error details even
 when content hiding is enabled; use that override only if those details are safe
 to export. Builder methods override their environment defaults.
 
+`FISpan.SetError` writes `<redacted>` in place of a credential in these error details:
+words with the form of a key (model provider, payment, code host, chat and cloud keys,
+JSON web tokens, private keys, `Bearer` values), and the values of the usual provider
+key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` or `COHERE_API_KEY`,
+whatever their form. The variables are read once and never logged; values shorter than
+16 characters are not replaced. The exception your application receives is unchanged.
+
 These controls apply to the `FISpan` API and context attributes added by `FITracer`.
 Writing directly to its underlying
 `Activity`, or using another instrumentation library, bypasses this masking.
