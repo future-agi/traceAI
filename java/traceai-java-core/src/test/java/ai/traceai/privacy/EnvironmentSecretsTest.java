@@ -11,6 +11,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
@@ -49,6 +50,46 @@ class EnvironmentSecretsTest {
     void aKeyThatContainsAnotherIsReplacedWhole() {
         EnvironmentSecrets secrets = EnvironmentSecrets.from(Map.of("OPENAI_API_KEY", KEY, "GROQ_API_KEY", KEY + "tail"));
         assertThat(secrets.replace("a " + KEY + "tail b " + KEY)).isEqualTo("a <redacted> b <redacted>");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0000000000000000|{\"order_id\": \"0000000000000000007\", \"trace\": \"00000000000000000000000000000007\"}",
+        "0000000000000000|order 0000000000000000",
+        "AAAAAAAAAAAAAAAA|iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAB",
+        "1234567890123456|card 1234567890123456",
+        "abc1abc1abc1abc1abc1|abc1abc1abc1abc1abc1",
+        "your-api-key-here|MISTRAL_API_KEY=\"your-api-key-here\"",
+        "sk-no-key-required|start the server with sk-no-key-required",
+        "acme-internal-llm-gateway|acme-internal-llm-gateway.example.com is up",
+        "http://localhost:11434|GET http://localhost:11434/api/tags",
+        "/run/secrets/openai_api_key_2|cannot read /run/secrets/openai_api_key_2",
+        "~/keys/openai-2026.txt|cannot read ~/keys/openai-2026.txt",
+        "../keys/openai-2026.txt|cannot read ../keys/openai-2026.txt",
+        "C:\\keys\\openai2026.txt|cannot read C:\\keys\\openai2026.txt",
+        "set me 1 before use please|set me 1 before use please"})
+    void aValueThatIsNoKeyIsNotReplaced(String value, String text) {
+        EnvironmentSecrets.setProcessForTest(Map.of("OPENAI_API_KEY", value));
+        assertThat(EnvironmentSecrets.process().isEmpty()).isTrue();
+        assertThat(CredentialText.replace(text)).isEqualTo(text);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(%s)", "\"%s\"", "key=%s&x=1", "\\n%s\\n", "%%20%s%%20", "\\u201c%s\\u201d", "\\x1b%s.",
+        "_%s_", "\u4e2d%s\u4e2d", "Bearer %s", "%s"})
+    void aKeyIsReplacedWhereItStandsOnItsOwn(String around) {
+        String aws = "/Zq7mPlain+Key/WithoutAShape91xAbCdEfGh3";
+        EnvironmentSecrets secrets = EnvironmentSecrets.from(Map.of("OPENAI_API_KEY", KEY, "AWS_SECRET_ACCESS_KEY", aws));
+        assertThat(secrets.replace(String.format(around, KEY))).isEqualTo(String.format(around, "<redacted>"));
+        assertThat(secrets.replace(String.format(around, aws))).isEqualTo(String.format(around, "<redacted>"));
+    }
+
+    @Test
+    void aLongerWordThatContainsAKeyIsNotReplaced() {
+        EnvironmentSecrets secrets = EnvironmentSecrets.from(Map.of("OPENAI_API_KEY", KEY));
+        for (String word : List.of("a" + KEY, KEY + "7", "x" + KEY + "y")) {
+            assertThat(secrets.replace(word)).isEqualTo(word);
+        }
     }
 
     @Test
