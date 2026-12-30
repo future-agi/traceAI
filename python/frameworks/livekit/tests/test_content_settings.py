@@ -155,6 +155,79 @@ def test_automatic_instrumentation_applies_its_settings(monkeypatch, source):
     assert SAID not in text and REPLIED not in text
 
 
+PHONE = "+1 415-555-0132"
+MEASURED = {
+    "lk.llm_metrics": '{"timestamp":1735689600.6648784,"ttft":0.029933639999853767,"request_id":"chatcmpl-1"}',
+    "lk.tts_metrics": '{"timestamp":1735689601.7800033,"ttfb":0.0005248200000096404,"label":"tts"}',
+    "lk.stt.events": '[{"received_at": 1735689602.0995362, "type": "final_transcript", "transcript_length": 26}]',
+    "lk.session_usage": json.dumps([{"provider": "10.20.30.40:8080", "input_tokens": 1234567890123}]),
+}
+
+
+def _pii_spans(exporter: Any, tracer_provider: Any, scope: str = "livekit-agents") -> Any:
+    tracer_provider.get_tracer(scope).start_span("llm_request", attributes={
+        **MEASURED, "gen_ai.request.model": "m", "lk.transcription_delay": 0.5123456789012345,
+        "lk.agent_label": "agent for " + PHONE, "lk.pii.sip.phoneNumber": PHONE,
+        "metadata": json.dumps({"customer": 4155550132, "note": "call " + PHONE}),
+        "input.value": json.dumps({"phone": 4155550132}),
+    }).end()
+    span, = exporter.get_finished_spans()
+    return span
+
+
+def _check_pii(attributes: Any) -> None:
+    metadata = json.loads(attributes["metadata"])
+    for key in ("lk.llm_metrics", "lk.tts_metrics", "lk.stt.events"):
+        assert attributes[key] == MEASURED[key]
+    for copy in ("lk.llm_metrics", "lk.tts_metrics"):
+        assert metadata[copy] == MEASURED[copy]
+    assert metadata["lk.transcription_delay"] == 0.5123456789012345
+    assert metadata["customer"] == "<PHONE_NUMBER>"
+    assert "4155550132" not in str(attributes) and "555-0132" not in str(attributes)
+
+
+@pytest.mark.parametrize("source", ["register", "environment"])
+def test_the_pii_setting_redacts_text_and_keeps_measurements(monkeypatch, source):
+    if source == "environment":
+        monkeypatch.setenv("FI_PII_REDACTION", "true")
+    exporter = _Exporter(config=TraceConfig(pii_redaction=True) if source == "register" else None)
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    attributes = _pii_spans(exporter, provider).attributes
+    _check_pii(attributes)
+    # Text inside a measurement is still redacted.
+    assert json.loads(attributes["lk.session_usage"]) == [
+        {"provider": "<IP_ADDRESS>:8080", "input_tokens": 1234567890123}]
+
+
+def test_automatic_instrumentation_keeps_text_and_measurements(monkeypatch):
+    manager = pytest.importorskip("fi_instrumentation.auto._manager")
+    _registry = pytest.importorskip("fi_instrumentation.auto._registry")
+    import traceai_livekit
+
+    config = TraceConfig(pii_redaction=True, hide_input_images=True)
+    exporter = InMemorySpanExporter()
+    route = manager._ResourceOverlayProcessor(SimpleSpanProcessor(exporter), config=config)
+    if not hasattr(route, "settings_for"):
+        pytest.skip("this core release does not ask the package")
+    route.scopes += ("livekit-agents",)
+    provider = TracerProvider()
+    provider.add_span_processor(route)
+    monkeypatch.setitem(manager._state.overlays, provider, route)
+    monkeypatch.setattr(traceai_livekit, "flush_on_job_shutdown", lambda provider: None)
+    _registry._exporter_mapping(traceai_livekit, provider, config)
+    attributes = _pii_spans(exporter, provider).attributes
+    _check_pii(attributes)
+    assert attributes["input.value"] != "__REDACTED__"
+
+
+def test_a_measurement_that_is_not_json_is_redacted_as_text():
+    settings = _Exporter(config=TraceConfig(pii_redaction=True))._content_policy
+    cut = '{"label": "' + PHONE
+    mapped = settings.convert({"lk.llm_metrics": cut, "lk.note": PHONE, "metadata": cut}, dict)
+    assert PHONE not in str(mapped) and "<PHONE_NUMBER>" in mapped["lk.llm_metrics"]
+
+
 def test_a_new_livekit_content_attribute_is_hidden():
     policy = _Exporter(config=TraceConfig(hide_inputs=True))._content_policy
     assert policy.convert({"lk.pii.added_later": SAID, "lk.pii.room_name": "r"}, dict) == {

@@ -203,6 +203,33 @@ def test_every_applicable_policy_masks_each_turn(call, monkeypatch):
         "route(Hello)", "route(One moment)", "route(Thanks)"]
 
 
+@pytest.mark.parametrize("source", ["environment", "register", "automatic"])
+@pytest.mark.parametrize("setting, first", [("hide_input_images", "Hello"),
+                                            ("pii_redaction", "Call me on <PHONE_NUMBER>")])
+def test_settings_that_keep_text_keep_the_turns(call, monkeypatch, source, setting, first, make_provider):
+    config = TraceConfig(**{setting: True})
+    if source == "environment":
+        name = "FI_PII_REDACTION" if setting == "pii_redaction" else "FI_HIDE_INPUT_IMAGES"
+        monkeypatch.setenv(name, "true")
+    elif source == "automatic":
+        manager = SimpleNamespace(_state=SimpleNamespace(trace_config=config))
+        monkeypatch.setitem(sys.modules, "fi_instrumentation.auto._manager", manager)
+    if setting == "pii_redaction":
+        history = agents.llm.ChatContext()
+        history.add_message(role="user", content="Call me on 415-555-0132")
+        call.session.history = SimpleNamespace(messages=history.messages)
+    provider = make_provider(batch=False)
+    if source == "register":
+        provider.trace_config = config
+    assert enable_http_attribute_mapping()
+    monkeypatch.setattr(agents, "get_job_context", lambda *, required: call.ctx)
+    provider.get_tracer("livekit-agents").start_span("job_entrypoint", attributes=ATTRS).end()
+    root, = call.received
+    turns = json.loads(root.attributes[KEY])
+    assert turns[0] == {"role": "user", "content": first}
+    assert "__REDACTED__" not in root.attributes[KEY]
+
+
 @pytest.mark.parametrize("limit", [10, None])
 def test_transcript_over_the_span_value_limit_is_omitted_not_cut(call, monkeypatch, limit):
     if limit is None:

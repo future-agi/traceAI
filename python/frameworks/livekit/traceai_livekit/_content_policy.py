@@ -6,6 +6,7 @@ a value that is withheld here has no alias in ``input.value`` or ``metadata``.
 """
 
 import json
+import re
 from dataclasses import replace
 from typing import Any, Callable, Dict, Iterable, Tuple
 
@@ -44,6 +45,7 @@ _OUTPUT = _native(
 _ERRORS = _native("error", "errors")
 # These name the call, not what was said.
 _IDENTIFIERS = _native("room_name", "participant_identity")
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 
 
 def _is_image(part: Any) -> bool:
@@ -87,12 +89,115 @@ def _keeping_text(config: TraceConfig) -> TraceConfig:
         return config
 
 
+def _is_measurement(key: Any) -> bool:
+    """Whether LiveKit writes ``key`` itself, with measurements and identifiers as its value."""
+    return (
+        isinstance(key, str) and key.startswith("lk.") and not key.startswith(_PII_PREFIX)
+        and key not in _INPUT and key not in _OUTPUT and key not in _ERRORS and key not in _IDENTIFIERS
+    )
+
+
+def _redact_strings(text: str, redact: Callable[[str], str]) -> str:
+    """Redact ``text``; when it is JSON, only the strings in it.
+
+    A time in seconds has the digits of a phone number or a card. Everything that is not
+    a string stays as LiveKit wrote it, so the value can still be read.
+    """
+    if not text.lstrip().startswith(("{", "[")):
+        return redact(text)
+    try:
+        json.loads(text)
+    except ValueError:
+        return redact(text)
+
+    def string(match: "re.Match[str]") -> str:
+        value = json.loads(match.group())
+        redacted = _redact_strings(value, redact)
+        return match.group() if redacted == value else json.dumps(redacted)
+
+    return _JSON_STRING.sub(string, text)
+
+
+def _redact_metadata(text: str, redact: Callable[[str], str]) -> str:
+    """Redact the metadata object. The values that LiveKit measured keep their numbers."""
+    try:
+        metadata = json.loads(text)
+    except ValueError:
+        return redact(text)
+    if not isinstance(metadata, dict) or not any(map(_is_measurement, metadata)):
+        return redact(text)
+    result = {}
+    for key, value in metadata.items():
+        if _is_measurement(key):
+            if isinstance(value, str):
+                value = _redact_strings(value, redact)
+            elif isinstance(value, (dict, list)):
+                value = json.loads(_redact_strings(json.dumps(value), redact))
+        elif isinstance(value, str):
+            value = redact(value)
+        else:
+            encoded = json.dumps(value)
+            redacted = redact(encoded)
+            if redacted != encoded:
+                try:
+                    value = json.loads(redacted)
+                except ValueError:
+                    value = redacted
+        result[key if _is_measurement(key) else redact(key)] = value
+    return text if result == metadata else json.dumps(result)
+
+
+class LiveKitSettings:
+    """``config`` as it applies to a span that LiveKit wrote and the exporter has mapped.
+
+    The image setting keeps text, because the image parts are gone by then. The PII setting
+    redacts text and leaves LiveKit's own measurements readable. Everything else is ``config``.
+    """
+
+    def __init__(self, config: TraceConfig) -> None:
+        self._config = _keeping_text(config)
+        self._without_pii = None
+        if getattr(config, "pii_redaction", False):
+            try:
+                self._without_pii = replace(self._config, pii_redaction=False)
+            except Exception:  # noqa: BLE001 - a config that cannot be copied applies as it is
+                pass
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") or name == "_config":
+            raise AttributeError(name)
+        return getattr(self._config, name)
+
+    def mask(self, key: str, value: Any) -> Any:
+        metadata = key == SpanAttributes.METADATA
+        if self._without_pii is not None and isinstance(value, str) and (metadata or _is_measurement(key)):
+            try:
+                shown = self._without_pii.mask(key, value)
+                if not isinstance(shown, str):
+                    return shown
+                return (_redact_metadata if metadata else _redact_strings)(shown, self._config.redact_value)
+            except RecursionError:
+                pass
+        return self._config.mask(key, value)
+
+
+def settings_by_span(config: TraceConfig) -> Callable[[ReadableSpan], Any]:
+    """The settings automatic instrumentation applies to a span after the exporter mapped it."""
+    livekit = LiveKitSettings(config)
+
+    def settings(span: ReadableSpan) -> Any:
+        scope = getattr(span.instrumentation_scope, "name", None)
+        return livekit if scope == "livekit-agents" else config
+
+    return settings
+
+
 class ContentPolicy:
     """One or more configurations; each of them applies, so the strictest one wins."""
 
     def __init__(self, *configs: TraceConfig) -> None:
         self.configs: Tuple[TraceConfig, ...] = configs
-        self._text_configs = tuple(_keeping_text(config) for config in configs)
+        self._text_configs = tuple(LiveKitSettings(config) for config in configs)
         self._hide_input = self._any("hide_inputs", "hide_input_messages", "hide_input_text")
         self._hide_output = self._any("hide_outputs", "hide_output_messages", "hide_output_text")
         self._hide_images = self._any("hide_input_images")

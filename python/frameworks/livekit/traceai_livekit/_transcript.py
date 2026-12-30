@@ -10,6 +10,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, SpanLimits
 from wrapt import ObjectProxy
 
+from ._content_policy import LiveKitSettings
+
 try:
     from fi_instrumentation.instrumentation.transcript import allows_conversation_transcript
 except ImportError:
@@ -58,6 +60,8 @@ def _transcript(span: ReadableSpan, exporter: Any = None) -> Optional[str]:
     policies = _policies(exporter)
     if not all(allows_conversation_transcript(policy) for policy in policies):
         return None
+    # A turn is text only, so the image setting has nothing to remove from it.
+    policies = [LiveKitSettings(policy) for policy in policies]
     turns = []
     for message in session.history.messages():
         role = message.role

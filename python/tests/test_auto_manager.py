@@ -1816,6 +1816,38 @@ def test_voice_route_gives_its_settings_to_the_package_exporter(fresh_state, tak
     assert traceai_livekit.SEEN == ([(TraceConfig(), config)] if takes_settings else [])
 
 
+def test_voice_route_asks_the_package_how_its_settings_apply(fresh_state, monkeypatch):
+    from fi_instrumentation import TraceConfig
+
+    _write_packages(fresh_state, {**FAKE_LIVEKIT, "traceai_livekit/_content_policy": '''
+class _Kept:
+    hide_error_details = False
+
+    def mask(self, key, value):
+        return value
+
+    def redact_value(self, value):
+        return value
+
+
+def settings_by_span(config):
+    return lambda span: _Kept() if span.instrumentation_scope.name == "livekit-agents" else config
+'''})
+    voice = Integration("livekit", ("fakeailib",), "traceAI-livekit", "traceai_livekit", "livekit",
+                        kind=_registry.SETUP, category="voice")
+    monkeypatch.setattr(_registry, "ALL", (voice,))
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    trace_api.set_tracer_provider(provider)
+    _manager.init(span_exporter=exporter, batch=False, lazy=False, config=TraceConfig(pii_redaction=True))
+    timed = '{"timestamp": 1735689600.6648784}'
+    for scope in ("livekit-agents", "traceai_other"):
+        provider.get_tracer(scope).start_span("s", attributes={
+            "gen_ai.span.kind": "LLM", "lk.llm_metrics": timed}).end()
+    livekit, other = exporter.get_finished_spans()
+    assert livekit.attributes["lk.llm_metrics"] == timed
+    assert "<PHONE_NUMBER>" in other.attributes["lk.llm_metrics"]
+
+
 def test_flush_and_shutdown_honor_deadlines(fresh_state, monkeypatch):
     import threading
     import time

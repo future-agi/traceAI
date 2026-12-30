@@ -325,6 +325,12 @@ def _exporter_mapping(module: Any, provider: Any, config: Any) -> str:
         route.mappers.append(module.BaseMappedSpanExporter()._convert_attributes)
     if module.__name__ == "traceai_livekit":
         try:
+            from traceai_livekit._content_policy import settings_by_span
+        except ImportError:  # a package release that takes no settings
+            pass
+        else:
+            route.settings_for = settings_by_span(config) if config is not None else None
+        try:
             from livekit.agents.telemetry import set_tracer_provider
 
             set_tracer_provider(raw)

@@ -51,6 +51,10 @@ The [Future AGI content settings](../../README.md#context-and-privacy) (`FI_HIDE
 `register(trace_config=...)`) apply to the spans sent to Future AGI only: LiveKit Cloud still receives what LiveKit's own setting allows.
 They need no change in LiveKit and work with every supported livekit-agents release. `register(trace_config=...)` needs
 fi-instrumentation-otel 1.5.3 or later. `FI_HIDE_INPUT_IMAGES` removes image parts from message lists and keeps the text.
+`FI_PII_REDACTION` redacts text and leaves the numbers in LiveKit's metrics as they are.
+
+An agent reply is the input of the speech span that says it and of the next model call. To keep replies out of your traces, set
+`FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS` together.
 
 Participant identity and room name are exported as given, also as `user.id` and `gen_ai.conversation.id`, because traces are grouped
 by them. If your application puts a phone number there, `LIVEKIT_TELEMETRY_ALLOW_PII=false` is the setting that removes them.
