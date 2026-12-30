@@ -24,7 +24,7 @@ For self-hosted Future AGI, also set `FI_BASE_URL` to your collector origin.
 - One of the two settings is not enough. What the caller said is the *output* of the speech-to-text span, so `FI_HIDE_INPUTS` alone still exports it. Synthesized text is the *input* of the text-to-speech span.
 - `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` cover the text of messages, transcripts and synthesized speech only. System instructions and the arguments and results of tools can still be exported.
 - Each of these settings also hides error details. `FI_HIDE_ERROR_DETAILS` hides error details only.
-- With every setting, the names and definitions of tools, the settings and parameters of services, and identifiers are still exported.
+- With all of these settings on, the names and definitions of tools, the settings and parameters of services, and identifiers are still exported.
 
 The settings apply to `MappedSpanExporter` and to the exporters and helpers below. Any other exporter on the same provider receives the original spans.
 
