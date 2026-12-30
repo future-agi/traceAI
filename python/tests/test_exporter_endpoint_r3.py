@@ -221,6 +221,10 @@ BAD_TIMEOUTS = {
     "decimal-nan": Decimal("nan"),
     "complex": complex(5, 0),
     "huge-fraction": Fraction(10**400, 1),
+    "negative": -5,
+    "text-negative": "-5",
+    "beyond-the-clock": 1e10,
+    "text-beyond-the-clock": "1e30",
 }
 
 
@@ -237,12 +241,12 @@ def timeout_warnings(monkeypatch, caplog):
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
 @pytest.mark.parametrize("timeout", BAD_TIMEOUTS.values(), ids=BAD_TIMEOUTS)
-def test_a_timeout_that_is_not_a_finite_number_uses_the_default(transport, timeout, monkeypatch, timeout_warnings):
+def test_a_timeout_that_is_not_a_usable_number_uses_the_default(transport, timeout, monkeypatch, timeout_warnings):
     assert _timeout_given_upstream(transport, timeout, monkeypatch) is None
     assert _timeout_given_upstream(transport, timeout, monkeypatch) is None
     (warning,) = timeout_warnings()
     assert "OTEL_EXPORTER_OTLP_TIMEOUT" in warning
-    assert isinstance(timeout, bool) or str(timeout) not in warning.replace("finite", "")
+    assert str(timeout) not in warning
 
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
@@ -274,7 +278,7 @@ def _timeout_given_upstream(transport, timeout, monkeypatch):
 
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
-@pytest.mark.parametrize("timeout", [7, 2.5, 0, None])
+@pytest.mark.parametrize("timeout", [7, 2.5, 0, 10**9, None])
 def test_finite_timeout_still_passes(transport, timeout, monkeypatch):
     assert _timeout_given_upstream(transport, timeout, monkeypatch) == timeout
 
@@ -314,13 +318,16 @@ class _Accept(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.mark.parametrize("make", ["fraction", "float32", "text", "bool", "inf", "nan"])
+@pytest.mark.parametrize("make", ["fraction", "float32", "text", "bool", "inf", "nan", "negative", "beyond-the-clock", "longest"])
 def test_http_export_with_any_timeout_is_sent(make, monkeypatch):
     """A loopback collector receives the export, whether the timeout is a number, a text or falls back to the default."""
     if make == "float32":
         timeout = pytest.importorskip("numpy").float32(2.5)
     else:
-        timeout = {"fraction": Fraction(5, 2), "text": "2.5", "bool": True, "inf": float("inf"), "nan": float("nan")}[make]
+        timeout = {
+            "fraction": Fraction(5, 2), "text": "2.5", "bool": True, "inf": float("inf"), "nan": float("nan"),
+            "negative": -5, "beyond-the-clock": 1e10, "longest": 10**9,
+        }[make]
     monkeypatch.setattr(otel, "get_env_fi_auth_header", lambda: None)
     server = http.server.HTTPServer(("127.0.0.1", 0), _Accept)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

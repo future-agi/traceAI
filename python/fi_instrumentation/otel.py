@@ -5,7 +5,6 @@ import inspect
 import ipaddress
 import json
 import logging
-import math
 import numbers
 import os
 import re
@@ -247,8 +246,8 @@ def register(
             (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
             milliseconds for the batch params above). A number, also as text such as
-            `"5"`. For a value that is not a finite number the default is used, with
-            one warning.
+            `"5"`. For a value that is not a number from 0 to 1000000000 the default is
+            used, with one warning. `init()` reads it the same way, for every destination.
         max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
             the default HTTP exporter sends. A larger batch is split at span boundaries.
             Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC.
@@ -899,11 +898,16 @@ class UnsupportedFutureAGIEndpointError(ValueError):
         self.code = code
 
 
-def _finite_number(value: Any) -> int | float | None:
+# About 31 years. Sockets and gRPC count in nanoseconds and fail on a wait that ends more than some 290 years away or after 2262.
+_MOST_SECONDS = 1_000_000_000
+
+
+def _seconds(value: Any) -> int | float | None:
     """``value`` as a builtin int (for a ``numbers.Integral``) or float, the types a socket timeout takes, or None.
 
     A number is any ``numbers.Real`` other than bool (int, float, ``fractions.Fraction``, numpy integer and
     floating types), a ``decimal.Decimal``, or a text that ``float`` reads, such as ``"5"`` or ``" 2.5 "``.
+    One below 0 or above ``_MOST_SECONDS`` is None too.
     """
     if isinstance(value, bool) or not isinstance(value, (numbers.Real, Decimal, str)):
         return None
@@ -911,7 +915,7 @@ def _finite_number(value: Any) -> int | float | None:
         number = float(value)
     except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
         return None
-    if not math.isfinite(number):
+    if not 0 <= number <= _MOST_SECONDS:  # also for nan
         return None
     return int(value) if isinstance(value, numbers.Integral) else number
 
@@ -923,18 +927,19 @@ def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
     """Return an exporter timeout as a builtin int or float, or None for the default.
 
     None, 0 and a blank text pass: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. Any other value that is not
-    a finite number (see ``_finite_number``) uses that default too, with one warning per process that names no value,
+    a usable number of seconds (see ``_seconds``) uses that default too, with one warning per process that names no value,
     because OpenTelemetry would keep such a value and then fail every export.
     """
     global _bad_timeout_warned
     if timeout is None or (isinstance(timeout, str) and not timeout.strip()):
         return None
-    seconds = _finite_number(timeout)
+    seconds = _seconds(timeout)
     if seconds is None and not _bad_timeout_warned:
         _bad_timeout_warned = True
         logger.warning(
-            "The exporter timeout is not a finite number of seconds, so the default is used: "
-            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT or OTEL_EXPORTER_OTLP_TIMEOUT, else 10 seconds."
+            "The exporter timeout is not a number of seconds from 0 to %d, so the default is used: "
+            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT or OTEL_EXPORTER_OTLP_TIMEOUT, else 10 seconds.",
+            _MOST_SECONDS,
         )
     return seconds
 
@@ -2010,9 +2015,9 @@ def _setup_timeout() -> float:
     raw = os.environ.get(_SETUP_TIMEOUT_ENV)
     if _is_blank(raw):
         return _DEFAULT_SETUP_TIMEOUT
-    seconds = _positive_seconds(_finite_number(raw))
+    seconds = _positive_seconds(_seconds(raw))
     if seconds is None:
-        logger.warning("%s must be a number of seconds above 0; using 60", _SETUP_TIMEOUT_ENV)
+        logger.warning("%s must be a number of seconds above 0 and up to %d; using 60", _SETUP_TIMEOUT_ENV, _MOST_SECONDS)
         return _DEFAULT_SETUP_TIMEOUT
     return seconds
 

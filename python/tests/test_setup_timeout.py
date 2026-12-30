@@ -81,7 +81,7 @@ def test_one_setting_limits_both_waits(site, setting, expected, monkeypatch, wai
     assert waits == [expected]
 
 
-@pytest.mark.parametrize("setting", ["soon", "0", "-1", "nan", "inf"])
+@pytest.mark.parametrize("setting", ["soon", "0", "-1", "nan", "inf", "1e30"])
 def test_a_bad_setting_keeps_the_default(setting, monkeypatch, waits, caplog):
     monkeypatch.setenv("FI_SETUP_TIMEOUT", setting)
     SITES["eval-template"]("https://collector.example")

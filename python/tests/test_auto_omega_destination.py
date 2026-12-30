@@ -296,8 +296,8 @@ def test_omega_exporter_disables_redirects_and_never_leaks_token_to_redirect_tar
 @pytest.mark.parametrize("batch", [True, False], ids=["batch", "simple"])
 @pytest.mark.parametrize(
     "timeout, limit",
-    [(5, 5), ("5", 5), (" 2.5 ", 2.5), (Decimal("5"), 5), ("", 7), (None, 7), ("5s", 7), (True, 7), (float("inf"), 7), (float("nan"), 7)],
-    ids=["int", "text", "text-spaces", "decimal", "blank", "none", "bad-text", "bool", "inf", "nan"],
+    [(5, 5), ("5", 5), (" 2.5 ", 2.5), (Decimal("5"), 5), ("", 7), (None, 7), ("5s", 7), (True, 7), (float("inf"), 7), (float("nan"), 7), (-5, 7), ("1e10", 7)],
+    ids=["int", "text", "text-spaces", "decimal", "blank", "none", "bad-text", "bool", "inf", "nan", "negative", "text-too-large"],
 )
 def test_init_omega_destination_reads_the_timeout_as_register_does(clean_manager, monkeypatch, timeout, limit, batch):
     """The span arrives, and the request waits as long as the timeout says, or as the OpenTelemetry default for a bad value."""
