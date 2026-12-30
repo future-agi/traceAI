@@ -1,6 +1,7 @@
 """Real SDK resource methods with synthetic transports; no vendor API calls."""
 
 import asyncio
+import gc
 import inspect
 import json
 import os
@@ -289,6 +290,52 @@ async def test_async_context_manager(tracing, kind):
         await stream.__anext__()
     assert original.closed
     assert_finished(exporter, "UNSET", output=False)
+
+
+@pytest.mark.parametrize("kind", MODULES)
+@pytest.mark.parametrize("consume", [False, True])
+def test_dropped_stream_ends_its_span(tracing, kind, consume):
+    _, exporter, _ = tracing
+    obj, params = resource(kind, FakeStream())
+
+    def leave_early():
+        stream = obj.create(**params, stream=True)
+        for _ in stream if consume else ():
+            return
+
+    leave_early()
+    gc.collect()
+    span = assert_finished(exporter, "UNSET", output=False)
+    assert span.attributes["portkey.stream.incomplete"] is True
+    assert ("hello " in span.attributes[SpanAttributes.OUTPUT_VALUE]) is consume
+
+
+@pytest.mark.parametrize("kind", MODULES)
+@pytest.mark.asyncio
+async def test_dropped_async_stream_ends_its_span(tracing, kind):
+    _, exporter, _ = tracing
+    obj, params = resource(kind, FakeAsyncStream(), asynchronous=True)
+
+    async def leave_early():
+        async for _ in await obj.create(**params, stream=True):
+            return
+
+    await leave_early()
+    gc.collect()
+    span = assert_finished(exporter, "UNSET", output=False)
+    assert span.attributes["portkey.stream.incomplete"] is True
+
+
+@pytest.mark.parametrize("leave", ["close", "end"])
+def test_only_a_stream_left_early_is_incomplete(tracing, leave):
+    _, exporter, _ = tracing
+    obj, params = resource("chat", FakeStream())
+    stream = obj.create(**params, stream=True)
+    if leave == "end":
+        list(stream)
+    stream.close()
+    (span,) = exporter.get_finished_spans()
+    assert ("portkey.stream.incomplete" in span.attributes) is (leave == "close")
 
 
 @pytest.mark.parametrize("kind", MODULES)

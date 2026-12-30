@@ -50,7 +50,7 @@ Configure one tracer provider for your application. If you already have one, pas
 
 The same instrumentation covers `AsyncPortkey` and `client.prompts.completions.create(...)`. It does not instrument embeddings or Responses API calls.
 
-Always consume or close streams. A stream that is abandoned without either cannot export its completion span.
+Consume or close streams, so that the span ends at once and the connection is released. A stream that you drop, for example after a `break`, ends its span when Python cleans it up. The span of a stream that did not reach its end has `portkey.stream.incomplete` set to `true` and holds the output received so far.
 
 ```python
 stream = client.chat.completions.create(
