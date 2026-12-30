@@ -3,6 +3,8 @@
 import asyncio
 import gc
 import inspect
+import subprocess
+import sys
 
 import instructor
 import pytest
@@ -164,6 +166,51 @@ def test_async_stream_made_outside_an_event_loop(traces, read):  # noqa: F811
     del stream, application
     gc.collect()
     assert ("instructor.stream.closed_early" in one(exporter).attributes) is not read
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_async_stream_made_in_an_event_loop_that_has_ended(traces, read):  # noqa: F811
+    exporter, provider, _ = traces
+
+    async def make():
+        return request(provider).result(async_source([]))
+
+    async def items():
+        return [item async for item in stream]
+
+    stream = asyncio.run(make())
+    assert not exporter.get_finished_spans()
+    if read:
+        assert asyncio.run(items()) == [1, 2]
+    del stream
+    gc.collect()
+    assert ("instructor.stream.closed_early" in one(exporter).attributes) is not read
+
+
+OPEN_AT_THE_END = """
+import atexit, sys
+from fi_instrumentation import TraceConfig
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from traceai_instructor._wrappers import _Request
+
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+request = _Request(provider.get_tracer("t"), "instructor.create_partial", {}, None, TraceConfig())
+stream = request.result(item for item in (1, 2))
+if "read" in sys.argv:
+    next(stream)
+if "ended" in sys.argv:
+    atexit.register(request.span.end)
+"""
+
+
+@pytest.mark.parametrize("before", [[], ["read"], ["read", "ended"]])
+def test_stream_open_at_the_end_of_the_program_ends_its_span(before):
+    program = subprocess.run([sys.executable, "-c", OPEN_AT_THE_END, *before],
+                             capture_output=True, text=True, timeout=60)
+    assert program.stderr == ""
+    assert ("instructor.stream.closed_early" in program.stdout) is ("ended" not in before)
 
 
 def test_other_iterators_keep_their_proxy(traces):  # noqa: F811

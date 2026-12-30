@@ -3,9 +3,8 @@
 import inspect
 import json
 import logging
-import sys
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Optional
 from weakref import finalize
@@ -169,6 +168,8 @@ class _Request:
         if self.finished:
             return
         self.finished = True
+        if not self.span.is_recording():
+            return  # Not sampled, or the provider ended it at the end of the program.
         if self.chunks:
             self.span.set_attribute("instructor.stream.chunks", self.chunks)
             if self.capture_output:
@@ -269,13 +270,15 @@ class _AsyncStream:
                 self._request.finish(closed=True)
 
 
-# Python runs no code of a generator that is closed or dropped before it starts. So the
-# generators below stop once at a first yield before the application gets them.
+# Python runs no code of a generator that is closed or dropped before it starts.
 
 
 def _generator(stream):
     generator = _items(stream)
+    # Up to a first yield before the items, so that close() ends the span of an unread stream.
     next(generator)
+    # At the end of the program, Python cleans up the generator too late to send the span.
+    finalize(generator, stream._request.finish, closed=True)
     return generator
 
 
@@ -299,21 +302,20 @@ def _items(stream):
 
 
 def _async_generator(stream, request):
-    # Only an event loop can clean up a started generator, so outside of one it stays unstarted.
-    in_loop = sys.get_asyncgen_hooks().firstiter is not None
-    generator = _async_items(stream, start=in_loop)
-    # A loop that ends cancels its clean-up, which is no error of the request.
+    # Never started here: an event loop that ends closes every started generator, and the
+    # application can read this one in the next loop. aclose() before the first item drops
+    # the stream, which ends the span.
+    generator = _async_items(stream)
+    finalize(stream, request.finish, closed=True)
+    # A loop that ends cancels its clean-up of the generator, which is no error of the request.
     finalize(generator, request.finish, closed=True)
-    if in_loop:
-        with suppress(StopIteration):
-            generator.__anext__().send(None)
     return generator
 
 
-async def _async_items(stream, start):
+async def _async_items(stream):
     """The items of an _AsyncStream, with asend(), athrow() and aclose() passed on."""
     try:
-        item = None if start else await stream.__anext__()
+        item = await stream.__anext__()
         while True:
             try:
                 sent = yield item
