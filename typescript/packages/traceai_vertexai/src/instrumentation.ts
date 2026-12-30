@@ -235,7 +235,7 @@ function withoutMedia(value: any): any {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries<any>(value).map(([name, member]) => {
     if (APPLICATION_DATA.has(name)) return [name, member];
-    if (name === "inlineData" && member) return [name, { mimeType: member.mimeType, data: OMITTED_MEDIA }];
+    if (name === "inlineData" && member) return [name, { mimeType: member.mimeType, data: "[image-redacted]" }]; // the published text, for every medium
     if (name === "fileData" && member) return [name, { mimeType: member.mimeType, fileUri: OMITTED_MEDIA }];
     return [name, withoutMedia(member)];
   }));

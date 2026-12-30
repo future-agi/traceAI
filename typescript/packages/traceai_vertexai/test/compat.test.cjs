@@ -200,19 +200,20 @@ for (const preview of [false, true]) {
 
 test('the plain request keeps its members, without media, file addresses and retrieval resources', async () => {
   instrument();
-  const contents = (media, fileUri) => [{ role: 'user', parts: [
+  const contents = (image, audio, fileUri) => [{ role: 'user', parts: [
     { text: 'x'.repeat(10000) },
-    { inlineData: { mimeType: 'image/png', data: media } },
+    { inlineData: { mimeType: 'image/png', data: image } },
+    { inlineData: { mimeType: 'audio/wav', data: audio } },
     { fileData: { mimeType: 'application/pdf', fileUri } },
     { functionResponse: { name: 'lookup', response: { tools: ['kept'] } } },
   ] }];
   const rest = { generationConfig: { temperature: 0.1 }, safetySettings: [{ category: 'a', threshold: 'b' }] };
   const declarations = { functionDeclarations: [{ name: 'lookup' }] };
-  await model().generateContent({ contents: contents('MEDIA_SENTINEL', 'gs://URI_SENTINEL/x.pdf'), ...rest,
+  await model().generateContent({ contents: contents('MEDIA_SENTINEL', 'AUDIO_SENTINEL', 'gs://URI_SENTINEL/x.pdf'), ...rest,
     tools: [declarations, { retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }] });
   assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL.*DATASTORE_SENTINEL/);
   const { attributes } = exporter.getFinishedSpans()[0];
-  assert.deepEqual(JSON.parse(attributes[S.INPUT_VALUE]), { contents: contents('<omitted: media>', '<omitted: media>'), ...rest,
+  assert.deepEqual(JSON.parse(attributes[S.INPUT_VALUE]), { contents: contents('[image-redacted]', '[image-redacted]', '<omitted: media>'), ...rest,
     tools: [declarations, { retrieval: { type: 'vertexAiSearch' } }] });
   assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
 });
@@ -239,15 +240,16 @@ test('media is replaced in chat parts, system instructions and next to function 
   const part = (data) => ({ inlineData: { mimeType: 'image/png', data } });
   const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
   const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
-  const message = (value) => ['look', part(value), file(value)];
-  await model().startChat().sendMessage(message('gs://MEDIA_SENTINEL'));
-  const generate = (value) => ({
-    contents: [{ role: 'function', parts: [result([part(value)])] }],
-    systemInstruction: { role: 'system', parts: [part(value), file(value)] },
+  const message = (image, uri) => ['look', part(image), file(uri)];
+  const sent = ['MEDIA_SENTINEL', 'gs://MEDIA_SENTINEL'], recorded = ['[image-redacted]', '<omitted: media>'];
+  await model().startChat().sendMessage(message(...sent));
+  const generate = (image, uri) => ({
+    contents: [{ role: 'function', parts: [result([part(image)])] }],
+    systemInstruction: { role: 'system', parts: [part(image), file(uri)] },
   });
-  await model().generateContent(generate('gs://MEDIA_SENTINEL'));
+  await model().generateContent(generate(...sent));
   const inputs = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]));
-  assert.deepEqual(inputs, [message('<omitted: media>'), generate('<omitted: media>')]);
+  assert.deepEqual(inputs, [message(...recorded), generate(...recorded)]);
   assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL/);
 });
 
