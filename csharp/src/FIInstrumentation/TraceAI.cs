@@ -115,9 +115,7 @@ public static class TraceAI
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
             ?? (options.Transport == Transport.Grpc ? Settings.GetGrpcEndpoint() : Settings.GetCollectorEndpoint());
-        const string tracesPath = "/tracer/v1/traces";
-        var requested = options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + tracesPath;
-        var decision = FiKeyTransport.Decide(requested,
+        var decision = FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
             options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
 
         // The exporter merges OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what it sends: refuse when they carry a Future AGI
@@ -137,8 +135,7 @@ public static class TraceAI
         // Add exporter based on transport
         var endpoint = options.Transport == Transport.Grpc
             ? decision.Endpoint
-            // The decision makes the http:// address of a Future AGI host https://.
-            : decision.Endpoint == requested ? target : decision.Endpoint[..^tracesPath.Length];
+            : target;
 
         if (options.Transport == Transport.Grpc)
         {
@@ -170,7 +167,8 @@ public static class TraceAI
             // HTTP — use OTLP HTTP exporter
             builder.AddOtlpExporter(exporterOptions =>
             {
-                exporterOptions.Endpoint = new Uri(endpoint.TrimEnd('/') + "/tracer/v1/traces");
+                // The target with the traces path; the decision makes the http:// address of a Future AGI host https://.
+                exporterOptions.Endpoint = new Uri(decision.Endpoint);
                 exporterOptions.Protocol = OtlpExportProtocol.HttpProtobuf;
                 if (headers.Count > 0)
                     exporterOptions.Headers = string.Join(",", headers.Select(h => $"{h.Key}={h.Value}"));
