@@ -97,7 +97,10 @@ internal sealed class AutoConfig
             else if(api&&selected==null) selected=(source.Api,source.Secret);
         }
         if(selected is {} resolvedPair) { Set("API_KEY",resolvedPair.Api); Set("SECRET_KEY",resolvedPair.Secret); }
-        Set("BASE_URL",options.BaseUrl);
+        // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
+        var tracesUrl=FIInstrumentation.Settings.GetTracesUrl();
+        Values.Remove("FI_TRACES_URL");
+        Set("BASE_URL",options.BaseUrl??tracesUrl);
         Set("PROJECT_NAME",options.ProjectName); Set("PROJECT_TYPE",options.ProjectType);
         Set("PROJECT_VERSION_NAME",options.ProjectVersionName); Set("PROJECT_VERSION_ID",options.ProjectVersionId);
         Set("EVAL_TAGS",options.EvalTags==null?null:JsonSerializer.Serialize(options.EvalTags));
@@ -107,8 +110,8 @@ internal sealed class AutoConfig
         Set("WIRE_CAPTURE",options.WireCapture?.ToString()); Set("WIRE_MAX_BODY_BYTES",options.WireMaxBodyBytes?.ToString(CultureInfo.InvariantCulture));
         Set("SAMPLE_RATE",options.SampleRate?.ToString(CultureInfo.InvariantCulture)); Set("AUTO_DEBUG",options.Debug?.ToString());
         // A blank FI_BASE_URL stops the agent, whatever the file or the default says: the collector it names is unknown.
-        // It does not apply when the caller gave the URL, or supplied the exporter or provider that sends the spans.
-        if(blankBaseUrl && options.BaseUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw new BlankBaseUrlException();
+        // It does not apply when the caller or FI_TRACES_URL gave the URL, or the caller supplied the exporter or provider that sends the spans.
+        if(blankBaseUrl && options.BaseUrl==null && tracesUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw new BlankBaseUrlException();
         Values.TryAdd("FI_BASE_URL",FIInstrumentation.Settings.DefaultBaseUrl);
         Values.TryAdd("FI_PROJECT_NAME",DefaultProjectName());
         Values.TryAdd("FI_PROJECT_VERSION_NAME",FIInstrumentation.Settings.DefaultProjectVersionName);

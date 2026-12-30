@@ -59,6 +59,24 @@ public class BlankEnvironmentTests
     }
 
     [Theory]
+    [InlineData("http://localhost:8100", "http://localhost:8000")]
+    [InlineData("http://localhost:8100/tracer/v1/traces", null)]
+    [InlineData(" http://localhost:8100/ ", "")]
+    public void TheTracesUrlNamesTheCollector(string traces, string? baseUrl)
+    {
+        var file = TempFile("base_url = \"http://from-file.example\"\n");
+        try
+        {
+            var config = With(() => new AutoConfig(new AutoOptions { ConfigFile = file }), ("FI_TRACES_URL", traces), ("FI_BASE_URL", baseUrl));
+            Assert.Equal("http://localhost:8100", config.Get("BASE_URL"));
+            Assert.Equal("", config.Get("TRACES_URL"));
+            Assert.Equal("http://explicit.example", With(() => new AutoConfig(new AutoOptions { ConfigFile = file, BaseUrl = "http://explicit.example" }).Get("BASE_URL"),
+                ("FI_TRACES_URL", traces), ("FI_BASE_URL", baseUrl)));
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ABlankBaseUrlStopsTheAgentWithOneLineAndNothingIsExported(bool fileHasBaseUrl)

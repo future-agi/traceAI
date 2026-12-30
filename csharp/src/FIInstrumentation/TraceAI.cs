@@ -114,9 +114,11 @@ public static class TraceAI
         // only, another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 (or the option), and the client follows no redirect.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
-            ?? (options.Transport == Transport.Grpc ? Settings.GetGrpcEndpoint() : Settings.GetCollectorEndpoint());
-        var decision = FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
+            ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
+        // Null when another host is named and its gRPC address is not: the spans then go nowhere, never to a host nobody named.
+        var decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
             options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
+        if (decision == null) WarnNoGrpcAddress();
 
         // The exporter merges OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what it sends: refuse when they carry a Future AGI
         // key header or a value that contains one of the keys this registration uses.
@@ -134,10 +136,14 @@ public static class TraceAI
 
         // Add exporter based on transport
         var endpoint = options.Transport == Transport.Grpc
-            ? decision.Endpoint
+            ? decision?.Endpoint
             : target;
 
-        if (options.Transport == Transport.Grpc)
+        if (endpoint == null || decision == null)
+        {
+            // No exporter: see WarnNoGrpcAddress.
+        }
+        else if (options.Transport == Transport.Grpc)
         {
             builder.AddOtlpExporter(exporterOptions =>
             {
@@ -198,9 +204,19 @@ public static class TraceAI
         s_tracer = new FITracer(s_activitySource, traceConfig);
 
         if (options.Verbose)
-            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint}");
+            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint ?? "no export"}");
 
         return s_tracer;
+    }
+
+    private static void WarnNoGrpcAddress()
+    {
+        try
+        {
+            Console.Error.WriteLine("[traceAI] FI_BASE_URL or FI_TRACES_URL names another host and FI_GRPC_URL is not set, so no traces are sent over gRPC. "
+                + "Set FI_GRPC_URL to the gRPC address of that host, or use the HTTP transport, which works without it.");
+        }
+        catch { }
     }
 
     private static Dictionary<string, string> BuildHeaders(RegisterOptions options)
