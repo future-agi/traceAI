@@ -80,18 +80,16 @@ public final class TraceAI {
             // before any state is created.
             KeyTransport.Target exportTarget = null;
             if (config.isExportEnabled() && config.getBaseUrl() != null && config.getApiKey() != null) {
-                boolean hasSecret = config.getSecretKey() != null && !config.getSecretKey().isBlank();
-                if (!config.getApiKey().isBlank()) {
+                boolean complete = !config.getApiKey().isBlank() && config.getSecretKey() != null && !config.getSecretKey().isBlank();
+                if (complete) {
                     exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
-                }
-                if (exportTarget == null || !hasSecret && exportTarget.futureAgi()) {
-                    exportTarget = null;
-                    logger.warn("TraceAI export is off: both the API key and the secret key are required");
-                } else if (!hasSecret) {
-                    logger.warn("TraceAI sends to your collector with the API key alone. If it is a Future AGI installation, set the secret key too");
-                } else {
                     KeyTransport.checkAmbientHeaders(env, java.util.List.of(config.getApiKey(), config.getSecretKey(),
                         String.valueOf(env.get("FI_API_KEY")), String.valueOf(env.get("FI_SECRET_KEY"))));
+                } else {
+                    if (!config.getApiKey().isBlank()) exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
+                    if (exportTarget != null && exportTarget.futureAgi()) exportTarget = null;
+                    logger.warn(exportTarget == null ? "TraceAI export is off: both the API key and the secret key are required"
+                        : "TraceAI sends to your collector with the API key alone. If it is a Future AGI installation, set the secret key too");
                 }
             }
 
