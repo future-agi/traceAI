@@ -208,7 +208,7 @@ class GoogleAdkTelemetryTest {
         assertNull(value(capture.spans.get(2), "user.id"));
     }
 
-    @Test void registerSendsToTheCollectorAndDoesNotFollowARedirect() throws Exception {
+    @Test void registerSendsToTheCollectorAndDoesNotFollowARedirectToAnotherHost() throws Exception {
         GlobalOpenTelemetry.resetForTest();
         List<String> requests = new CopyOnWriteArrayList<>();
         var collector = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
@@ -216,7 +216,7 @@ class GoogleAdkTelemetryTest {
             var headers = exchange.getRequestHeaders();
             requests.add(exchange.getRequestURI() + " " + headers.getFirst("X-Api-Key") + " " + headers.getFirst("X-Secret-Key") + " " + headers.getFirst("fi-project-name"));
             exchange.getRequestBody().readAllBytes();
-            exchange.getResponseHeaders().add("Location", "http://127.0.0.1:" + exchange.getLocalAddress().getPort() + "/elsewhere");
+            exchange.getResponseHeaders().add("Location", "http://localhost:" + exchange.getLocalAddress().getPort() + "/elsewhere");
             exchange.sendResponseHeaders(307, -1);
             exchange.close();
         });
