@@ -196,7 +196,7 @@ debug = false
 | `FI_ALLOW_INSECURE_HTTP` | Unset. `1` (exactly) or `AutoOptions.AllowInsecureHttp` lets the keys go in plaintext to a self-hosted collector that is not a Future AGI host, with one warning naming the setting and the origin; a plaintext request that carries the keys, loopback included, goes direct and never through a proxy (https keeps the normal proxy behaviour). Key-carrying requests do not follow redirects. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, working directory name, then `DEFAULT_PROJECT_NAME`. |
 | `FI_PROJECT_TYPE` | `observe`; alternatively `experiment`. |
-| `FI_TRACES_URL` | Unset. The trace collector, when its address is not `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. It comes before `FI_BASE_URL` and the config file, and after `AutoOptions.BaseUrl`. |
+| `FI_TRACES_URL` | Unset. The trace collector, when its address is not `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. It comes before `FI_BASE_URL` and the config file, and after `AutoOptions.BaseUrl`. Write it with `http://` or `https://`: when it cannot be used, the agent does not start, one line on standard error names the variable, and the application keeps running untraced. |
 | `FI_CONFIG_FILE` | `./futureagi.toml`. |
 | `FI_INSTRUMENTATIONS` | All integrations; otherwise a comma-separated allowlist. |
 | `FI_DISABLED_INSTRUMENTATIONS` | Empty; denylist takes priority. `wire` disables HTTP capture. |

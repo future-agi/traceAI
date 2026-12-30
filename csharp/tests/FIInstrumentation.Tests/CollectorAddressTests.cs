@@ -5,7 +5,7 @@ namespace FIInstrumentation.Tests;
 /// <summary>Which address the environment names for HTTP and for gRPC. Nothing here leaves the machine.</summary>
 public class CollectorAddressTests : IDisposable
 {
-    private static readonly string[] Names = ["FI_TRACES_URL", "FI_BASE_URL", "FI_GRPC_URL"];
+    private static readonly string[] Names = ["FI_TRACES_URL", "FI_BASE_URL", "FI_GRPC_URL", "FI_API_KEY", "FI_SECRET_KEY"];
     private readonly string?[] _env = Names.Select(Environment.GetEnvironmentVariable).ToArray();
     private readonly TextWriter _error = Console.Error;
     private readonly TextWriter _out = Console.Out;
@@ -119,7 +119,46 @@ public class CollectorAddressTests : IDisposable
         Assert.DoesNotContain(traces ?? baseUrl!, refused.Message);
     }
 
-    private static FITracer Register(string? endpoint, Transport transport = Transport.Grpc) => TraceAI.Register(options =>
+    [Theory]
+    [InlineData("collector:4318", null, true)]
+    [InlineData("not an address", "http://localhost:8000", true)]
+    [InlineData(null, "collector:4318", false)]
+    public void RegisterFromEnvironmentNamesTheTracesUrlWhenItsAddressIsRefused(string? traces, string? baseUrl, bool named)
+    {
+        SetEnvironment(traces, baseUrl);
+
+        var refused = Assert.Throws<FiKeyRefusedException>(() => TraceAI.RegisterFromEnvironment());
+
+        Assert.Equal("FI_TARGET_UNREADABLE", refused.Code);
+        Assert.Equal(named, refused.Message.StartsWith("FI_TRACES_URL: The endpoint is not an http or https URL", StringComparison.Ordinal));
+        Assert.Equal(named, refused.Message.Contains("FI_TRACES_URL"));
+        Assert.DoesNotContain(traces ?? baseUrl!, refused.Message);
+    }
+
+    [Theory]
+    [InlineData(null, null, "https://api.futureagi.com")]
+    [InlineData(null, "http://localhost:8000", "http://localhost:8000")]
+    [InlineData("http://localhost:8100/tracer/v1/traces", "http://localhost:8000", "http://localhost:8100")]
+    public void RegisterFromEnvironmentUsesTheAddressInTheEnvironment(string? traces, string? baseUrl, string expected)
+    {
+        SetEnvironment(traces, baseUrl);
+        var output = new StringWriter();
+        Console.SetOut(output);
+
+        TraceAI.RegisterFromEnvironment();
+
+        Assert.EndsWith("-> " + expected, output.ToString().Trim());
+    }
+
+    private static void SetEnvironment(string? traces, string? baseUrl)
+    {
+        Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
+        Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
+        Environment.SetEnvironmentVariable("FI_API_KEY", "synthetic-fi-key-0001");
+        Environment.SetEnvironmentVariable("FI_SECRET_KEY", "synthetic-fi-secret-0001");
+    }
+
+    private static FITracer Register(string? endpoint,Transport transport = Transport.Grpc) => TraceAI.Register(options =>
     {
         options.ProjectName = "collector-address";
         options.Transport = transport;

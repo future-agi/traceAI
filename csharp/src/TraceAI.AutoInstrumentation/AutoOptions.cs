@@ -5,10 +5,12 @@ using System.Diagnostics;
 
 namespace TraceAI.AutoInstrumentation;
 
-/// <summary>FI_BASE_URL is set but blank: the agent does not start.</summary>
-internal sealed class BlankBaseUrlException : ArgumentException
+/// <summary>The collector address cannot be used: the agent does not start. The message is the line for the user; it names the setting, never its value.</summary>
+internal sealed class CollectorAddressException : ArgumentException
 {
-    internal BlankBaseUrlException() : base("FI_BASE_URL is set but empty") { }
+    private CollectorAddressException(string message) : base(message) { }
+    internal static CollectorAddressException Blank() => new("FI_BASE_URL is set but empty; the agent did not start and no traces are sent. Unset it or give it a URL.");
+    internal static CollectorAddressException Unusable(string setting) => new(setting+" is not an address the agent can use; the agent did not start and no traces are sent. It must start with http:// or https:// and hold no user name or password.");
 }
 
 /// <summary>Unset values inherit environment, then futureagi.toml, then defaults.</summary>
@@ -111,7 +113,7 @@ internal sealed class AutoConfig
         Set("SAMPLE_RATE",options.SampleRate?.ToString(CultureInfo.InvariantCulture)); Set("AUTO_DEBUG",options.Debug?.ToString());
         // A blank FI_BASE_URL stops the agent, whatever the file or the default says: the collector it names is unknown.
         // It does not apply when the caller or FI_TRACES_URL gave the URL, or the caller supplied the exporter or provider that sends the spans.
-        if(blankBaseUrl && options.BaseUrl==null && tracesUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw new BlankBaseUrlException();
+        if(blankBaseUrl && options.BaseUrl==null && tracesUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw CollectorAddressException.Blank();
         Values.TryAdd("FI_BASE_URL",FIInstrumentation.Settings.DefaultBaseUrl);
         Values.TryAdd("FI_PROJECT_NAME",DefaultProjectName());
         Values.TryAdd("FI_PROJECT_VERSION_NAME",FIInstrumentation.Settings.DefaultProjectVersionName);
@@ -124,7 +126,8 @@ internal sealed class AutoConfig
         Values["FI_SAMPLE_RATE"]=SampleRate.ToString(CultureInfo.InvariantCulture);
         Values["FI_WIRE_MAX_BODY_BYTES"]=MaxBody.ToString(CultureInfo.InvariantCulture);
         if (Options.Exporter==null && Options.Provider==null &&
-            (!Uri.TryCreate(Get("BASE_URL"),UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo))) throw new ArgumentException("Invalid collector URL");
+            (!Uri.TryCreate(Get("BASE_URL"),UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo)))
+            throw CollectorAddressException.Unusable(options.BaseUrl==null&&tracesUrl!=null?"FI_TRACES_URL":"FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)");
         if(Get("PROJECT_TYPE") is not ("observe" or "experiment"))
         {
             if(Options.Exporter==null && Options.Provider==null) throw new ArgumentException("Invalid project type");

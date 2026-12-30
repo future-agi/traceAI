@@ -96,6 +96,31 @@ public class BlankEnvironmentTests
         finally { File.Delete(file); }
     }
 
+    [Theory]
+    [InlineData("collector:4318", null, null, "FI_TRACES_URL")]
+    [InlineData("not an address", "http://127.0.0.1:1", null, "FI_TRACES_URL")]
+    [InlineData("http://john.doe:s3cret@collector:4318", null, null, "FI_TRACES_URL")]
+    [InlineData(null, "collector:4318", null, "FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)")]
+    [InlineData(null, null, "collector:4318", "FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)")]
+    public async Task AnAddressTheAgentCannotUseIsNamedInOneLineAndTheApplicationRuns(string? traces, string? baseUrl, string? fileUrl, string setting)
+    {
+        await using var server = new MockServer(Encoding.UTF8.GetBytes(Response), "application/json");
+        var file = TempFile(fileUrl == null ? "" : $"base_url = \"{fileUrl}\"\n");
+        try
+        {
+            var environment = new Dictionary<string, string?> { ["FI_API_KEY"] = "test-key", ["FI_SECRET_KEY"] = "test-secret", ["FI_CONFIG_FILE"] = file };
+            if (traces != null) environment["FI_TRACES_URL"] = traces;
+            if (baseUrl != null) environment["FI_BASE_URL"] = baseUrl;
+            var result = await StartupHookTests.RunApp(server.Url + "v1/chat/completions", "json", environment);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(Response, Encoding.UTF8.GetString(Convert.FromBase64String(result.Output.Trim())));
+            Assert.Empty(server.Exports);
+            Assert.Equal($"[traceAI auto] {setting} is not an address the agent can use; the agent did not start and no traces are sent. "
+                + "It must start with http:// or https:// and hold no user name or password.", result.Error.Trim());
+        }
+        finally { File.Delete(file); }
+    }
+
     // ---- FI_CONFIG_FILE: blank reads no file ---------------------------------------------------------------------
 
     [Theory]

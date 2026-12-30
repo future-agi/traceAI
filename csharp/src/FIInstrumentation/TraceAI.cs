@@ -47,7 +47,7 @@ public static class TraceAI
     }
 
     /// <summary>
-    /// Initialize from environment variables only (FI_BASE_URL, FI_API_KEY, etc.).
+    /// Initialize from environment variables only (FI_TRACES_URL or FI_BASE_URL, FI_API_KEY, etc.).
     /// </summary>
     public static FITracer RegisterFromEnvironment()
     {
@@ -55,7 +55,6 @@ public static class TraceAI
         {
             opts.ProjectName = Settings.GetProjectName();
             opts.ProjectVersionName = Settings.GetProjectVersionName();
-            opts.Endpoint = Settings.GetCollectorEndpoint();
             opts.ApiKey = Settings.GetApiKey();
             opts.SecretKey = Settings.GetSecretKey();
         });
