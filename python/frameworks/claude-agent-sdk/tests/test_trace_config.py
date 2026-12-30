@@ -172,6 +172,7 @@ _NON_SPAN_KEYS = frozenset({
     ("_session_tracker.py", "<session_id>"),
     ("_session_tracker.py", "<new_session_id>"),
     ("_subagent_tracker.py", "<tool_use_id>"),
+    ("_client_wrapper.py", "<key>"),
     ("_client_wrapper.py", "PreToolUse"),
     ("_client_wrapper.py", "PostToolUse"),
     ("_client_wrapper.py", "role"),

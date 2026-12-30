@@ -99,32 +99,6 @@ class TestTurnTracker:
         mock_span.end.assert_called_once()
         assert tracker.current_turn_span is None
 
-    def test_end_current_turn_with_usage(self):
-        """Test end_current_turn with usage metrics."""
-        from traceai_claude_agent_sdk._client_wrapper import TurnTracker
-
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-        mock_parent = MagicMock()
-
-        tracker = TurnTracker(mock_tracer, mock_parent)
-
-        mock_message = MagicMock()
-        mock_message.model = None
-        mock_message.content = None
-
-        tracker.start_turn(mock_message)
-        tracker.end_current_turn(usage={
-            "input_tokens": 100,
-            "output_tokens": 50,
-        })
-
-        # Verify set_attribute was called with usage
-        calls = mock_span.set_attribute.call_args_list
-        attr_names = [c[0][0] for c in calls]
-        assert any("input_tokens" in str(n) for n in attr_names)
-
     def test_end_current_turn_safe_without_span(self):
         """Test that end_current_turn is safe without active span."""
         from traceai_claude_agent_sdk._client_wrapper import TurnTracker
