@@ -423,11 +423,11 @@ async function hooks(f, id, names) {
       hook_event_name,
     });
 }
-test("world-readable host settings are accepted but group/other writable settings are rejected", async (t) => {
+test("world-readable host settings are accepted but world-writable settings are rejected", async (t) => {
   const f = await fixture(t);
   const file = path.join(path.dirname(f.config.paths.user), "settings.json");
   await fs.writeFile(file, '{"model":"keep"}', { mode: 0o600 });
-  for (const mode of [0o664, 0o666]) {
+  for (const mode of [0o646, 0o666]) {
     await fs.chmod(file, mode);
     await assert.rejects(adapter.installHooks(f.context), /UNSAFE_FILE/);
     assert.equal(await fs.readFile(file, "utf8"), '{"model":"keep"}');
@@ -1272,7 +1272,7 @@ test("unified core ignores unsafe and malformed repository layers for hooks", as
   const f = await fixture(t);
   const repo = path.join(f.home, "external-drive", "repo");
   await fs.mkdir(path.join(repo, ".claude"), { recursive: true, mode: 0o700 });
-  await fs.chmod(path.join(f.home, "external-drive"), 0o775);
+  await fs.chmod(path.join(f.home, "external-drive"), 0o777);
   for (const malformed of [false, true]) {
     if (malformed) {
       await fs.chmod(path.join(f.home, "external-drive"), 0o700);

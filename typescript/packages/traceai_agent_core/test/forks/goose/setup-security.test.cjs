@@ -158,7 +158,7 @@ test("unsafe external-volume project layer is ignored and visible while user tra
       transport: { endpoint: f.url + "/untrusted" },
     },
   }));
-  await fs.chmod(f.options.projectDir, 0o775);
+  await fs.chmod(f.options.projectDir, 0o777);
   const config = await c.resolveConfig(f.options);
   assert.equal(config.enabled, true);
   assert.equal(config.endpoint, f.url);

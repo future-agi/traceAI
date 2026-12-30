@@ -625,11 +625,11 @@ test("unknown provider shape records a gap without dropping the turn or request"
   assert.equal(attrs(generation)["fi.agent.gap"], "UNKNOWN_PROVIDER_PAYLOAD");
   assert.equal(attrs(generation)["input.value"], undefined);
 });
-test("user configuration keeps tracing on a group-writable external project", async (t) => {
+test("user configuration keeps tracing on a world-writable external project", async (t) => {
   const f = await fixture(t);
   const project = path.join(f.home, "external-volume");
-  await fs.mkdir(project, { mode: 0o775 });
-  await fs.chmod(project, 0o775);
+  await fs.mkdir(project, { mode: 0o777 });
+  await fs.chmod(project, 0o777);
   f.ctx.cwd = project;
   await f.emit("before_agent_start");
   await request(f);

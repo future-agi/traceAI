@@ -121,7 +121,7 @@ test('doctor diagnoses a missing pinned interpreter',async t=>{
 test('workspace duplicate preflight still works on external-volume permissions',async t=>{
   const f=await fixture(t);
   await core.writeProtected(path.join(f.project,'.agents/hooks.json'),JSON.stringify({legacy:'fi-hook-to-otlp'}));
-  await fs.chmod(f.project,0o775);
+  await fs.chmod(f.project,0o777);
   const result=await f.run(['setup','antigravity','--project','coding-agents','--json']);
   assert.equal(result.code,2);
   assert.ok(JSON.parse(result.stdout).diagnostics.some(d=>d.code==='REMOVE_LEGACY_FUTUREAGI_HOOKS'));

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
-from traceai_hermes_agent._config import resolve, permitted, read_json
+from traceai_hermes_agent._config import resolve, permitted, read_json, shared_writable
 from traceai_hermes_agent import FutureAGIHermesPlugin
 from traceai_hermes_agent._recorder import HermesSpanRecorder
 
@@ -176,10 +176,25 @@ def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     volume = root / 'external-volume'
     project = volume / 'project'
     write(project / '.futureagi/agents.json', {'hermes': dict(schemaVersion=1, enabled=False)})
-    volume.chmod(0o775)
+    volume.chmod(0o777)
     c = resolve(env.get, host=host, project=project)
     assert c['enabled'] and c['api_key'] == 'test-api-key'
     assert c['issues'] == ['PROJECT_CONFIG_IGNORED']
+
+
+@pytest.mark.parametrize('uid,gid,mode,expected', [
+    (54321, 54321, 0o775, False),
+    (54321, 54321, 0o777, True),
+    (54321, 100, 0o775, True),
+    (501, 20, 0o775, True),
+    (0, 0, 0o775, True),
+    (501, 20, 0o755, False),
+])
+def test_group_writable_is_shared_unless_the_group_is_private(monkeypatch, uid, gid, mode, expected):
+    monkeypatch.setattr(os, 'getuid', lambda: uid)
+    monkeypatch.setattr(os, 'getgid', lambda: gid)
+    st = os.stat_result((mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+    assert shared_writable(st) is expected
 
 
 def test_unwritten_project_fifo_returns_from_real_observer_promptly(shared):

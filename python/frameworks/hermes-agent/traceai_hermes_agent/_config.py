@@ -6,9 +6,11 @@ tracing, never for the agent. The env-only Python installation stays independent
 """
 from __future__ import annotations
 
+import grp
 import hashlib
 import json
 import os
+import pwd
 import stat
 from pathlib import Path
 from typing import Any, Callable
@@ -18,11 +20,34 @@ MAX_BYTES = 65536
 DEFAULT_ENDPOINT = "https://api.futureagi.com/tracer/v1/traces"
 
 
+def shared_writable(st: os.stat_result) -> bool:
+    """Whether an account other than the owner can write to this path.
+
+    Linux logins with a user-private group (gid equals uid, no other member)
+    default to umask 002, so group-writable alone does not mean shared.
+    """
+    if st.st_mode & 0o002:
+        return True
+    if not st.st_mode & 0o020:
+        return False
+    uid = os.getuid()
+    if not uid or st.st_gid != uid or os.getgid() != uid:
+        return True
+    try:
+        members = grp.getgrgid(uid).gr_mem
+    except KeyError:
+        return False
+    try:
+        return bool(members) and members != [pwd.getpwuid(uid).pw_name]
+    except KeyError:
+        return True
+
+
 def read_json(path: Path, private: bool = True) -> dict:
     try:
         for parent in reversed(path.absolute().parents):
             st = parent.lstat()
-            if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+            if not stat.S_ISDIR(st.st_mode) or (shared_writable(st) and not st.st_mode & stat.S_ISVTX):
                 raise ValueError("UNSAFE_DIRECTORY")
         # O_NOFOLLOW alone does not protect against an unwritten FIFO: open
         # must return before fstat can reject special files.

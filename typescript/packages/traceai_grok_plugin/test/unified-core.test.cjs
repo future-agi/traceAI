@@ -208,7 +208,7 @@ test("unsafe and malformed project layers fall back with explicit diagnostics", 
   assert.equal(malformed.projectName, f.config.projectName);
   assert.ok(malformed.issues.includes("PROJECT_CONFIG_IGNORED"));
   await fs.writeFile(path.join(layer, "futureagi.json"), '{}');
-  await fs.chmod(project, 0o775);
+  await fs.chmod(project, 0o777);
   const unsafe = await core.resolveConfig({ ...f.options, projectDir: project });
   assert.equal(unsafe.projectName, f.config.projectName);
   assert.ok(unsafe.issues.includes("PROJECT_CONFIG_IGNORED"));
