@@ -200,6 +200,12 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
     shadowed = set(overrides) | {key.lower()[3:] for key, value in environ.items()
                                  if key.startswith("FI_") and value and (key not in switches or value.strip())}
     if trace_config is not None:
+        from fi_instrumentation.instrumentation.config import as_trace_config
+
+        try:
+            trace_config = as_trace_config(trace_config)
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
         shadowed.update(_privacy_keys(trace_config))
     # A partial higher-precedence pair shadows neither file key; a complete one shadows both.
     shadowed.difference_update(_SECRET_KEYS)

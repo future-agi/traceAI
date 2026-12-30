@@ -2,7 +2,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from types import TracebackType
-from typing import Any, Callable, Optional, Type, Union, get_args
+from typing import Any, Callable, Mapping, Optional, Type, Union, get_args
 
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
@@ -643,3 +643,24 @@ def is_base64_url(url: str) -> bool:
     # Data URL schemes, media types and the base64 marker are case-insensitive.
     lowered = url.lower()
     return lowered.startswith("data:image/") and "base64" in lowered
+
+
+def as_trace_config(value: Any, argument: str = "config") -> TraceConfig:
+    """``value`` as a ``TraceConfig``: one is returned as it is, a mapping of its settings makes one.
+
+    ``{"hide_inputs": True}`` is read as ``TraceConfig(hide_inputs=True)``. A setting that does not
+    exist, a value of the wrong type and any other object raise ``ValueError``; the message names
+    the argument and the setting, and does not repeat the value.
+    """
+    if isinstance(value, TraceConfig):
+        return value
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{argument} must be a TraceConfig or a dict of its settings, not {type(value).__name__}")
+    settings = [f.name.lstrip("_") for f in fields(TraceConfig)]
+    unknown = sorted(str(key) for key in value if key not in settings)
+    if unknown:
+        raise ValueError(f"{argument} has no setting {', '.join(unknown)}; the settings are {', '.join(settings)}")
+    try:
+        return TraceConfig(**value)
+    except TypeError as error:
+        raise ValueError(f"{argument}: {error}") from None
