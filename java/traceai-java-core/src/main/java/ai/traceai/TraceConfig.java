@@ -50,7 +50,7 @@ public class TraceConfig {
      */
     public static TraceConfig fromEnvironment() {
         return builder()
-            .baseUrl(System.getenv("FI_BASE_URL"))
+            .baseUrl(TracesUrl.fromEnvironment(System::getenv))
             .apiKey(System.getenv("FI_API_KEY"))
             .secretKey(System.getenv("FI_SECRET_KEY"))
             .projectName(System.getenv("FI_PROJECT_NAME"))
@@ -296,7 +296,7 @@ public class TraceConfig {
         /**
          * Builds the TraceConfig instance.
          * Fields not explicitly set will fall back to environment variables:
-         * FI_BASE_URL, FI_API_KEY, FI_SECRET_KEY, FI_PROJECT_NAME,
+         * FI_TRACES_URL (else FI_BASE_URL), FI_API_KEY, FI_SECRET_KEY, FI_PROJECT_NAME,
          * FI_HIDE_INPUTS, FI_HIDE_OUTPUTS, FI_HIDE_INPUT_MESSAGES,
          * FI_HIDE_OUTPUT_MESSAGES, FI_HIDE_ERROR_DETAILS.
          * Explicit boolean values (including false) win.
@@ -309,7 +309,7 @@ public class TraceConfig {
             if (!config.exportEnabled) {
                 config.baseUrl = null; config.apiKey = null; config.secretKey = null;
             } else {
-                if (config.baseUrl == null) config.baseUrl = env.apply("FI_BASE_URL");
+                if (config.baseUrl == null) config.baseUrl = TracesUrl.fromEnvironment(env);
                 if (config.apiKey == null) config.apiKey = env.apply("FI_API_KEY");
                 if (config.secretKey == null) config.secretKey = env.apply("FI_SECRET_KEY");
             }

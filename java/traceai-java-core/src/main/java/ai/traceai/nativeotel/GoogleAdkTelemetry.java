@@ -1,5 +1,6 @@
 package ai.traceai.nativeotel;
 
+import ai.traceai.TracesUrl;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.api.common.AttributeKey;
@@ -42,28 +43,38 @@ public final class GoogleAdkTelemetry {
             requireValue(apiKey, "FI_API_KEY");
             requireValue(secretKey, "FI_SECRET_KEY");
             requireValue(projectName, "FI_PROJECT_NAME");
+            requireAddress(baseUrl, "FI_BASE_URL");
+        }
+
+        private static void requireAddress(String address, String name) {
             URI uri;
             try {
-                uri = URI.create(baseUrl);
+                uri = URI.create(address);
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("FI_BASE_URL must be an absolute HTTP(S) base URL");
+                throw new IllegalArgumentException(name + " must be an absolute HTTP(S) base URL");
             }
             if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                    || uri.getHost() == null || uri.getUserInfo() != null
-                    || uri.getQuery() != null || uri.getFragment() != null) {
-                throw new IllegalArgumentException("FI_BASE_URL must be an absolute HTTP(S) base URL without credentials, query or fragment");
+                    || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
+                throw new IllegalArgumentException(name + " must be an absolute HTTP(S) base URL without credentials or fragment");
             }
         }
 
-        /** Reads the four FI destination variables; none are logged. */
+        /** Reads the FI destination variables (FI_TRACES_URL, else FI_BASE_URL, names the collector); none are logged. */
         public static Config fromEnv() {
-            return new Config(System.getenv("FI_BASE_URL"), System.getenv("FI_API_KEY"),
-                    System.getenv("FI_SECRET_KEY"), System.getenv("FI_PROJECT_NAME"));
+            return fromEnv(System::getenv);
         }
 
-        /** Full OTLP/HTTP trace endpoint, including the Future AGI path. */
+        static Config fromEnv(java.util.function.Function<String, String> env) {
+            // Checked here first, so that an error names the variable.
+            String traces = TracesUrl.base(env.apply(TracesUrl.VARIABLE));
+            if (traces != null) requireAddress(traces, TracesUrl.VARIABLE);
+            return new Config(TracesUrl.fromEnvironment(env), env.apply("FI_API_KEY"),
+                    env.apply("FI_SECRET_KEY"), env.apply("FI_PROJECT_NAME"));
+        }
+
+        /** Full OTLP/HTTP trace endpoint, including the Future AGI path. A query stays behind it. */
         public String tracesEndpoint() {
-            return baseUrl.replaceAll("/+$", "") + "/tracer/v1/traces";
+            return TracesUrl.endpoint(baseUrl);
         }
 
         @Override

@@ -82,7 +82,7 @@ public final class TraceAI {
             if (config.isExportEnabled() && config.getBaseUrl() != null && config.getApiKey() != null) {
                 boolean complete = !config.getApiKey().isBlank() && config.getSecretKey() != null && !config.getSecretKey().isBlank();
                 if (complete) {
-                    exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
+                    exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
                 } else {
                     logger.warn("TraceAI export is off: both the API key and the secret key are required");
                 }
@@ -202,7 +202,8 @@ public final class TraceAI {
 
     private static String loggable(String endpoint) {
         KnownSecrets.Snapshot known = KnownSecrets.process().snapshot();
-        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint);
+        // A query can hold a credential, so it is not logged.
+        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint.replaceFirst("\\?.*", ""));
     }
 
     /**
@@ -211,6 +212,7 @@ public final class TraceAI {
      * <p>Environment variables:</p>
      * <ul>
      *   <li>FI_BASE_URL - The base URL for the backend</li>
+     *   <li>FI_TRACES_URL - The trace collector, when its address is not FI_BASE_URL</li>
      *   <li>FI_API_KEY - The API key for authentication</li>
      *   <li>FI_PROJECT_NAME - The project name</li>
      * </ul>

@@ -108,6 +108,7 @@ Precedence: code arguments, then environment, then `futureagi.toml`, then the fi
 |---|---|
 | `FI_API_KEY`, `FI_SECRET_KEY` | Required as a pair; without them the agent stays off. |
 | `FI_PROFILE` | `default`; selects `[profiles.<name>]` in fi profile files. |
+| `FI_TRACES_URL` | Not set. The trace collector, when its address is not `FI_BASE_URL`, with or without the path: a `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`, and a path in front of it and a query stay. Read from the environment; it comes before `FI_BASE_URL`, `futureagi.toml` and the fi profile, and after a `base_url` in code. |
 | `FI_BASE_URL` | `https://api.futureagi.com`; spans are sent to `/tracer/v1/traces` as OTLP/HTTP JSON. |
 | `FI_ALLOW_INSECURE_HTTP` | Not set: an `http://` collector works, with one warning that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` hides the warning, `0` refuses `http://`. The `allow_insecure_http` option in code does the same. Future AGI hosts are always sent to over `https://`. Export requests do not follow redirects, and they use the proxy of the JVM except to loopback. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, then the working directory name, then `DEFAULT_PROJECT_NAME`. |

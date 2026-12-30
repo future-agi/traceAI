@@ -67,6 +67,24 @@ class KeyTransportAgentTest {
         return new OtlpJsonExporter(AutoConfig.resolve(options, env));
     }
 
+    @Test void theTracesUrlMayHoldTheFullAddressAndIsNamedWhenItIsRefused() throws Exception {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        HttpServer collector = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        collector.createContext("/", exchange -> { try (exchange) { paths.add(exchange.getRequestURI().toString()); exchange.getRequestBody().readAllBytes(); exchange.sendResponseHeaders(200, -1); } });
+        collector.start(); servers.add(collector);
+        Map<String, Object> keys = Map.of("api_key", "agent-api-key", "secret_key", "agent-secret-key");
+        for (String path : List.of("", "/tracer/v1/traces", "/v1/traces/", "/otel/v1/traces?tenant=a"))
+            assertTrue(new OtlpJsonExporter(AutoConfig.resolve(keys, Map.of("FI_TRACES_URL", url(collector) + path))).export(spans()).isSuccess(), path);
+        assertEquals(List.of("/tracer/v1/traces", "/tracer/v1/traces", "/tracer/v1/traces", "/otel/tracer/v1/traces?tenant=a"), paths);
+        for (String address : List.of("collector:4318", "ftp://collector")) {
+            var refused = assertThrows(ai.traceai.KeyTransport.Refused.class, () -> AutoConfig.resolve(keys, Map.of("FI_TRACES_URL", address)).checkKeyTransport());
+            assertTrue(refused.getMessage().startsWith("FI_TRACES_URL: ") && !refused.getMessage().contains("collector"), refused.getMessage());
+            var other = new LinkedHashMap<>(keys); other.put("base_url", address);
+            refused = assertThrows(ai.traceai.KeyTransport.Refused.class, () -> AutoConfig.resolve(other, Map.of("FI_TRACES_URL", "http://localhost:1")).checkKeyTransport());
+            assertFalse(refused.getMessage().contains("FI_TRACES_URL"), refused.getMessage());
+        }
+    }
+
     @Test void futureAgiOverPlaintextIsRefusedWithAndWithoutOptIn() {
         for (String base : List.of("http://api.futureagi.com:8080", "http://api.futureagi.com.:4318", "http://eu.api.futureagi.com:443")) {
             OtlpJsonExporter plain = exporter(base, Map.of(), Map.of());

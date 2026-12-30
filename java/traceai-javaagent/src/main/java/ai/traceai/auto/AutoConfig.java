@@ -90,6 +90,11 @@ public final class AutoConfig {
         resolvePair(result, file, "config file", credentialValues);
         resolvePair(result, environment, "environment", credentialValues);
         resolvePair(result, explicit, "explicit arguments", credentialValues);
+        // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
+        String traces = ai.traceai.TracesUrl.base(environment.get(ai.traceai.TracesUrl.VARIABLE));
+        result.remove(ai.traceai.TracesUrl.VARIABLE);
+        if (explicit.containsKey("FI_BASE_URL")) traces = null;
+        if (traces != null) result.put("FI_BASE_URL", traces);
         result.putIfAbsent("FI_BASE_URL", "https://api.futureagi.com");
         String directory = "DEFAULT_PROJECT_NAME";
         try { Path name = Path.of(System.getProperty("user.dir", "")).toAbsolutePath().getFileName(); if (name != null && !name.toString().isBlank()) directory = name.toString(); } catch (RuntimeException ignored) { }
@@ -102,6 +107,7 @@ public final class AutoConfig {
         result.putIfAbsent("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "false");
         result.put("FI_CONFIG_FILE", path);
         AutoConfig built = new AutoConfig(result, credentialValues);
+        built.tracesUrl = traces;
         String insecure = result.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING);
         built.insecureHttp = insecure == null ? "" : insecure.equals("true") ? "1" : insecure;
         if (unusable != null) built.reportUnusableFile(path, unusable);
@@ -229,10 +235,14 @@ public final class AutoConfig {
     String get(String key) { return values.get(key); }
     /** The resolved FI_ALLOW_INSECURE_HTTP or allow_insecure_http: 1 (or true) leaves out the warning for plaintext http, 0 (or false) refuses it. */
     private String insecureHttp = "";
+    /** The base URL that FI_TRACES_URL gave, or null when the address comes from another setting. */
+    private String tracesUrl;
+    /** The approved collector; a refusal names FI_TRACES_URL when the address came from it. */
+    ai.traceai.KeyTransport.Target target() { return ai.traceai.TracesUrl.check(get("FI_BASE_URL"), tracesUrl, credentials(), insecureSettings(), false); }
     /** The settings KeyTransport reads FI_ALLOW_INSECURE_HTTP from. */
     Map<String, String> insecureSettings() { return Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, insecureHttp); }
     /** Refuses a target that may not receive the keys. Run once at startup and again before each send. The message names no value. */
-    void checkKeyTransport() { ai.traceai.KeyTransport.check(get("FI_BASE_URL"), credentials(), insecureSettings(), false); }
+    void checkKeyTransport() { target(); }
     boolean flag(String key) { return "true".equalsIgnoreCase(get(key)); }
     boolean credentials() { return WireCore.truth(get("FI_API_KEY")) && WireCore.truth(get("FI_SECRET_KEY")); }
     boolean enabled(String name) {
