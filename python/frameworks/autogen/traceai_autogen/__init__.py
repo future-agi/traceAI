@@ -6,6 +6,7 @@ from fi_instrumentation import FITracer, TraceConfig
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from traceai_autogen._legacy import safe_json_dumps, wrap_legacy
+from traceai_autogen._native_tool_span import NativeToolSpan
 from traceai_autogen._v04_wrapper import (
     wrap_agent_on_messages,
     wrap_agent_on_messages_stream,
@@ -52,6 +53,7 @@ class AutogenInstrumentor(BaseInstrumentor):
         if hasattr(self, "_tracer"):
             return
         self._tracer = None
+        self._native_tool_span = None
         self._patches = {}
         self._original_generate = None
         self._original_initiate_chat = None
@@ -128,12 +130,14 @@ class AutogenInstrumentor(BaseInstrumentor):
 
         try:
             tools = import_module(_MODULE_V04_TOOLS)
+            native = self._native_tool_span = NativeToolSpan(kwargs.get("tracer_provider"))
+            native.install()
             self._patch(tools.BaseTool, "run_json",
-                        lambda original: wrap_tool_run_json(original, self._tracer, config))
+                        lambda original: wrap_tool_run_json(original, self._tracer, config, native))
             # Tools that stream their progress exist from autogen-core 0.6.
             if hasattr(tools, "BaseStreamTool"):
                 self._patch(tools.BaseStreamTool, "run_json_stream",
-                            lambda original: wrap_tool_run_json_stream(original, self._tracer, config))
+                            lambda original: wrap_tool_run_json_stream(original, self._tracer, config, native))
         except ImportError:
             logger.debug("AutoGen tools not available")
 
@@ -141,6 +145,9 @@ class AutogenInstrumentor(BaseInstrumentor):
         for (cls, method), original in reversed(list(self._patches.items())):
             setattr(cls, method, original)
         self._patches.clear()
+        if self._native_tool_span is not None:
+            self._native_tool_span.uninstall()
+            self._native_tool_span = None
         self._original_generate = None
         self._original_initiate_chat = None
         self._original_execute_function = None

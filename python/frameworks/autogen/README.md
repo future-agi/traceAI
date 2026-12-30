@@ -320,12 +320,16 @@ asyncio.run(main())
 
 ### Tool Spans
 
+Each tool call an agent makes has one span. Current autogen-core releases write their own `execute_tool <name>` span on the global
+tracer provider: when traceAI exports through that provider too, the attributes below are added to that span. Otherwise the span is
+`autogen.tool.call.<name>`, on the provider you passed.
+
 | Attribute | Description |
 |-----------|-------------|
 | `autogen.tool.name` | Tool function name |
 | `autogen.tool.description` | Tool description |
 | `autogen.tool.args` | Tool arguments (JSON) |
-| `autogen.tool.result` | Tool return value |
+| `autogen.tool.result` | Tool result, as the text the model gets |
 | `autogen.tool.is_error` | Whether tool failed |
 | `autogen.tool.duration_ms` | Execution time |
 

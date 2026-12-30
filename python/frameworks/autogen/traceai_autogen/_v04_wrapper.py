@@ -352,12 +352,18 @@ def _record_error(span, error, config):
         span.set_status(Status(StatusCode.ERROR))
         span.add_event("exception", {"exception.type": type(error).__name__})
     else:
-        span.set_attribute("autogen.error.message", str(error))
-        span.set_status(Status(StatusCode.ERROR, str(error)))
-        span.record_exception(error)
+        try:
+            message = str(error)
+            span.record_exception(error)
+        except Exception:  # an error without a text form still reaches the caller as it is
+            span.set_status(Status(StatusCode.ERROR))
+            return
+        span.set_attribute("autogen.error.message", message)
+        span.set_status(Status(StatusCode.ERROR, message))
 
 
-def _wrap_stream(original_method, tracer, name, attributes, result_recorder, kind, config):
+def _wrap_stream(original_method, tracer, name, attributes, result_recorder, kind, config, tool=None):
+    """``tool`` is set for tools: it gives the context for a tool's run."""
     @functools.wraps(original_method)
     async def stream_wrapper(self, *args, **kwargs):
         record_result = result_recorder(args, kwargs)
@@ -368,17 +374,24 @@ def _wrap_stream(original_method, tracer, name, attributes, result_recorder, kin
         stream = None
         count = 0
         ended = False
-        producer_context = trace_api.set_span_in_context(span)
+        failed = False
+        producer_context = trace_api.set_span_in_context(span) if tool is None else tool(span)
 
         def finish():
             nonlocal ended
             if not ended:
+                duration = (time.time() - start_time) * 1000
                 span.set_attribute("autogen.stream.message_count", count)
-                span.set_attribute("autogen.duration_ms", (time.time() - start_time) * 1000)
+                span.set_attribute("autogen.duration_ms", duration)
+                if tool is not None:
+                    span.set_attribute("autogen.tool.is_error", failed)
+                    span.set_attribute("autogen.tool.duration_ms", duration)
                 span.end()
                 ended = True
 
         def record_error(error):
+            nonlocal failed
+            failed = True
             if not ended:
                 _record_error(span, error, config)
                 return
@@ -422,7 +435,10 @@ def _wrap_stream(original_method, tracer, name, attributes, result_recorder, kin
                     break
                 count += 1
                 if not ended:
-                    record_result(span, item)
+                    if tool is None:
+                        record_result(span, item)
+                    else:
+                        record_result(self, span, item)
                     from autogen_agentchat.base import Response, TaskResult
                     if isinstance(item, (Response, TaskResult)):
                         # Logical result completes tracing, NOT iteration. Some
@@ -496,42 +512,68 @@ def wrap_agent_on_messages_stream(original_method: Callable, tracer: trace_api.T
     )
 
 
-def _tool_attributes(tool, args, kwargs, config):
-    arguments = _mask_content(config, safe_serialize(kwargs.get("args", args[0] if args else None)))
+def _tool_span_name(tool, native):
+    if native is not None and native.shared():
+        return f"execute_tool {tool.name}"
+    return f"{TOOL_CALL_SPAN_NAME}.{tool.name}"
+
+
+def _tool_attributes(tool, args, kwargs, config, native=None):
     attributes = {
         SpanAttributes.GEN_AI_SPAN_KIND: "TOOL",
         SpanAttributes.GEN_AI_TOOL_NAME: tool.name,
-        SpanAttributes.INPUT_VALUE: arguments,
         "autogen.span_kind": "tool_call",
         "autogen.tool.name": tool.name,
-        "autogen.tool.args": arguments,
     }
-    if tool.description:
-        attributes["autogen.tool.description"] = tool.description[:500]
-    if kwargs.get("call_id"):
-        attributes[SpanAttributes.GEN_AI_TOOL_CALL_ID] = kwargs["call_id"]
+    # The tool runs whether or not its arguments can be turned into text.
+    try:
+        if native is not None and native.shared():
+            attributes.update(native.attributes(tool))
+        if tool.description:
+            attributes["autogen.tool.description"] = tool.description[:500]
+        if kwargs.get("call_id"):
+            attributes[SpanAttributes.GEN_AI_TOOL_CALL_ID] = kwargs["call_id"]
+        arguments = _mask_content(config, safe_serialize(kwargs.get("args", args[0] if args else None)))
+        attributes[SpanAttributes.INPUT_VALUE] = attributes["autogen.tool.args"] = arguments
+    except Exception as error:
+        logger.debug("Tool call attributes were left out: %s", type(error).__name__)
     return attributes
 
 
-def _record_tool_result(span, result, config):
-    serialized = _mask_content(config, safe_serialize(result), output=True)
-    span.set_attribute(SpanAttributes.OUTPUT_VALUE, serialized)
-    span.set_attribute("autogen.tool.result", serialized)
+def _record_tool_result(tool, span, result, config):
+    """Record the text the model gets. The tool has run: nothing here may fail its call."""
+    try:
+        try:
+            text = tool.return_value_as_string(result)
+        except Exception:
+            text = result  # progress of a streaming tool is not its return value
+        serialized = _mask_content(config, safe_serialize(text), output=True)
+        span.set_attribute(SpanAttributes.OUTPUT_VALUE, serialized)
+        span.set_attribute("autogen.tool.result", serialized)
+    except Exception as error:
+        logger.debug("The tool result was left out: %s", type(error).__name__)
 
 
-def wrap_tool_run_json(original_method: Callable, tracer: trace_api.Tracer, config=None) -> Callable:
+def wrap_tool_run_json(original_method: Callable, tracer: trace_api.Tracer, config=None, native=None) -> Callable:
+    """``native`` is the NativeToolSpan that keeps AutoGen's own span from being a second one."""
     config = config or TraceConfig()
     @functools.wraps(original_method)
     async def async_wrapper(self, *args, **kwargs):
         start_time = time.time()
+        shared = native is not None and native.shared()
         with tracer.start_as_current_span(
-            f"{TOOL_CALL_SPAN_NAME}.{self.name}", kind=SpanKind.INTERNAL,
-            attributes=_tool_attributes(self, args, kwargs, config),
+            _tool_span_name(self, native), kind=SpanKind.INTERNAL,
+            attributes=_tool_attributes(self, args, kwargs, config, native),
             record_exception=False, set_status_on_exception=False,
         ) as span:
             try:
-                result = await original_method(self, *args, **kwargs)
-                _record_tool_result(span, result, config)
+                token = context_api.attach(native.context(span)) if shared else None
+                try:
+                    result = await original_method(self, *args, **kwargs)
+                finally:
+                    if token is not None:
+                        context_api.detach(token)
+                _record_tool_result(self, span, result, config)
                 span.set_attribute("autogen.tool.is_error", False)
                 span.set_status(Status(StatusCode.OK))
                 return result
@@ -544,13 +586,15 @@ def wrap_tool_run_json(original_method: Callable, tracer: trace_api.Tracer, conf
     return async_wrapper
 
 
-def wrap_tool_run_json_stream(original_method: Callable, tracer: trace_api.Tracer, config=None) -> Callable:
+def wrap_tool_run_json_stream(original_method: Callable, tracer: trace_api.Tracer, config=None, native=None) -> Callable:
     config = config or TraceConfig()
     return _wrap_stream(
         original_method, tracer,
-        lambda tool: f"{TOOL_CALL_SPAN_NAME}.{tool.name}",
-        lambda tool, args, kwargs: _tool_attributes(tool, args, kwargs, config),
+        lambda tool: _tool_span_name(tool, native),
+        lambda tool, args, kwargs: _tool_attributes(tool, args, kwargs, config, native),
         lambda args, kwargs: functools.partial(_record_tool_result, config=config), SpanKind.INTERNAL, config,
+        tool=lambda span: (native.context(span) if native is not None and native.shared()
+                           else trace_api.set_span_in_context(span)),
     )
 
 
