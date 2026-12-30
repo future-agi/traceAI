@@ -150,17 +150,20 @@ class _Request:
                     self.span.set_attribute(key, self.usage[key])
                     break
 
-    def result(self, value):
+    def result(self, value, awaited=False):
         # An SDK generator stays a generator: applications test for the type.
         # A stream object of the provider keeps its type, attributes and context manager.
         if inspect.isasyncgen(value):
             return _async_generator(_AsyncStream(value, self), self)
         if inspect.isgenerator(value):
             return _generator(_Stream(value, self))
-        if isinstance(value, AsyncIterator):
-            return _AsyncProviderStream(value, _AsyncStream(value, self), self)
+        # LiteLLM has one class for both kinds of stream; the call says which one it is.
+        if isinstance(value, AsyncIterator) and (awaited or not isinstance(value, Iterator)):
+            kind = _AsyncProviderStreamBlock if hasattr(type(value), "__aenter__") else _AsyncProviderStream
+            return kind(value, _AsyncStream(value, self), self)
         if isinstance(value, Iterator):
-            return _ProviderStream(value, _Stream(value, self), self)
+            kind = _ProviderStreamBlock if hasattr(type(value), "__enter__") else _ProviderStream
+            return kind(value, _Stream(value, self), self)
         # create_with_completion returns (parsed_model, raw_sdk_response).
         output = value[0] if self.with_completion and isinstance(value, tuple) and len(value) == 2 else value
         if self.capture_output:
@@ -338,9 +341,16 @@ async def _async_items(stream, start):
         await stream.aclose()
 
 
+def _own(name):
+    return property(lambda stream: getattr(stream.__wrapped__, name))
+
+
 class _StreamProxy(ObjectProxy):
     """A stream object of the provider SDK. Its span ends with the last item, an error,
     close(), the end of a with block, or when Python cleans up a dropped stream."""
+
+    # ObjectProxy has a with block for every object. A stream without one, as in LiteLLM, has none here either.
+    __enter__, __exit__, __aenter__, __aexit__ = map(_own, ("__enter__", "__exit__", "__aenter__", "__aexit__"))
 
     def __init__(self, stream, items, request):
         super().__init__(stream)
@@ -381,6 +391,8 @@ class _ProviderStream(_StreamProxy):
     def __next__(self):
         return next(self._self_items)
 
+
+class _ProviderStreamBlock(_ProviderStream):
     def __enter__(self):
         entered = self.__wrapped__.__enter__()
         return self if entered is self.__wrapped__ else entered
@@ -396,6 +408,8 @@ class _AsyncProviderStream(_StreamProxy):
     async def __anext__(self):
         return await self._self_items.__anext__()
 
+
+class _AsyncProviderStreamBlock(_AsyncProviderStream):
     async def __aenter__(self):
         entered = await self.__wrapped__.__aenter__()
         return self if entered is self.__wrapped__ else entered
@@ -433,7 +447,7 @@ class _RequestWrapper:
                 with request.activate():
                     try:
                         call_args, call_kwargs = request.arguments(args, kwargs, bound)
-                        return request.result(await wrapped(*call_args, **call_kwargs))
+                        return request.result(await wrapped(*call_args, **call_kwargs), awaited=True)
                     except BaseException as error:
                         request.finish(error)
                         raise

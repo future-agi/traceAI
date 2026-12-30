@@ -1,5 +1,6 @@
 """A stream object of the provider SDK works as without tracing: type, attributes, with block."""
 
+import asyncio
 import gc
 
 import instructor
@@ -137,3 +138,68 @@ def test_error_of_the_provider_reaches_the_with_block(traces):  # noqa: F811
     assert broken.left is ConnectionError
     span, = exporter.get_finished_spans()
     assert span.status.status_code is trace.StatusCode.ERROR
+
+
+class TwoWayStream:
+    """LiteLLM returns one class for sync and async calls. It has no with block."""
+
+    def __init__(self, fail):
+        self.words, self.fail = ["Good ", "morning ", "Ada"], fail
+
+    def __iter__(self):
+        return self
+
+    def __aiter__(self):
+        return self
+
+    def __next__(self):
+        if self.fail and len(self.words) < 3:
+            raise ConnectionError("lost")
+        if not self.words:
+            raise StopIteration
+        return self.words.pop(0)
+
+    async def __anext__(self):
+        try:
+            return self.__next__()
+        except StopIteration:
+            raise StopAsyncIteration from None
+
+
+@pytest.mark.parametrize("read", ["for", "next", "early", "fail"])
+@pytest.mark.parametrize("async_", [False, True])
+def test_a_stream_that_is_sync_and_async_works_the_way_it_was_called(traces, async_, read):  # noqa: F811
+    exporter, _, _ = traces
+
+    def complete(**_):
+        return TwoWayStream(read == "fail")
+
+    async def acomplete(**_):
+        return TwoWayStream(read == "fail")
+
+    async def drain():
+        stream = await create(**arguments())
+        assert not hasattr(stream, "__aenter__")
+        words = [] if read in ("for", "fail") else [await stream.__anext__()]
+        return words if read == "early" else words + [word async for word in stream]
+
+    def run():
+        if async_:
+            return asyncio.run(drain())
+        stream = create(**arguments())
+        assert not hasattr(stream, "__enter__")
+        words = [] if read in ("for", "fail") else [next(stream)]
+        return words if read == "early" else words + list(stream)
+
+    create = instructor.patch(create=acomplete if async_ else complete, mode=instructor.Mode.JSON)
+    if read == "fail":
+        with pytest.raises(ConnectionError):
+            run()
+    else:
+        assert run() == (["Good "] if read == "early" else ["Good ", "morning ", "Ada"])
+    gc.collect()
+    span, = exporter.get_finished_spans()
+    status = {"early": trace.StatusCode.UNSET, "fail": trace.StatusCode.ERROR}.get(read, trace.StatusCode.OK)
+    assert span.status.status_code is status
+    assert span.attributes["instructor.stream.chunks"] == (1 if read in ("early", "fail") else 3)
+    assert span.attributes.get("instructor.stream.closed_early") == (True if read == "early" else None)
