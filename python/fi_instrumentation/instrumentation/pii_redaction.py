@@ -8,6 +8,12 @@ Zero external dependencies — uses only stdlib `re`.
 import re
 from typing import Any, Optional
 
+# Groq, xAI, Hugging Face, Replicate, Cerebras, Fireworks and Perplexity; Together; Voyage.
+_MODEL_PROVIDER_KEY_PREFIX = r"(?:gsk_|xai-|hf_|r8_|csk-|fw_|pplx-)"
+_MODEL_PROVIDER_KEY_CHECK = (
+    r"|" + _MODEL_PROVIDER_KEY_PREFIX + r"[A-Za-z0-9]{20}|tgp_v1_[A-Za-z0-9_-]{20}|pa-[A-Za-z0-9_-]{40}"
+)
+
 # ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
 # If it doesn't match and there is no @, skip all PII passes entirely.
@@ -20,7 +26,8 @@ _SECRET_QUICK_CHECK = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
     r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
     r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
-    r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
+    + _MODEL_PROVIDER_KEY_CHECK
+    + r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
     r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
     r"|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----"  # PEM private key (bounded)
@@ -37,7 +44,8 @@ _QUICK_CHECK = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
     r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
     r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
-    r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
+    + _MODEL_PROVIDER_KEY_CHECK
+    + r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
     r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
     r"|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----"  # PEM private key (bounded)
@@ -174,6 +182,9 @@ _API_KEY_RE = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,256}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,256}"
     r"|AIza[0-9A-Za-z_-]{35}"
+    r"|" + _MODEL_PROVIDER_KEY_PREFIX + r"[A-Za-z0-9]{20,256}"
+    r"|tgp_v1_[A-Za-z0-9_-]{20,256}"
+    r"|pa-[A-Za-z0-9_-]{40,256}"
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}"
     r")(?:\b|$|(?=[\\\"\'\s,}\].)]))",
