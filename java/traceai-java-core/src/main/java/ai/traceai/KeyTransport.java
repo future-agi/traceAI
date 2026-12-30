@@ -10,7 +10,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * host that would actually be connected, and refuses before any key header is attached.
  *
  * <ul>
+ *   <li>OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS belong to the application's own OpenTelemetry exporters:
+ *       they are neither read nor sent.</li>
  *   <li>Literal loopback ({@code localhost}, {@code 127.0.0.1}, {@code ::1}, exactly as written) may use plaintext.</li>
  *   <li>Future AGI hosts (the written host, one trailing dot ignored) are always sent to over https: an http address
  *       on the default port is used as https, one on another port is refused.</li>
@@ -367,41 +368,6 @@ public final class KeyTransport {
     /** A 3xx answer to a key-carrying request is a refusal; nothing is sent to the redirect target. */
     public static void checkStatus(int status) {
         if (status >= 300 && status < 400) throw new Refused("the collector answered with a redirect");
-    }
-
-    /**
-     * Refuses a configuration whose ambient OTLP headers (OTEL_EXPORTER_OTLP_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS in
-     * {@code env}) name a Future AGI key header (X-Api-Key, X-Secret-Key: any case, trimmed, percent-decoded, in any comma-separated
-     * pair) or carry a Future AGI key value ({@code fiValues}, as written or percent-decoded). Another vendor's values and other
-     * credential variables are not judged. A variable that cannot be parsed fails closed only when {@code fiValues} is not empty.
-     * The message names no value.
-     */
-    public static void checkAmbientHeaders(Map<String, String> env, Collection<String> fiValues) {
-        if (env == null) return;
-        List<String> keys = new java.util.ArrayList<>();
-        if (fiValues != null) for (String value : fiValues) if (value != null && value.trim().length() >= 8) { keys.add(value); keys.add(value.trim()); }
-        boolean configured = fiValues != null && !fiValues.isEmpty();
-        for (String variable : new String[] {"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"}) {
-            String raw = env.get(variable);
-            if (raw == null || raw.isBlank()) continue;
-            boolean malformed = false;
-            for (String pair : raw.split(",", -1)) {
-                String trimmed = pair.trim();
-                int equals = trimmed.indexOf('=');
-                String name = equals < 0 ? "" : trimmed.substring(0, equals).trim();
-                String decoded = decode(name);
-                if (equals < 0 || name.isEmpty() || decoded == null) { malformed = true; continue; }
-                String lower = decoded.trim().toLowerCase(Locale.ROOT);
-                if (lower.equals("x-api-key") || lower.equals("x-secret-key") || name.toLowerCase(Locale.ROOT).equals("x-api-key") || name.toLowerCase(Locale.ROOT).equals("x-secret-key"))
-                    throw new Refused("ambient OTLP headers name a Future AGI key header");
-                if (decode(trimmed.substring(equals + 1).trim()) == null) malformed = true;
-            }
-            String whole = decodeLenient(raw);
-            for (String key : keys) {
-                if (raw.contains(key) || whole.contains(key)) throw new Refused("ambient OTLP headers carry a Future AGI key");
-            }
-            if (malformed && configured) throw new Refused("ambient OTLP headers cannot be read while Future AGI keys are configured");
-        }
     }
 
     /** Percent-decodes (UTF-8); null when an escape is malformed. */

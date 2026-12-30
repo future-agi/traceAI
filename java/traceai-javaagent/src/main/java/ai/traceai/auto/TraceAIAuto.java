@@ -113,8 +113,8 @@ public final class TraceAIAuto {
                 initialized = false;
                 STATUS.put("wire", "disabled (missing credentials)"); warn("FI_API_KEY and FI_SECRET_KEY are required; auto-instrumentation is off"); return;
             }
-            // The target and the ambient OTLP headers are judged once, here, before any exporter or instrumentation exists: a refusal logs one
-            // value-free warning and installs nothing. (The export path judges them again before each send.)
+            // The target is judged once, here, before any exporter or instrumentation exists: a refusal logs one
+            // value-free warning and installs nothing. (The export path judges it again before each send.)
             try { config.checkKeyTransport(); }
             catch (ai.traceai.KeyTransport.Refused refused) {
                 initialized = false;
@@ -124,7 +124,7 @@ public final class TraceAIAuto {
                     ? (traces ? "The address in " + ai.traceai.TracesUrl.VARIABLE : "The collector address") + " starts with http://, which "
                         + ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING + " (or allow_insecure_http) switches off; auto-instrumentation is off"
                     : traces ? ai.traceai.TracesUrl.VARIABLE + " is not an address the agent may send keys to; check its scheme, host, port and query. Auto-instrumentation is off"
-                    : "Keys are sent only to a permitted target and without ambient OTLP key headers; auto-instrumentation is off");
+                    : "Keys are sent only to a permitted target; auto-instrumentation is off");
                 return;
             }
             OtlpJsonExporter exporter = new OtlpJsonExporter(config);

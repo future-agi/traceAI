@@ -83,8 +83,6 @@ public final class TraceAI {
                 boolean complete = !config.getApiKey().isBlank() && config.getSecretKey() != null && !config.getSecretKey().isBlank();
                 if (complete) {
                     exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
-                    KeyTransport.checkAmbientHeaders(env, java.util.List.of(config.getApiKey(), config.getSecretKey(),
-                        String.valueOf(env.get("FI_API_KEY")), String.valueOf(env.get("FI_SECRET_KEY"))));
                 } else {
                     logger.warn("TraceAI export is off: both the API key and the secret key are required");
                 }
@@ -248,6 +246,20 @@ public final class TraceAI {
     public static boolean isInitialized() {
         synchronized (lock) {
             return initialized;
+        }
+    }
+
+    /**
+     * Sends the spans that are waiting in a TraceAI-owned provider, for up to ten seconds, and keeps tracing on.
+     * Does nothing before initialization, and for an application-owned SDK, which the application flushes itself.
+     */
+    public static void flush() {
+        SdkTracerProvider provider;
+        synchronized (lock) {
+            provider = ownedTracerProvider;
+        }
+        if (provider != null) {
+            provider.forceFlush().join(10, TimeUnit.SECONDS);
         }
     }
 
