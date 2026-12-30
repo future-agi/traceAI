@@ -190,19 +190,62 @@ async def test_a_resumed_session_counts_what_is_new(sdk, options, session_id):
     assert used(sdk) == [(40, 9, 0.5, None), (12, 3, 0.25, None)]
 
 
-@pytest.mark.asyncio
-async def test_a_client_that_clears_counts_a_larger_second_session(sdk):
-    client = sdk.ClaudeSDKClient(options=Options())
-    sdk.turns = [
-        [result((20, 5), session=(20, 5), cost=0.5)],
-        [result((0, 0), session_id="s2", cost=0)],
-        [result((30, 6), session=(70, 16), cost=1.25, session_id="s2")],
-        [result((10, 2), session=(80, 18), cost=1.5, session_id="s2")],
-    ]
-    for _ in range(4):
+async def chat(sdk, options, *results):
+    """A client that gets one result for each message."""
+    client = sdk.ClaudeSDKClient(options=options)
+    sdk.turns = [[message] for message in results]
+    for _ in results:
         await client.query("hi")
         [m async for m in client.receive_response()]
-    assert used(sdk) == [(20, 5, 0.5, None), (0, 0, None, None), (70, 16, 1.25, None), (10, 2, 0.25, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("goes_on", [False, True], ids=["from 0.2.120", "0.1.66 to 0.2.119"])
+async def test_a_client_that_clears_counts_each_session_once(sdk, goes_on):
+    """After /clear the totals start again, or in some releases go on; its own result tells which."""
+    def after(first, turn, own, cost, session_id):
+        total = tuple(a + b for a, b in zip(first[:2], own)) if goes_on else own
+        return result(turn, session=total if any(total) else None, session_id=session_id,
+                      cost=first[2] + cost if goes_on else cost)
+
+    small, both = (20, 5, 0.5), (90, 21, 1.75)
+    await chat(
+        sdk, Options(),
+        result((20, 5), session=(20, 5), cost=0.5),
+        after(small, (0, 0), (0, 0), 0, "s2"),
+        after(small, (30, 6), (70, 16), 1.25, "s2"),
+        after(both, (0, 0), (0, 0), 0, "s3"),
+        after(both, (10, 2), (10, 2), 0.25, "s3"),
+    )
+    found = used(sdk)
+    assert [v[:2] for v in found] == [(20, 5), (0, 0), (70, 16), (0, 0), (10, 2)]
+    assert [v[2] or 0 for v in found] == [0.5, 0, 1.25, 0, 0.25]
+    assert not any(v[3] for v in found)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [
+    Options(resume="s1"), Options(resume="s1", fork_session=True), Options(continue_conversation=True),
+])
+async def test_a_resumed_client_that_clears_first_starts_from_zero(sdk, options):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    await chat(
+        sdk, options,
+        result((0, 0), session_id="s2", cost=0),
+        result((30, 6), session=(70, 16), cost=1.25, session_id="s2"),
+    )
+    assert used(sdk)[1] == (70, 16, 1.25, None)
+
+
+@pytest.mark.asyncio
+async def test_another_session_without_the_result_of_clear_gives_no_number(sdk):
+    await chat(
+        sdk, Options(),
+        result((20, 5), session=(20, 5), cost=0.5),
+        result((30, 6), session=(70, 16), cost=1.25, session_id="s2"),
+        result((10, 2), session=(80, 18), cost=1.5, session_id="s2"),
+    )
+    assert used(sdk)[1:] == [(None, None, None, True), (10, 2, 0.25, None)]
 
 
 @pytest.mark.asyncio
@@ -346,7 +389,37 @@ def test_a_long_transcript_is_read_from_its_end(sdk, monkeypatch):
     from traceai_claude_agent_sdk._usage import running_totals
 
     write_state(result((20, 5), session=(40, 9), cost=0.5))
-    monkeypatch.setattr(_session_start, "_MAX_BYTES", 60)
-    start = _session_start.SessionStart(Options(resume="s1"), running_totals)
-    # The end that is read has no whole line with the totals: they are not known.
-    assert start.totals("s1", {}) is None
+    for sizes, known in (((60, 1000), True), ((60, 120), False)):
+        monkeypatch.setattr(_session_start, "_READ_BYTES", sizes)
+        start = _session_start.SessionStart(Options(resume="s1"), running_totals)
+        # When the part that is read has no whole line with the totals, they are not known.
+        totals = start.totals("s1", {})
+        assert (totals["input_tokens"], totals["cost_usd"]) == (40, 0.5) if known else totals is None
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_that_was_replaced_gives_no_number(sdk):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    (transcript,) = Path(os.environ["CLAUDE_CONFIG_DIR"]).rglob("s1.jsonl")
+    sdk.turns = [[result((10, 2), session=(52, 12), cost=0.75)]]
+    messages = sdk.query(prompt="hi", options=Options(resume="s1"))
+    original = sdk.turns[0]
+
+    class Replaced(list):
+        def __iter__(self):
+            transcript.write_text("")
+            return super().__iter__()
+
+    sdk.turns[0] = Replaced(original)
+    [m async for m in messages]
+    assert used(sdk) == [(None, None, None, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elsewhere, expected", [(True, (None, None, None, True)), (False, (52, 12, 0.75, None))])
+async def test_continue_with_a_session_that_is_not_in_the_folder(sdk, elsewhere, expected):
+    write_state(result((20, 5), session=(20, 5), cost=0.5, session_id="s0"))
+    if elsewhere:
+        write_state(result((20, 5), session=(40, 9), cost=0.5), folder="-another-project")
+    await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(continue_conversation=True))
+    assert used(sdk) == [expected]

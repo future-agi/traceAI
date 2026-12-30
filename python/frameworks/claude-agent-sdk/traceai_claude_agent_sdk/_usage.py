@@ -79,9 +79,12 @@ class RunUsage:
         totals, turn = running_totals(msg), turn_usage(msg)
         if "input_tokens" not in totals and turn:
             self._count(turn, {})
-        if not totals:
-            return
         session_id = getattr(msg, "session_id", None)
+        if not totals:
+            # Zero without an error is a total too: ``/clear`` started another session.
+            if _number(msg, "total_cost_usd") == 0 and not getattr(msg, "is_error", False):
+                self._previous, self._session_id = {}, session_id
+            return
         before = self._before(totals, turn, session_id)
         if before is None:
             self.earlier_unknown = True
@@ -97,10 +100,13 @@ class RunUsage:
     def _before(self, totals: Dict[str, Any], turn: Optional[Dict[str, Any]], session_id: Any) -> Optional[Dict[str, Any]]:
         """The session's totals before this result, or None when they cannot be known."""
         if self._previous is not None:
-            # ``/clear`` starts another session, and its totals start from zero.
-            cleared = bool(session_id and self._session_id and session_id != self._session_id)
-            if cleared or self._below(totals, self._previous):
-                return {}
+            if self._below(totals, self._previous):
+                return {}  # They started again.
+            # The result of ``/clear`` has the first totals of another session: zero, or in some
+            # releases the total that goes on. Without it, model calls may follow either.
+            other = session_id and self._session_id and session_id != self._session_id
+            if self._previous and other and any((turn or {}).values()):
+                return None
             return self._previous
         if not self._start.resumed:
             return {}
