@@ -1,4 +1,5 @@
 import logging
+from importlib import import_module
 from typing import Any, Collection
 
 from fi_instrumentation import FITracer
@@ -13,6 +14,7 @@ from traceai_anthropic._wrappers import (
     _AsyncCompletionsWrapper,
     _AsyncMessagesWrapper,
     _CompletionsWrapper,
+    _MessageStreamHelperWrapper,
     _MessagesCountTokensWrapper,
     _MessagesWrapper,
 )
@@ -54,6 +56,7 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         "_original_beta_messages_count_tokens",
         "_original_async_beta_messages_create",
         "_original_protect",
+        "_original_helpers",
         "_native_tracing",
         "_instruments",
         "_tracer",
@@ -199,6 +202,34 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             ),
         )
 
+        self._original_helpers = []
+        for module_name in ("anthropic.resources.messages", "anthropic.resources.beta.messages"):
+            try:
+                module = import_module(module_name)
+            except ImportError:
+                continue
+            for class_name, method, wrapper in (
+                ("Messages", "stream", _MessageStreamHelperWrapper),
+                ("AsyncMessages", "stream", _MessageStreamHelperWrapper),
+                ("Messages", "parse", _MessagesWrapper),
+                ("AsyncMessages", "parse", _AsyncMessagesWrapper),
+            ):
+                resource = getattr(module, class_name)
+                original = vars(resource).get(method)
+                if original is None:  # this SDK version does not have the helper
+                    continue
+                self._original_helpers.append((resource, method, original))
+                wrap_function_wrapper(
+                    module_name,
+                    f"{class_name}.{method}",
+                    wrapper(
+                        tracer=self._tracer,
+                        native_tracing=native_tracing,
+                        attachments=attachments,
+                        config=config,
+                    ),
+                )
+
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
@@ -249,6 +280,10 @@ class AnthropicInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             BetaMessages.count_tokens = self._original_beta_messages_count_tokens  # type: ignore[method-assign]
         if AsyncBetaMessages is not None and getattr(self, "_original_async_beta_messages_create", None) is not None:
             AsyncBetaMessages.create = self._original_async_beta_messages_create  # type: ignore[method-assign]
+
+        for resource, method, original in getattr(self, "_original_helpers", ()):
+            setattr(resource, method, original)
+        self._original_helpers = []
 
         if self._original_protect is not None:
             Protect.protect = self._original_protect

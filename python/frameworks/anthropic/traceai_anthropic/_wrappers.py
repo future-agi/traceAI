@@ -48,6 +48,7 @@ from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
 from traceai_anthropic._utils import _finish_request_error
 from traceai_anthropic._with_span import _WithSpan
+from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     from anthropic.types import Usage
@@ -139,6 +140,26 @@ class _WithTracer(ABC):
                 span.set_attributes(_content_attributes(telemetry, config=self._config))
             except Exception:
                 logger.warning("Failed to set input attributes")
+            yield span
+
+    @contextmanager
+    def _start_message_span(self, span_name: str, arguments: Mapping[str, Any]) -> Iterator[_WithSpan]:
+        """Messages span with the request's attributes, with or without attachment capture."""
+        if self._attachments is not None:
+            with self._start_messages_media_span(span_name, arguments) as span:
+                yield span
+            return
+        attributes = dict(
+            chain(
+                get_attributes_from_context(),
+                _get_llm_model_name_from_input(arguments),
+                _get_llm_provider(),
+                _get_llm_system(),
+                _get_llm_span_kind(),
+            )
+        )
+        attributes.update(_content_attributes(arguments, config=self._config))
+        with self._start_as_current_span(span_name=span_name, attributes=attributes) as span:
             yield span
 
     def _without_native_span(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
@@ -490,6 +511,88 @@ def _observe_message_response(response: Any, span: _WithSpan, *, is_async: bool 
         span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
     return response
 
+
+class _MessageStreamManager(ObjectProxy):  # type: ignore[misc]
+    """The manager `messages.stream()` returns, with one span for the request and its events.
+
+    The span starts when the `with` block sends the request. The block gets the SDK's own
+    `MessageStream`; only the raw event stream it reads from is replaced with the traced one.
+    """
+
+    def __init__(self, manager: Any, wrapper: _WithTracer, resource: Any, arguments: Mapping[str, Any]) -> None:
+        super().__init__(manager)
+        self._self_wrapper = wrapper
+        self._self_resource = resource
+        self._self_arguments = arguments
+        self._self_events: Optional[_MessagesStream] = None
+
+    def _trace_events(self, stream: Any, span: _WithSpan) -> Any:
+        self._self_events = stream._raw_stream = _MessagesStream(stream._raw_stream, span)
+        return stream
+
+    def __enter__(self) -> Any:
+        wrapper = self._self_wrapper
+        enter = wrapper._without_native_span(self.__wrapped__.__enter__, self._self_resource)
+        with wrapper._start_message_span("Messages", self._self_arguments) as span:
+            try:
+                stream = enter()
+            except BaseException as exception:
+                _finish_request_error(span, exception)
+                raise
+            return self._trace_events(stream, span)
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        events = self._self_events
+        if events is None:
+            return self.__wrapped__.__exit__(exc_type, exc, tb)
+        events._begin_close()
+        try:
+            result = self.__wrapped__.__exit__(exc_type, exc, tb)
+        except BaseException as error:
+            events._end_operation(terminal=True, error=error)
+            raise
+        events._end_operation(terminal=True, error=exc)
+        return result
+
+    async def __aenter__(self) -> Any:
+        wrapper = self._self_wrapper
+        enter = wrapper._without_native_span_async(self.__wrapped__.__aenter__, self._self_resource)
+        with wrapper._start_message_span("AsyncMessages", self._self_arguments) as span:
+            try:
+                stream = await enter()
+            except BaseException as exception:
+                _finish_request_error(span, exception)
+                raise
+            return self._trace_events(stream, span)
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        events = self._self_events
+        if events is None:
+            return await self.__wrapped__.__aexit__(exc_type, exc, tb)
+        events._begin_close()
+        try:
+            result = await self.__wrapped__.__aexit__(exc_type, exc, tb)
+        except BaseException as error:
+            events._end_operation(terminal=True, error=error)
+            raise
+        events._end_operation(terminal=True, error=exc)
+        return result
+
+
+class _MessageStreamHelperWrapper(_WithTracer):
+    """Wrapper for `messages.stream()`, which returns its manager without sending a request, sync and async."""
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            return wrapped(*args, **kwargs)
+        kwargs = _snapshot_messages(kwargs)
+        return _MessageStreamManager(wrapped(*args, **kwargs), self, instance, kwargs)
 
 
 class _MessagesCountTokensWrapper(_BaseWrapper):
