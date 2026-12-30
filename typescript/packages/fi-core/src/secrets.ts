@@ -1,4 +1,4 @@
-import { longEnoughSecret, isSecretVariable, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
 
 /** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
 const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
@@ -69,6 +69,17 @@ export function markSecretDiscoveryFailed(): void {
     values(): readonly string[] { throw new Error("Privacy credential discovery incomplete"); },
     fail() {},
   }) });
+}
+const SHORT_WORD = /(?<![a-z0-9])(?:pwd|pass|passphrase|passcode|pin)(?![a-z0-9])/gi;
+const ENDS_IN_SHORT_WORD = /(?<![a-z0-9])(?:pwd|pass|passphrase|passcode|pin)$/i;
+const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
+/** Whether the value of an environment variable is a secret. A short word counts only as the last word of the name, and never
+ * for a path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name every shell gives the
+ * current folder. */
+function isSecretVariable(name: string, value: string | undefined): boolean {
+  if (!isCredentialName(name, "environment")) return false;
+  if (isCredentialName(name.replace(SHORT_WORD, ""), "environment")) return true; // another word of the name says so
+  return ENDS_IN_SHORT_WORD.test(name) && !PATH_START.test(value ?? "");
 }
 /** @internal Seed once at agent initialization, including credentials passed as code options. */
 export function seedSecrets(env: Record<string, string | undefined>, configured: readonly unknown[] = []): void {

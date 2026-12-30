@@ -149,17 +149,6 @@ export function isCredentialName(name: string, query: boolean | "environment" = 
   if (query === "environment") return true;
   return credentialName(name);
 }
-const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
-/** Whether the value of an environment variable is a secret. A vocabulary word (pwd, pass, pin, ...) counts only as the last
- * word of the name, and never for a path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the
- * name every shell gives the current folder. */
-export function isSecretVariable(name: string, value: string | undefined): boolean {
-  if (!isCredentialName(name, "environment")) return false;
-  const folded = normalizePrivacyName(name);
-  if (isPathOverBudget(name) || patterns.some(pattern => folded.includes(pattern))) return true;
-  const last = name.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
-  return vocabulary(last) && !PATH_START.test(value ?? "");
-}
 /** Compatibility/test inventory, not a second recognition list. */
 export const CREDENTIAL_HEADERS: readonly string[] = Object.freeze([...catalog.credentials.seed_names]);
 const alphabet = new Set(media.base64_alphabet);
