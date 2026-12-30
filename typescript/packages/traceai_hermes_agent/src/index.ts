@@ -11,7 +11,7 @@ export const TESTED_HOST_COMMIT = "90d6b98fd86d20981ee06ddd5b7d93e4320f26a4";
 function query(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
   return new Promise((ok, fail) => {
     execFile("hermes", args, { env, timeout: 30000, maxBuffer: 256 * 1024, encoding: "utf8" }, (error, stdout) => {
-      if (error) fail(new Error("HERMES_COMMAND_FAILED"));
+      if (error) fail(new Error(error.code === "ENOENT" ? "HERMES_NOT_FOUND" : "HERMES_COMMAND_FAILED"));
       else ok(stdout.replace(/\u001b\[[0-9;]*m/g, ""));
     });
   });
