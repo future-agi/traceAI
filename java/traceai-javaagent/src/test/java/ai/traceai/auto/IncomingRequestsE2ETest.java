@@ -140,14 +140,10 @@ class IncomingRequestsE2ETest {
         assertNewRoot(exported.get(3), TRACE_1, TRACE_2);
     }
 
-    @Test void packagedAgentPublishesTheAdviceHandles() throws Exception {
-        // The servlet advice woven into the application calls the handles in the published per-JVM entry:
-        // ServletApp puts counting handles in front of them, and every request goes through those.
-        String log = run("tomcat", Map.of("SERVLET_APP_COUNT_ADVICE", "1"), "/call|" + SAMPLED_1 + "|-", "/call|-|-");
-        assertTrue(log.contains("ADVICE_HANDLES=true"), log);
-        String counts = log.lines().filter(line -> line.startsWith("ADVICE_ENTERS=")).findFirst().orElseThrow();
-        assertEquals(2, Integer.parseInt(counts.replaceAll("ADVICE_ENTERS=(\\d+).*", "$1")), log);
-        assertEquals(2, Integer.parseInt(counts.replaceAll(".*ADVICE_EXITS=(\\d+)", "$1")), log);
+    @Test void applicationCanWriteOutTheSystemProperties() throws Exception {
+        // Properties.store and list accept only text: the agent leaves nothing else among the system properties.
+        String log = run("tomcat", Map.of("SERVLET_APP_WRITE_PROPERTIES", "1"), "/call|" + SAMPLED_1 + "|-", "/call|-|-");
+        assertTrue(log.contains("PROPERTIES_STORED=true PROPERTIES_LISTED=true"), log);
         List<Map<String, Object>> exported = ordered();
         assertEquals(2, exported.size(), exported.toString());
         assertJoined(exported.get(0), TRACE_1, PARENT_1);
