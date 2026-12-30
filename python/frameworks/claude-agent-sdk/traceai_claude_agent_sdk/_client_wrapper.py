@@ -31,7 +31,7 @@ from ._hooks import (
     end_deferred_tool_spans,
     safe_json_serialize,
 )
-from ._usage import COST, RunUsage, turn_usage
+from ._usage import COST, ConversationUsage, RunUsage, turn_usage
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +308,7 @@ def wrap_claude_sdk_client(
 
             # Build span attributes from options
             span_attributes = self._build_span_attributes()
-            self._run_usage.start_run()
+            usage = self._run_usage.start_run()
 
             # Create conversation span
             with self._tracer.start_as_current_span(
@@ -334,9 +334,11 @@ def wrap_claude_sdk_client(
                 def observe(msg: Any) -> None:
                     msg_type = type(msg).__name__
 
+                    if msg_type in ("AssistantMessage", "StreamEvent"):
+                        usage.answered(msg)
+
                     if msg_type == "AssistantMessage":
                         # Start new turn
-                        self._run_usage.answered(msg)
                         turn_tracker.start_turn(msg)
 
                         # Collect for output
@@ -381,7 +383,7 @@ def wrap_claude_sdk_client(
 
                     elif msg_type == "ResultMessage":
                         # Set conversation-level attributes
-                        self._set_result_attributes(conversation_span, msg)
+                        _set_conversation_result_attributes(conversation_span, msg, usage)
 
                     elif msg_type == "SystemMessage":
                         # Capture session initialization
@@ -418,7 +420,7 @@ def wrap_claude_sdk_client(
 
                 finally:
                     turn_tracker.end_current_turn()
-                    _record(_mark_usage_not_reported, conversation_span, self._run_usage)
+                    _record(_mark_usage_not_reported, conversation_span, usage)
                     clear_parent_span()
                     if deferrals is not None:
                         # Only this conversation's deferred tool spans end here, at their hook's time.
@@ -439,10 +441,6 @@ def wrap_claude_sdk_client(
         def _extract_usage(self, msg: Any) -> Optional[Dict[str, Any]]:
             """Extract usage metrics from ResultMessage."""
             return turn_usage(msg)
-
-        def _set_result_attributes(self, span: Span, msg: Any) -> None:
-            """Set conversation result attributes."""
-            _set_conversation_result_attributes(span, msg, self._run_usage)
 
         async def __aenter__(self) -> "TracedClaudeSDKClient":
             await super().__aenter__()
@@ -564,13 +562,13 @@ def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
         span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, message["content"])
 
 
-def _mark_usage_not_reported(span: Span, run: RunUsage) -> None:
+def _mark_usage_not_reported(span: Span, run: ConversationUsage) -> None:
     """Say that counts are missing when the conversation ends without the result that has them."""
     if run.not_reported:
         span.set_attribute(ClaudeAgentAttributes.USAGE_UNKNOWN, True)
 
 
-def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> None:
+def _set_conversation_result_attributes(span: Span, msg: Any, run: ConversationUsage) -> None:
     """Set conversation result attributes. ``run`` counts what this conversation used."""
     run.add(msg)
     used = run.used
@@ -617,7 +615,7 @@ def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> 
 def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
     """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing."""
 
-    async def traced_query(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+    async def traced_query(source: List[Any], *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
         start_time = time.time()
         raw_prompt = kwargs.get("prompt") if "prompt" in kwargs else (args[0] if args else "")
         prompt_str = str(raw_prompt) if raw_prompt is not None else ""
@@ -641,13 +639,15 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             set_parent_span(conversation_span)
             turn_tracker = TurnTracker(tracer, conversation_span, start_time)
             collected_messages: List[Dict[str, Any]] = []
-            run_usage = RunUsage(options)
+            run_usage = RunUsage(options).start_run()
 
             def observe(msg: Any) -> None:
                 msg_type = type(msg).__name__
 
-                if msg_type == "AssistantMessage":
+                if msg_type in ("AssistantMessage", "StreamEvent"):
                     run_usage.answered(msg)
+
+                if msg_type == "AssistantMessage":
                     turn_tracker.start_turn(msg)
                     content = _extract_message_content(msg)
                     if content:
@@ -681,6 +681,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
 
             try:
                 messages = original_query(*args, **kwargs)
+                source.append(messages)
                 async for msg in messages:
                     _record(observe, msg)
                     yield msg
@@ -703,7 +704,22 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
                 clear_parent_span()
                 clear_active_tool_spans()
 
-    traced_query.__name__ = getattr(original_query, "__name__", "query")
-    traced_query.__doc__ = getattr(original_query, "__doc__", None)
-    traced_query.__wrapped__ = original_query
-    return traced_query
+    async def query(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        """The traced query. When it is left early, the task that closes it closes the SDK's generator
+        too, after the span has ended. So the end of the program stops both, as without tracing.
+        """
+        source: List[Any] = []
+        messages = traced_query(source, *args, **kwargs)
+        try:
+            async for msg in messages:
+                yield msg
+        finally:
+            await messages.aclose()
+            for generator in source:
+                if hasattr(generator, "aclose"):
+                    await generator.aclose()
+
+    query.__name__ = getattr(original_query, "__name__", "query")
+    query.__doc__ = getattr(original_query, "__doc__", None)
+    query.__wrapped__ = original_query
+    return query
