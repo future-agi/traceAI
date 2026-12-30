@@ -1,5 +1,5 @@
 import { InstrumentationBase, InstrumentationNodeModuleDefinition } from '@opentelemetry/instrumentation';
-import { context, trace, Context, Span, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { context, diag, trace, Context, Span, SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { isTracingSuppressed, suppressTracing } from '@opentelemetry/core';
 import { FITracer, generateTraceConfig, TraceConfigOptions, safelyJSONStringify } from '@traceai/fi-core';
 import { SemanticConventions as S, FISpanKind, MimeType } from '@traceai/fi-semantic-conventions';
@@ -20,6 +20,8 @@ const active = new Set<PortkeyInstrumentation>();
 // is shared with the agent: change both together.
 const INTEGRATION_CALL = Symbol.for('traceai.auto.integration-call.v1');
 const json = (value: unknown): string => safelyJSONStringify(value) ?? '';
+/** `import * as sdk`: its exports are reported as writable but reject assignment. */
+const isModuleNamespace = (value: object): boolean => Object.prototype.toString.call(value) === '[object Module]';
 
 /** Instruments actual SDK resources, including resources created after registration. */
 export class PortkeyInstrumentation extends InstrumentationBase {
@@ -86,10 +88,19 @@ export class PortkeyInstrumentation extends InstrumentationBase {
       this.patchResources(sdk);
       return sdk;
     }
-    // Native ESM namespaces are immutable. Their default export is the CJS module.
     if (sdk.default?.Portkey && sdk.default !== sdk) this.patch(sdk.default);
     const Constructor = sdk.Portkey;
     if (typeof Constructor !== 'function' || owners.has(Constructor)) return sdk;
+    if (isModuleNamespace(sdk)) {
+      // The exported class cannot be replaced here. Its resource methods live on
+      // shared prototypes, so patch those through a client that is never used.
+      try {
+        this.patchResources(new Constructor({ apiKey: 'traceai-unused' }));
+      } catch {
+        diag.warn('@traceai/portkey: could not instrument this module; pass the client to manuallyInstrument() instead');
+      }
+      return sdk;
+    }
     const instrumentation = this;
     const wrapped = new Proxy(Constructor, {
       construct(target, args, newTarget) {
