@@ -6,8 +6,6 @@
     "traceAI-agentspec": "its first release waits for its own review",
     "nuget:fi-instrumentation-otel": "the C# privacy changes wait for their own review",
     "nuget:TraceAI.AutoInstrumentation": "the C# privacy changes wait for their own review",
-    "@traceai/vercel": "waits for its move to OpenTelemetry SDK 2",
-    "@traceai/mastra": "installs @traceai/vercel and waits for the same move",
     "ruby:traceai-auto": "the Ruby masking changes wait for their own review",
     "ruby:traceai-roast": "the Ruby masking changes wait for their own review"
   },
