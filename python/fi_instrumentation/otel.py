@@ -337,7 +337,7 @@ def register(
 
     tracer_provider = TracerProvider(
         resource=resource, verbose=False, id_generator=UuidIdGenerator(),
-        transport=transport, **provider_kwargs,
+        transport=transport, _fi_temporary_default=True, **provider_kwargs,
     )
     span_processor: SpanProcessor
     if batch:
@@ -448,6 +448,7 @@ class TracerProvider(_TracerProvider):
         **kwargs: Any,
     ):
         self._shutdown_started = False
+        temporary = kwargs.pop("_fi_temporary_default", False)
         if "shutdown_on_exit" not in kwargs:
             kwargs["shutdown_on_exit"] = True
 
@@ -478,7 +479,7 @@ class TracerProvider(_TracerProvider):
                     'Please install the gRPC dependencies with: pip install "fi-instrumentation-otel[grpc]"'
                 )
             endpoint = get_env_grpc_collector_endpoint()
-            exporter: SpanExporter = GRPCSpanExporter(endpoint=endpoint)
+            exporter: SpanExporter = GRPCSpanExporter(endpoint=endpoint, **({"_fi_temporary": True} if temporary else {}))
         else:
             raise ValueError(f"Invalid transport: {transport}")
 
@@ -520,8 +521,6 @@ class TracerProvider(_TracerProvider):
                     if exporter := getattr(span_processor, "span_exporter", None):
                         processor_name = span_processor.__class__.__name__
                         endpoint = getattr(exporter, "_endpoint", None)
-                        if getattr(exporter, "_fi_off", False):
-                            endpoint = "none, gRPC export is off (set FI_GRPC_URL)"
                         transport = _exporter_transport(exporter)
                         headers = _printable_headers(getattr(exporter, "_headers", {}) or {})
                 else:
@@ -2055,6 +2054,9 @@ def _grpc_plain_requested(endpoint: str | None, insecure: Any) -> bool:
     return _plain_text_requested((scheme, "", 0), insecure)
 
 
+# The endpoint of an exporter that is off. A package that builds a new exporter from the endpoint of
+# this one passes it on, and the new exporter is off as well. The start banner prints it as it is.
+_GRPC_OFF_ENDPOINT = "none, gRPC export is off (set FI_GRPC_URL)"
 _grpc_off_warned: set[str] = set()
 
 
@@ -2088,6 +2090,8 @@ class GRPCSpanExporter(_GRPCSpanExporter):
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
         # The addresses zero-code start resolved, which may come from its config file.
         addresses = kwargs.pop("_fi_addresses", None)
+        # register() replaces the provider's default exporter at once, so that one has nothing to say.
+        temporary = kwargs.pop("_fi_temporary", False)
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
         timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
         if timeout is not None:
@@ -2097,7 +2101,8 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers
 
-        from_env = bound_args.arguments.get("endpoint") is None
+        endpoint = bound_args.arguments.get("endpoint")
+        from_env = endpoint is None
         if from_env:
             if addresses is None:
                 addresses = (os.getenv("FI_BASE_URL"), os.getenv("FI_TRACES_URL"))
@@ -2105,12 +2110,15 @@ class GRPCSpanExporter(_GRPCSpanExporter):
             else:
                 endpoint = grpc_endpoint_beside(*addresses)
             if endpoint is None:
-                self._fi_off = True
-                self._endpoint = None
-                self._headers = ()
-                _warn_grpc_off(other_host(*addresses) or "")
-                return
+                endpoint = _GRPC_OFF_ENDPOINT
+                if not temporary:
+                    _warn_grpc_off(other_host(*addresses) or "")
             bound_args.arguments["endpoint"] = endpoint
+        if endpoint == _GRPC_OFF_ENDPOINT:
+            self._fi_off = True
+            self._endpoint = _GRPC_OFF_ENDPOINT
+            self._headers = ()
+            return
 
         # Built once, with the caller's own arguments; the Future AGI headers are set afterwards,
         # and only when the exporter resolved a Future AGI endpoint.

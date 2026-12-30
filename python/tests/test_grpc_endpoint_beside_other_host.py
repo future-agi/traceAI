@@ -134,6 +134,41 @@ def test_an_explicit_endpoint_is_used_beside_another_host(wire, monkeypatch, cap
     assert "gRPC export is off" not in caplog.text
 
 
+class Rebuilt(GRPCSpanExporter):
+    """What the voice packages put in the place of an exporter: a new one with its endpoint and headers."""
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_an_exporter_rebuilt_from_one_that_is_off_stays_off(wire, tmp_path, monkeypatch, caplog, batch):
+    monkeypatch.chdir(tmp_path)
+    # The address comes from the program, so the environment names no other host.
+    exporter = _manager._exporter(resolve({"base_url": OWN}), {"transport": Transport.GRPC})
+    for endpoint in (exporter._endpoint, str(exporter._endpoint)):
+        rebuilt = Rebuilt(endpoint=endpoint, headers={"x-api-key": "k", "x-secret-key": "s"})
+        provider = SdkTracerProvider()
+        provider.add_span_processor((otel.BatchSpanProcessor if batch else SdkSimpleSpanProcessor)(rebuilt))
+        _span(provider)
+    assert wire == ([], [])
+    assert caplog.text.count("gRPC export is off") == 1
+
+
+def test_a_given_exporter_brings_no_warning(wire, monkeypatch, caplog):
+    monkeypatch.setenv("FI_BASE_URL", OWN)
+    _span(register(project_name="p", project_type=ProjectType.OBSERVE, transport=Transport.GRPC, verbose=False,
+                   set_global_tracer_provider=False, span_exporter=GRPCSpanExporter(endpoint="https://grpc.futureagi.com")))
+    assert wire == ([DEFAULT], ["chat"])
+    assert "gRPC export is off" not in caplog.text
+
+
+@pytest.mark.parametrize("environment,shown", [({}, "https://grpc.futureagi.com"), ({"FI_BASE_URL": OWN}, "none, gRPC export is off (set FI_GRPC_URL)")])
+def test_the_start_banner_names_the_endpoint(wire, monkeypatch, capsys, environment, shown):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    register(project_name="p", project_type=ProjectType.OBSERVE, transport=Transport.GRPC, set_global_tracer_provider=False).shutdown()
+    printed = [line for line in capsys.readouterr().err.splitlines() if "Collector Endpoint" in line]
+    assert len(printed) == 1 and shown.replace("https://", "") in printed[0]
+
+
 def test_http_export_does_not_change(monkeypatch):
     monkeypatch.setenv("FI_BASE_URL", OWN)
     exporter = otel.HTTPSpanExporter()
