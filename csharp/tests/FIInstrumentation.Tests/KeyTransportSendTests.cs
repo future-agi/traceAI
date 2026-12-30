@@ -33,6 +33,8 @@ public class KeyTransportSendTests : IDisposable
         private readonly HttpListener _listener = new();
         public readonly int Port;
         public readonly List<(string Method, string Path, string? ApiKey, string? SecretKey)> Requests = new();
+        /// <summary>The headers of each request in one text, without the size and the trace of the request itself.</summary>
+        public readonly List<string> Headers = new();
         public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
@@ -43,7 +45,12 @@ public class KeyTransportSendTests : IDisposable
                 {
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
-                    lock (Requests) Requests.Add((c.Request.HttpMethod, c.Request.Url!.AbsolutePath, c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
+                    lock (Requests)
+                    {
+                        Requests.Add((c.Request.HttpMethod, c.Request.Url!.AbsolutePath, c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
+                        Headers.Add(string.Join("\n", c.Request.Headers.AllKeys.Where(k => k is not ("Content-Length" or "traceparent")).Order(StringComparer.OrdinalIgnoreCase)
+                            .Select(k => $"{k}: {c.Request.Headers[k]}")));
+                    }
                     if (redirectTo != null) { c.Response.StatusCode = redirectStatus; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
                     c.Response.Close();
                 }
@@ -228,21 +235,30 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Theory]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "X-Secret-Key=ambient-secret-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x%2Dapi%2Dkey=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "a=b%2Cx-secret-key%3Dv")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-trace=synthetic-fi-secret-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace%3Dsynthetic%2Dfi%2Dkey%2D0001")]
-    public void RegisterRefusesAmbientHeadersThatCarryAFutureAgiKeyBeforeAnyRequest(string variable, string headers)
+    [InlineData("x-api-key=other-tool-key-synthetic-0001")]
+    [InlineData("X-Secret-Key=other-tool-secret-synthetic-0001,authorization=Bearer%20x")]
+    [InlineData("x%2Dapi%2Dkey=other-tool-key-synthetic-0001")]
+    [InlineData("a=b%2Cx-secret-key%3Dv")]
+    [InlineData("x-api-key=synthetic-fi-key-0001,x-secret-key=synthetic-fi-secret-0001")]
+    [InlineData("x-trace=synthetic-fi-secret-0001")]
+    [InlineData("authorization: Bearer abc")]
+    [InlineData("%E0%A4%A,k%3D,=,nameless")]
+    public void TheHeaderVariablesOfAnotherToolDoNotChangeTheExport(string headers)
     {
         using var sink = new Sink();
-        Environment.SetEnvironmentVariable(variable, headers);
-        Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => RegisterAndSend($"http://127.0.0.1:{sink.Port}")).Code);
-        Assert.Equal(0, sink.Count);
-        TraceAI.Shutdown();
-        Environment.SetEnvironmentVariable(variable, "authorization=Bearer%20other-backend-token");
         RegisterAndSend($"http://127.0.0.1:{sink.Port}");
-        Assert.Equal(1, sink.Count);
+        foreach (var variable in new[] { "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS" })
+        {
+            TraceAI.Shutdown();
+            Environment.SetEnvironmentVariable(variable, headers);
+            RegisterAndSend($"http://127.0.0.1:{sink.Port}");
+            Environment.SetEnvironmentVariable(variable, null);
+        }
+        Assert.Equal(3, sink.Count);
+        lock (sink.Requests)
+        {
+            Assert.Contains("X-Api-Key: synthetic-fi-key-0001", sink.Headers[0]);
+            Assert.All(sink.Headers, sent => Assert.Equal(sink.Headers[0], sent));
+        }
     }
 }

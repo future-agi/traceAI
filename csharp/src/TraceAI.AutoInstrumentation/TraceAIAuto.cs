@@ -233,15 +233,7 @@ internal sealed class Agent : IDisposable
             foreach(var integration in Integrations.Where(i=>config.Enabled(i.Name))) foreach(var prefix in integration.Sources) builder.AddSource(integration.Exact?prefix:prefix+"*");
         }
         BaseExporter<Activity>? exporter=null;
-        if(config.Options.Exporter!=null)
-        {
-            // A collector of the caller's own: the OTLP exporter it may be built on merges OTEL_EXPORTER_OTLP_(TRACES_)HEADERS, so those must carry no
-            // Future AGI key header and no known secret.
-            // "Known" here is a Future AGI key value (environment, options, config file) and a secret registered through RegisterSecret: another
-            // vendor's credential in the environment, or a value the wire layer observed, must not disable the agent for that vendor's collector.
-            FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
-            exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion,exportBase);
-        }
+        if(config.Options.Exporter!=null) exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion,exportBase);
         else if(_ownsProvider) exporter=_otlp=new TrackingOtlpExporter(FiRouteOptions(config),privacy,_completion);
         if(exporter!=null)
         {
@@ -291,8 +283,6 @@ internal sealed class Agent : IDisposable
     /// </summary>
     internal static OtlpExporterOptions FiRouteOptions(AutoConfig config)
     {
-        // The Future AGI exporter is built on the OTLP exporter, which merges OTEL_EXPORTER_OTLP_(TRACES_)HEADERS: those carry no key header and no known secret.
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
         FiKeyDecision decision;
         try { decision=FiKeyTransport.Decide(FIInstrumentation.Settings.TracesAddress(config.Get("BASE_URL")),grpc:false,keys:true,allowInsecureHttp:config.Options.AllowInsecureHttp==true); }
         catch(FiKeyRefusedException refused) when(config.FromTracesUrl) { throw new FiKeyRefusedException(refused.Code,"FI_TRACES_URL: "+refused.Message); }

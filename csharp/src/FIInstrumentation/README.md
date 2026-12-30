@@ -24,6 +24,9 @@ trace collector has a different address, as on self-hosted Docker installs, set
 front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
 `https://`; `Register` stops with an error that names the variable when it cannot be read.
 
+`OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other
+OpenTelemetry exporters: traceAI neither reads nor sends them.
+
 With `Transport.Grpc`, spans go to the address in `FI_GRPC_URL`. Set it whenever
 `FI_BASE_URL` or `FI_TRACES_URL` names another host than the default one: without it no
 spans are sent over gRPC, and one warning says so. HTTP, the default transport, needs no

@@ -288,65 +288,39 @@ public class KeyTransportAutoTests : InitIsolation
         finally { Restore(); }
     }
 
-    [Fact]
-    public void AnotherVendorsCredentialInTheAmbientHeadersDoesNotRefuseTheSuppliedExporter()
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", "vendor-key-synthetic-0002");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor-team=vendor-key-synthetic-0002");
-            using var agent = new Agent(Config(null, exporter: new NullExporter()));
-            // A value the wire layer happened to observe on a request is not a Future AGI secret either.
-            KnownSecrets.Register("wire-observed-synthetic-0009");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor-team=wire-observed-synthetic-0009");
-            using var second = new Agent(Config(null, exporter: new NullExporter()));
-        }
-        finally { Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", null); Restore(); }
-    }
-
-    [Fact]
-    public void AFutureAgiKeyValueInTheAmbientHeadersRefusesTheSuppliedExporter()
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable("FI_SECRET_KEY", "synthetic-fi-secret-0001");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=synthetic-fi-secret-0001");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("FI_SECRET_KEY", null);
-            // The same value supplied through the options, not the environment.
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-        }
-        finally { Restore(); }
-    }
-
     private sealed class NullExporter : BaseExporter<Activity> { public override ExportResult Export(in Batch<Activity> batch) => ExportResult.Success; }
 
     [Theory]
-    [InlineData("x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("X-Secret-Key=ambient-secret-synthetic-0001,authorization=Bearer%20x")]
-    public void AnExporterTheCallerSuppliesIsRefusedWhenTheAmbientHeadersCarryAKeyHeader(string headers)
+    [InlineData("x-api-key=other-tool-key-synthetic-0001")]
+    [InlineData("X-Secret-Key=other-tool-secret-synthetic-0001,authorization=Bearer%20x")]
+    [InlineData("x%2Dapi%2Dkey=other-tool-key-synthetic-0001")]
+    [InlineData("x-api-key=synthetic-fi-key-0001,x-secret-key=synthetic-fi-secret-0001")]
+    [InlineData("x-trace=synthetic-fi-secret-0001")]
+    [InlineData("authorization: Bearer abc")]
+    [InlineData("%E0%A4%A,k%3D,=,nameless")]
+    public async Task TheHeaderVariablesOfAnotherToolDoNotChangeTheExport(string headers)
     {
         try
         {
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", null);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS", headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-        }
-        finally { Restore(); }
-    }
-
-    [Fact]
-    public void AKnownSecretInAnAmbientHeaderRefusesTheSuppliedExporterAndAnUnrelatedHeaderDoesNot()
-    {
-        try
-        {
-            TraceAIAuto.RegisterSecret("registered-secret-synthetic-0004");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=registered-secret-synthetic-0004");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20other-backend-token");
-            using var agent = new Agent(Config(null, exporter: new NullExporter()));
+            await using var server = new MockServer([], "application/json");
+            foreach (var compatibility in new[] { false, true })
+            {
+                var before = server.ExportHeaders.Count;
+                Send(Config(server.Url.TrimEnd('/')), compatibility);
+                foreach (var variable in new[] { "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS" })
+                {
+                    Environment.SetEnvironmentVariable(variable, headers);
+                    Send(Config(server.Url.TrimEnd('/')), compatibility);
+                    // An exporter the application supplies has its own headers.
+                    using (new Agent(Config(null, exporter: new NullExporter()))) { }
+                    Environment.SetEnvironmentVariable(variable, null);
+                }
+                var sent = server.ExportHeaders.Skip(before).Select(all => string.Join("\n", all.Where(h => h.Key is not ("Content-Length" or "traceparent"))
+                    .OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase).Select(h => $"{h.Key}: {h.Value}"))).ToArray();
+                Assert.Equal(3, sent.Length);
+                Assert.Contains("synthetic-fi-key-0001", sent[0]);
+                Assert.All(sent, one => Assert.Equal(sent[0], one));
+            }
         }
         finally { Restore(); }
     }
@@ -427,41 +401,6 @@ public class KeyTransportAutoTests : InitIsolation
             Send(Config($"http://{(host.Contains(':') ? "[" + host + "]" : host)}:{target.Port}"), compatibility);
             Assert.Equal(0, proxy.Connections);
             Assert.True(target.Count >= 1, "the request reached the target directly");
-        }
-        finally { Restore(); }
-    }
-
-    [Theory]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "X-Secret-Key=ambient-secret-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x%2Dapi%2Dkey=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace%3Dsynthetic%2Dfi%2Dkey%2D0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-trace=synthetic-fi-secret-0001")]
-    public void TheAgentsOwnFutureAgiRouteIsRefusedWhenTheAmbientHeadersCarryAKey(string variable, string headers)
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable(variable, headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("https://collector.example:4318"))).Code);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null))).Code);
-            Environment.SetEnvironmentVariable(variable, "authorization=Bearer%20other-backend-token");
-            using var agent = new Agent(Config(null));
-        }
-        finally { Restore(); }
-    }
-
-    [Fact]
-    public void ARegisteredSecretInTheAmbientHeadersRefusesTheAgentsOwnRouteAndInitContinuesWithoutTracing()
-    {
-        try
-        {
-            TraceAIAuto.RegisterSecret("registered-secret-synthetic-0004");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace=registered-secret-synthetic-0004");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("https://collector.example:4318"))).Code);
-            var errors = new StringWriter(); Console.SetError(errors);
-            TraceAIAuto.Init(o => { o.ApiKey = "synthetic-fi-key-0001"; o.SecretKey = "synthetic-fi-secret-0001"; o.ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml"); });
-            Assert.Contains("OTEL_EXPORTER_OTLP_HEADERS", errors.ToString());
-            Assert.DoesNotContain("registered-secret", errors.ToString()); Assert.DoesNotContain("synthetic", errors.ToString());
         }
         finally { Restore(); }
     }

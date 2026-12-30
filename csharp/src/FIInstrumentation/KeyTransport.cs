@@ -5,7 +5,7 @@ namespace FIInstrumentation;
 /// <summary>A request that carries Future AGI keys was refused. The message names no value and no host.</summary>
 public sealed class FiKeyRefusedException : InvalidOperationException
 {
-    /// <summary>FI_HOST_MISMATCH, FI_EMPTY_AUTHORITY, FI_TARGET_UNREADABLE, FI_PLAINTEXT_FI_HOST, FI_PLAINTEXT_NOT_ALLOWED or FI_AMBIENT_KEY_HEADERS.</summary>
+    /// <summary>FI_HOST_MISMATCH, FI_EMPTY_AUTHORITY, FI_TARGET_UNREADABLE, FI_PLAINTEXT_FI_HOST or FI_PLAINTEXT_NOT_ALLOWED.</summary>
     public string Code { get; }
     internal FiKeyRefusedException(string code, string message) : base(message) => Code = code;
 }
@@ -42,7 +42,6 @@ public static class FiKeyTransport
     private const string PlaintextNotAllowedMessage = "FI_ALLOW_INSECURE_HTTP switches http:// off, so no Future AGI key is sent to this endpoint. Use https://, or for a self-hosted collector without TLS set FI_ALLOW_INSECURE_HTTP=1, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp.";
     private const string PlaintextWarning = "starts with http://, so your Future AGI keys and traces travel without encryption. Use https:// if your collector supports it; a later version may refuse http://. Set FI_ALLOW_INSECURE_HTTP=1 (or AllowInsecureHttp in the options) to hide this warning, or =0 to refuse http://.";
     private const string FutureAgiHttpWarning = "The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. Write https:// in your settings.";
-    private const string AmbientMessage = "OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_TRACES_HEADERS carries a Future AGI key header or a known credential, so no exporter is created for this collector. Remove it from those variables, or send the traces to Future AGI.";
 
     /// <summary>Whether <paramref name="host"/> (any case, one trailing dot allowed) is futureagi.com or one of its subdomains.</summary>
     public static bool IsFiHostName(string host) => FiHost.IsMatch(Comparable(host));
@@ -179,48 +178,4 @@ public static class FiKeyTransport
         client.Timeout = TimeSpan.FromMilliseconds(timeoutMilliseconds);
         return client;
     };
-
-    /// <summary>
-    /// An exporter for a collector that is not Future AGI would merge OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what
-    /// it sends. Refuse when they carry an x-api-key or x-secret-key header name, or a header value that contains a Future AGI key or another
-    /// known secret (<paramref name="knownSecrets"/>, and FI_API_KEY / FI_SECRET_KEY from the environment).
-    /// </summary>
-    public static void AssertNoFiKeysInAmbientHeaders(IEnumerable<string>? knownSecrets = null)
-    {
-        var raw = new[] { Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS"), Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS") }
-            .Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToArray();
-        if (raw.Length == 0) return;
-        var secrets = new HashSet<string>(knownSecrets ?? Array.Empty<string>(), StringComparer.Ordinal);
-        foreach (var name in new[] { "FI_API_KEY", "FI_SECRET_KEY" })
-            if (Environment.GetEnvironmentVariable(name) is { } v && v.Trim().Length >= 8) secrets.Add(v);
-        secrets.RemoveWhere(secret => secret.Length < 8);
-        var values = new List<string>();
-        foreach (var text in raw)
-        {
-            // The exporter unescapes the whole string and then splits it, so both views are screened: the text as written, and the text
-            // with every percent escape resolved. A pair counts as Future AGI if either view says so.
-            var views = new List<string> { text };
-            try { views.Add(Uri.UnescapeDataString(text)); }
-            // A string that cannot be unescaped is refused when there is a Future AGI key to protect.
-            catch (UriFormatException) when (secrets.Count > 0) { throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage); }
-            catch (UriFormatException) { }
-            foreach (var view in views)
-            {
-                values.Add(view);
-                foreach (var pair in view.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var split = pair.IndexOf('=');
-                    if (split <= 0) continue;
-                    var name = pair[..split].Trim();
-                    if (name.Equals("x-api-key", StringComparison.OrdinalIgnoreCase) || name.Equals("x-secret-key", StringComparison.OrdinalIgnoreCase))
-                        throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage);
-                    var value = pair[(split + 1)..].Trim();
-                    values.Add(value);
-                    try { values.Add(Uri.UnescapeDataString(value)); } catch (UriFormatException) { }
-                }
-            }
-        }
-        foreach (var secret in secrets)
-            if (values.Any(value => value.Contains(secret, StringComparison.Ordinal))) throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage);
-    }
 }

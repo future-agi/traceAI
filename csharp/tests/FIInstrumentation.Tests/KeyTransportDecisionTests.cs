@@ -1,9 +1,9 @@
 namespace FIInstrumentation.Tests;
 
-/// <summary>The one decision (FiKeyTransport.Decide), its handler and the ambient-header screen, without any network.</summary>
+/// <summary>The one decision (FiKeyTransport.Decide) and its handler, without any network.</summary>
 public class KeyTransportDecisionTests : IDisposable
 {
-    private static readonly string[] Names = { "FI_ALLOW_INSECURE_HTTP", "FI_API_KEY", "FI_SECRET_KEY", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS" };
+    private static readonly string[] Names = { "FI_ALLOW_INSECURE_HTTP", "FI_API_KEY", "FI_SECRET_KEY" };
     private readonly string?[] _env = Names.Select(Environment.GetEnvironmentVariable).ToArray();
     public KeyTransportDecisionTests() { foreach (var n in Names) Environment.SetEnvironmentVariable(n, null); }
     public void Dispose() { for (var i = 0; i < Names.Length; i++) Environment.SetEnvironmentVariable(Names[i], _env[i]); }
@@ -166,83 +166,6 @@ public class KeyTransportDecisionTests : IDisposable
         var decision = FiKeyTransport.Decide("https://collector.example:4318", false, true);
         using var client = FiKeyTransport.HttpClientFactory(decision, milliseconds)();
         Assert.Equal(TimeSpan.FromMilliseconds(milliseconds), client.Timeout);
-    }
-
-    [Theory]
-    [InlineData("x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("X-Secret-Key=ambient-secret-synthetic-0001,authorization=Bearer%20x")]
-    public void AmbientHeadersWithAKeyHeaderAreRefusedForAnotherCollector(string headers)
-    {
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", headers);
-        Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders()).Code);
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", null);
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS", headers);
-        Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders());
-    }
-
-    [Fact]
-    public void AnotherVendorsCredentialInTheAmbientHeadersIsNotAKnownFutureAgiSecret()
-    {
-        // Only Future AGI key values (environment, options) and secrets registered through Future AGI's own options count; a
-        // credential-named variable of another vendor does not, so that vendor's collector keeps working.
-        Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", "vendor-key-synthetic-0002");
-        try
-        {
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor-team=vendor-key-synthetic-0002");
-            FiKeyTransport.AssertNoFiKeysInAmbientHeaders();
-            Environment.SetEnvironmentVariable("FI_SECRET_KEY", "vendor-key-synthetic-0002");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders()).Code);
-        }
-        finally { Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", null); }
-    }
-
-    [Fact]
-    public void AKnownSecretUnderAnotherHeaderNameIsRefusedAndAnUnrelatedHeaderIsKept()
-    {
-        Environment.SetEnvironmentVariable("FI_SECRET_KEY", "env-secret-synthetic-0003");
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=prefix-env-secret-synthetic-0003");
-        Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders());
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=registered-secret-synthetic-0004");
-        Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders(new[] { "registered-secret-synthetic-0004" }));
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders();
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20other-backend-token");
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders(new[] { "registered-secret-synthetic-0004" });
-    }
-
-    [Theory]
-    [InlineData("x%2Dapi%2Dkey=v-synthetic-0005")]
-    [InlineData("X%2DSecret%2DKey=v-synthetic-0005")]
-    [InlineData("a=b%2Cx-api-key%3Dv-synthetic-0005")]
-    [InlineData("authorization=Bearer%20x,%3D,x%2Dapi%2Dkey=v-synthetic-0005")]
-    [InlineData("=orphan,,nameless,x%2Dsecret%2Dkey=v-synthetic-0005,k=%zz")]
-    public void AKeyHeaderNameIsFoundAfterTheWholeStringIsUnescapedAsTheExporterDoes(string headers)
-    {
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", headers);
-        Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders()).Code);
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", null);
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS", headers);
-        Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders()).Code);
-    }
-
-    [Theory]
-    [InlineData("x-trace=env%2Dsecret%2Dsynthetic%2D0003")]
-    [InlineData("x-trace%3Denv%2Dsecret%2Dsynthetic%2D0003")]
-    [InlineData("junk,x-trace%3Denv%2Dsecret%2Dsynthetic%2D0003,=")]
-    [InlineData("a=b%2Cx-trace%3Dprefix-env-secret-synthetic-0003")]
-    public void AnEncodedFutureAgiSecretUnderAnyNameOrNoNameIsRefused(string headers)
-    {
-        Environment.SetEnvironmentVariable("FI_SECRET_KEY", "env-secret-synthetic-0003");
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", headers);
-        Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders()).Code);
-    }
-
-    [Fact]
-    public void AMalformedPairNextToAnEncodedKeyNameIsStillRefusedAndNeighboursOfAnUnrelatedPairAreKept()
-    {
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "%E0%A4%A,k%3D,x%2Dapi%2Dkey=v-synthetic-0005");
-        Assert.Throws<FiKeyRefusedException>(() => FiKeyTransport.AssertNoFiKeysInAmbientHeaders());
-        Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "%E0%A4%A,k%3D,authorization=Bearer%20other-backend-token,x%2Dtenant=acme");
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders(new[] { "registered-secret-synthetic-0004" });
     }
 
     [Theory]
