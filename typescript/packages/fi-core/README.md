@@ -606,7 +606,8 @@ the span's `session.id` is exported as that `session.id` is.
 Spans that another library starts on a provider of this package get the session, user,
 metadata and tags of the active context only on the copy sent to Future AGI, where the
 library did not set them itself. Your own processors and exporters receive the span as
-the library made it.
+the library made it. In your own `spanProcessors` list use `createSpanExporter()` for
+Future AGI: a plain OTLP exporter with the Future AGI address is one of your own.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,
