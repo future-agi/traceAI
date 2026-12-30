@@ -6,7 +6,7 @@ import {
   Attributes, Span, SpanKind, SpanStatusCode, TracerProvider, context, diag, trace,
 } from "@opentelemetry/api";
 import { FITracer, TraceConfigOptions, getAttributesFromContext } from "@traceai/fi-core";
-import { SemanticConventions as S, FISpanKind } from "@traceai/fi-semantic-conventions";
+import { SemanticConventions as S, FISpanKind, MimeType } from "@traceai/fi-semantic-conventions";
 import { VERSION } from "./version";
 
 export interface VertexAIInstrumentationConfig {
@@ -200,6 +200,9 @@ function inputAttributes(instance: SDKObject, request: any, method: string): Att
     attributes["vertexai.capture.truncated"] = true;
   }
   capture(attributes, S.LLM_INPUT_MESSAGES, messages, true);
+  const input = plainInput(request);
+  if (input !== undefined) attributes[S.INPUT_VALUE] = input;
+  if (input !== undefined && !counting) attributes[S.INPUT_MIME_TYPE] = MimeType.JSON;
   if (!counting) {
     const config = request?.generationConfig ?? instance.generationConfig;
     for (const [name, key] of Object.entries({ temperature: "gen_ai.request.temperature", topP: "gen_ai.request.top_p", topK: "gen_ai.request.top_k", maxOutputTokens: "gen_ai.request.max_tokens" })) {
@@ -207,6 +210,22 @@ function inputAttributes(instance: SDKObject, request: any, method: string): Att
     }
   }
   return attributes;
+}
+
+const OMITTED_MEDIA = "<omitted: media>"; // the text fi-core puts in place of media
+
+/** The request as the application passed it, without media, file addresses and retrieval resource names. */
+function plainInput(request: any): string | undefined {
+  try {
+    return JSON.stringify(request, function (this: unknown, name: string, value: any) {
+      if (name === "inlineData" && value) return { mimeType: value.mimeType, data: OMITTED_MEDIA };
+      if (name === "fileData" && value) return { mimeType: value.mimeType, fileUri: OMITTED_MEDIA };
+      if (name === "tools" && this === request && Array.isArray(value)) return value.map(safeTool);
+      return value;
+    });
+  } catch {
+    return undefined; // Not JSON data: the messages still describe the call.
+  }
 }
 
 /** Capture supported tool kinds, never retrieval resource names or unknown payloads. */
@@ -247,9 +266,13 @@ function outputAttributes(response: SDKObject, counting: boolean): Attributes {
   const attributes: Attributes = {};
   if (counting) {
     if (typeof response.totalTokens === "number") attributes["vertexai.total_tokens"] = response.totalTokens;
+    attributes[S.OUTPUT_VALUE] = JSON.stringify(response);
     return attributes;
   }
   if (Array.isArray(response.candidates)) {
+    const parts = response.candidates[0]?.content?.parts;
+    const text = Array.isArray(parts) ? parts.map((part: SDKObject) => part?.text).filter((part: unknown) => typeof part === "string").join("") : "";
+    if (text) attributes[S.OUTPUT_VALUE] = text;
     if (response.candidates.length > 32) attributes["vertexai.capture.truncated"] = true;
     capture(attributes, S.LLM_OUTPUT_MESSAGES, response.candidates.slice(0, 32).map((candidate: SDKObject) => message(candidate.content, attributes)));
     attributes[S.GEN_AI_RESPONSE_FINISH_REASONS] = response.candidates.slice(0, 32).map((candidate: SDKObject) => candidate.finishReason).filter((reason: unknown) => typeof reason === "string").map((reason: string) => reason.slice(0, 128));

@@ -179,6 +179,70 @@ test('all candidates and tool calls are captured; provider error messages stay o
   assert.doesNotMatch(JSON.stringify(exporter.getFinishedSpans().map(({ attributes, status, events }) => ({ attributes, status, events }))), /secret-provider-error/);
 });
 
+for (const preview of [false, true]) {
+  for (const method of ['generateContent', 'generateContentStream', 'sendMessage', 'sendMessageStream']) {
+    test(`${preview ? 'preview' : 'stable'} ${method} records the plain request and answer next to the messages`, async () => {
+      instrument();
+      streamBody = ['Hello ', 'wörld'].map(text => `data: ${JSON.stringify(response(text))}\n\n`).join('');
+      reply.candidates[0].content.parts = [{ text: 'Hello ' }, { text: 'wörld' }];
+      reply.candidates.push(response('second candidate').candidates[0]);
+      const target = method.startsWith('send') ? model(preview).startChat() : model(preview);
+      const result = await target[method]('question é');
+      await result.response; await settle();
+      const attributes = exporter.getFinishedSpans()[0].attributes;
+      assert.equal(attributes[S.INPUT_VALUE], '"question é"');
+      assert.equal(attributes[S.INPUT_MIME_TYPE], 'application/json');
+      assert.equal(attributes[S.OUTPUT_VALUE], 'Hello wörld');
+      assert.match(attributes[S.LLM_INPUT_MESSAGES], /question é/);
+    });
+  }
+}
+
+test('the plain request keeps its members, without media, file addresses and retrieval resources', async () => {
+  instrument();
+  const contents = (media, fileUri) => [{ role: 'user', parts: [
+    { text: 'x'.repeat(10000) },
+    { inlineData: { mimeType: 'image/png', data: media } },
+    { fileData: { mimeType: 'application/pdf', fileUri } },
+    { functionResponse: { name: 'lookup', response: { tools: ['kept'] } } },
+  ] }];
+  const rest = { generationConfig: { temperature: 0.1 }, safetySettings: [{ category: 'a', threshold: 'b' }] };
+  const declarations = { functionDeclarations: [{ name: 'lookup' }] };
+  await model().generateContent({ contents: contents('MEDIA_SENTINEL', 'gs://URI_SENTINEL/x.pdf'), ...rest,
+    tools: [declarations, { retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }] });
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL.*DATASTORE_SENTINEL/);
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.deepEqual(JSON.parse(attributes[S.INPUT_VALUE]), { contents: contents('<omitted: media>', '<omitted: media>'), ...rest,
+    tools: [declarations, { retrieval: { type: 'vertexAiSearch' } }] });
+  assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
+});
+
+test('countTokens records its plain request and result', async () => {
+  instrument();
+  await model().countTokens('count me');
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.equal(attributes[S.INPUT_VALUE], '"count me"');
+  assert.deepEqual(JSON.parse(attributes[S.OUTPUT_VALUE]), { totalTokens: 0 });
+});
+
+test('a tool call without text leaves the plain output out', async () => {
+  instrument();
+  reply.candidates[0].content.parts = [{ functionCall: { name: 'weather', args: {} } }];
+  await model().generateContent('question');
+  assert.equal(exporter.getFinishedSpans()[0].attributes[S.OUTPUT_VALUE], undefined);
+});
+
+for (const flag of ['hideInputs', 'hideInputMessages', 'hideInputText', 'hideOutputs', 'hideOutputMessages', 'hideOutputText']) {
+  test(`${flag} replaces the plain value of its side only`, async () => {
+    instrument({ traceConfig: { [flag]: true } });
+    await model().generateContent('question');
+    const { attributes } = exporter.getFinishedSpans()[0];
+    const input = flag.startsWith('hideInput');
+    assert.equal(attributes[S.INPUT_VALUE], input ? '__REDACTED__' : '"question"');
+    assert.equal(attributes[S.OUTPUT_VALUE], input ? 'hello' : '__REDACTED__');
+  });
+}
+
 test('raw binary media and URIs are never exported', async () => {
   instrument();
   await model().generateContent({ contents: [{ role: 'user', parts: [{ text: 'question' }, { inlineData: { mimeType: 'image/png', data: 'BINARY_SENTINEL' } }, { fileData: { mimeType: 'image/png', fileUri: 'gs://URI_SENTINEL' } }] }] });

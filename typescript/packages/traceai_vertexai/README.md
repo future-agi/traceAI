@@ -60,7 +60,7 @@ The adapter covers the stable and preview `GenerativeModel` and `ChatSession` AP
 
 Streaming spans finish when the SDK's existing `response` promise settles. You can consume `result.stream`, await `result.response`, or do both; the adapter does not consume your iterator or replace either object. Breaking out of iteration does not cancel the SDK's independent aggregation. Configure the SDK's request timeout when you need to limit request duration.
 
-Content capture is bounded. Raw request/response bodies, media bytes, file URIs, and provider error messages or stacks are not exported. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
+`input.value` holds the request as your application passed it and `output.value` the text of the first candidate. The message lists `gen_ai.input.messages` and `gen_ai.output.messages` hold every turn, tool and candidate, and are bounded. Raw request/response bodies, media bytes, file URIs, and provider error messages or stacks are not exported. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
 
 ```javascript
 const instrumentation = new VertexAIInstrumentation({
@@ -68,7 +68,7 @@ const instrumentation = new VertexAIInstrumentation({
 });
 ```
 
-The shared FI controls also support input/output message hiding, text hiding, PII redaction, and the corresponding `FI_HIDE_*` environment variables. Content is kept in the standard `gen_ai.input.messages` and `gen_ai.output.messages` attributes so granular text controls also apply to function data.
+The shared FI controls also support input/output message hiding, text hiding, PII redaction, and the corresponding `FI_HIDE_*` environment variables. Content is kept in these four attributes only, so granular text controls also apply to function data.
 
 Calling `disable()` restores this instance's automatic and manual hooks. Requests already in progress still complete their spans. Do not register an additional instrumentor for the same SDK methods.
 
