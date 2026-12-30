@@ -102,6 +102,11 @@ test.each(["http", "https"])("R01-R05 %s real headers, body parity and downstrea
   expect(received).toHaveLength(out.rows.length); expect(out.globalsPreserved).toBe(true);
   expect(out.spanKinds.every((kind: number) => kind === SpanKind.INTERNAL)).toBe(true);
 }, 30000);
+test("https agents whose runtime gives them their own addRequest still propagate", async () => {
+  const out = await child({ F4_TRANSPORT: "https", F4_URL: secureUrl, F4_HTTPS_OWN_ADD_REQUEST: "1" });
+  out.rows.forEach(assertParent);
+  expect(received).toHaveLength(out.rows.length);
+}, 30000);
 test.each(["-r", "--import"])("R01 R04 named ESM imports and real %s preload", async flag => {
   const out = await child({ F4_TRANSPORT: "http" }, flag, "mjs");
   out.rows.forEach(assertParent);
