@@ -537,10 +537,18 @@ test('setup prints the next step when the host still needs an approval', async t
   };
   const setup = await f.run(['setup', 'hermes', '--project', 'coding-agents'], vars);
   assert.equal(setup.code, 2);
-  assert.match(setup.stderr, /^Registration: TRUST_REQUIRED\./m);
+  assert.match(setup.stderr, /^Registration: \w+\. Configuration alone is not an installed integration\.$/m);
   assert.match(setup.stderr, /^Next step: Run npx @traceai\/agents setup hermes in a terminal/m);
   const status = await f.run(['status', 'hermes', '--json'], vars);
   assert.match(JSON.parse(status.stdout).recovery, /setup hermes in a terminal/);
+});
+
+test('a missing agent command keeps its code and gets a reason', async t => {
+  const f = await fixture(t);
+  const result = await f.run(['setup', 'hermes', '--project', 'x'], { PATH: '/usr/bin:/bin', HERMES_HOME: '' });
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /^HERMES_COMMAND_FAILED$/m);
+  assert.match(result.stderr, /^Reason: .*on PATH/m);
 });
 
 test('setup honors FI_TRACES_URL when FI_OTLP_ENDPOINT is unset', async t => {

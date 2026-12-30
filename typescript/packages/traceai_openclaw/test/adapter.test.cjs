@@ -106,9 +106,9 @@ test('a missing OpenClaw and a failed plugin download have their own reasons', a
   const searchPath = process.env.PATH;
   process.env.PATH = await mkdtemp(join(tmpdir(), 'fi-openclaw-missing-'));
   try {
-    assert.deepEqual(await createOpenClawAdapter().detect(), { supported: false, reason: 'OPENCLAW_NOT_FOUND' });
+    await assert.rejects(createOpenClawAdapter().detect(), { message: 'OPENCLAW_NOT_FOUND' });
     await writeFile(join(process.env.PATH, 'openclaw'), '#!/bin/sh\nexit 1\n', {mode:0o700});
-    assert.deepEqual(await createOpenClawAdapter().detect(), { supported: false, reason: 'OPENCLAW_COMMAND_FAILED' });
+    await assert.rejects(createOpenClawAdapter().detect(), { message: 'OPENCLAW_COMMAND_FAILED' });
   } finally { process.env.PATH = searchPath; }
   const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-download-'));
   await mkdir(join(home,'.openclaw'),{mode:0o700});
@@ -118,7 +118,7 @@ test('a missing OpenClaw and a failed plugin download have their own reasons', a
     throw new Error('private registry text');
   });
   await assert.rejects(offline.install({config:cfg,scope:'user'}), { message: 'OPENCLAW_PLUGIN_INSTALL_FAILED' });
-  assert.match(offline.setupErrors.OPENCLAW_PLUGIN_INSTALL_FAILED, /network/);
+  assert.match(offline.reasons.OPENCLAW_PLUGIN_INSTALL_FAILED, /network/);
 });
 test('host-directory override and symlink protection', async () => {
   const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-path-'));
