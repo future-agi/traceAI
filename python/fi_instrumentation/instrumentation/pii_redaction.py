@@ -8,6 +8,8 @@ Zero external dependencies — uses only stdlib `re`.
 import re
 from typing import Any, Optional
 
+from fi_instrumentation.instrumentation._configured_keys import replace_configured_keys
+
 # ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
 # If it doesn't match and there is no @, skip all PII passes entirely.
@@ -605,7 +607,8 @@ def _redact_api_keys(text: str) -> str:
 
 
 def redact_secrets_in_string(text: str) -> str:
-    """Scan *text* for credential/token patterns only and replace each match."""
+    """Replace the configured provider keys and every credential/token pattern in *text*."""
+    text = replace_configured_keys(text)
     if not text or not _SECRET_QUICK_CHECK.search(text):
         return text
     return _redact_api_keys(text)
@@ -657,6 +660,7 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
 
 def redact_pii_in_string(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
+    text = replace_configured_keys(text)
     if not text or ("@" not in text and not _QUICK_CHECK.search(text)):
         return text
     if "@" in text:
