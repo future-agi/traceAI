@@ -15,6 +15,7 @@ catalogs and golden fixtures, so a call traced in one SDK looks the same in ever
   file; run without `--check` to regenerate both, or with `--check` to verify both read-only.
 - `credential-rule.json`: the word lists of the [credential rule](#the-credential-rule).
 - `credential-rule-fixtures.jsonl`: its examples, one JSON object on each line.
+- `id-marker.json`: examples of the marker of an id that holds a key, for every SDK.
 - `sync.py`: checks byte identity of all shipping catalog/privacy-bundle copies; `--write`
   refreshes existing copies, never adopts an SDK on its owner's behalf.
 
@@ -827,8 +828,13 @@ key data follows the header, Stripe, GitHub, GitLab, Slack, Google and model pro
 hidden when it holds a `:` with text on either side, or is a key by itself.
 
 **Ids.** A session, user or conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`,
-`conversation.id`) that holds a known shape becomes `<redacted:` + the first 12 hexadecimal digits of the
-SHA-256 of its UTF-8 text + `>`, so that two sessions stay two sessions.
+`conversation.id`) that holds a known shape or a known secret, such as the value of a key variable, becomes
+`<redacted:` + 12 hexadecimal digits + `>`, so that two sessions stay two sessions. The digits are the first
+ones, in lower case, of HMAC-SHA256 over the UTF-8 text `traceai-id-marker-v1:` + the whole id. The HMAC key is
+the Future AGI secret key that the process sends with, else its API key, both without blanks, tabs and line breaks
+around them; without one it is a random value, made once for each process, so the markers of two processes, or of
+one before and after a restart, differ. An id that is no valid Unicode is outside the recipe. `id-marker.json` has examples: join `id_parts`, and
+add `times` copies of `repeat` when the example has them.
 
 **What stays readable, on purpose:** one plain word after a clear name in a sentence (`password: swordfish`),
 letters only under secret-like and ambiguous names (`token=word`), a PIN without an owner, a UUID or

@@ -33,7 +33,6 @@ be checked at all keeps only its identity and timing.
 import base64
 import binascii
 import bisect
-import hashlib
 import json
 import logging
 import os
@@ -52,6 +51,7 @@ from opentelemetry.trace import Link, Status
 from fi_instrumentation.auto._credential_pairs import WorkLimit, quoted_end
 from fi_instrumentation.auto._credential_text import Edit, TextRule, View, apply_edits, merged
 from fi_instrumentation.auto._credential_words import SPACE, CredentialWords, Span, segments, shape_spans
+from fi_instrumentation.instrumentation._id_marker import id_marker_digits, remember_send_keys
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -1153,6 +1153,7 @@ def seed_known_secrets(
                 known.register(value)
     except Exception:
         logger.debug("traceAI: could not read credential-named environment values", exc_info=True)
+    remember_send_keys(secret_key, api_key)
     known.register(api_key)
     known.register(secret_key)
     for secret in extra_secrets:
@@ -1365,8 +1366,8 @@ class _Walker:
                     # A credential in an id is hidden, and two sessions stay two sessions.
                     if _IDENTIFIER_MARKER.fullmatch(item):
                         clean = item
-                    elif shape_spans(item):
-                        clean = f"<redacted:{hashlib.sha256(item.encode('utf-8', 'replace')).hexdigest()[:12]}>"
+                    elif shape_spans(item) or _secret_spans(item, self.secrets):
+                        clean = f"<redacted:{id_marker_digits(item)}>"
                 name = catalog.attribute_name(key, self.secrets)
             except Exception as error:
                 logger.debug("traceAI: an attribute could not be checked for Future AGI and was not sent (%s)",

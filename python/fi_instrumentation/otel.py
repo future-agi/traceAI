@@ -53,6 +53,13 @@ except ImportError:
         return None
 
 try:
+    from fi_instrumentation.instrumentation._id_marker import remember_send_keys
+except ImportError:
+    # Older fi_instrumentation modules beside this one, as below.
+    def remember_send_keys(secret_key: Any, api_key: Any) -> None:
+        return None
+
+try:
     from fi_instrumentation.settings import get_env_traces_endpoint
 except ImportError:
     # An older fi_instrumentation.settings beside this module (the published-core
@@ -798,6 +805,7 @@ def _with_fi_auth_headers(headers: Any, add_env_keys: bool = True) -> Dict[str, 
         auth_header = get_env_fi_auth_header()
         if auth_header:
             merged.update({k.lower(): v for k, v in auth_header.items()})
+    remember_send_keys(merged.get("x-secret-key"), merged.get("x-api-key"))
     return merged
 
 

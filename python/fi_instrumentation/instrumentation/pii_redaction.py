@@ -5,11 +5,11 @@ Replaces detected PII with <ENTITY_TYPE> tokens (e.g., <EMAIL_ADDRESS>).
 Zero external dependencies — uses only stdlib `re`.
 """
 
-import hashlib
 import re
 from typing import Any, Optional
 
 from fi_instrumentation.instrumentation._configured_keys import replace_configured_keys
+from fi_instrumentation.instrumentation._id_marker import id_marker_digits
 
 # ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
@@ -662,13 +662,19 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
 def redact_secrets_in_identifier(value: Any) -> Any:
     """Replace a session, user or conversation id that holds a credential with a marker of its own.
 
-    ``<API_KEY:`` and the first 12 hexadecimal digits of the SHA-256 of the id: the credential is
-    hidden, and two ids stay two ids.
+    ``<API_KEY:`` and 12 hexadecimal digits (see ``_id_marker``): the credential is hidden, and two ids
+    stay two ids.
     """
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("utf-8", errors="replace")
+        marked = redact_secrets_in_identifier(text)
+        return marked.encode("utf-8") if marked != text else value
+    if type(value) in (list, tuple) and all(isinstance(item, str) for item in value):
+        return type(value)(redact_secrets_in_identifier(item) for item in value)
     redacted = redact_secrets_in_value(value)
     if not isinstance(value, str) or redacted == value:
         return redacted
-    return f"<API_KEY:{hashlib.sha256(value.encode('utf-8', 'replace')).hexdigest()[:12]}>"
+    return f"<API_KEY:{id_marker_digits(value)}>"
 
 
 def redact_pii_in_string(text: str) -> str:
