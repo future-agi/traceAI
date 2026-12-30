@@ -86,6 +86,43 @@ class ContactSamplingWholeTraceTest {
         }
     }
 
+    /** Background work: every parent has ended before its child starts. */
+    @ParameterizedTest
+    @CsvSource({"session.id,'',true", "customer.id,'',true", "session.id,pepper,true", "session.id,'',false", "customer.id,pepper,false"})
+    void filterFollowsEndedParentsWithEverySetting(String attribute, String salt, boolean stampBucket) {
+        var filter = new ContactFilteringSpanProcessor(SimpleSpanProcessor.create(exporter), 0.5, attribute, salt, true, true, stampBucket, null);
+        try (var provider = SdkTracerProvider.builder().addSpanProcessor(filter).build()) {
+            Tracer tracer = provider.get("test");
+            int expected = 0;
+            for (int i = 0; i < TRACES; i++) {
+                String contact = "background-" + i;
+                expected += ContactSampling.contactSampleBucket(contact, salt) < HALF ? 1 : 0;
+                Span parent = tracer.spanBuilder("root").setAttribute(attribute, contact).startSpan();
+                parent.end();
+                for (int depth = 0; depth < 3; depth++) {
+                    parent = tracer.spanBuilder("late").setParent(Context.current().with(parent)).startSpan();
+                    parent.end();
+                }
+            }
+            assertThat(filter.inflightCount()).isZero();
+            assertThat(traces()).hasSize(expected);
+            assertThat(traces().values()).allSatisfy(trace -> assertThat(trace).hasSize(4));
+        }
+    }
+
+    @Test
+    void bucketsOfEndedSpansAreReleasedWithTheirSpans() throws InterruptedException {
+        ContactFilteringSpanProcessor filter = filter(0.0, true, false);
+        try (var provider = SdkTracerProvider.builder().addSpanProcessor(filter).build()) {
+            threeLevels(provider.get("test"), 200, false);
+            for (int i = 0; i < 100 && filter.endedCount() > 0; i++) {
+                System.gc();
+                Thread.sleep(50);
+            }
+            assertThat(filter.endedCount()).isZero();
+        }
+    }
+
     @Test
     void bucketProcessorStampsDescendantsWithTheContactBucketOfTheRoot() {
         try (var provider = SdkTracerProvider.builder()
