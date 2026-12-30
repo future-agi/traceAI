@@ -74,6 +74,22 @@ def test_the_whole_request_is_the_input(traced, sdk, name):
     assert json.loads(attributes[_wrapper.INPUT_VALUE]) == type(request).to_dict(request)
 
 
+@pytest.mark.parametrize("kind", ["PredictRequest", "ExplainRequest"])
+@pytest.mark.parametrize("fields", [
+    {"instances": [0]},
+    {"instances": [0.0, 0.0]},
+    {"instances": [False]},
+    {"instances": [[0]]},
+    {"instances": [{}, 0]},
+    {"parameters": {"temperature": 0}},
+], ids=str)
+def test_zero_and_false_are_input(traced, kind, fields):
+    request = getattr(v1, kind).from_json(json.dumps({"endpoint": ENDPOINT, **fields}))
+    recorded = json.loads(traced(request)[_wrapper.INPUT_VALUE])
+    assert recorded == type(request).to_dict(request)
+    assert {name: recorded[name] for name in fields} == fields
+
+
 @pytest.mark.parametrize("setting", INPUT_SETTINGS)
 @pytest.mark.parametrize("name", NAMES)
 def test_settings_that_hide_input(traced, name, setting):
@@ -85,7 +101,8 @@ def test_settings_that_hide_input(traced, name, setting):
     v1.ExplainRequest(endpoint=ENDPOINT),
     v1.CountTokensRequest(endpoint=ENDPOINT),
     v1.PredictRequest(endpoint=ENDPOINT),
-], ids=["explain", "count_tokens", "predict"])
+    v1.PredictRequest.from_json(instances(v1, "", {}, [], None)),
+], ids=["explain", "count_tokens", "predict", "empty instances"])
 def test_a_request_without_content_has_no_input(traced, request_):
     assert _wrapper.INPUT_VALUE not in traced(request_)
 

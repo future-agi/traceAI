@@ -695,8 +695,9 @@ def _hides_input(config: TraceConfig) -> bool:
 
 
 def _has_input(data: Mapping[str, Any]) -> bool:
-    """Whether a request, as the SDK's dictionary, holds anything a user sent."""
-    if any(data.get("instances") or ()):
+    """Whether a request, as the SDK's dictionary, holds anything a user sent. 0 and False count."""
+    values = [*(data.get("instances") or ()), data.get("parameters")]
+    if any(value not in (None, "", [], {}) for value in values):
         return True
     if "contents" in data:
         return any(
