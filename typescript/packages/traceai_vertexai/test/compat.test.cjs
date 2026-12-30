@@ -239,10 +239,10 @@ test('media is replaced in chat parts, system instructions and next to function 
   const part = (data) => ({ inlineData: { mimeType: 'image/png', data } });
   const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
   const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
-  const message = (value) => ['look', part(value), file(value), result([part(value)])];
+  const message = (value) => ['look', part(value), file(value)];
   await model().startChat().sendMessage(message('MEDIA_SENTINEL'));
   const generate = (value) => ({
-    contents: [{ role: 'user', parts: [{ text: 'q' }] }],
+    contents: [{ role: 'function', parts: [result([part(value)])] }],
     systemInstruction: { role: 'system', parts: [part(value), file(value)] },
   });
   await model().generateContent(generate('MEDIA_SENTINEL'));
