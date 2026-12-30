@@ -14,7 +14,8 @@ from typing import (
     Tuple,
 )
 
-from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from fi_instrumentation import TraceConfig, get_attributes_from_context
+from fi_instrumentation import safe_json_dumps as _json_dumps
 from fi_instrumentation.fi_types import (
     FiMimeTypeValues,
     FiSpanKindValues,
@@ -33,6 +34,62 @@ if TYPE_CHECKING:
     from smolagents.tools import Tool
 
 logger = logging.getLogger(__name__)
+
+
+# Values come from the application: arrays without a truth value, tables with dates as
+# keys, models without the usual fields. Nothing below may turn such a value into an
+# error of the traced call.
+
+
+def _record(step: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Run one recording step; None when it fails.
+
+    Own parameters here and below are positional only: ``kwargs`` are the application's
+    and can have any name.
+    """
+    try:
+        return step(*args, **kwargs)
+    except Exception as error:  # noqa: BLE001 - see above
+        logger.debug("%s was not recorded: %s", getattr(step, "__name__", "value"), type(error).__name__)
+        return None
+
+
+def _attributes(
+    source: Callable[..., Iterator[Tuple[str, Any]]], /, *args: Any, **kwargs: Any
+) -> Dict[str, Any]:
+    """The attributes ``source`` yields, up to the first one that cannot be read."""
+    attributes: Dict[str, Any] = {}
+    _record(lambda: attributes.update(source(*args, **kwargs)))
+    return attributes
+
+
+def _call_arguments(method: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+    """The bound arguments, or nothing: a call that does not fit raises its own error."""
+    return _record(_bind_arguments, method, *args, **kwargs) or {}
+
+
+def _string_keys(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _string_keys(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_string_keys(item) for item in value]
+    return value
+
+
+def safe_json_dumps(value: Any) -> str:
+    try:
+        return _json_dumps(value)
+    except Exception:  # noqa: BLE001 - keys that are not strings, cycles, failing __str__
+        pass
+    text = _record(lambda: _json_dumps(_string_keys(value)))
+    return text if text is not None else _json_dumps(f"<{type(value).__name__}>")
+
+
+def _is_empty(value: Any) -> bool:
+    try:
+        return not value
+    except Exception:  # noqa: BLE001 - arrays and tables have no single truth value
+        return False
 
 
 def _flatten(
@@ -58,14 +115,13 @@ def _flatten(
             yield key, value
 
 
-def _get_input_value(method: Callable[..., Any], *args: Any, **kwargs: Any) -> str:
-    arguments = _bind_arguments(method, *args, **kwargs)
-    arguments = _strip_method_args(arguments)
+def _get_input_value(method: Callable[..., Any], /, *args: Any, **kwargs: Any) -> str:
+    arguments = _strip_method_args(_call_arguments(method, *args, **kwargs))
     return safe_json_dumps(arguments)
 
 
 def _bind_arguments(
-    method: Callable[..., Any], *args: Any, **kwargs: Any
+    method: Callable[..., Any], /, *args: Any, **kwargs: Any
 ) -> Dict[str, Any]:
     method_signature = signature(method)
     bound_args = method_signature.bind(*args, **kwargs)
@@ -246,27 +302,30 @@ class _RunWrapper:
             return wrapped(*args, **kwargs)
         span_name = f"{instance.__class__.__name__}.run"
         agent = instance
-        arguments = _bind_arguments(wrapped, *args, **kwargs)
+        arguments = _call_arguments(wrapped, *args, **kwargs)
         span = self._tracer.start_span(
             span_name,
-            attributes=dict(
-                _flatten(
-                    {
-                        GEN_AI_SPAN_KIND: AGENT,
-                        INPUT_VALUE: _get_input_value(
-                            wrapped,
-                            *args,
-                            **kwargs,
-                        ),
-                        **dict(_smolagent_run_attributes(agent, arguments)),
-                        **dict(get_attributes_from_context()),
-                        **dict(_get_raw_input(args, **kwargs)),
-                    }
-                )
+            attributes=_attributes(
+                _flatten,
+                {
+                    GEN_AI_SPAN_KIND: AGENT,
+                    INPUT_VALUE: _get_input_value(
+                        wrapped,
+                        *args,
+                        **kwargs,
+                    ),
+                    **_attributes(_smolagent_run_attributes, agent, arguments),
+                    **dict(get_attributes_from_context()),
+                    **_attributes(_get_raw_input, args, **kwargs),
+                },
             ),
         )
 
         def finish(agent_output):
+            span.set_status(trace_api.StatusCode.OK)
+            _record(record_result, agent_output)
+
+        def record_result(agent_output):
             if arguments.get("stream"):
                 # 1.20 yields FinalAnswerStep; older SDKs yield the answer itself.
                 try:
@@ -285,7 +344,8 @@ class _RunWrapper:
                 and (hasattr(agent_output, "steps") or hasattr(agent_output, "messages"))
             ):
                 agent_output = agent_output.output
-            span.set_attribute(OUTPUT_VALUE, _get_raw_output(agent_output))
+            text = _record(str, agent_output)
+            span.set_attribute(OUTPUT_VALUE, _get_raw_output(agent_output) if text is None else text)
             span.set_attribute(
                 GEN_AI_USAGE_INPUT_TOKENS, agent.monitor.total_input_token_count
             )
@@ -297,8 +357,6 @@ class _RunWrapper:
                 agent.monitor.total_input_token_count
                 + agent.monitor.total_output_token_count,
             )
-            span.set_status(trace_api.StatusCode.OK)
-            span.set_attribute(OUTPUT_VALUE, str(agent_output))
 
         token = context_api.attach(trace_api.set_span_in_context(span))
         streaming = False
@@ -351,7 +409,7 @@ class _StepWrapper:
             GEN_AI_SPAN_KIND: CHAIN,
             INPUT_VALUE: _get_input_value(wrapped, *args, **kwargs),
             **dict(get_attributes_from_context()),
-            **dict(_get_raw_input(args, **kwargs)),
+            **_attributes(_get_raw_input, args, **kwargs),
         }
         # functools.wraps preserves generator identity in __wrapped__, not in
         # the outer function's flags. Invoke the outer callable, never bypass it.
@@ -495,18 +553,18 @@ class _ModelWrapper:
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
-        arguments = _bind_arguments(wrapped, *args, **kwargs)
+        arguments = _call_arguments(wrapped, *args, **kwargs)
         span_name = f"{instance.__class__.__name__}.{self._method_name}"
         model = instance
         with self._tracer.start_as_current_span(
             span_name,
             attributes={
                 GEN_AI_SPAN_KIND: LLM,
-                **dict(_input_value_and_mime_type(arguments)),
-                **dict(_llm_invocation_parameters(instance, arguments)),
-                **dict(_llm_input_messages(arguments.get("messages", []))),
+                **_attributes(_input_value_and_mime_type, arguments),
+                **_attributes(_llm_invocation_parameters, instance, arguments),
+                **_attributes(_llm_input_messages, arguments.get("messages", [])),
                 **dict(get_attributes_from_context()),
-                **dict(_get_raw_input(args, **kwargs)),
+                **_attributes(_get_raw_input, args, **kwargs),
             },
         ) as span:
             owner_token = None
@@ -539,12 +597,14 @@ class _ModelWrapper:
                 span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
             if isinstance(input_tokens, int) and isinstance(output_tokens, int):
                 span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + output_tokens)
-            span.set_attribute(GEN_AI_REQUEST_MODEL, model.model_id)
-            span.set_attributes(dict(_llm_output_messages(output_message)))
-            span.set_attributes(
-                dict(_llm_tools(arguments.get("tools_to_call_from", [])))
+            if (model_id := getattr(model, "model_id", None)) is not None:
+                span.set_attribute(GEN_AI_REQUEST_MODEL, model_id)
+            _record(span.set_attributes, _attributes(_llm_output_messages, output_message))
+            _record(
+                span.set_attributes,
+                _attributes(_llm_tools, arguments.get("tools_to_call_from", [])),
             )
-            span.set_attributes(dict(_output_value_and_mime_type(output_message)))
+            _record(span.set_attributes, _attributes(_output_value_and_mime_type, output_message))
         return output_message
 
 
@@ -625,7 +685,7 @@ class _ModelStreamWrapper:
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
-        arguments = _bind_arguments(wrapped, *args, **kwargs)
+        arguments = _call_arguments(wrapped, *args, **kwargs)
         # input.value is the entire request (including text and image bytes),
         # not just the fields FITracer masks for granular privacy flags.
         hide_raw_input = any((
@@ -634,12 +694,12 @@ class _ModelStreamWrapper:
         ))
         attributes = {
             GEN_AI_SPAN_KIND: LLM,
-            **({} if hide_raw_input else dict(_input_value_and_mime_type(arguments))),
-            **dict(_llm_invocation_parameters(instance, arguments)),
-            **dict(_llm_input_messages(arguments.get("messages", []))),
-            **dict(_llm_tools(arguments.get("tools_to_call_from", []))),
+            **({} if hide_raw_input else _attributes(_input_value_and_mime_type, arguments)),
+            **_attributes(_llm_invocation_parameters, instance, arguments),
+            **_attributes(_llm_input_messages, arguments.get("messages", [])),
+            **_attributes(_llm_tools, arguments.get("tools_to_call_from", [])),
             **dict(get_attributes_from_context()),
-            **({} if hide_raw_input else dict(_get_raw_input(args, **kwargs))),
+            **({} if hide_raw_input else _attributes(_get_raw_input, args, **kwargs)),
         }
         if (model_id := getattr(instance, "model_id", None)) is not None:
             attributes[GEN_AI_REQUEST_MODEL] = model_id
@@ -650,7 +710,8 @@ class _ModelStreamWrapper:
             self._tracer, f"{instance.__class__.__name__}.generate_stream", attributes,
             lambda: wrapped(*args, **kwargs),
             lambda span, result: span.set_status(trace_api.StatusCode.OK),
-            on_chunk=accumulator.add, on_end=accumulator.finish,
+            on_chunk=lambda chunk: _record(accumulator.add, chunk),
+            on_end=lambda span: _record(accumulator.finish, span),
         )
 
 
@@ -678,9 +739,9 @@ class _ToolCallWrapper:
                     *args,
                     **kwargs,
                 ),
-                **dict(_tools(instance)),
+                **_attributes(_tools, instance),
                 **dict(get_attributes_from_context()),
-                **dict(_get_raw_input(args, **kwargs)),
+                **_attributes(_get_raw_input, args, **kwargs),
             },
         ) as span:
             response = wrapped(*args, **kwargs)
@@ -691,13 +752,13 @@ class _ToolCallWrapper:
                                    trace_config=self._media.trace_config, capture=self._media.capture)
             span.set_attribute(OUTPUT_VALUE, _get_raw_output(response))
             span.set_status(trace_api.StatusCode.OK)
-            span.set_attributes(
-                dict(
-                    _output_value_and_mime_type_for_tool_span(
-                        response=response,
-                        output_type=instance.output_type,
-                    )
-                )
+            _record(
+                span.set_attributes,
+                _attributes(
+                    _output_value_and_mime_type_for_tool_span,
+                    response=response,
+                    output_type=getattr(instance, "output_type", None),
+                ),
             )
         return response
 
@@ -720,8 +781,11 @@ def _output_value_and_mime_type_for_tool_span(
     # TODO: handle other types
 
 
-def _get_raw_input(args: Any, **kwargs: Any) -> Iterator[Tuple[str, Any]]:
-    raw_input = safe_json_dumps({"args": _to_dict(args), **(_to_dict(kwargs) or {})})
+def _get_raw_input(args: Any, /, **kwargs: Any) -> Iterator[Tuple[str, Any]]:
+    raw_input = safe_json_dumps({
+        "args": _record(_to_dict, args),
+        **{key: _record(_to_dict, value) for key, value in kwargs.items()},
+    })
 
     yield INPUT_VALUE, raw_input
 
@@ -735,13 +799,13 @@ def _hides_input(span: Any) -> bool:
 
 
 def _get_raw_output(response: Any):
-    raw_output = _to_dict(response)
+    raw_output = _record(_to_dict, response)
 
-    return safe_json_dumps(raw_output or {})
+    return safe_json_dumps({} if _is_empty(raw_output) else raw_output)
 
 
 def _to_dict(result: Any) -> Any:
-    if not result:
+    if _is_empty(result):
         return {}
     # this method has some Json serializability issue in the Smolagents library
     # if isinstance(result, ChatMessage):
