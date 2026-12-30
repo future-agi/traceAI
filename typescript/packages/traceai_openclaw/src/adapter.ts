@@ -13,11 +13,14 @@ import {
 } from '@traceai/agent-core';
 
 export const HOST_VERSION = '2026.10.5';
-/** The 2026 native diagnostics contract; individual payloads remain shape-gated. */
+/** The first release with this native diagnostics contract and every later one. OpenClaw
+ * numbers its releases by date (year.month.patch), so a new year is not a new major
+ * version; individual payloads remain shape-gated. */
 export function supportedHostVersion(version: unknown): version is string {
-  if (typeof version !== 'string') return false;
-  const match = /^2026\.(10|11|12)\.(\d+)$/.exec(version);
-  return !!match && (Number(match[1]) > 10 || Number(match[2]) >= 5);
+  if (typeof version !== 'string' || !/^\d{4}\.\d{1,2}\.\d+$/.test(version)) return false;
+  const [year, month, patch] = version.split('.').map(Number);
+  const [minYear, minMonth, minPatch] = HOST_VERSION.split('.').map(Number);
+  return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
 const VERSION = '0.1.0'; // x-release-please-version
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
@@ -110,7 +113,8 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     setupErrors: {
       EXISTING_OPENCLAW_EXPORTER: EXPORTER_CONFLICT,
       OPENCLAW_REGISTRATION_MODIFIED: 'OpenClaw diagnostics settings changed since setup. Review your current route and restore the owned registration before retrying; no settings were overwritten.',
-      OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin in the 2026 version line; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin, version 2026.10.5 or later; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_VERSION_NOT_QUALIFIED: 'This OpenClaw version is too old for tracing. Update to OpenClaw 2026.10.5 or later, then run setup again.',
       OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION: 'The futureagi-openclaw plugin ID belongs to another package. Review it in OpenClaw; setup will not replace it.',
     },
     async detect() {
