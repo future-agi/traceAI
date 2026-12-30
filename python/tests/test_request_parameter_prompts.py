@@ -10,7 +10,7 @@ from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 
 KEY = SpanAttributes.GEN_AI_REQUEST_PARAMETERS
 PROMPT = "a private préface"
-# The parameters as the Anthropic, Google GenAI and Bedrock packages record them.
+# The parameters as the integration packages record them.
 REQUESTS = {
     "anthropic": {"model": "m", "max_tokens": 16, "system": PROMPT, "tools": [{"name": "lookup"}]},
     "anthropic blocks": {"max_tokens": 16, "system": [{"type": "text", "text": PROMPT}]},
@@ -20,8 +20,21 @@ REQUESTS = {
     "llama": {"max_gen_len": 5, "prompt": PROMPT},
     "nova": {"inferenceConfig": {"topP": 0.5}, "messages": [{"role": "user", "content": [{"text": PROMPT}]}]},
     "nova canvas": {"taskType": "TEXT_IMAGE", "textToImageParams": {"text": PROMPT}},
+    "openai speech": {"model": "tts", "voice": "alloy", "input": PROMPT, "instructions": PROMPT},
+    "openai prediction": {"model": "m", "prediction": {"type": "content", "content": PROMPT}},
+    "openai thread message": {"role": "user", "content": PROMPT},
+    "openai assistant run": {
+        "assistant_id": "a", "additional_instructions": PROMPT, "additional_messages": [{"role": "user", "content": PROMPT}],
+    },
+    "openai create and run": {"assistant_id": "a", "thread": {"messages": [{"role": "user", "content": PROMPT}]}},
+    "openai agents response": {"id": "resp_1", "instructions": PROMPT, "model": "m", "temperature": 1.0},
+    "portkey": {"prompt_id": "p", "variables": {"question": PROMPT}},
+    "langchain bind": {"model": "m", "stream": False, "instructions": PROMPT},
 }
-PROMPT_MEMBERS = {"system", "system_instruction", "systemInstruction", "inputText", "prompt", "messages", "textToImageParams"}
+PROMPT_MEMBERS = {
+    "system", "system_instruction", "systemInstruction", "input", "inputText", "prompt", "messages", "textToImageParams",
+    "instructions", "additional_instructions", "additional_messages", "thread", "prediction", "content", "variables",
+}
 
 
 @pytest.mark.parametrize("name", sorted(REQUESTS))
@@ -45,7 +58,7 @@ def test_the_parameters_do_not_change_without_an_input_text_setting(name, settin
 def test_parameters_without_a_prompt_and_unreadable_parameters():
     config = TraceConfig(hide_input_text=True)
     assert config.mask(KEY, '{"temperature":  0.5}') == '{"temperature":  0.5}'
-    assert config.mask(KEY, "[1, 2]") == "[1, 2]"
-    assert config.mask(KEY, f"Parameters(prompt={PROMPT!r})") == REDACTED_VALUE
+    for unreadable in (f"Parameters(prompt={PROMPT!r})", json.dumps([{"inputText": PROMPT}]), json.dumps(PROMPT)):
+        assert config.mask(KEY, unreadable) == REDACTED_VALUE
     # Only the parameters: another attribute with JSON in it keeps its own rule.
     assert config.mask("metadata", '{"prompt": "x"}') == '{"prompt": "x"}'
