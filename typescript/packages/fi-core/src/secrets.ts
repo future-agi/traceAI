@@ -1,4 +1,4 @@
-import { longEnoughSecret, isSecretVariable, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
 
 /** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
 const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
@@ -69,6 +69,25 @@ export function markSecretDiscoveryFailed(): void {
     values(): readonly string[] { throw new Error("Privacy credential discovery incomplete"); },
     fail() {},
   }) });
+}
+const SHORT_WORD = /(?<![a-z0-9])(?:pwd|pass|passphrase|passcode|pin)(?![a-z0-9])/gi;
+const ENDS_IN_SHORT_WORD = /(?<![a-z0-9])(?:pwd|pass|passphrase|passcode|pin)$/i;
+const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
+/** A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query. */
+const PLAIN_VALUE = /^(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?:\/\/[^\s\/\\?#@]+\/?)$/i;
+/** A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
+const PLACE_NAME = /(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$/i;
+/** Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret). */
+const ORDINARY_WORD = /(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])/gi;
+/** Whether the value of an environment variable is a secret. A short word counts only as the last word of the name, and never
+ * for a path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name every shell gives the
+ * current folder. */
+function isSecretVariable(variable: string, value: string | undefined): boolean {
+  if (PLAIN_VALUE.test(value ?? "") || PLACE_NAME.test(variable) && PATH_START.test(value ?? "")) return false;
+  const name = variable.replace(ORDINARY_WORD, "");
+  if (!isCredentialName(name, "environment")) return false;
+  if (isCredentialName(name.replace(SHORT_WORD, ""), "environment")) return true; // another word of the name says so
+  return ENDS_IN_SHORT_WORD.test(name) && !PATH_START.test(value ?? "");
 }
 /** @internal Seed once at agent initialization, including credentials passed as code options. */
 export function seedSecrets(env: Record<string, string | undefined>, configured: readonly unknown[] = []): void {
