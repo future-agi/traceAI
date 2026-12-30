@@ -36,7 +36,7 @@ func maskReportConfig(c Config) Config {
 		// Rejected/malformed userinfo must not become a diagnostic credential
 		// leak. Keep ordinary invalid URLs useful (e.g. ://invalid-endpoint).
 		if strings.Contains(baseURL, "@") {
-			baseURL = "<invalid FI_BASE_URL>"
+			baseURL = "<invalid " + addressSetting(c) + ">"
 		}
 	} else if u.User != nil {
 		u.User = nil
