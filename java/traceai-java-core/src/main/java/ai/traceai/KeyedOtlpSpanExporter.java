@@ -45,7 +45,8 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
 
     @Override public CompletableResultCode export(Collection<SpanData> spans) {
         CompletableResultCode result = new CompletableResultCode();
-        // A failed batch is dropped: it is never retried, and never sent to a different target.
+        // A failed batch is dropped and never sent to a different target. KeyTransport.post sends it once more only when the
+        // collector closed a kept connection before any answer.
         if (!sends.begin()) { result.fail(); return result; }
         try {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
