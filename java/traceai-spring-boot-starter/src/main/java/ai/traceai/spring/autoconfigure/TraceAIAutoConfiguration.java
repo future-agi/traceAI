@@ -124,9 +124,14 @@ public class TraceAIAutoConfiguration implements DisposableBean {
             logger.info("TraceAI uses the application's OpenTelemetry; export and resources come from that SDK");
         } else {
             if (!starterExports) {
-                logger.warn("TraceAI sends no traces: set traceai.base-url, traceai.api-key and traceai.secret-key (or FI_BASE_URL, "
-                    + "FI_API_KEY and FI_SECRET_KEY), or traceai.use-application-opentelemetry=true to send them, with prompts and "
-                    + "answers, to the application's own OpenTelemetry");
+                String connection = "traceai.base-url, traceai.api-key and traceai.secret-key (or FI_BASE_URL, FI_API_KEY and FI_SECRET_KEY)";
+                if (properties.isUseApplicationOpentelemetry()) {
+                    logger.warn("TraceAI sends no traces: traceai.use-application-opentelemetry=true is set, but the application has no "
+                        + "OpenTelemetry bean. Add one, for example with Spring Boot's tracing, or set " + connection);
+                } else {
+                    logger.warn("TraceAI sends no traces: set " + connection + ", or traceai.use-application-opentelemetry=true to send "
+                        + "them, with prompts and answers, to the application's own OpenTelemetry");
+                }
             }
             logger.info("Initializing TraceAI with project: {}", properties.getProjectName());
             // Initialize TraceAI. A refused key transport throws KeyTransport.Refused, whose message names no value;
