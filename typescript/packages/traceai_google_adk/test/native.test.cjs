@@ -165,6 +165,9 @@ test('the destination follows the environment unless an endpoint is passed', asy
     const traces = `${host}/tracer/v1/traces`;
     assert.deepEqual((await delivered({FI_BASE_URL: `http://${host}`})).received, [traces]);
     assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9', FI_TRACES_URL: `http://${host}/`})).received, [traces]);
+    // A trace address may have a path of its own, or already be the full one.
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/behind/a/path/`})).received, [`${host}/behind/a/path/tracer/v1/traces`]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/tracer/v1/traces`})).received, [traces]);
     assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
     // Private hosts over HTTP, as register() accepts them.
     assert.deepEqual((await delivered({FI_BASE_URL: `http://collector:${port}`})).received, [`collector:${port}/tracer/v1/traces`]);

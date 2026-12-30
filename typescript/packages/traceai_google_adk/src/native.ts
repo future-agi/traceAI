@@ -203,8 +203,11 @@ function explicitExporter(endpoint: string, headers: Record<string, string>): Sp
 function environmentEndpoint(): { variable: string; endpoint: string } {
   const read = (name: string) => process.env[name]?.trim() || undefined;
   for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
-    const base = read(variable);
-    if (base) return { variable, endpoint: `${base.replace(/\/$/, "")}/tracer/v1/traces` };
+    const base = read(variable)?.replace(/\/+$/, "");
+    if (!base) continue;
+    // FI_TRACES_URL may already be the full address.
+    const full = variable === "FI_TRACES_URL" && base.endsWith("/tracer/v1/traces");
+    return { variable, endpoint: full ? base : `${base}/tracer/v1/traces` };
   }
   const collector = read("FI_COLLECTOR_ENDPOINT");
   if (collector) return { variable: "FI_COLLECTOR_ENDPOINT", endpoint: collector };
