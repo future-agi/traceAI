@@ -11,8 +11,8 @@
 // Email's at-sign is checked separately below. False positives only trigger the
 // retained scans; fixed-size alternatives keep this admission pass linear.
 // ---------------------------------------------------------------------------
-const SECRET_QUICK_CHECK = /(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
-const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
+const SECRET_QUICK_CHECK = /(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|xai-|r8_|tgp_v1_|pa-|hf_|fw_|csk-|pplx-)[A-Za-z0-9_-]{22}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
+const QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|xai-|r8_|tgp_v1_|pa-|hf_|fw_|csk-|pplx-)[A-Za-z0-9_-]{22}|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,4096}\.|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----/;
 // The card step reads card digits of every script, so a decimal digit of any
 // script also admits the text.
 const ASCII_DIGIT_QUICK_CHECK = /[0-9]/;
@@ -101,10 +101,37 @@ function redactEmailAddresses(text: string): string {
 // ---------------------------------------------------------------------------
 // Remaining PII patterns — email is handled first, then this order is preserved.
 // ---------------------------------------------------------------------------
+// Model provider keys: Groq, xAI, Replicate, Together, Voyage, Hugging Face, Fireworks,
+// Cerebras and Perplexity. The prefixes are short and also start ordinary names, links and
+// file paths, so each key needs its full length, no further key character after it, and a
+// mix of characters that words do not have. Python keeps the same rules in pii_redaction.py.
+const KEY_CHAR = "[A-Za-z0-9_-]";
+const MIXED_KEY =
+  `(?=${KEY_CHAR}{0,79}[A-Z])(?=${KEY_CHAR}{0,79}[a-z])` +
+  `(?=${KEY_CHAR}{0,77}[A-Za-z][0-9][A-Za-z])`;
+const MODEL_PROVIDER_KEY = [
+  `gsk_${MIXED_KEY}[A-Za-z0-9]{52}`,
+  `xai-${MIXED_KEY}${KEY_CHAR}{80}`,
+  `r8_${MIXED_KEY}${KEY_CHAR}{37}`,
+  `tgp_v1_${MIXED_KEY}${KEY_CHAR}{43}`,
+  // The "pa" of a link such as lancaster-pa-... is never the start of a key.
+  `(?<![/.\\-])pa-${MIXED_KEY}${KEY_CHAR}{43}`,
+  // AutoModelForSequenceClassification also has 34 letters; a key has neighbouring capitals.
+  "hf_(?=[A-Za-z0-9]{0,32}[A-Z]{2})(?=[A-Za-z0-9]{0,33}[a-z])[A-Za-z0-9]{34}",
+  "fw_(?=[A-Za-z]{0,23}[0-9])(?=[A-Z0-9]{0,23}[a-z])" +
+    "(?=[A-Za-z0-9]{0,22}(?:[A-Z]{2}|[0-9][a-z]))(?=[a-z0-9]{0,23}[A-Z])(?:[A-Za-z0-9]{24}|[A-Za-z0-9]{22})",
+  "(?:csk-|pplx-)(?=[A-Z0-9]{0,59}[a-z])(?=[A-Za-z]{0,59}[0-9])[A-Za-z0-9]{48,60}",
+].join("|");
+const KEY_START = String.raw`(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
+
 const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   {
     regex:
       /-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,256}|sk-or-v\d+-[A-Za-z0-9_-]{16,256}|sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{20,256}|gh[pousr]_[A-Za-z0-9]{36,256}|github_pat_[A-Za-z0-9_]{20,256}|xox[abprs]-[A-Za-z0-9-]{10,256}|AIza[0-9A-Za-z_-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048})(?:\b|$|(?=[\\'"\s,}\].)]))/g,
+    replacement: "<API_KEY>",
+  },
+  {
+    regex: new RegExp(`${KEY_START}(?:${MODEL_PROVIDER_KEY})(?!${KEY_CHAR})`, "g"),
     replacement: "<API_KEY>",
   },
   {
