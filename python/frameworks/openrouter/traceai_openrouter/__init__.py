@@ -115,7 +115,7 @@ class _ToolCalls:
 
 def _response(span: Any, value: Any) -> bool:
     """Record the metadata of a response or chunk; False when the generation did not complete."""
-    model =_field(value, "model")
+    model = _field(value, "model")
     if isinstance(model, str):
         span.set_attribute(A.GEN_AI_RESPONSE_MODEL, model)
     _usage(span, value)
@@ -137,8 +137,6 @@ def _result(span: Any, value: Any, content: bool) -> None:
         text = _text(value)
         if text:
             span.set_attribute(A.OUTPUT_VALUE, text)
-
-
 
 
 def _input(span: Any, operation: str, kwargs: dict[str, Any], content: bool) -> None:
