@@ -37,12 +37,14 @@ final class PrivacyCatalog {
     // Catalog v3 media.image and media.video: type and modality declarations.
     private final Set<String> imageTypes, imageModalities, imagePayload, videoTypes, videoModalities;
     private final List<String> mimePrefixes;
-    private final List<List<MagicTest>> magic = new ArrayList<>();
+    private final List<MagicRule> magic = new ArrayList<>();
     private final String alphabet, replacement, otherReplacement, dataReplacement, omissionFormat;
     private final int prefixBytes, threshold;
     final int maxDepth, maxNodes, maxText;
     private record Exclusion(Pattern regex, List<String> guards) {}
     private record MagicTest(int offset, byte[] expected, byte[] mask) {}
+    /** A media signature and how many characters of the original value (CR/LF included) it needs. */
+    private record MagicRule(int minChars, List<MagicTest> tests) {}
     /** image is extra image evidence (image type, modality or MIME): it only widens omission. */
     record Hint(boolean media, boolean audio, boolean image) {
         static final Hint NONE = new Hint(false, false, false);
@@ -112,7 +114,8 @@ final class PrivacyCatalog {
                 tests.add(new MagicTest(((Number)WireCore.get(test, "offset")).intValue(), expected,
                     HexFormat.of().parseHex(mask == null ? "ff".repeat(expected.length) : (String)mask)));
             }
-            magic.add(List.copyOf(tests));
+            Object minChars = WireCore.get(rule, "min_chars");
+            magic.add(new MagicRule(minChars == null ? 0 : ((Number)minChars).intValue(), List.copyOf(tests)));
         }
         var limits = WireCore.map(catalog.get("limits"));
         maxDepth = ((Number)limits.get("max_depth")).intValue(); maxNodes = ((Number)limits.get("max_nodes")).intValue(); maxText = ((Number)limits.get("max_text_chars")).intValue();
@@ -239,9 +242,9 @@ final class PrivacyCatalog {
         while (prefix.length() % 4 != 0) prefix.append('=');
         byte[] decoded;
         try { decoded = Base64.getDecoder().decode(prefix.toString()); } catch (IllegalArgumentException ignored) { return false; }
-        for (List<MagicTest> tests : magic) {
-            boolean matched = true;
-            for (MagicTest test : tests) {
+        for (MagicRule rule : magic) {
+            boolean matched = value.length() >= rule.minChars;
+            for (MagicTest test : rule.tests) {
                 if (decoded.length < test.offset + test.expected.length) { matched = false; break; }
                 for (int i = 0; i < test.expected.length; i++) if ((decoded[test.offset + i] & test.mask[i]) != (test.expected[i] & test.mask[i])) { matched = false; break; }
             }

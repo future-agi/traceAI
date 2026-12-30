@@ -409,7 +409,9 @@ class PairRuleSpecTest < Minitest::Test
   end
 
   def test_magic_bytes_ignore_the_unused_low_bits_of_the_last_character
-    assert_equal '?a=<omitted: 3 base64 chars> x', framed('?a=/// x')
+    assert_equal '?a=<omitted: 6 base64 chars> x', framed('?a=T2dnUx x')
+    # The eleven bits of an MP3 frame, but too short for that signature (min_chars).
+    assert_equal '?a=/// x', framed('?a=/// x')
     assert_equal '<omitted: 22 base64 chars>', framed('iVBORw0KGgoiVBORw0KGgo', 'x')
   end
 
