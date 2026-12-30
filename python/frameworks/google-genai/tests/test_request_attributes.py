@@ -56,13 +56,18 @@ SYSTEM_FORMS = {
         system_instruction=types.Content(parts=[types.Part(text=SYSTEM)]), temperature=0.5
     ),
     "list": types.GenerateContentConfig(system_instruction=[SYSTEM], temperature=0.5),
+    "content dict": {"system_instruction": {"parts": [{"text": SYSTEM}]}, "temperature": 0.5},
+    "part dict": {"system_instruction": {"text": SYSTEM}, "temperature": 0.5},
+    "list of part dicts": {"system_instruction": [{"text": SYSTEM}], "temperature": 0.5},
+    "camel case key": {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "temperature": 0.5},
 }
 
 
 @pytest.mark.parametrize("form", sorted(SYSTEM_FORMS))
-def test_system_instruction_is_a_message_and_not_a_request_parameter(traced, form):
+def test_system_instruction_is_a_message_and_not_a_request_parameter(traced, form, caplog):
     exporter = traced(lambda: ANSWER)
     Models(None).generate_content(model="gemini-test", contents="hi", config=SYSTEM_FORMS[form])
+    assert caplog.records == []
     attributes = only_span(exporter).attributes
     assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"temperature": 0.5}
     prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0."
@@ -78,13 +83,41 @@ def test_request_parameters_hold_no_system_instruction_with_input_settings(trace
     assert SYSTEM not in only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
 
 
-def test_failed_request_names_its_model(traced):
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        {"unknown": SYSTEM},
+        [{"fileData": {"fileUri": SYSTEM, "mimeType": "text/plain"}}],
+        types.File(name="files/1", uri=SYSTEM),
+    ],
+    ids=["unknown dict", "list of file dicts", "file"],
+)
+def test_system_instruction_without_readable_text_is_recorded_as_json(traced, instruction):
+    exporter = traced(lambda: ANSWER)
+    Models(None).generate_content(model="gemini-test", contents="hi", config={"system_instruction": instruction})
+    assert SYSTEM in only_span(exporter).attributes[f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0.message.content"]
+
+
+def test_a_request_that_tracing_cannot_read_still_succeeds(traced):
+    class UnreadableConfig(types.GenerateContentConfig):
+        def model_dump(self, **kwargs):
+            raise ValueError("synthetic")
+
+    exporter = traced(lambda: ANSWER)
+    answer = Models(None).generate_content(model="gemini-test", contents="hi", config=UnreadableConfig(temperature=0.5))
+    assert answer is ANSWER
+    assert only_span(exporter).status.status_code is StatusCode.OK
+
+
+@pytest.mark.parametrize("messages", [1, 80])
+def test_failed_request_names_its_model(traced, messages):
     def refuse():
         raise errors.ServerError(500, {"error": {"message": "synthetic error"}}, None)
 
     exporter = traced(refuse)
+    contents = [types.Content(role="user", parts=[types.Part(text="hi")])] * messages
     with pytest.raises(errors.ServerError):
-        Models(None).generate_content(model="gemini-test", contents="hi")
+        Models(None).generate_content(model="gemini-test", contents=contents)
     span = only_span(exporter)
     assert span.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gemini-test"
     assert span.status.status_code is StatusCode.ERROR

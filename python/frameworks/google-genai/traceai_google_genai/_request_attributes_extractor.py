@@ -83,14 +83,8 @@ class _RequestAttributesExtractor:
 
             # We push the system instruction to the first message for replay and consistency
             if system_instruction:
-                if isinstance(system_instruction, list):
-                    system_instruction = "\n".join(
-                        part if isinstance(part, str) else getattr(part, "text", None) or ""
-                        for part in system_instruction
-                    )
-                for attr, value in self._get_attributes_from_message_param(system_instruction):
-                    if attr != MessageAttributes.MESSAGE_ROLE:
-                        yield f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}", value
+                for attr, value in self._get_attributes_from_system_instruction(system_instruction):
+                    yield f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}", value
                 yield (
                     f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{MessageAttributes.MESSAGE_ROLE}",
                     "system",
@@ -116,6 +110,30 @@ class _RequestAttributesExtractor:
                         f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}",
                         value,
                     )
+
+    def _get_attributes_from_system_instruction(self, instruction: Any) -> Iterator[Tuple[str, AttributeValue]]:
+        """The content of the system message, for every form the SDK accepts.
+
+        An instruction whose text cannot be read is recorded as JSON: it is not in the request parameters.
+        """
+        content = instruction
+        try:
+            if isinstance(content, (list, tuple)):
+                texts = (part if isinstance(part, str) else get_attribute(part, "text") for part in content)
+                content = "\n".join(text for text in texts if text)
+            elif isinstance(content, dict):
+                content = (Content if "parts" in content else Part).model_validate(content)
+            attributes = []
+            if content and isinstance(content, (str, Content, Part)):
+                attributes = [
+                    (attr, value)
+                    for attr, value in self._get_attributes_from_message_param(content)
+                    if attr != MessageAttributes.MESSAGE_ROLE
+                ]
+        except Exception as error:
+            logger.warning("Could not read the system instruction (%s)", type(error).__name__)
+            attributes = []
+        yield from attributes or [(MessageAttributes.MESSAGE_CONTENT, safe_json_dumps(instruction))]
 
     def _serialize_config_safely(self, config: Any) -> str:
         """
