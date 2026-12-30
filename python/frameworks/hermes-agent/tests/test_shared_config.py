@@ -63,12 +63,36 @@ def test_environment_privacy_and_exact_endpoint(shared):
     assert not c["capture_content"] and c["hide_errors"] and c["endpoint"].endswith("/custom")
 
 
-@pytest.mark.parametrize("value,hidden", [("True", True), (" ON ", True), ("False", False), ("", False)])
+@pytest.mark.parametrize("value,hidden", [("True", True), (" ON ", True), ("maybe", True), ("False", False), ("", False)])
 def test_switches_ignore_case_spaces_and_empty_values(shared, value, hidden):
     env, _, host, _ = shared
     env["FI_HIDE_INPUTS"] = value
     c = resolve(env.get, host=host)
     assert c["enabled"] and c["hide_inputs"] is hidden
+
+
+@pytest.mark.parametrize("name", ["FI_AGENT_CAPTURE_CONTENT", "FI_HERMES_CAPTURE_CONTENT"])
+@pytest.mark.parametrize("value", ["", " "])
+def test_an_empty_content_setting_keeps_the_repository_opt_out(shared, name, value):
+    env, _, host, root = shared
+    write(root / ".futureagi/agents.json", {"hermes": dict(schemaVersion=1, captureContent=False)})
+    env[name] = value
+    c = resolve(env.get, host=host, project=root)
+    assert c["enabled"] and not c["capture_content"] and c["hide_inputs"] and c["hide_outputs"]
+
+
+def test_an_empty_content_setting_does_not_hide_the_older_variable(shared):
+    env, _, host, _ = shared
+    env.update(FI_AGENT_CAPTURE_CONTENT="", FI_HERMES_CAPTURE_CONTENT="false")
+    assert not resolve(env.get, host=host)["capture_content"]
+
+
+@pytest.mark.parametrize("value,allowed", [("No", False), ("OFF", False), ("maybe", False), ("Yes", True), ("", True)])
+def test_the_kill_switch_reads_every_spelling(shared, monkeypatch, value, allowed):
+    env, _, host, _ = shared
+    c = resolve(env.get, host=host)
+    monkeypatch.setenv("FI_AGENT_ENABLED", value)
+    assert permitted(c) is allowed
 
 
 def test_project_cannot_exfiltrate_or_raise_capture(shared):

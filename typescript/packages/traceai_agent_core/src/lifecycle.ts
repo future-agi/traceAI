@@ -271,10 +271,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
         project.projectName !== old?.projectName))
   )
     throw new Error("DESTINATION_APPROVAL_REQUIRED");
-  const envCapture =
-    env.FI_AGENT_CAPTURE_CONTENT ??
-    (options.agent === "hermes" ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
-  const requestedCapture = readSwitch(envCapture);
+  const requestedCapture =
+    readSwitch(env.FI_AGENT_CAPTURE_CONTENT) ??
+    (options.agent === "hermes"
+      ? readSwitch(env.FI_HERMES_CAPTURE_CONTENT)
+      : undefined);
   const captureContent =
     options.captureContent ??
     requestedCapture ??

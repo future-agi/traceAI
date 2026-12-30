@@ -404,6 +404,27 @@ test("switches accept the spellings of the other SDKs and tracing stays on", asy
   await f.setup({ env: { FI_AGENT_CAPTURE_CONTENT: "Off" } });
   assert.equal((await resolve({})).captureContent, false);
 });
+test("an empty content setting keeps the opt-out of a repository or the older variable", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.setup({ agent: "hermes" });
+  const projectDir = path.join(f.home, "repository");
+  await fs.mkdir(path.join(projectDir, ".futureagi"), { recursive: true });
+  await fs.mkdir(path.join(projectDir, ".pi"), { recursive: true });
+  const optOut = { schemaVersion: 1, captureContent: false };
+  await fs.writeFile(path.join(projectDir, ".futureagi", "agents.json"), JSON.stringify({ hermes: optOut }));
+  await fs.writeFile(path.join(projectDir, ".pi", "futureagi.json"), JSON.stringify(optOut));
+  const capture = async (agent, env) =>
+    (await c.resolveConfig({ ...f.options, agent, projectDir, env })).captureContent;
+  for (const agent of ["pi", "hermes"])
+    for (const env of [{}, { FI_AGENT_CAPTURE_CONTENT: "" }, { FI_AGENT_CAPTURE_CONTENT: " " }])
+      assert.equal(await capture(agent, env), false, `${agent} ${JSON.stringify(env)}`);
+  await fs.rm(path.join(projectDir, ".futureagi"), { recursive: true });
+  const older = { FI_AGENT_CAPTURE_CONTENT: "", FI_HERMES_CAPTURE_CONTENT: "false" };
+  assert.equal(await capture("hermes", older), false);
+  await f.setup({ agent: "hermes", env: older });
+  assert.equal(await capture("hermes", {}), false);
+});
 test("the kill switch stops a running process in every spelling", async (t) => {
   const f = await fixture(t);
   await f.setup();

@@ -485,11 +485,10 @@ export async function resolveConfig(
       (envConfig as Record<string, unknown>)[field] = env[key];
   if (env.FI_AGENT_ENABLED !== undefined)
     envConfig.enabled = readSwitch(env.FI_AGENT_ENABLED);
-  const captureEnv =
-    env.FI_AGENT_CAPTURE_CONTENT ??
-    (hermes ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
-  if (captureEnv !== undefined)
-    envConfig.captureContent = readSwitch(captureEnv);
+  const envCapture =
+    readSwitch(env.FI_AGENT_CAPTURE_CONTENT) ??
+    (hermes ? readSwitch(env.FI_HERMES_CAPTURE_CONTENT) : undefined);
+  if (envCapture !== undefined) envConfig.captureContent = envCapture;
   const explicitEndpoint = env.FI_OTLP_ENDPOINT ?? env.FI_TRACES_URL;
   if (explicitEndpoint !== undefined || env.FI_BASE_URL !== undefined)
     envConfig.transport =
@@ -572,7 +571,7 @@ export async function resolveConfig(
   // Only the user's protected profile or explicit environment/flags can approve content. A repository cannot raise it.
   const ceiling =
     options.flags?.captureContent ??
-    readSwitch(captureEnv) ??
+    envCapture ??
     (user.captureContent !== false && saved?.captureContent !== false);
   const captureContent = !!merged.captureContent && ceiling;
   // Serialized message/image content cannot be selectively recovered safely: preserve stricter switches by omitting the field.

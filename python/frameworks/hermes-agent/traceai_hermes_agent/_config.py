@@ -59,6 +59,14 @@ def boolean(value: Any, default: bool = False) -> bool:
     raise ValueError("INVALID_BOOLEAN")
 
 
+def hide_switch(value: Any, default: bool = False) -> bool:
+    """A hide switch with an unknown value hides."""
+    try:
+        return boolean(value, default)
+    except ValueError:
+        return True
+
+
 def endpoint(value: str) -> str:
     u = urlsplit(value)
     if (u.scheme != "https" and not (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1", "::1"})
@@ -176,8 +184,10 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     trusted_project = get("FI_PROJECT_NAME") or user.get("projectName") or trusted_saved.get("projectName", "hermes-agent")
     approved = (bool(saved_approval and project_approved)
                 or (profile_id == trusted_profile_id and url == trusted_url and project_name == trusted_project)) if api and secret else saved_approval
-    capture_env = get("FI_AGENT_CAPTURE_CONTENT")
-    legacy_capture = get("FI_HERMES_CAPTURE_CONTENT")
+    # An empty variable counts as unset, so it cannot override a repository opt-out.
+    capture_env, legacy_capture = (
+        value if value and value.strip() else None
+        for value in (get("FI_AGENT_CAPTURE_CONTENT"), get("FI_HERMES_CAPTURE_CONTENT")))
     # Privacy consent comes only from the host, an approved protected profile or
     # explicit environment settings, never from the repository's mere existence.
     ceiling = boolean(capture_env, boolean(legacy_capture, (user.get("captureContent", saved.get("captureContent", False)) and saved.get("captureContent", True))))
@@ -187,8 +197,8 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     manifest = read_json(config_dir / "installation.json")
     enabled = boolean(get("FI_AGENT_ENABLED"), merged.get("enabled", False)) and approved
     enabled = enabled and not manifest.get("disabled", {}).get("hermes", False)
-    hide_inputs = not capture or any(boolean(get(k)) for k in ("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES", "FI_HIDE_INPUT_IMAGES"))
-    hide_outputs = not capture or any(boolean(get(k)) for k in ("FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"))
+    hide_inputs = not capture or any(hide_switch(get(k)) for k in ("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES", "FI_HIDE_INPUT_IMAGES"))
+    hide_outputs = not capture or any(hide_switch(get(k)) for k in ("FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"))
     api, secret = api or saved.get("apiKey"), secret or saved.get("secretKey")
     for value in (api, secret):
         if value is not None:
@@ -205,7 +215,7 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
                 endpoint=url, project_name=project_name, capture_content=capture,
                 max_chars=max(256, min(20000, int(get("FI_HERMES_MAX_CHARS") or 20000))),
                 hide_inputs=hide_inputs, hide_outputs=hide_outputs,
-                hide_errors=not capture or boolean(get("FI_HIDE_ERROR_DETAILS"), hide_inputs or hide_outputs),
+                hide_errors=not capture or hide_switch(get("FI_HIDE_ERROR_DETAILS"), hide_inputs or hide_outputs),
                 user_id=get("FI_USER_ID") or merged.get("userId") or saved.get("userId"),
                 manifest=config_dir / "installation.json", state=state_dir / ("hermes-" + diagnostic_binding + ".json"),
                 diagnostic_binding=diagnostic_binding,
@@ -215,7 +225,7 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
 def permitted(config: dict) -> bool:
     """Fence pending batches too. Never re-resolve their destination/credentials."""
     try:
-        if os.environ.get("FI_AGENT_ENABLED") in {"false", "0"}:
+        if not boolean(os.environ.get("FI_AGENT_ENABLED"), True):
             return False
         manifest = read_json(config["manifest"])
         user = read_json(config["user_file"], private=False)
