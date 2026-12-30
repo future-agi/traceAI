@@ -232,6 +232,22 @@ def _record_output_value(span: Span, output: Any) -> None:
         span.set_attribute(PydanticAIAttributes.OUTPUT_MIME_TYPE, "text/plain")
 
 
+def _agent_instructions(agent: Any) -> str:
+    """The instructions the agent was given as text. One that a function returns is not known before the run."""
+    instructions = getattr(agent, "instructions", None)
+    if callable(instructions):
+        # The decorator that adds an instruction. The SDK keeps the instructions themselves in this field.
+        instructions = getattr(agent, "_instructions", None)
+    texts = []
+    for item in instructions if isinstance(instructions, (list, tuple)) else [instructions]:
+        # Newer SDKs keep an item with its source, and an item can be a part with a text.
+        item = getattr(item, "instruction", item)
+        text = getattr(item, "content", item)
+        if isinstance(text, str) and text:
+            texts.append(text)
+    return "\n\n".join(texts)
+
+
 def _run_attributes(
     agent: Any, args: tuple, kwargs: dict, method_name: str
 ) -> Dict[str, Any]:
@@ -271,16 +287,9 @@ def _run_attributes(
         attributes[PydanticAIAttributes.MODEL_PROVIDER] = model_info["model_provider"]
 
     # Add instructions if available
-    instructions = getattr(agent, "instructions", None)
+    instructions = _agent_instructions(agent)
     if instructions:
-        if callable(instructions):
-            try:
-                instr_str = str(instructions)
-            except Exception:
-                instr_str = "<dynamic>"
-        else:
-            instr_str = safe_serialize(instructions, 500)
-        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = instr_str
+        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = safe_serialize(instructions, 500)
 
     # Add result type info
     result_type = (

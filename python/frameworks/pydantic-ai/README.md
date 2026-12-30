@@ -308,7 +308,7 @@ except Exception as e:
 | `pydantic_ai.run.is_structured` | Whether output is structured |
 | `pydantic_ai.run.message_history_length` | Number of messages in history |
 | `pydantic_ai.agent.name` | Agent name (if set) |
-| `pydantic_ai.agent.instructions` | Agent instructions |
+| `pydantic_ai.agent.instructions` | Instructions given to the agent as text (the first 500 characters), without those that a function returns |
 | `pydantic_ai.agent.result_type` | Expected result type |
 | `gen_ai.request.model` | Model name |
 | `gen_ai.system` | Model provider |

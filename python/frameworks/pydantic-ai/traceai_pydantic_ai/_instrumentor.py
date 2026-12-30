@@ -384,10 +384,6 @@ def _stream_attributes(agent, args, kwargs):
     attributes = _run_attributes(agent, args, kwargs, "run_stream")
     # The framework's own kind for streamed runs is unchanged.
     attributes[PydanticAIAttributes.SPAN_KIND] = PydanticAISpanKind.STREAM.value
-    if not isinstance(getattr(agent, "instructions", None), str):
-        # Current SDKs expose instructions as a decorator method; its text is
-        # the agent's repr (including its model), not the instructions.
-        attributes.pop(PydanticAIAttributes.AGENT_INSTRUCTIONS, None)
     return attributes
 
 
