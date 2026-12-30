@@ -459,24 +459,19 @@ func (s *spanSanitizer) registered() []string {
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
 // Its name is not a credential marker only while it is still the exact value
 // the agent wrote (*s.session), or that value cut by the provider's
-// value-length limit. An id that holds a known secret or a credential shape
-// becomes a marker of its own (see identifierMarker), and a cut value takes the
-// same fail-closed text path as any other cut attribute. Any other value
-// reports false, and the name rule applies.
+// value-length limit. Known secrets and credential shapes in it are redacted,
+// and a cut value takes the same fail-closed text path as any other cut
+// attribute. Any other value reports false, and the name rule applies.
 func (s *spanSanitizer) sessionID(value string) (string, bool) {
-	whole := value == *s.session
-	if !whole && !(s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value)) {
-		return "", false
-	}
-	if marker, ok := s.marked(value); ok {
-		return marker, true
-	}
-	if whole {
+	switch {
+	case value == *s.session:
 		return s.text("", value), true
+	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
+		s.spend(1, len(value), 0)
+		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
+		return sanitize(value, s.config.TraceConfig).(string), true
 	}
-	s.spend(1, len(value), 0)
-	value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
-	return sanitize(value, s.config.TraceConfig).(string), true
+	return "", false
 }
 
 // walk is the catalog walk of one attribute object, in the fail-closed media

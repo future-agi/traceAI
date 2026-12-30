@@ -70,11 +70,17 @@ func (s *spanSanitizer) marked(id string) (string, bool) {
 // identifier decides for the attributes that Future AGI groups spans by. It reports false when the attribute is read like any
 // other one.
 func (s *spanSanitizer) identifier(key, id string) (string, bool) {
-	switch {
-	case key == "session.id" && s.session != nil:
-		return s.sessionID(id)
-	case identifierName(key):
+	if identifierName(key) {
 		return s.marked(id)
 	}
-	return "", false
+	if key != "session.id" || s.session == nil {
+		return "", false
+	}
+	value, own := s.sessionID(id)
+	if own {
+		if marker, ok := s.marked(id); ok {
+			return marker, true
+		}
+	}
+	return value, own
 }
