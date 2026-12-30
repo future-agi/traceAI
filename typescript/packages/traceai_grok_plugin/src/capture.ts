@@ -133,7 +133,7 @@ function openPrompts(state: State, event: GrokEvent): GrokEvent[] {
 export type Guard = (
   statePath: string,
   event: GrokEvent,
-) => (step: "claimed" | "sending" | "done") => void;
+) => (step: "claimed" | "sending" | "sent" | "done") => void;
 export async function capture(
   event: GrokEvent,
   config: ResolvedConfig,
@@ -215,7 +215,7 @@ export async function finishTurn(
   statePath: string,
   event: GrokEvent,
   config: ResolvedConfig,
-  hook: { pid: number; sending: boolean },
+  hook: { pid: number; step?: string },
 ): Promise<void> {
   if (dirname(statePath) !== directory(config)) return;
   takenOver = { statePath, event };
@@ -226,8 +226,8 @@ export async function finishTurn(
     const rest = { ...state, working: othersWork(state, hook.pid) };
     // A hook that was stopped while it sent may have delivered its turn, so that turn is not sent
     // again and counts as lost. Of a turn that it was still preparing, nothing was sent.
-    lost = hook.sending && own.length > 0;
-    return lost
+    lost = hook.step === "sending" && own.length > 0;
+    return lost || hook.step === "sent"
       ? withoutPrompts(rest, own)
       : { ...rest, claimed: state.claimed.filter((id) => !own.includes(id)) };
   });
@@ -468,6 +468,7 @@ async function exportCompleted(
             : (active.terminal ?? { ...event, outcome: "incomplete" }),
         );
       await tracer.flush();
+      tell?.("sent");
       claimedTurn = undefined;
       await tracer.shutdown();
       for (const e of events) exportedEvents.add(JSON.stringify(e));

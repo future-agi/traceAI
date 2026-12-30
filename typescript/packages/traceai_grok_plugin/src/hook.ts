@@ -74,7 +74,7 @@ export async function main(): Promise<void> {
       finishing
         ? finishTurn(value.statePath, event, config, {
             pid: value.pid,
-            sending: process.argv[3] === "sending",
+            step: process.argv[3],
           })
         : capture(event, config, guard(cwd))
     ).catch(async (error) => {

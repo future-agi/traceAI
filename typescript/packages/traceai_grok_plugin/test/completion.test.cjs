@@ -132,7 +132,7 @@ test("a finished turn leaves the next prompt of the same session alone", { timeo
   const { statePath, event } = await stoppedHook(f);
   await capture({ ...f.event("UserPromptSubmit"), promptId: "next", time: event.time + 1 }, f.config);
   await f.complete();
-  await finishTurn(statePath, event, f.config, { pid: 1, sending: false });
+  await finishTurn(statePath, event, f.config, { pid: 1 });
   assert.equal(f.spans.filter((s) => !s.parentSpanId).length, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).claimed, ["prompt"]);
 });
@@ -142,13 +142,26 @@ test("a turn that the stopped hook had claimed and not begun to send is still se
   await f.complete();
   const { statePath, event } = await stoppedHook(f);
   await core.updateJson(statePath, (state) => ({ ...state, claimed: ["prompt"], working: { prompt: 4242 } }));
-  await finishTurn(statePath, event, f.config, { pid: 1, sending: true });
+  await finishTurn(statePath, event, f.config, { pid: 1, step: "sending" });
   assert.equal(f.spans.length, 0, "another hook still works on it");
-  await finishTurn(statePath, event, f.config, { pid: 4242, sending: false });
+  await finishTurn(statePath, event, f.config, { pid: 4242, step: "claimed" });
   assert.equal(f.spans.length, 2);
-  await finishTurn(statePath, event, f.config, { pid: 4242, sending: false });
+  await finishTurn(statePath, event, f.config, { pid: 4242, step: "claimed" });
   assert.equal(f.spans.length, 2);
   assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).working, {});
+});
+
+test("a turn that the stopped hook had sent is neither sent again nor counted as lost", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  await f.complete();
+  const { statePath, event } = await stoppedHook(f);
+  const claim = (state) => ({ ...state, claimed: ["prompt"], working: { prompt: 4242 } });
+  await core.updateJson(statePath, claim);
+  await finishTurn(statePath, event, f.config, { pid: 4242, step: "sent" });
+  assert.equal(f.spans.length, 0);
+  await core.updateJson(statePath, claim);
+  await assert.rejects(finishTurn(statePath, event, f.config, { pid: 4242, step: "sending" }), /TIMEOUT/);
+  assert.equal(f.spans.length, 0);
 });
 
 test("a hook that Grok stops while it prepares the export hands its claimed turn over", { timeout: 20000 }, async (t) => {
