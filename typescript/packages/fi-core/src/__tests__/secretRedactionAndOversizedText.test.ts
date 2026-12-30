@@ -162,6 +162,43 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     }
   });
 
+  it("leaves names, links and paths that start like a key unchanged", () => {
+    const { unchanged_texts: texts } = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
+      unchanged_texts: Array<string | string[]>;
+    };
+    expect(texts.length).toBeGreaterThan(20);
+    for (const stored of texts) {
+      const text = [stored].flat().join(""); // a text that key scanners stop at is stored in parts
+      for (const value of [
+        text,
+        `See ${text}, then continue.`,
+        JSON.stringify({ link: text, next: `line\n${text}` }),
+      ]) {
+        expect(redactSecretsInString(value)).toBe(value);
+      }
+    }
+  });
+
+  it("finds a model provider key in the places errors put it", () => {
+    const { vectors } = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
+      vectors: Array<{ name: string; parts: string[] }>;
+    };
+    const names = /^(groq|xai|hugging_face|replicate|cerebras|fireworks|perplexity|together|voyage)_/;
+    const keys = vectors.filter(({ name }) => names.test(name)).map(({ parts }) => parts.join(""));
+    expect(keys).toHaveLength(9);
+    for (const key of keys) {
+      for (const text of [
+        `Incorrect API key provided: ${key}.`,
+        `Invalid key '${key}' (401)`,
+        JSON.stringify({ error: `bad key\n${key}` }),
+        `https://api.example.com/v1?api_key=${key}&x=1`,
+        `export PROVIDER_KEY=${key}`,
+      ]) {
+        expect(redactSecretsInString(text)).toBe(text.replace(key, "<API_KEY>"));
+      }
+    }
+  });
+
   it("emits default-visible console.warn on oversized image, unscannable, and text paths", () => {
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
     try {
