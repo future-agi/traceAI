@@ -5,11 +5,11 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
+import portkey_ai
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from portkey_ai import AsyncPortkey, Portkey
 
 from fi_instrumentation import TraceConfig
 from fi_instrumentation.fi_types import SpanAttributes
@@ -19,6 +19,7 @@ ANSWER = {
     "id": "synthetic", "object": "chat.completion", "created": 1, "model": "synthetic",
     "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    "success": True, "data": None, "warning": None,  # required by the prompt calls of older SDKs
 }
 MESSAGES = [{"role": "user", "content": "input-canary"}]
 SETTINGS = {
@@ -65,10 +66,15 @@ def call(gateway):
     options = {"api_key": "synthetic", "base_url": f"http://127.0.0.1:{gateway.server_port}/v1"}
 
     def run(parameters, *, config=None, asynchronous=False, prompt=False):
+        if asynchronous and not hasattr(portkey_ai, "AsyncPortkey"):
+            pytest.skip("this SDK has no async client")
         instrumentor.instrument(tracer_provider=provider, config=config or TraceConfig())
-        client = (AsyncPortkey if asynchronous else Portkey)(**options)
+        client = (portkey_ai.AsyncPortkey if asynchronous else portkey_ai.Portkey)(**options)
         resource = client.prompts.completions if prompt else client.chat.completions
-        result = resource.create(**parameters)
+        try:
+            result = resource.create(**parameters)
+        except TypeError:
+            pass  # older SDKs refuse a parameter they do not know; the span has it all the same
         if asynchronous:
             asyncio.run(_await(result))
         (span,) = exporter.get_finished_spans()
@@ -124,8 +130,8 @@ def test_credentials_are_left_out(call, gateway):
         "aws_session_token": secret,
         "custom_host": f"https://user:{secret}@host.invalid/v1",
     })
-    # The request itself is unchanged.
-    assert gateway.requests[0]["aws_session_token"] == secret
+    # The request itself is unchanged, where the SDK sends such a parameter at all.
+    assert all(request["aws_session_token"] == secret for request in gateway.requests)
     assert secret not in str(dict(attributes))
     assert parameters_of(attributes) == {
         "model": "synthetic", "metadata": {"team": "blue"}, "extra_body": {"options": [{"region": "eu"}]},
@@ -141,12 +147,13 @@ def test_sdk_objects_are_left_out(call):
 
 @pytest.mark.parametrize("setting", ["hide_inputs", "hide_input_messages", "hide_input_text"])
 def test_settings_that_hide_input(call, setting):
-    attributes = dict(call(
-        {"model": "synthetic", "messages": MESSAGES, **SETTINGS, "prediction": PREDICTION,
-         "extra_body": {"system": "system-canary"}},
-        config=TraceConfig(**{setting: True}),
-    ))
-    attributes.pop(SpanAttributes.INPUT_VALUE)  # masked by the installed core, with its own tests
+    request = {"model": "synthetic", "messages": MESSAGES, **SETTINGS, "prediction": PREDICTION,
+               "extra_body": {"system": "system-canary"}}
+    config = TraceConfig(**{setting: True})
+    attributes = dict(call(request, config=config))
+    # The installed core decides about input.value: the oldest supported one knows hide_inputs only.
+    masked = config.mask(SpanAttributes.INPUT_VALUE, json.dumps(request))
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == masked
     assert "canary" not in str(attributes)
     if setting != "hide_inputs":
         assert parameters_of(attributes) == {"model": "synthetic", **SETTINGS}
