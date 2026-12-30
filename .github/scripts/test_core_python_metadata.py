@@ -59,6 +59,11 @@ class CorePythonMetadataTests(unittest.TestCase):
         )
         self.assertEqual(minors, list(range(10, 16)))
 
+    def test_wrapt_range_excludes_wrapt_2(self):
+        # Published integrations have no wrapt range of their own and pass
+        # `module=`, which wrapt 2 renamed to `target=`.
+        self.assertRegex(self.poetry["dependencies"]["wrapt"], r"^>=1\.\d+(\.\d+)?,<2$")
+
     def test_lockfile_python_range_matches_distribution(self):
         lock = tomllib.loads((CORE / "poetry.lock").read_text())
         self.assertEqual(
