@@ -55,11 +55,13 @@ public final class KeyTransport {
     public static final class Target {
         private final String scheme, host, path;
         private final int port;
-        private final boolean plaintext, loopback;
-        Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback) {
-            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback;
+        private final boolean plaintext, loopback, futureAgi;
+        Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback, boolean futureAgi) {
+            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback; this.futureAgi = futureAgi;
         }
         public boolean plaintext() { return plaintext; }
+        /** Whether the host is one of Future AGI, which accepts the API key only together with the secret key. */
+        boolean futureAgi() { return futureAgi; }
         /** The endpoint for {@code suffix} (starting with "/"), on exactly the approved host. */
         public URI endpoint(String suffix) {
             try { return new URI(scheme + "://" + host + (port < 0 ? "" : ":" + port) + path + suffix); }
@@ -71,7 +73,7 @@ public final class KeyTransport {
      * Decides whether keys may be sent to {@code url}.
      *
      * @param url the target as written
-     * @param completePair true only when both halves of the key pair are present
+     * @param completePair false refuses every target; a caller that passes true for the API key alone sends only when {@link Target#futureAgi} is false
      * @param settings the settings to read FI_ALLOW_INSECURE_HTTP from (normally the environment); may be null
      * @param explicitInsecure the explicit option form of FI_ALLOW_INSECURE_HTTP=1; it comes before the setting
      * @throws Refused when the target may not receive keys
@@ -152,7 +154,7 @@ public final class KeyTransport {
         }
         String host = written.indexOf(':') >= 0 ? "[" + written + "]" : written;
         String path = parsed.getRawPath() == null ? "" : parsed.getRawPath().replaceAll("/+$", "");
-        return new Target(tls ? "https" : "http", host, port, path, !tls, loopback);
+        return new Target(tls ? "https" : "http", host, port, path, !tls, loopback, futureAgi);
     }
 
     private static void warnOnce(String message) {

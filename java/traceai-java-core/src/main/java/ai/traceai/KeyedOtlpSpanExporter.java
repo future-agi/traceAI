@@ -49,7 +49,7 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
         this.client = KeyTransport.client(target, TIMEOUT, executor);
         headers.put("Content-Type", "application/x-protobuf");
         headers.put("X-Api-Key", apiKey);
-        headers.put("X-Secret-Key", secretKey);
+        if (secretKey != null) headers.put("X-Secret-Key", secretKey);
         headers.put("fi-project-name", projectName);
         headers.put("User-Agent", userAgent());
     }
