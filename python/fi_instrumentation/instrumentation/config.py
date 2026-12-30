@@ -543,8 +543,9 @@ class TraceConfig:
         if resolved is None:
             return None
         if self.hide_input_images and _is_input_message_content(key):
-            # Some packages record a list of content parts as one value.
-            resolved = without_images(resolved, REDACTED_VALUE)
+            # Some packages record a list of content parts as one value. Embedded images of any size go
+            # first and by the rule of the image cap, then the parts that name an image by its address.
+            resolved = without_images(cap_base64_images(resolved, 0, REDACTED_VALUE), REDACTED_VALUE)
         # Image policy still applies to every retained value. Only the PII pass
         # exempts correlation identifier fields (#195); metadata stays redacted.
         return self.redact_value(
@@ -630,7 +631,7 @@ class TraceConfig:
 
 def _is_input_message_content(key: str) -> bool:
     messages = SpanAttributes.GEN_AI_INPUT_MESSAGES
-    return key == messages or (messages in key and MessageAttributes.MESSAGE_CONTENT in key)
+    return key == messages or (key.startswith(messages) and key.endswith(f".{MessageAttributes.MESSAGE_CONTENT}"))
 
 
 def _is_image_key(key: str) -> bool:
