@@ -398,6 +398,26 @@ describe("traces in which only the root names the contact", () => {
         expect(traces.every(spans => spans.length === 4)).toBe(true);
         if (when === contactOn[0]) expect(traces).toHaveLength(expectedKept.length);
       });
+
+      test.each([0.5, 1])("the sampler gives a descendant the contact's bucket or none, rate %s", async rate => {
+        for (const spans of byTrace(await run({ sampler: new ContactSampler({ rate }) }))) {
+          const root = spans.find(span => span.name === "root") as ReadableSpan;
+          const bucket = contactSampleBucket(String(root.attributes[DEFAULT_CONTACT_ATTRIBUTE]));
+          // FITracer does not show the parent's attributes to a sampler.
+          const expected = name === "an FITracer" ? undefined : bucket;
+          expect(spans.filter(span => span !== root).map(span => span.attributes[SAMPLE_BUCKET_ATTRIBUTE])).toEqual([expected, expected, expected]);
+        }
+      });
+
+      test.each([0.5, 1])("the filter behind a sampler of rate %s keeps or drops whole traces", async rate => {
+        const kept: ReadableSpan[] = [];
+        const collect = { onStart() {}, onEnd: (span: ReadableSpan) => { kept.push(span); }, forceFlush: async () => {}, shutdown: async () => {} };
+        await run({ sampler: new ContactSampler({ rate }), processors: [new ContactFilteringSpanProcessor({ delegate: collect, rate: 0.5 })] });
+        const traces = byTrace(kept);
+        expect(traces.length).toBeGreaterThan(0);
+        expect(traces.every(spans => spans.length === 4)).toBe(true);
+        if (when === contactOn[0] || rate === 1) expect(traces).toHaveLength(expectedKept.length);
+      });
     });
   });
 

@@ -200,6 +200,13 @@ export class ContactSampler implements Sampler {
     let bucket: number | undefined;
     if (contactId !== undefined) {
       bucket = contactSampleBucket(contactId, this.salt);
+    } else if (parentDecides) {
+      // Without a readable parent (FITracer's wrapper hides the attributes) the span gets no
+      // bucket: one of the trace ID would contradict the parent's for a filter behind this.
+      const parent = (trace.getSpan(context) as { attributes?: Attributes } | undefined)?.attributes;
+      const parentContact = normalizeContactValue(parent?.[this.contactAttribute]);
+      const parentBucket = parentContact === undefined ? parent?.[SAMPLE_BUCKET_ATTRIBUTE] : contactSampleBucket(parentContact, this.salt);
+      bucket = isValidBucket(parentBucket) ? parentBucket : undefined;
     } else if (this.fallbackToTraceId && traceId) {
       bucket = contactSampleBucket(traceId, this.salt);
     }
@@ -211,10 +218,6 @@ export class ContactSampler implements Sampler {
       kept = false;
     } else if (parentDecides) {
       kept = (parentSpanCtx.traceFlags & TraceFlags.SAMPLED) !== 0;
-      const parentBucket = (trace.getSpan(context) as { attributes?: Attributes } | undefined)?.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
-      if (isValidBucket(parentBucket)) {
-        bucket = parentBucket;
-      }
     } else if (bucket !== undefined) {
       kept = bucket < this.threshold;
     }
