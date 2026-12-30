@@ -2,6 +2,7 @@
 require_relative 'codec'
 require_relative 'secrets'
 require_relative 'privacy_catalog'
+require_relative 'credential_text'
 require_relative 'projection'
 require_relative 'sampling'
 module TraceAI
@@ -19,6 +20,7 @@ module TraceAI
       TOOL_ARGUMENT_SWITCHES = %w[hide_inputs hide_input_text hide_input_messages].freeze
       TOOL_RESULT_SWITCHES = %w[hide_outputs hide_output_text hide_output_messages].freeze
       SESSION_ID = 'session.id'
+      IDENTIFIERS = [SESSION_ID, 'user.id', 'gen_ai.conversation.id', 'conversation.id'].freeze
       # Unlike other protected families, usage permits application-defined suffixes.
       # Only these literal schema keys are recoverable without a working registry.
       FALLBACK_USAGE_KEYS = %w[input_tokens output_tokens total_tokens provider_total_tokens
@@ -84,7 +86,7 @@ module TraceAI
       def secrets(headers, configured = [])
         values = configured.select { |v| Codec.type(v) == String }
         headers.each do |k, v|
-          next unless Codec.type(k) == String && Codec.type(v) == String && credential?(k)
+          next unless Codec.type(k) == String && Codec.type(v) == String && named_credential?(k, v)
           values << v
           values << v.sub(/\A\S+\s+/, '') if leaf(k).end_with?('authorization')
         end
@@ -101,19 +103,22 @@ module TraceAI
         headers.each do |name, value|
           next unless Codec.type(name) == String && Codec.type(value) == String
           key = name.downcase
-          next unless credential?(key)
+          next unless named_credential?(key, value)
           bare = leaf(key).end_with?('authorization') ? value.sub(/\A\S+\s+/, '') : value
           next if session_id && (value == session_id || bare == session_id)
           Auto.register_secret(value)
           Auto.register_secret(bare) if leaf(key).end_with?('authorization')
         end
         query_parts(url)[2].each do |_, equals, raw_value, name, decoded|
-          next if equals.empty? || !query_credential?(name)
+          next if equals.empty? || !learned?(name, decoded)
           next if session_id && (raw_value == session_id || decoded == session_id)
           Auto.register_secret(raw_value)
           Auto.register_secret(decoded)
         end
       end
+      # Whether a value of a request is remembered as a secret. Under a word such as pass or pin only a value that is a
+      # credential is: an answer in {"pass": "The answer is right."} must not be hidden everywhere after it.
+      def learned?(name, value) = SIGNED.include?(normalize(name)) || named_credential?(name, value)
       # Only call for bodies/fields the wire layer has already parsed. Match the
       # codec's larger input bounds, not the export sanitizer's smaller budget:
       # every credential in an accepted body must protect unrelated later spans.
@@ -228,7 +233,7 @@ module TraceAI
           next if candidate.nil? || candidate.empty?
           state[:work_budget] -= candidate.bytesize
           v = candidate.ascii_only? ? candidate : candidate.encode('UTF-8', invalid: :replace, undef: :replace)
-          next if v.bytesize < 8 || v == REDACTED || OMISSION.match?(v)
+          next if v.bytesize < 8 || v == REDACTED || OMISSION.match?(v) || !learned?(key_str, v)
           bare = is_auth ? v.sub(/\A\S+\s+/, '') : v
           next if session_id && (v == session_id || bare == session_id)
           unless state[:seen].key?(v)
@@ -544,7 +549,7 @@ module TraceAI
           end
         elsif klass == Array
           value.each { |item| observe_credentials(item, key, depth + 1, budget, session_id) }
-        elsif klass == String && key && credential?(key)
+        elsif klass == String && key && named_credential?(key, value)
           budget[1] -= value.bytesize
           raise Limit if budget[1] < 0
           return if session_id && value == session_id
@@ -556,9 +561,9 @@ module TraceAI
       # response it was given. Nested JSON strings never inherit it.
       # `hinted` says that `hints` already hold the media context of this value's own siblings, read from the attributes as
       # they came (before a hide setting replaced any of them), so the value is not indexed again.
-      # `attributes` says that the value is a span's attribute map (or an event's or link's), read by the pair rule as such.
-      # The result is BASE's: no sweep runs here (The sweep runs once, in `emit`, on what the export hands on).
-      def scrub(value, secrets = [], key = nil, depth = 0, budget = Budget.new, media = false, audio = false, hints = {}, framed = true, lossy: false, on_media: nil, policy: nil, hinted: false, attributes: false)
+      # `attributes` says that the value is a span's attribute map (or an event's or link's): each of them stands alone.
+      # `user` says that the value stands in a mapping beside a member that names a user.
+      def scrub(value, secrets = [], key = nil, depth = 0, budget = Budget.new, media = false, audio = false, hints = {}, framed = true, lossy: false, on_media: nil, policy: nil, hinted: false, attributes: false, user: false)
         secrets = normalized_secrets(secrets) if depth.zero?
         budget.spend
         raise Limit if depth > CATALOG['limits']['max_depth']
@@ -571,10 +576,15 @@ module TraceAI
         # the name rule only, as in the Node SDK. Registered secrets and
         # credential value shapes inside it are still scrubbed below, and every
         # other session-named key keeps the rule.
-        return REDACTED if credential?(path) && !(depth == 1 && path == SESSION_ID)
+        return REDACTED if named_credential?(path, value, user) && !(depth == 1 && path == SESSION_ID)
         klass = Codec.type(value)
+        if depth == 1 && klass == String && IDENTIFIERS.include?(path) && (marker = identifier_marker(value))
+          budget.spend(value.bytesize)
+          return marker
+        end
         if klass == Hash
           hints = index_hints(value, path, hints, budget) unless hinted
+          user = !attributes && CredentialRule.names_user?(value)
           # A provider-root logprob token skips only the key-name rule. Its
           # value still meets registered secrets and credential shapes, and a
           # masked token also masks its bytes, which spell the same text.
@@ -595,7 +605,7 @@ module TraceAI
               elsif token && Codec.type(k) == String && k == 'token'
                 clean_token
               else
-                scrub(v, secrets, child_path, depth + 1, budget, media, audio, hints, lossy: lossy, on_media: on_media, policy: policy)
+                scrub(v, secrets, child_path, depth + 1, budget, media, audio, hints, lossy: lossy, on_media: on_media, policy: policy, user: user)
               end
             # Keys that are one after scrubbing keep one key, in the first one's place, with the placeholder as its value.
             # Past the span's work bound every name is the placeholder: the last value written under it is the one kept.
@@ -609,30 +619,18 @@ module TraceAI
             on_media&.call
             return MEDIA['other_replacement']
           end
-          value.each_with_index.map { |v, i| scrub(v, secrets, path + '.' + i.to_s, depth + 1, budget, media, audio, hints, lossy: lossy, on_media: on_media, policy: policy) }
+          value.each_with_index.map { |v, i| scrub(v, secrets, path + '.' + i.to_s, depth + 1, budget, media, audio, hints, lossy: lossy, on_media: on_media, policy: policy, user: user) }
         elsif klass == String
           budget.spend(value.bytesize)
-          replacement = media_replacement(value, path, media, audio, hints, framed)
-          if !replacement && lossy && (lossy_media_path?(path) || lossy_base64?(value, path, hints)) && value != REDACTED && !OMISSION.match?(value)
-            replacement = MEDIA['other_replacement']
-          end
+          value = Config.utf8(value) # a stray byte costs that byte, not the span
+          replacement = string_media(value, path, media, audio, hints, lossy, framed)
           if replacement
             on_media&.call
             return replacement
           end
-          structured = false
-          if value.lstrip.start_with?('{', '[')
-            # Preserve S1's fail-closed policy for partial/malformed JSON strings.
-            parsed, duplicates = Codec.parse_members(value)
-            context = media_context(path, media, audio, hints)
-            cleaned = scrub(parsed, secrets, nil, depth + 1, budget, context[0], context[1], lossy: lossy, on_media: on_media)
-            # Each leaf string went through the pair rule on its own; the re-dumped JSON is not read by it again.
-            structured = [Hash, Array].include?(Codec.type(parsed))
-            # A repeated member name: the parser kept the last member, so the earlier one and its whole value were never
-            # scrubbed. The original text is not reused then, even when nothing kept changed; the checked copy is written.
-            value = Codec.generate(cleaned) if duplicates || cleaned != parsed
-          end
-          cleaned = clean_string(value, secrets, budget, framed, structured)
+          document = omit_document_media(value, path, depth, budget, media, audio, hints, lossy, on_media)
+          value = document if document
+          cleaned = clean_string(value, secrets, budget, framed, !document.nil?)
           on_media&.call if cleaned != value && cleaned.include?('<omitted:')
           cleaned
         elsif [Integer, Float, TrueClass, FalseClass, NilClass].include?(klass)
@@ -651,6 +649,73 @@ module TraceAI
         # value as a whole is the placeholder. In an attribute map each attribute is one exported value.
         raise unless depth.zero?
         attributes && Codec.type(value) == Hash ? scrub_attribute_map(value, secrets, media, audio, hints, framed, lossy, on_media) : REDACTED
+      end
+      # A session, user or conversation id that holds a key becomes a marker of its own, so that two sessions stay two sessions.
+      # nil for any other id.
+      def identifier_marker(value)
+        text = Config.utf8(value)
+        return if CredentialRule.shape_runs(CredentialRule.narrow(text)).empty?
+        require 'digest' # only here: such an id is rare, and the application's own version is loaded by then
+        "<redacted:#{::Digest::SHA256.hexdigest(text)[0, 12]}>"
+      rescue LoadError
+        REDACTED
+      end
+      # The omission of a string that is media as a whole, or nil.
+      def string_media(value, path, media, audio, hints, lossy, framed = true)
+        replacement = media_replacement(value, path, media, audio, hints, framed)
+        return replacement if replacement || !lossy || value == REDACTED || OMISSION.match?(value)
+        MEDIA['other_replacement'] if lossy_media_path?(path) || lossy_base64?(value, path, hints)
+      end
+      # Text that a second member of the same name could hold as media: the parser keeps only the last one.
+      MAYBE_MEDIA = %r{data:|base64|mime|media_type|audio|image|video|[A-Za-z0-9+/_-]{64}}i
+      # A string that is a JSON object or array, with the media of its members omitted. Without media it is the string itself,
+      # with its own spacing, numbers and order. nil when it is no JSON: it is then read as text, whatever it begins with.
+      def omit_document_media(value, path, depth, budget, media, audio, hints, lossy, on_media)
+        return nil unless value.lstrip.start_with?('{', '[')
+        parsed, duplicates = Codec.parse_members(value)
+        context = media_context(path, media, audio, hints)
+        cleaned = omit_media(parsed, '', depth + 1, budget, context[0], context[1], {}, lossy, on_media)
+        cleaned != parsed || (duplicates && MAYBE_MEDIA.match?(value)) ? Codec.generate(cleaned) : value
+      rescue Codec::ParserError
+        nil
+      end
+      # The media pass over a parsed document: as scrub decides it, and nothing else. Names and texts are read by
+      # CredentialRule, on the document as it is written.
+      def omit_media(value, path, depth, budget, media, audio, hints, lossy, on_media)
+        budget.spend
+        raise Codec::NestingError if depth > CATALOG['limits']['max_depth']
+        path_budget(path)
+        klass = Codec.type(value)
+        if klass == Hash
+          hints = index_hints(value, path, hints, budget)
+          value.to_h { |name, item| [name, omit_media(item, path.empty? ? name : path + '.' + name, depth + 1, budget, media, audio, hints, lossy, on_media)] }
+        elsif klass == Array
+          raise Limit if value.length > Budget::MAX_NODES
+          if !value.empty? && value.all? { |item| [Integer, Float, TrueClass, FalseClass].include?(Codec.type(item)) } &&
+             (media_context(path, media, audio, hints)[2] || (lossy && lossy_media_path?(path)))
+            on_media&.call
+            return MEDIA['other_replacement']
+          end
+          value.each_with_index.map { |item, index| omit_media(item, path + '.' + index.to_s, depth + 1, budget, media, audio, hints, lossy, on_media) }
+        elsif klass == String
+          budget.spend(value.bytesize)
+          replacement = string_media(value, path, media, audio, hints, lossy)
+          unless replacement
+            document = omit_document_media(value, path, depth, budget, media, audio, hints, lossy, on_media)
+            return document if document
+            edits = text_media_edits(value, budget, true)
+            return value if edits.empty?
+            # Media inside the value of a credential: the whole value is one placeholder.
+            replacement = CredentialRule.apply(value, edits.concat(CredentialRule.edits(value)))
+          end
+          on_media&.call
+          replacement
+        elsif klass != NilClass && (media_context(path, media, audio, hints)[2] || (lossy && lossy_media_path?(path)))
+          on_media&.call
+          MEDIA['other_replacement']
+        else
+          value
+        end
       end
       # An attribute map one of whose attributes holds a name past the depth budget: that attribute's value is the
       # placeholder, and the other attributes are scrubbed together (their sibling hints included) as usual.
@@ -675,11 +740,11 @@ module TraceAI
         end
         out
       end
-      # A logprob token's escaped-spelling edits (export_text, not final: the emit step still sweeps it), charged to the
+      # A logprob token's escaped-spelling edits (export_text), charged to the
       # response's budget. The token is the enclosing value: exhaustion makes it the placeholder, which masks its bytes.
       def escaped_token(text, secrets, budget)
         return text unless Codec.type(text) == String && text.include?('\\')
-        export_text(text, secrets, budget, final: false)
+        export_text(text, secrets, budget)
       rescue EscapedBudget
         REDACTED
       end
@@ -805,7 +870,7 @@ module TraceAI
             end
           elsif klass == Array
             node.each { |item| collect.call(item, key, depth + 1) }
-          elsif klass == String && key && credential?(key)
+          elsif klass == String && key && named_credential?(key, node)
             found << node
             found << node.sub(/\A\S+\s+/, '') if leaf(key).end_with?('authorization')
           end
@@ -999,18 +1064,14 @@ module TraceAI
       end
 
       # ---- the export's one emit step ----
-      # The sweep (sweep: a JSON-escaped '=' or ':' read as a pair separator) runs here only, once, on what the export hands
-      # on, after every export decision has read the BASE text: the media and credential-name decisions, the hide masks, the
-      # SDK's own value-length and count limits on captured text (capture keeps BASE text), the snapshot's fallbacks and the
-      # tracestate members' validity. The sweep only replaces spans of its input with the placeholder and never touches an
-      # omission marker, so what is emitted hides at least what BASE exports.
-
-      # The escaped spellings (PrivacyCatalog.export_text) are read here too, on the same final text as the sweep: exact
-      # registered secrets and the URL catalog's userinfo and sensitive query value edits, through one layer of JSON string
-      # escapes. `secrets` is the snapshot the export already took for the span (or value) and `budget` the Budget that
-      # scrubbed it: the read is charged to that budget, and the registry is never read again here. A string with no
-      # backslash is neither swept nor read. Budget exhaustion (EscapedBudget) makes the enclosing exported value the
-      # placeholder: one attribute of an attribute map, or the whole value otherwise (see emit).
+      # The escaped spellings (PrivacyCatalog.export_text) are read here only, once, on what the export hands on, after every
+      # export decision has read the BASE text: the media and credential-name decisions, the hide masks, the SDK's own
+      # value-length and count limits on captured text (capture keeps BASE text), the snapshot's fallbacks and the tracestate
+      # members' validity. They are the exact registered secrets and the media of URLs, through one layer of JSON string
+      # escapes; credentials in escaped text are read by CredentialRule before. `secrets` is the snapshot the export already took
+      # for the span (or value) and `budget` the Budget that scrubbed it: the read is charged to that budget, and the registry
+      # is never read again here. A string with no backslash is not read. Budget exhaustion (EscapedBudget) makes the enclosing
+      # exported value the placeholder: one attribute of an attribute map, or the whole value otherwise (see emit).
 
       # The parsed object or array when the string is a JSON document (read on the string that is emitted), else nil.
       def parsed_document(text) = parsed_document_members(text)&.first
@@ -1029,17 +1090,16 @@ module TraceAI
       def document?(text) = !parsed_document(text).nil?
 
       # One emitted string. A document has each of its logical strings (leaves and keys) read for escaped spellings before
-      # it is serialized again, and is then swept as a document; any other string gets its escaped-spelling edits and the
-      # sweep on the same text, written once (export_text). Exhaustion is raised to the enclosing value; any other failure
-      # gives the placeholder for this string, as before.
+      # it is serialized again; any other string is read as it is (export_text). Exhaustion is raised to the enclosing value;
+      # any other failure gives the placeholder for this string, as before.
       def emit_string(text, document = nil, secrets = [], budget = Budget.new)
-        # The sweep and the escaped spellings read backslashes only: a string without one is its own result.
+        # The escaped spellings read backslashes only: a string without one is its own result.
         return text unless text.include?('\\')
         found = document == false ? nil : parsed_document_members(text)
         return export_text(text, secrets, budget) unless found
         cleaned, changed = document_spelling(*found, text, secrets, budget)
-        # Only a document that changed or repeats a member name is serialized again: any other keeps its own spelling.
-        sweep(changed ? Codec.generate(cleaned) : text, true)
+        # Only a document that changed is serialized again: any other keeps its own spelling.
+        changed ? Codec.generate(cleaned) : text
       rescue EscapedBudget
         raise
       rescue StandardError
@@ -1047,18 +1107,29 @@ module TraceAI
       end
 
       # A parsed document's logical strings read by document_strings: the cleaned value, and whether the document is
-      # serialized again. It is when anything was rewritten, or when the text repeats a member name: the parser kept the
-      # last member, so the earlier one (the discarded member) and its whole value cannot be vouched for by the parsed
-      # value, and reusing the original text would keep them. The source is never patched; the parsed value is written.
-      def document_spelling(parsed, duplicates, _text, secrets, budget)
+      # serialized again. It is when anything was rewritten, or when the text repeats a member name and may hold a secret in
+      # escapes: the parser kept the last member, so the earlier one (the discarded member) and its whole value cannot be
+      # vouched for by the parsed value. The source is never patched; the parsed value is written.
+      def document_spelling(parsed, duplicates, text, secrets, budget)
         changed = [false]
         cleaned = document_strings(parsed, secrets, budget, 0, changed)
-        [cleaned, changed[0] || duplicates]
+        [cleaned, changed[0] || (duplicates && escaped_secret?(text, secrets))]
+      end
+      # Whether a registered secret stands in the text when its JSON escapes are undone, up to four layers.
+      ANY_ESCAPE = %r{\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])}
+      def escaped_secret?(text, secrets)
+        plain = normalized_secrets(secrets).plain
+        return false if plain.empty?
+        4.times do
+          text = text.gsub(ANY_ESCAPE) { |escape| Codec.string_escape(escape.b, 0).first || '' }
+          return true if plain.any? { |secret| text.include?(secret) }
+          break unless text.include?('\\')
+        end
+        false
       end
 
-      # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text, not
-      # final: the document is swept once, after serialization). A leaf that is itself a JSON document has its own leaves and
-      # keys read the same way. Keys are read before the collision check: two keys that become one keep one key, in the first
+      # The leaves and keys of a parsed document, each read on its own for its remaining literal escapes (export_text). A leaf
+      # that is itself a JSON document has its own leaves and keys read the same way. Keys are read before the collision check: two keys that become one keep one key, in the first
       # one's place, with the placeholder as its value. changed[0] is set when anything is rewritten. depth is the depth
       # inside one parsed document (Codec.parse already bounds it); a nested document starts its own.
       def document_strings(value, secrets, budget, depth, changed)
@@ -1073,12 +1144,12 @@ module TraceAI
             changed[0] = true
             return Codec.generate(cleaned)
           end
-          cleaned = export_text(value, secrets, budget, final: false)
+          cleaned = export_text(value, secrets, budget)
           changed[0] ||= cleaned != value
           cleaned
         elsif klass == Hash
           value.each_with_object({}) do |(k, v), out|
-            key = Codec.type(k) == String && k.include?('\\') ? export_text(k, secrets, budget, final: false) : k
+            key = Codec.type(k) == String && k.include?('\\') ? export_text(k, secrets, budget) : k
             changed[0] ||= key != k
             item = document_strings(v, secrets, budget, depth + 1, changed)
             if out.key?(key)
@@ -1314,7 +1385,7 @@ module TraceAI
           end
           base_state = state(field(record, :tracestate), secrets, budget)
           # every surface below goes through the emit step (emit, emit_state) as it is handed on, after the masks,
-          # the media decisions and the tracestate's BASE text: no decision reads swept text. The emit step reads the
+          # the media decisions and the tracestate's BASE text: no decision reads emitted text. The emit step reads the
           # span's snapshot of secrets (`secrets`, read once above) and is charged to the span's Budget; identity first.
           safe_name = emit(name, secrets, budget)
           safe_status = LocalStatus.new(copy.status.code, emit(status_text, secrets, budget))

@@ -64,9 +64,8 @@ class ValueShapeRedosTest < Minitest::Test
       'signature ending in underscore' => [sig_under, R],
       'preceded by dash' => ["x-#{plain}", "x-#{R}"],
       'preceded by dash, signature ending in dash' => ["x-#{sig_dash}", "x-#{R}"],
-      # A credential-named pair's value runs to its true end (the shared spec's pair rule); under any other name the
-      # shape alone is replaced and the text after it stays.
-      'in surrounding text' => ["token=#{plain}; next", "token=#{R}"],
+      # Under any name the shape alone is replaced and the text after it stays.
+      'in surrounding text' => ["token=#{plain}; next", "token=#{R}; next"],
       'in surrounding text, other name' => ["model=#{plain}; next", "model=#{R}; next"],
       'in prose, dash signature' => ["Authorization failed for #{sig_dash} today.", "Authorization failed for #{R} today."],
       'in quotes' => ["{\"t\":\"#{plain}\"}", "{\"t\":\"#{R}\"}"]
@@ -108,23 +107,20 @@ class ValueShapeRedosTest < Minitest::Test
     define_method("test_large_jwt_#{name}_after_bearer_replaced_whole") do
       token = send(maker)
       out = P.scrub("Bearer #{token}")
-      assert_equal "Bearer #{R}", out
-      refute_match(/eyJ|[A-Za-z0-9_-]{20}/, out.sub('Bearer', ''))
+      assert_equal R, out
     end
   end
 
   # --- Differential: SDK scrub vs the plain unbounded reference regex, in this Ruby's engine. ---
-  # The spec's leading \b is Python's over str: before 'eyJ' it holds when the previous character is not alphanumeric
-  # (str.isalnum) and not '_', so a combining mark (U+0301) before the token is a boundary, unlike Ruby's \b.
-  REFERENCE = /(?<![\p{L}\p{N}_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.freeze
+  # A token starts anywhere but after an ASCII letter, a digit or '_': an accented letter before it is a boundary too.
+  REFERENCE = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.freeze
   PIECES = ['eyJ', 'eyJaaaaaaaa', 'aaaaaaaa', '.', '-', '_', ' ', 'x'].freeze
 
   # The full scrubber also has a base64-omission pass that rewrites some of these strings, so the
-  # differential targets the value-shape step (VALUE_SHAPES via shape_gsub) alone.
-  JWT_SHAPE = P::VALUE_SHAPES.find { |shape| shape.source.start_with?('\\beyJ') }
-
-  def test_jwt_shape_found
-    refute_nil JWT_SHAPE
+  # differential targets the token step (CredentialRule.token_runs) alone.
+  def replace_tokens(text)
+    rule = TraceAI::Auto::CredentialRule
+    rule.apply(text, rule.token_runs(rule.narrow(text)).map { |start, stop| [start, stop, R] })
   end
 
   # Adversarial near-misses around valid tokens, all compared with the reference.
@@ -146,7 +142,7 @@ class ValueShapeRedosTest < Minitest::Test
       affixes.each do |pre|
         affixes.each do |post|
           text = pre + input + post
-          assert_equal text.gsub(REFERENCE, R), P.shape_gsub(JWT_SHAPE, text), text.inspect
+          assert_equal text.gsub(REFERENCE, R), replace_tokens(text), text.inspect
         end
       end
     end
@@ -156,7 +152,7 @@ class ValueShapeRedosTest < Minitest::Test
     ['é', 'É', 'ß', 'ж', '中', '٣', "\u0301", 'é-', '-é', "é\u00e9"].each do |mark|
       ['eyJaaaaaaaa.bbbbbbbb.cccccccc', 'xeyJaaaaaaaa.bbbbbbbb.cccccccc.eyJaaaaaaaa.bbbbbbbb.cccccccc'].each do |body|
         [mark + body, body + mark, mark + body + mark, "a.#{mark}#{body}"].each do |text|
-          assert_equal text.gsub(REFERENCE, R), P.shape_gsub(JWT_SHAPE, text), text.inspect
+          assert_equal text.gsub(REFERENCE, R), replace_tokens(text), text.inspect
         end
       end
     end
@@ -169,12 +165,12 @@ class ValueShapeRedosTest < Minitest::Test
     20_000.times do |round|
       input = Array.new(1 + rng.rand(24)) { PIECES[rng.rand(PIECES.length)] }.join
       expected = input.gsub(REFERENCE, R)
-      assert_equal expected, P.shape_gsub(JWT_SHAPE, input), "round #{round}: #{input.inspect}"
+      assert_equal expected, replace_tokens(input), "round #{round}: #{input.inspect}"
     end
     20_000.times do |round|
       input = Array.new(1 + rng.rand(24)) { MIXED[rng.rand(MIXED.length)] }.join
       expected = input.gsub(REFERENCE, R)
-      assert_equal expected, P.shape_gsub(JWT_SHAPE, input), "mixed round #{round}: #{input.inspect}"
+      assert_equal expected, replace_tokens(input), "mixed round #{round}: #{input.inspect}"
     end
   end
 
@@ -186,6 +182,6 @@ class ValueShapeRedosTest < Minitest::Test
     input = +''
     input << Array.new(40) { MIXED[rng.rand(MIXED.length)] }.join << 'eyJ-' * 3000 << big_payload_jwt << ' ' while input.length < LARGE
     input = input[0, LARGE]
-    assert_equal input.gsub(REFERENCE, R), P.shape_gsub(JWT_SHAPE, input)
+    assert_equal input.gsub(REFERENCE, R), replace_tokens(input)
   end
 end

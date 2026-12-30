@@ -14,10 +14,16 @@ class PrivacyCatalogTest < Minitest::Test
     end
   end
 
+  # The cases of privacy-fixtures.json whose result changed with the shared credential rule (credential-rule-fixtures.jsonl),
+  # with their new result. A case that is not listed here has the result of the bundle.
+  OLD_CASES = JSON.parse(File.read(File.join(__dir__, 'credential_rule_old_cases.json'), encoding: 'UTF-8')).freeze
+
   def test_s6_every_spec_privacy_fixture
     cases = JSON.parse(File.read(File.join(SHIPPING, 'privacy-fixtures.json'), encoding: 'UTF-8')).fetch('cases')
+    assert_empty OLD_CASES.keys - cases.map { |fixture| fixture['name'] }, 'the bundle no longer holds these cases: take them out of credential_rule_old_cases.json'
     failures = []
     cases.each do |fixture|
+      fixture = fixture.merge('expected' => OLD_CASES.fetch(fixture['name'], fixture['expected']))
       input = fixture.fetch('input')
       begin
         hints = P.index_hints(input.fetch('siblings', {}))
@@ -60,7 +66,7 @@ class PrivacyCatalogTest < Minitest::Test
     ['query-value', url + 's\u0076=demo&model=ok#f', url + 's\u0076=' + r + '&model=ok#f', []],
     ['control-double-escaped', 'a FABLE' + bs * 2 + '/123 b F' + bs * 2 + 'u0041BLE/123 c', nil, fable],
     ['control-case', 'fABLE\/123 and F\u0061BLE\/123', nil, fable],
-    ['control-double-escaped-url', 'go https:' + bs * 2 + '/' + bs * 2 + '/user:pass@host/ now', nil, []],
+    ['double-escaped-url', 'go https:' + bs * 2 + '/' + bs * 2 + '/user:pass@host/ now', 'go https:' + bs * 2 + '/' + bs * 2 + "/#{r}@host/ now", []],
     ['control-userinfo-name-only', 'go https:\/\/name@h.invalid\/p now', nil, []],
     ['control-plain-backslashes', 'C:\temp\new folder\q.txt and https:\/\/example.invalid\/docs?page=2', nil, fable],
     ['control-budget-at-max', url + '0\u002e' * (P::MAX_DEPTH - 1) + 'field=demo now', nil, []],
@@ -73,7 +79,7 @@ class PrivacyCatalogTest < Minitest::Test
         expected_text = clean || text
         if label == 'budget-over-max'
           assert_raises(P::EscapedBudget) { P.export_text(text, secrets, P::Budget.new) }
-        else
+        elsif !secrets.empty? # the emit step alone reads the known secrets; credentials are read before it
           assert_equal expected_text, P.export_text(text, secrets, P::Budget.new), name
         end
         framed = site == 'json'
@@ -89,9 +95,8 @@ class PrivacyCatalogTest < Minitest::Test
 
   # Joined edits and the overlap union (the reference goldens escaped-spelling-joined-*): an escaped spelling that a raw
   # replacement overlaps is replaced whole with it, and each run of overlapping registered-secret occurrences of the text
-  # (raw, escaped, self-overlapping) is ONE placeholder; runs that only touch stay apart. The pair rule reads the names it
-  # read before (pair-protect), and a run that meets a URL token whose rewrite is not known by position takes the whole
-  # token. Each row at both fixture sites (prose, and {"message": ...} at a framed site), with a byte-identical second export.
+  # (raw, escaped, self-overlapping) is ONE placeholder; runs that only touch stay apart. Credentials are read on the text as
+  # it came, so a secret that ends inside a name leaves the word after it to the credential rule (pair-protect). Each row at both fixture sites (prose, and {"message": ...} at a framed site), with a byte-identical second export.
   long_secret = 'ABCDEFGHIJ'
   short_secret = 'J0123456'
   path_url = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
@@ -105,11 +110,12 @@ class PrivacyCatalogTest < Minitest::Test
     ['raw-overlap', 'ABCDEFGHIJ0123456 x', "#{r} x", [long_secret, short_secret]],
     ['raw-three', 'ABCDEFGHIJKLMNOPQRST z', "#{r} z", %w[ABCDEFGH FGHIJKLMNO MNOPQRST]],
     ['raw-self', 'ABABABABAB q', "#{r} q", %w[ABABABAB]],
-    ['pair-protect-1', 'D1XDZ11Bauth=TAILV6', "#{r}th=#{r}", %w[XDZ11Bau D1XDZ11B]],
-    ['pair-protect-2', 'note YXXBDC1api_key: TAILV43 tail', "note #{r} #{r}", %w[api_key: YXXBDC1ap]],
+    ['pair-protect-1', 'D1XDZ11Bauth=TAILV6', "#{r}th=TAILV6", %w[XDZ11Bau D1XDZ11B]],
+    ['pair-protect-2', 'note YXXBDC1api_key: TAILV43 tail', "note #{r} TAILV43 tail", %w[api_key: YXXBDC1ap]],
+    ['pair-protect-3', 'note YXXBDC1 api_key: hunter2xyz9 tail', "note #{r} tail", ['YXXBDC1 ap', 'api_key:']],
     ['raw-escaped', 'ABCDEFGHIJKLMNO' + bs + 'u0050QRST z', "#{r} z", %w[ABCDEFGHIJ HIJKLMNO MNOPQRST]],
     ['control-raw-touching', 'ABCDEFGHIJK0123456 x', "#{r}#{r} x", [long_secret, 'K0123456']],
-    ['url-path-run', "see #{path_url} next", "see https://h.invalid/#{r}/password=#{r}", [long_secret, short_secret]]
+    ['url-path-run', "see #{path_url} next", "see https://h.invalid/#{r}/password=#{r}/b next", [long_secret, short_secret]]
   ]
   joined_rows.each do |label, text, clean, secrets|
     %w[prose json].each do |site|
@@ -130,7 +136,7 @@ class PrivacyCatalogTest < Minitest::Test
     secrets = %w[ABCDEFGHIJ J0123456]
     export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, false) }
     actual = export.call('https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b')
-    assert_equal "https://h.invalid/#{P::REDACTED}/password=#{P::REDACTED}", actual
+    assert_equal "https://h.invalid/#{P::REDACTED}/password=#{P::REDACTED}/b", actual
     assert_equal actual, export.call(actual), 'second export'
   end
 
@@ -159,16 +165,14 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal actual, P.export_value(actual, secrets), 'second export'
   end
 
-  # Monotonic second export (the reference's fixed case): ABCDEFGH is replaced first and the pair rule reads "monkey" (an
-  # excluded name), so "val" stays; the union then closes the run ABCDEFGHmon. A second export reads "key" and hides more,
-  # never less.
-  def test_overlap_union_second_export_hides_more_never_less
+  # Two secrets that overlap are one placeholder, and a second export of the result changes nothing.
+  def test_overlap_union_second_export_changes_nothing
     r = P::REDACTED
     secrets = %w[ABCDEFGH DEFGHmon]
     export = ->(v) { P.export_value(v, secrets, '', 0, P::Budget.new, false, false, {}, false) }
     once = export.call('ABCDEFGHmonkey=val')
     assert_equal "#{r}key=val", once
-    assert_equal "#{r}key=#{r}", export.call(once)
+    assert_equal once, export.call(once)
   end
 
   def test_secret_ending_at_pair_separator_never_exposes_value
@@ -177,8 +181,6 @@ class PrivacyCatalogTest < Minitest::Test
     [
       ['password=TOPSECRET', ['password='], "#{r}#{r}", false],
       ['password=TOPSECRET', ['password'], "#{r}=#{r}", false],
-      ['password = TOPSECRET', ['password ='], r, false],
-      ['api_key_ABCDEFGH=TOPSECRET', ['ABCDEFGH'], "api_key_#{r}=#{r}", false],
       ['cfg "password"=TOPSECRET', ['"password"='], "cfg #{r}#{r}", false],
       ['cfg api_key%3DTOPSECRET', ['api_key%3D'], "cfg #{r}#{r}", false],
       ['password=TOPSECRET', ['password=TOP'], r, false],
@@ -186,6 +188,11 @@ class PrivacyCatalogTest < Minitest::Test
       ["password#{eq}TOPSECRET", ['password'], "#{r}#{eq}#{r}", false],
       ["password#{eq}TOPSECRET", ["password#{eq}"], "#{r}#{r}", false],
       ['https://e.invalid/?q=password=TOPSECRET', ['password='], "https://e.invalid/?q=#{r}#{r}", true],
+      # The credential rule leaves one plain word after a spaced "=" and after a name that ends in no credential word.
+      ['password = TOPSECRET', ['password ='], "#{r} TOPSECRET", false],
+      ['password = T0PSECRET9', ['password ='], r, false],
+      ['api_key_ABCDEFGH=TOPSECRET', ['ABCDEFGH'], "api_key_#{r}=TOPSECRET", false],
+      ['api_key_ABCDEFGH=Zq7Rt5Yp2Lm9Kd4X', ['ABCDEFGH'], "api_key_#{r}=#{r}", false],
       ['model_name=keepvalue', ['model_name='], "#{r}keepvalue", false]
     ].each do |input, secrets, expected, framed|
       actual = P.export_value(input, secrets, '', 0, P::Budget.new, false, false, {}, framed)
@@ -206,9 +213,9 @@ class PrivacyCatalogTest < Minitest::Test
   end
 
   def test_escaped_spelling_edit_union_and_fragment_closure
-    source = 'é https:\/\/us:pa\u0073s@host/ and ?s\u0076=abc<omitted: media>&x=ok'
-    expected = 'é https:\/\/<redacted>/ and ?s\u0076=<redacted><omitted: media>&x=ok'
-    assert_equal expected, P.export_text(source, ['pass@host'], P::Budget.new)
+    source = 'é https:\/\/us:pa\u0073s@host/ and ?s\u0076=abc&x=ok'
+    expected = 'é https:\/\/<redacted>/ and ?s\u0076=<redacted>&x=ok'
+    assert_equal expected, P.export_value(source, ['pass@host'])
     source = 'pre F\u0041BLE\/123tail post'
     secrets = ['FABLE/123', 'zzzzztail']
     actual = P.export_text(source, secrets, P::Budget.new)
@@ -216,13 +223,13 @@ class PrivacyCatalogTest < Minitest::Test
     assert_equal actual, P.export_value(actual, secrets)
   end
 
-  def test_escaped_spelling_query_media_and_second_question_own_only_the_value
+  def test_escaped_spelling_query_media_and_credentials_own_only_the_value
     prefix = 'https:\/\/h.invalid\/p?'
-    text = prefix + 'audio=AQIDBA==&x=y?%73%76=demo&model=ok#keep'
-    expected = prefix + 'audio=<omitted: 8 base64 chars>&x=y?%73%76=<redacted>&model=ok#keep'
-    actual = P.export_text(text, [], P::Budget.new)
+    text = prefix + 'audio=AQIDBA==&s\u0076=demo&model=ok#keep'
+    expected = prefix + 'audio=<omitted: 8 base64 chars>&s\u0076=<redacted>&model=ok#keep'
+    actual = P.export_value(text)
     assert_equal expected, actual
-    assert_equal actual, P.export_text(actual, [], P::Budget.new)
+    assert_equal actual, P.export_value(actual)
   end
 
   def test_escaped_spelling_document_leaves_and_provider_byte_alias
@@ -277,37 +284,34 @@ class PrivacyCatalogTest < Minitest::Test
   end
 
   # A discarded member whose secret is spelled with one JSON escape: its logical text holds no backslash any more, and it
-  # is the registered secret itself. The document repeats a member name, so it is serialized again from what the parser
-  # kept, by the emit step alone and by the whole export.
+  # is the registered secret itself. The emit step alone serializes the document again from what the parser kept; the whole
+  # export reads every member of the text as it is written, so it hides the secret where it stands.
   def test_discarded_member_with_a_single_escape_secret
     secrets = ['FABLE/123']
     source = '{"m":"FABLE\/123","m":"public"}'
-    expected = '{"m":"public"}'
-    assert_equal expected, P.emit(source, secrets)
+    assert_equal '{"m":"public"}', P.emit(source, secrets)
     actual = P.export_value(source, secrets)
-    assert_equal expected, actual
+    assert_equal '{"m":"<redacted>","m":"public"}', actual
     refute_includes actual, 'FABLE'
     assert_equal actual, P.export_value(actual, secrets)
   end
 
-  # A credential-named key (api_key, a catalog seed name) inside a discarded subtree was never read by the name rule. The
-  # whole export writes what the parser kept. The emit step alone is not asked: the text has no backslash, so it is no
-  # escaped spelling, and credential names are the BASE walk's to read.
+  # A credential-named key (api_key, a catalog seed name) inside a discarded subtree is hidden where it stands: the credential
+  # rule reads every member of the text, also one that a parser drops.
   def test_discarded_subtree_with_a_credential_named_key
     source = '{"m":{"api_key":"sk-live-x"},"m":"ok"}'
     actual = P.export_value(source, [])
-    assert_equal '{"m":"ok"}', actual
-    refute_includes actual, 'sk-live-x'
-    refute_includes actual, 'api_key'
+    assert_equal '{"m":{"api_key":"<redacted>"},"m":"ok"}', actual
     assert_equal actual, P.export_value(actual, [])
   end
 
-  # Control with no hit: a repeated member name alone is enough to write the document again, as the parser kept it (the
-  # last "m"), never the original text: {"m":"a","m":"b"} exports as {"m":"b"}.
-  def test_repeated_member_name_without_a_hit_is_written_as_parsed
-    actual = P.export_value('{"m":"a","m":"b"}', [])
-    assert_equal '{"m":"b"}', actual
-    assert_equal actual, P.export_value(actual, [])
+  # Without a hit a document stays as it is written, also when it repeats a member name. Media in a member that a parser
+  # drops cannot be told by its place in the document: such a text is written as the parser kept it.
+  def test_repeated_member_name
+    source = '{"m": "a", "m": "b"}'
+    assert_equal source, P.export_value(source, [])
+    image = '{"mime_type":"image/png","data":"AQIDBA==","mime_type":"text/plain","data":"words"}'
+    assert_equal '{"mime_type":"text/plain","data":"words"}', P.export_value(image, [])
   end
 
   # Control: a document that repeats no member name keeps its exact bytes (spacing, number spelling, escapes), by the
@@ -326,7 +330,7 @@ class PrivacyCatalogTest < Minitest::Test
       assert_equal source, P.export_text(source, ['FABLE' + boundary + '/123'], P::Budget.new)
     end
     prefix = 'log password' + '\\' + 'u003d'
-    assert_equal prefix + P::REDACTED, P.export_text(prefix + 'FABLE\/123 tail', ['FABLE/123'], P::Budget.new)
+    assert_equal prefix + P::REDACTED + ' tail', P.export_text(prefix + 'FABLE\/123 tail', ['FABLE/123'], P::Budget.new)
   end
 
   def test_escaped_spelling_text_budget_is_shared_with_the_base

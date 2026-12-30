@@ -260,9 +260,12 @@ class MediaAdmissionTest < Minitest::Test
               'blob.mime_type' => 'text/plain', 'blob.content' => 'ordinary words'}
     span = provider.tracer('app').start_span('intact', attributes: values.dup); span.finish
     assert_equal values, snapshot(span.to_span_data).attributes
+    # A text that only begins like JSON is text; the media beside it is still remembered.
+    evidence = P.media_admission({'output.value' => '{bad json', 'blob.mime_type' => 'audio/pcm', 'blob.data' => PAYLOAD})
+    refute evidence.failed
+    assert evidence.omitted['blob.data']
     # Failed admission/unsupported structures cannot restore media via fallback.
-    evidence = P.media_admission({'output.value' => '{bad json', 'blob.data' => PAYLOAD})
-    assert evidence.failed
+    assert P.media_admission({'blob.data' => PAYLOAD, 1 => 'no name'}).failed
   end
 end
 

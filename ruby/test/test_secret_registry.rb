@@ -291,15 +291,9 @@ class EndToEndTest
       refute_includes spans.map(&:to_h).to_s, key
       application = spans.find { |span| span.span_id.unpack1('H*') == identities['application-records-error']['id'] }
       assert_equal 'application-records-error', application.name
-      if transport == 'net_http'
-        # The native Anthropic error is a Ruby Hash-inspect string beginning '{',
-        # not JSON. Drop content, but retain independently sanitized identity.
-        assert_equal({'gen_ai.span.kind' => 'CHAIN'}, attrs(application.attributes))
-        assert_empty application.events
-      else
-        assert_includes attrs(application.attributes)['ordinary'], '<redacted>'
-        assert application.events.any? { |event| attrs(event.attributes)['exception.message'].include?('<redacted>') }
-      end
+      # The native Anthropic error is a Ruby Hash-inspect string beginning '{', not JSON: it is read as text.
+      assert_includes attrs(application.attributes)['ordinary'], '<redacted>'
+      assert application.events.any? { |event| attrs(event.attributes)['exception.message'].include?('<redacted>') }
     end
   end
 
