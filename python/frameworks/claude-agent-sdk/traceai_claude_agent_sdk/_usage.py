@@ -73,10 +73,19 @@ class RunUsage:
         """A new conversation span begins."""
         self.used: Dict[str, Any] = {}
         self.earlier_unknown = False
+        # The model answered, and no result with the usage for it came yet.
+        self.not_reported = False
+
+    def answered(self, msg: Any) -> None:
+        """Note an answer of the model. Claude Code writes the synthetic one itself, for an API error."""
+        if getattr(msg, "model", None) != "<synthetic>":
+            self.not_reported = True
 
     def add(self, msg: Any) -> None:
         """Count one result."""
         totals, turn = running_totals(msg), turn_usage(msg)
+        if totals or any((turn or {}).values()):
+            self.not_reported = False
         if "input_tokens" not in totals and turn:
             self._count(turn, {})
         session_id = getattr(msg, "session_id", None)

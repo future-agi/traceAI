@@ -150,7 +150,7 @@ _CLASSES = {
         "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
         "gen_ai.usage.cache_read_tokens", "gen_ai.usage.cache_creation_tokens",
         "claude_agent.cost.total_usd", "claude_agent.cost.input_usd", "claude_agent.cost.output_usd",
-        "gen_ai.cost.total", "claude_agent.usage.baseline_unknown",
+        "gen_ai.cost.total", "claude_agent.usage.baseline_unknown", "claude_agent.usage.unknown",
         "claude_agent.duration_ms", "claude_agent.duration_api_ms", "claude_agent.time_to_first_token_ms",
         "claude_agent.error.type", "claude_agent.is_error",
         "claude_agent.hook.type", "claude_agent.hook.matcher", "claude_agent.hook.blocked",

@@ -423,3 +423,55 @@ async def test_continue_with_a_session_that_is_not_in_the_folder(sdk, elsewhere,
         write_state(result((20, 5), session=(40, 9), cost=0.5), folder="-another-project")
     await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(continue_conversation=True))
     assert used(sdk) == [expected]
+
+
+@dataclass
+class AssistantMessage:
+    content: List[Any] = field(default_factory=list)
+    model: str = "claude-sonnet-4-5"
+
+
+def usage_unknown(sdk):
+    """The mark of each conversation; no other span has it."""
+    marks = {span.name: [] for span in sdk.spans()}
+    for span in sdk.spans():
+        marks[span.name].append(span.attributes.get("claude_agent.usage.unknown"))
+    assert not any(any(found) for name, found in marks.items() if name != CONVERSATION)
+    return marks[CONVERSATION]
+
+
+COUNTED = result((20, 5), session=(40, 9), cost=0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messages, expected", [
+    ([AssistantMessage()], True),
+    ([AssistantMessage(), COUNTED, AssistantMessage()], True),
+    ([AssistantMessage(), result((0, 0), cost=0.0)], True),
+    ([AssistantMessage(), COUNTED], None),
+    ([AssistantMessage(), result((20, 5))], None),
+    ([AssistantMessage(model="<synthetic>"), result((0, 0), cost=0.0)], None),
+    ([], None),
+])
+@pytest.mark.parametrize("entry", ["query", "client"])
+async def test_an_answer_without_its_usage_is_marked(sdk, entry, messages, expected):
+    sdk.writes_state = False
+    if entry == "client":
+        sdk.turns = [messages]
+        assert [m async for m in sdk.ClaudeSDKClient(options=Options()).receive_response()] == messages
+    else:
+        assert await run(sdk, *messages, ResultMessage(session_id="s1")) == [*messages, ResultMessage(session_id="s1")]
+    assert usage_unknown(sdk) == [expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["query", "client"])
+async def test_a_loop_that_is_left_early_is_marked(sdk, entry):
+    sdk.turns = [[AssistantMessage(), COUNTED]]
+    client = sdk.ClaudeSDKClient(options=Options())
+    messages = client.receive_response() if entry == "client" else sdk.query(prompt="hi")
+    async for _ in messages:
+        break
+    await messages.aclose()
+    assert usage_unknown(sdk) == [True]
+    assert used(sdk) == [(None, None, None, None)]

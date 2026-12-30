@@ -336,6 +336,7 @@ def wrap_claude_sdk_client(
 
                     if msg_type == "AssistantMessage":
                         # Start new turn
+                        self._run_usage.answered(msg)
                         turn_tracker.start_turn(msg)
 
                         # Collect for output
@@ -417,6 +418,7 @@ def wrap_claude_sdk_client(
 
                 finally:
                     turn_tracker.end_current_turn()
+                    _record(_mark_usage_not_reported, conversation_span, self._run_usage)
                     clear_parent_span()
                     if deferrals is not None:
                         # Only this conversation's deferred tool spans end here, at their hook's time.
@@ -606,6 +608,12 @@ def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> 
     span.set_attribute(ClaudeAgentAttributes.IS_ERROR, is_error)
 
 
+def _mark_usage_not_reported(span: Span, run: RunUsage) -> None:
+    """Say that counts are missing when the conversation ends without the result that has them."""
+    if run.not_reported:
+        span.set_attribute(ClaudeAgentAttributes.USAGE_UNKNOWN, True)
+
+
 def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
     """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing."""
 
@@ -639,6 +647,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
                 msg_type = type(msg).__name__
 
                 if msg_type == "AssistantMessage":
+                    run_usage.answered(msg)
                     turn_tracker.start_turn(msg)
                     content = _extract_message_content(msg)
                     if content:
@@ -690,6 +699,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
 
             finally:
                 turn_tracker.end_current_turn()
+                _record(_mark_usage_not_reported, conversation_span, run_usage)
                 clear_parent_span()
                 clear_active_tool_spans()
 
