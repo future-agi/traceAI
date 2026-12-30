@@ -705,8 +705,8 @@ def _input_data(request_parameters: Mapping[str, Any]) -> Any:
 
 # The fields of a Responses extra_body that a span records: model names and settings.
 # extra_body can hold anything, so content (input, instructions, tools, metadata), user
-# identifiers and unknown fields stay out. The first five are Perplexity's:
-# https://docs.perplexity.ai/api-reference/agent-post
+# identifiers and unknown fields stay out. The first five are Perplexity's ("preset" is the
+# earlier name of "effort"): https://docs.perplexity.ai/api-reference/agent-post
 _RECORDED_EXTRA_BODY_FIELDS = frozenset({
     "effort",
     "language_preference",
