@@ -28,7 +28,9 @@ const guard = (cwd: unknown): Guard => (statePath, event) => {
   });
   child.on("error", () => {});
   child.stdin.on("error", () => {});
-  child.stdin.write(JSON.stringify({ statePath, event, cwd }) + "\n");
+  child.stdin.write(
+    JSON.stringify({ statePath, event, cwd, pid: process.pid }) + "\n",
+  );
   child.unref();
   return () => child.stdin.end("done\n");
 };
@@ -66,7 +68,7 @@ export async function main(): Promise<void> {
   if (event)
     await (
       finishing
-        ? finishTurn(value.statePath, event, config)
+        ? finishTurn(value.statePath, event, config, value.pid)
         : capture(event, config, guard(cwd))
     ).catch(async (error) => {
       const code =

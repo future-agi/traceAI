@@ -137,6 +137,20 @@ test("a finished turn leaves the next prompt of the same session alone", { timeo
   assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).claimed, ["prompt"]);
 });
 
+test("a turn that the stopped hook had claimed and not begun to send is still sent, once", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  await f.complete();
+  const { statePath, event } = await stoppedHook(f);
+  await core.updateJson(statePath, (state) => ({ ...state, claimed: ["prompt"], preparing: { prompt: 4242 } }));
+  await finishTurn(statePath, event, f.config, 1);
+  assert.equal(f.spans.length, 0, "another hook still prepares it");
+  await finishTurn(statePath, event, f.config, 4242);
+  assert.equal(f.spans.length, 2);
+  await finishTurn(statePath, event, f.config, 4242);
+  assert.equal(f.spans.length, 2);
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).preparing, {});
+});
+
 test("a hook stopped while it sends is counted once and its turn is not sent again", { timeout: 30000 }, async (t) => {
   const f = await fixture(t);
   await f.complete();
