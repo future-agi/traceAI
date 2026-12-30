@@ -235,6 +235,57 @@ def test_chat_stream_assembles_output_usage(spans, model):
     assert tuple(a["gen_ai.response.finish_reasons"]) == ("stop",)
 
 
+CALL = "gen_ai.output.messages.0.message.tool_calls.0.tool_call"
+
+
+def _answer_with_a_tool_call(monkeypatch):
+    """The wire answers chat calls with one tool call, whole or in two streamed parts."""
+    def call(**function):
+        return [{"index": 0, "id": "call-1", "type": "function", "function": function}]
+
+    def choice(**kind):
+        return {"id": "c1", "model_id": LLM, "choices": [{"index": 0, "finish_reason": "tool_calls", **kind}]}
+
+    original = Wire.__call__
+
+    def answer(self, req):
+        url = str(req.url).split("?")[0]
+        if url.endswith("text/chat"):
+            return httpx.Response(200, json=choice(message={
+                "role": "assistant", "tool_calls": call(name="get_weather", arguments='{"city": "Oslo"}')}))
+        if url.endswith("text/chat_stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse(
+                choice(delta={"role": "assistant", "tool_calls": call(name="get_weather", arguments='{"city"')}),
+                choice(delta={"tool_calls": call(arguments=': "Oslo"}')})))
+        return original(self, req)
+
+    monkeypatch.setattr(Wire, "__call__", answer)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_tool_calls_are_recorded(spans, model, monkeypatch, stream):
+    _answer_with_a_tool_call(monkeypatch)
+    messages = [{"role": "user", "content": "Weather?"}]
+    list(model.chat_stream(messages=messages)) if stream else model.chat(messages=messages)
+    _, a = one(spans)
+    assert a["gen_ai.output.messages.0.message.role"] == "assistant"
+    assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
+    assert a[f"{CALL}.function.arguments"] == '{"city": "Oslo"}'
+    assert "output.value" not in a
+
+
+@pytest.mark.parametrize("flag", ["hide_outputs", "hide_output_messages", "hide_output_text"])
+def test_tool_arguments_follow_the_output_settings(api, monkeypatch, flag):
+    _answer_with_a_tool_call(monkeypatch)
+    exporter, provider, instrumentor = make_spans(TraceConfig(**{flag: True}))
+    try:
+        ModelInference(model_id=LLM, api_client=api).chat(messages=[{"role": "user", "content": "Weather?"}])
+        assert "Oslo" not in str(one(exporter)[1])
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+
+
 def test_abandoned_stream_ends_span_on_close_without_output(spans, model):
     stream = model.chat_stream(messages=[{"role": "user", "content": "hi"}])
     next(stream)

@@ -132,6 +132,7 @@ class _Output:
         self.text: dict[int, list[str]] = {}
         self.role: dict[int, str] = {}
         self.finish: dict[int, str] = {}
+        self.tools: dict[int, dict[int, dict[str, str]]] = {}
         self.model: Optional[str] = None
         self.id: Optional[str] = None
         self.tokens_in: Optional[int] = None
@@ -147,6 +148,18 @@ class _Output:
             piece = piece[: _LIMIT - self.size]
             self.text.setdefault(index, []).append(piece)
             self.size += len(piece)
+
+    def _tool_calls(self, index: int, calls: Any) -> None:
+        for position, call in enumerate(calls if isinstance(calls, (list, tuple)) else ()):
+            number = _number(_field(call, "index"))
+            slot = self.tools.setdefault(index, {}).setdefault(position if number is None else number, {"arguments": ""})
+            function = _field(call, "function")
+            for key, text in (("id", _field(call, "id")), ("name", _field(function, "name"))):
+                if isinstance(text, str) and text:
+                    slot[key] = text
+            arguments = _field(function, "arguments")
+            if isinstance(arguments, str):
+                slot["arguments"] = (slot["arguments"] + arguments)[:_LIMIT]
 
     def _tokens(self, attr: str, value: Any, total: bool) -> None:
         number = _number(value)
@@ -178,6 +191,7 @@ class _Output:
                 index = _number(_field(choice, "index")) or position
                 message = _field(choice, "delta") or _field(choice, "message") or {}
                 self._add(index, _text_content(_field(message, "content")))
+                self._tool_calls(index, _field(message, "tool_calls"))
                 if isinstance(_field(message, "role"), str):
                     self.role[index] = message["role"]
                 if isinstance(_field(choice, "finish_reason"), str):
@@ -234,10 +248,19 @@ class _Output:
             span.set_attribute(A.GEN_AI_RESPONSE_FINISH_REASONS, [self.finish[i] for i in sorted(self.finish)])
         if operation == "embeddings" or not complete:
             return  # vectors are never exported; abandoned streams export no partial output
-        for position, index in enumerate(sorted(self.text)):
+        for position, index in enumerate(sorted({*self.text, *self.tools})):
             prefix = f"{A.GEN_AI_OUTPUT_MESSAGES}.{position}.message"
             span.set_attribute(f"{prefix}.role", self.role.get(index, "assistant"))
-            span.set_attribute(f"{prefix}.content", "".join(self.text[index]))
+            if index in self.text:
+                span.set_attribute(f"{prefix}.content", "".join(self.text[index]))
+            for number, (_, slot) in enumerate(sorted(self.tools.get(index, {}).items())):
+                call = f"{prefix}.tool_calls.{number}.tool_call"
+                if "id" in slot:
+                    span.set_attribute(f"{call}.id", slot["id"])
+                if "name" in slot:
+                    span.set_attribute(f"{call}.function.name", slot["name"])
+                if slot["arguments"] and (config is None or _capture_output(config)):
+                    span.set_attribute(f"{call}.function.arguments", slot["arguments"])
         if config is not None and _capture_output(config):
             texts = ["".join(self.text[index]) for index in sorted(self.text)]
             if len(texts) == 1:

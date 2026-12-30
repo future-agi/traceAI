@@ -71,8 +71,51 @@ def _usage(span: Any, value: Any) -> None:
                 break
 
 
-def _result(span: Any, value: Any, content: bool) -> None:
-    model = _field(value, "model")
+class _ToolCalls:
+    """The tool calls of a chat message, of streamed deltas or of a Responses output."""
+
+    def __init__(self) -> None:
+        self._calls: dict[int, dict[str, str]] = {}
+
+    def add(self, calls: Any) -> None:
+        for position, call in enumerate(calls if isinstance(calls, (list, tuple)) else ()):
+            index = _field(call, "index")
+            slot = self._calls.setdefault(index if type(index) is int else position, {"arguments": ""})
+            # Responses items carry the name and the arguments on the item itself.
+            function = _field(call, "function") or call
+            for key, text in (("id", _field(call, "call_id") or _field(call, "id")), ("name", _field(function, "name"))):
+                if isinstance(text, str) and text:
+                    slot[key] = text
+            arguments = _field(function, "arguments")
+            if isinstance(arguments, str):
+                slot["arguments"] = (slot["arguments"] + arguments)[:_LIMIT]
+
+    def observe(self, value: Any) -> None:
+        choices = _field(value, "choices")
+        if choices:
+            message = _field(choices[0], "delta") or _field(choices[0], "message")
+            self.add(_field(message, "tool_calls"))
+        output = _field(value, "output")
+        if isinstance(output, (list, tuple)):
+            self.add([item for item in output if _field(item, "type") == "function_call"])
+
+    def clear(self) -> None:
+        self._calls.clear()
+
+    def apply(self, span: Any, content: bool) -> None:
+        for position, (_, slot) in enumerate(sorted(self._calls.items())):
+            prefix = f"{A.GEN_AI_OUTPUT_MESSAGES}.0.message.tool_calls.{position}.tool_call"
+            if "id" in slot:
+                span.set_attribute(f"{prefix}.id", slot["id"])
+            if "name" in slot:
+                span.set_attribute(f"{prefix}.function.name", slot["name"])
+            if content and slot["arguments"]:
+                span.set_attribute(f"{prefix}.function.arguments", slot["arguments"])
+
+
+def _response(span: Any, value: Any) -> bool:
+    """Record the metadata of a response or chunk; False when the generation did not complete."""
+    model =_field(value, "model")
     if isinstance(model, str):
         span.set_attribute(A.GEN_AI_RESPONSE_MODEL, model)
     _usage(span, value)
@@ -80,11 +123,22 @@ def _result(span: Any, value: Any, content: bool) -> None:
         # A 200 Responses body can still represent an aborted generation.
         # Never export its error message or partial output.
         span.set_status(Status(StatusCode.ERROR))
+        return False
+    return True
+
+
+def _result(span: Any, value: Any, content: bool) -> None:
+    if not _response(span, value):
         return
+    tools = _ToolCalls()
+    tools.observe(value)
+    tools.apply(span, content)
     if content:
         text = _text(value)
         if text:
             span.set_attribute(A.OUTPUT_VALUE, text)
+
+
 
 
 def _input(span: Any, operation: str, kwargs: dict[str, Any], content: bool) -> None:
@@ -128,6 +182,7 @@ class _Stream:
         self._failed = False
         self._pieces: list[str] = []
         self._length = 0
+        self._tools = _ToolCalls()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
@@ -142,17 +197,19 @@ class _Stream:
             self._pieces.clear()
             self._span.set_status(Status(StatusCode.ERROR))
         if event_type in ("response.completed", "response.failed", "response.incomplete") and completed:
-            _result(self._span, completed, False)
-            if _field(completed, "status") in ("failed", "incomplete", "cancelled"):
+            if not _response(self._span, completed):
                 self._failed = True
                 self._pieces.clear()
+            self._tools.clear()
+            self._tools.observe(completed)
             if not self._failed and self._content:
                 text = _text(completed)
                 if text:
                     self._pieces = [text[:_LIMIT]]
                     self._length = len(self._pieces[0])
             return
-        _result(self._span, chunk, False)
+        _response(self._span, chunk)
+        self._tools.observe(chunk)
         if not self._failed and self._content and self._length < _LIMIT:
             text = _field(chunk, "delta") if event_type == "response.output_text.delta" else _text(chunk)
             if isinstance(text, str):
@@ -165,8 +222,10 @@ class _Stream:
             self._ended = True
             if not complete:
                 self._span.set_attribute("openrouter.stream.incomplete", True)
-            if self._pieces and complete and not self._failed:
-                self._span.set_attribute(A.OUTPUT_VALUE, "".join(self._pieces))
+            if complete and not self._failed:
+                self._tools.apply(self._span, self._content)
+                if self._pieces:
+                    self._span.set_attribute(A.OUTPUT_VALUE, "".join(self._pieces))
             self._span.end()
 
     def __iter__(self):

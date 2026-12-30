@@ -190,6 +190,71 @@ def test_chat_async_close_ends_incomplete_span(spans):
     assert attributes(spans)["openrouter.stream.incomplete"] is True
 
 
+CALL = "gen_ai.output.messages.0.message.tool_calls.0.tool_call"
+ARGUMENTS = '{"city": "Oslo"}'
+WEATHER = {"id": "call-1", "type": "function", "function": {"name": "get_weather", "arguments": ARGUMENTS}}
+
+
+def tool_chat():
+    body = chat_body()
+    body["choices"][0].update(finish_reason="tool_calls",
+                              message={"role": "assistant", "content": None, "tool_calls": [WEATHER]})
+    return httpx.Response(200, json=body)
+
+
+def tool_chat_stream():
+    first = {**WEATHER, "index": 0, "function": {"name": "get_weather", "arguments": '{"city"'}}
+    deltas = [{"role": "assistant", "content": None, "tool_calls": [first]},
+              {"tool_calls": [{"index": 0, "function": {"arguments": ': "Oslo"}'}}]}]
+    chunks = [{"id": "chat-1", "object": "chat.completion.chunk", "created": 1, "model": "vendor/served",
+               "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          content=("".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_tool_calls_are_recorded(spans, stream):
+    client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    a = attributes(spans)
+    assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
+    assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+
+
+def test_responses_function_call_is_recorded(spans):
+    item = {"type": "function_call", "id": "fc-1", "call_id": "call-1", "name": "get_weather",
+            "arguments": ARGUMENTS, "status": "completed"}
+    body = {"completed_at": None, "created_at": 1, "error": None, "frequency_penalty": None, "id": "r-1",
+            "incomplete_details": None, "instructions": None, "metadata": None, "model": "vendor/served",
+            "object": "response", "output": [item], "parallel_tool_calls": False, "presence_penalty": None,
+            "status": "completed", "temperature": None, "tool_choice": "auto", "tools": [], "top_p": None}
+    sdk(lambda req: httpx.Response(200, json=body)).responses.send(model="vendor/request", input="Weather?")
+    a = attributes(spans)
+    assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
+    assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+
+
+@pytest.mark.parametrize("flag", ["hide_outputs", "hide_output_messages", "hide_output_text"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_tool_arguments_follow_the_output_settings(flag, stream):
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = OpenRouterInstrumentor()
+    instrumentor.instrument(tracer_provider=provider, config=TraceConfig(**{flag: True}))
+    try:
+        client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+        result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+        if stream:
+            list(result)
+        assert "Oslo" not in str(attributes(exporter))
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+
+
 def test_hide_inputs_outputs(spans):
     OpenRouterInstrumentor().uninstrument()
     provider = TracerProvider()
