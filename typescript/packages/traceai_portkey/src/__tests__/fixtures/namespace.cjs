@@ -23,10 +23,20 @@ globalThis.fetch = async () => new Response(JSON.stringify({
     const client = new Portkey({ apiKey: 'synthetic-key', baseURL: 'http://localhost:9999' });
     const call = () => client.chat.completions.create({ model: 'synthetic-model', messages: [] });
     await call();
-    assert.equal(exporter.getFinishedSpans().length, 1);
+    // The other resources live on prototypes of their own; a real client must reach each patch.
+    const others = [
+      [client.completions, { model: 'synthetic-model', prompt: 'hi' }],
+      [client.embeddings, { model: 'synthetic-model', input: 'hi' }],
+      [client.responses, { model: 'synthetic-model', input: 'hi' }],
+    ].filter(([resource]) => typeof resource?.create === 'function');
+    assert.ok(others.length >= 2);
+    for (const [resource, params] of others) await resource.create(params);
+    const count = 1 + others.length;
+    assert.equal(exporter.getFinishedSpans().length, count);
+    assert.equal(new Set(exporter.getFinishedSpans().map(span => span.name)).size, count);
     inst.disable();
     await call();
-    assert.equal(exporter.getFinishedSpans().length, 1);
+    assert.equal(exporter.getFinishedSpans().length, count);
     console.log('namespace tracing passed');
   } finally { inst.disable(); await provider.shutdown(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
