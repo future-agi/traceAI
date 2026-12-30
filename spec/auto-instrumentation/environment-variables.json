@@ -1,0 +1,28 @@
+{
+  "description": "Which environment variables the agents read as secrets when they start. The value of a secret is replaced wherever it stands in exported text; every other value stays readable. The tests of the agents read this file. Rows with vocabulary: true are secrets only because of a word in credentials.vocabulary of privacy.json, and only for the agents that read those words (TypeScript, Go and Python).",
+  "secret": [
+    {"name": "OPENAI_API_KEY", "value": "synthetic-provider-key"},
+    {"name": "DB_PASSWORD", "value": "synthetic-db-password"},
+    {"name": "PGPASSWORD", "value": "synthetic-pg-password"},
+    {"name": "GITHUB_TOKEN", "value": "synthetic-github-token"},
+    {"name": "AWS_SECRET_ACCESS_KEY", "value": "/synthetic/base64/secret+value"},
+    {"name": "KEYSTORE_PWD", "value": "/synthetic/keystore/value"},
+    {"name": "DB_PASS", "value": "synthetic-db-pass", "vocabulary": true},
+    {"name": "SMTP_PASS", "value": "/synthetic-smtp-pass", "vocabulary": true},
+    {"name": "MYSQL_PWD", "value": "synthetic-mysql-pwd", "vocabulary": true},
+    {"name": "SIGNING_PASSPHRASE", "value": "synthetic passphrase", "vocabulary": true},
+    {"name": "APP_PIN", "value": "81973264", "vocabulary": true}
+  ],
+  "not_secret": [
+    {"name": "PWD", "value": "/home/me/my-app"},
+    {"name": "PWD", "value": "C:\\work\\my-app"},
+    {"name": "PWD", "value": "C:/work/my-app"},
+    {"name": "OLDPWD", "value": "/home/me/my-app"},
+    {"name": "INIT_CWD", "value": "/home/me/my-app"},
+    {"name": "PROJECT_PWD", "value": "/home/me/my-project"},
+    {"name": "PASS_DIR", "value": "/srv/passwords"},
+    {"name": "SINGLE_PASS_MODE", "value": "streaming"},
+    {"name": "PIN_MEMORY_DEVICE", "value": "accelerator"},
+    {"name": "HOME", "value": "/home/me"}
+  ]
+}
