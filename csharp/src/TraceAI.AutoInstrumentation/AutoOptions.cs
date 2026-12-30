@@ -179,7 +179,7 @@ internal sealed class AutoConfig
         var deny=Get("DISABLED_INSTRUMENTATIONS").Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
         return (allow.Length==0||allow.Contains(name,StringComparer.OrdinalIgnoreCase))&&!deny.Contains(name,StringComparer.OrdinalIgnoreCase)&&(name!="wire"||Bool("WIRE_CAPTURE"));
     }
-    internal Dictionary<string,string> Masked() => Values.ToDictionary(p=>p.Key,p=>Wire.WirePrivacy.CredentialKey(p.Key)?"***":RedactSecrets(p.Value));
+    internal Dictionary<string,string> Masked() => Values.ToDictionary(p=>p.Key,p=>Wire.WirePrivacy.CredentialKey(p.Key)||Wire.CredentialRule.NewName(p.Key)?"***":RedactSecrets(p.Value));
     /// <summary>Replaces every secret the agent knows: the FI credentials of this configuration and the process-wide registry
     /// (registered secrets and credentials discovered in requests), the same set the Future AGI copy uses. When the registry is
     /// unavailable the text is replaced entirely.</summary>

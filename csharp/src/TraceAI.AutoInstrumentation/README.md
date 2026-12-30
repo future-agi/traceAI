@@ -327,38 +327,40 @@ headers are never exported; known provider keys are redacted if echoed in a wire
 response/error. Credential-named JSON keys at any depth, signed-URL query values,
 and credential echoes (including configured FI keys) are replaced by `<redacted>`.
 Credential-shaped values are also replaced in every exported string, whatever the
-field is called: bare provider keys (`sk-…`), AWS access key IDs, JWTs, `Bearer` and
-`Basic` authorization values and private-key PEM blocks (the catalog's
-`credentials.value_shapes`).
+field is called: model provider keys (`sk-…`, `gsk_…`, `hf_…` and others), AWS access
+key IDs, GitHub, GitLab, Slack, Google and Stripe keys, JWTs, `Bearer` and `Basic`
+authorization values and private-key PEM blocks.
 
-**Credential pairs** (catalog version 4). After known secrets and value shapes,
-every exported string goes through the credential pair rule: the value of every
-credential-named `name=value`, `name: value`, `name%3Dvalue`, `"name": value`,
-`"name"=value`, `--name value` or `-name value` (a full credential name, never a
-short flag such as `-p`) is replaced by `<redacted>` to the true end of the value:
-the next pair boundary outside brackets, or the end of the text; the rest of the
-line for `cookie`, `set-cookie`, `authorization` and `proxy-authorization`. A
-quoted name (`"`, `'`, `\"` or `&quot;`) keeps a quoted string value to its
-closing quote and a JSON number, `true`, `false` or `null` before `,`, `}`, `]` or
-the end; anything else after it is replaced to the true end. A name is undecided,
-and its value replaced, when more than 8 spaces, a tab or any other whitespace, or
-encoded whitespace (`%20`, `%09`, `%0A`, `%0D`, `%C2%A0`, `\t`, `\n`, ...) stands
-between the name and its separator, when it runs past its window of 128 UTF-16
-code units, or when it ends at a percent escape that stays encoded after one
-decoding (a name that ends at a percent escape is decoded once before it is read).
-After a `--name` and one line break the next line is read fresh. The re-dumped
-JSON of a string that holds JSON is not read again; each of its strings went
-through the rule on its own. Credential names include the catalog vocabulary
-(`pwd`, `pass`, `passphrase`, `passwd`, `passcode`, `pin`) as a whole name or a
-segment (`dbPass`, `db.pwd`, `X-Pin`) at every site. In URLs, credential-named
-pairs after `#`, after a second `?` and in a path segment (`/password=x/`,
-`%3D` included) are replaced like query pairs; in a value that is one whole URL
-the pair rule then reads the URL text and skips only the spans the URL rules
-replaced. Map keys go through the same text rules; two keys that become one keep
-the first one's place with `<redacted>` as the value. A name of more than 32
+**Credentials in text** follow the credential rule that all traceAI languages share.
+Its word lists are `credential-rule.json` and its examples
+`spec/auto-instrumentation/credential-rule-fixtures.jsonl` (7,548 texts with their exact
+result; this SDK gives the same result for each of them). In short:
+
+- Only the credential is replaced; the text around it stays as it was written, and so
+  do the blanks, numbers, escapes, order and names of JSON.
+- A name and its value are read together. `password=…`, `DB_PASS=…`, `"api_key": "…"`,
+  `--api-key …`, `Authorization: …`, connection strings, YAML and INI settings, URL
+  queries, fragments and paths, `scheme://user:password@` and `<password>…</password>`
+  lose a value that looks like a credential. `Token: the smallest unit a model reads`,
+  `api_key = os.getenv("KEY")`, `password: configured` and `"pwd": "/srv/app"` stay.
+- In JSON, every value under a credential name of the catalog (`token`, `api_key`,
+  `session`, …) is replaced, whatever its type. `pass`, `pin`, `pwd`, `passphrase` and
+  `passcode` are decided with their value: `{"pass": true, "score": 0.9}` stays,
+  `{"user": "bob", "pass": "swordfish"}` does not. The same holds for attribute names.
+- A text that begins with `[` or `{` and is no JSON is a text like any other.
+- The text is also read with up to four levels of its escapes undone (`\"`, `\u003d`,
+  `%3D`, `&quot;`); the replacement is made in the text as it was written.
+- Not recognized, so visible: one plain word of letters after a name in free text
+  (`password: swordfish` in a sentence), a bare four-digit PIN without a word that says
+  whose it is, and a value that looks like a path, a template or a name
+  (`password=my-secret-password`). Register such a value with
+  `TraceAIAuto.RegisterSecret(value)`.
+
+When two member names of one object become equal because a key in them was replaced, the
+first one stays, with `<redacted>` as its value. An attribute name of more than 32
 components (`limits.max_depth`) exports the whole value as `<redacted>`, and so
-does a URL with more than 16,384 query pairs (`limits.max_nodes`). The shared
-fixture bundle (7,887 cases) passes with no SDK-specific expectation. Inline base64 media is replaced by `<omitted: N base64 chars>` before TraceConfig
+do a URL with more than 16,384 query pairs (`limits.max_nodes`) and a text that takes
+more work than a fixed multiple of its length. Inline base64 media is replaced by `<omitted: N base64 chars>` before TraceConfig
 masking, including percent-escaped and mixed escaped/plain data-URL payloads
 (without decoding media bytes). Other RFC 2397 data URIs, including percent-encoded
 or literal audio, become `<omitted: data URI>`. Explicit audio payload fields and
@@ -407,9 +409,8 @@ Replacement works on the whole value, then any length cap applies to the replace
 the attribute limit, the 500-character status description of a non-JSON error body and the 4,096-character value limits all run
 after replacement. The caps that run before replacement are exactly these: multipart field names and file names are cut at 1,024
 characters and MIME types at 256, and the
-multipart text field cap described next. Known secrets are replaced first and the credential value shapes (`AKIA...`, `Bearer ...`, `sk-...`, JWT) run on
-the result, in the same call; no shape ever runs on text that still holds a known secret, because a shape that matched part of a
-secret would leave the rest of it behind. The one exception is a multipart text field, which is read to 64 KiB before the secrets of
+multipart text field cap described next. Known secrets and the credential rule read the same unchanged text and are written
+together: where they overlap, one placeholder covers both, so neither leaves a part of the other behind. The one exception is a multipart text field, which is read to 64 KiB before the secrets of
 the request are known: a field cut at that cap also loses the last 4,095 characters it kept, so a secret straddling the cap keeps no part
 of itself (such a field is at most 61,441 characters).
 Values that contain or overlap known secrets, including two secrets that overlap only at their edges, are replaced as one span, so
@@ -429,7 +430,10 @@ AI requests keep full body discovery.
 Header values retain their individual boundaries with HTTP whitespace trimmed;
 credential/signed-URL query values are registered in encoded and decoded forms.
 URL discovery and export scrubbing share one credential-query vocabulary, including
-`client_secret`, `authorization_token`, `password`, `key` and `api_key`. Every recognized
+`client_secret`, `authorization_token`, `password`, `key` and `api_key`. A value under
+`pass`, `pin`, `pwd`, `passphrase` or `passcode` is learned only when the credential rule
+would replace it, so a verdict such as `"pass": "The answer is right."` never hides that
+sentence in a later span. Every recognized
 credential header also drives export attribute-key masking (including indexed keys).
 The observer inspects only exact, already-buffered BCL `StringContent`,
 `ByteArrayContent`, `ReadOnlyMemoryContent`, `FormUrlEncodedContent` and safe multipart
@@ -817,16 +821,16 @@ production has no reset or reconfiguration API.
 
 ## Shared privacy catalog (S6)
 
-`Wire/privacy.json` and `Wire/privacy-fixtures.json` ship byte-identical to
-`spec/auto-instrumentation/` (catalog version 3); `sync.py` checks both. The runtime
-embeds the catalog, so startup-hook deployment does not depend on a source checkout
+`Wire/privacy.json`, `Wire/privacy-fixtures.json` and `Wire/credential-rule.json` ship
+byte-identical to `spec/auto-instrumentation/` (catalog version 4); the unit tests check
+them. The runtime embeds the catalog and the word lists of the credential rule, so startup-hook deployment does not depend on a source checkout
 or an external privacy file. `PrivacyCatalog.CredentialName` is the one normalized,
 path-aware credential predicate, shared by transport headers/query/body harvesting
 and every export surface. Query names additionally use the catalog's signed-URL
 parameters. Credential ancestry persists through containers and indices; metric and
 token-timing exclusions (`time_to_first_token`, `tokens_per_second`, ...) apply only
-to their component, not independent credentials. Credential value shapes apply to
-every exported string after registered secrets.
+to their component, not independent credentials. The credential rule reads every
+exported string together with the registered secrets.
 
 Catalog version 3 has no contextual logprob exemption: at generic sites a logprob
 `token` is a credential name like any other. Wire spans export parsed messages, not

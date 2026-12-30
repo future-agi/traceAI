@@ -150,9 +150,8 @@ public class LateProcessorAndExporterOwnershipTests
     {
         // A credential pair written with a JSON-escaped '=' (a backslash and u003d, not the character '=').
         const string raw="log password\\u003dTAILV then more";
-        // The base resource privacy leaves it as it is: only the export sweep hides its value.
         var probe=new AutoProcessor(new AutoConfig(Options()));
-        Assert.Equal(raw,probe.SanitizeResource(new Resource([new("project_version_name",raw)])).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        Assert.Equal("log password\\u003d<redacted> then more",probe.SanitizeResource(new Resource([new("project_version_name",raw)])).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
 
         // The agent's own provider: the caller's exporter reads the final (swept) resource from it.
         var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=raw;
@@ -163,7 +162,7 @@ public class LateProcessorAndExporterOwnershipTests
         }
         Assert.NotEmpty(exporter.Seen);
         Assert.All(exporter.Seen,seen=> {
-            Assert.Equal("log password\\u003d<redacted>",seen["project_version_name"]);
+            Assert.Equal("log password\\u003d<redacted> then more",seen["project_version_name"]);
             Assert.DoesNotContain("TAILV",string.Join(" ",seen.Values),StringComparison.Ordinal);
         });
 
@@ -184,18 +183,18 @@ public class LateProcessorAndExporterOwnershipTests
     [Fact]
     public void BorrowedNonOtlpExporterReadsAResourceSweptAgainstTheRegisteredSecrets()
     {
-        // A registered secret written with one JSON escape ('\/' for '/'). The raw pass matches only the secret's literal text and the
-        // separator sweep reads only escaped '=' and ':', so neither changes this value: only the final emit's escaped-spelling read,
-        // given the registry snapshot, replaces it.
+        // A registered secret written with one JSON escape ('\/' for '/').
         const string secret="MAPLE/7316", escaped=@"MAPLE\/7316", value="before "+escaped+" after";
         TraceAIAuto.RegisterSecret(secret);
         try
         {
         var probe=new AutoProcessor(new AutoConfig(Options()));
         var sanitized=probe.SanitizeResource(new Resource([new("project_version_name",value)]));
-        Assert.Equal(value,sanitized.Attributes.Single(pair=>pair.Key=="project_version_name").Value);
-        // The final emit without the registry snapshot (ExportResource's EmitResource call without its secrets) leaves it as it is.
-        Assert.Equal(value,ExportSnapshot.EmitResource(sanitized).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        Assert.Equal("before <redacted> after",sanitized.Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        // The final emit reads escaped spellings too, for a value that no earlier step has read with the snapshot.
+        var unread=new Resource([new("project_version_name",value)]);
+        Assert.Equal(value,ExportSnapshot.EmitResource(unread).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
+        Assert.Equal("before <redacted> after",ExportSnapshot.EmitResource(unread,[secret]).Attributes.Single(pair=>pair.Key=="project_version_name").Value);
 
         // The agent's own provider: the caller's non-OTLP exporter reads ExportResource's result, swept against the registered secret.
         var exporter=new ResourceRecordingExporter(); var options=Options(exporter); options.ProjectVersionName=value;

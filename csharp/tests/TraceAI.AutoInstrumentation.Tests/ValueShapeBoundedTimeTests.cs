@@ -7,10 +7,10 @@ using Xunit.Abstractions;
 
 namespace TraceAI.AutoInstrumentation.Tests;
 
-/// <summary>Every credential value shape in spec/auto-instrumentation/privacy.json must scrub adversarial repeated-start input in
-/// bounded time (no quadratic backtracking), and a real JWT must be replaced whole. Entry point: WirePrivacy.ScrubString
-/// (which applies PrivacyCatalog.ValueShapes). Note ScrubString swallows RegexMatchTimeoutException and returns the placeholder,
-/// so a catastrophic input shows up here as an over-budget time (about the 250 ms regex timeout), not as an exception.</summary>
+/// <summary>Every known credential shape must be read in bounded time on adversarial repeated-start input (no quadratic reads), a real JWT
+/// must be replaced whole, and the hand-written reader must find what the shapes say when they are written as regular expressions.
+/// Entry point: WirePrivacy.ScrubString. Note ScrubString turns an exception into the placeholder, so a wrong read shows up here
+/// as a wrong text.</summary>
 public class ValueShapeBoundedTimeTests(ITestOutputHelper output)
 {
     private const int Repeats=10_000;
@@ -51,8 +51,7 @@ public class ValueShapeBoundedTimeTests(ITestOutputHelper output)
             { "preceded by dash",$"x-{jwt}","x-"+Redacted },
             { "preceded by underscore-free word dash",$"access-token-{Header}.{Payload}.{dashSig}","access-token-"+Redacted },
             { "in surrounding text",$"note: {jwt}, expires soon.",$"note: {Redacted}, expires soon." },
-            // After a credential name the pair rule then takes the value to its true end (catalog version 4).
-            { "in surrounding text after a credential name",$"token: {jwt}, expires soon.",$"token: {Redacted}" },
+            { "in surrounding text after a credential name",$"token: {jwt}, expires soon.",$"token: {Redacted}, expires soon." },
             { "in surrounding text, dash-ending signature",$"got {Header}.{Payload}.{dashSig} here",$"got {Redacted} here" },
             { "quoted in JSON-ish text",$"{{\"id_token\":\"{Header}.{Payload}.{dashSig}\"}}","{\"id_token\":\""+Redacted+"\"}" },
         };
@@ -77,163 +76,99 @@ public class ValueShapeBoundedTimeTests(ITestOutputHelper output)
     [Theory,MemberData(nameof(LargeJwts))]
     public void LargeJwtIsReplacedWhole(string name,string input)
     {
-        // The jwt shape runs before the authorization shape (catalog order), so "Bearer <token>" becomes "Bearer <redacted>".
-        string expected=input.StartsWith("Bearer ",StringComparison.Ordinal)?"Bearer "+Redacted:Redacted;
+        // The scheme word belongs to the value: "Bearer <token>" is one placeholder.
         string actual=Scrub(input);
-        Assert.True(expected==actual,$"{name}: expected whole redaction but got {actual.Length} chars: '{(actual.Length>80?actual[..80]:actual)}...'");
-        Assert.DoesNotContain("eyJ",actual);
+        Assert.True(Redacted==actual,$"{name}: expected whole redaction but got {actual.Length} chars: '{(actual.Length>80?actual[..80]:actual)}...'");
     }
 
-    // ---- Differential: the jwt shape alone against the plain unbounded catalog regex (backtracking, no timeout), its \b read as the
-    // spec's reference reads it (Python's word characters, PythonWord), not as .NET's \b. ----
-    private static readonly Regex Reference=new(PythonWord.Boundary+@"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",RegexOptions.CultureInvariant);
-    private static void SameAsReference(string input,string label)
+    // ---- Differential: the hand-written reader against the shapes as regular expressions (the table of the shared rule). -----------
+    private const string S=PrivacyText.SpaceClass+@"\ufeff", K="[A-Za-z0-9_-]", B="(?<![A-Za-z0-9_])";
+    private const string Mix="(?="+K+"{0,79}[A-Z])(?="+K+"{0,79}[a-z])(?="+K+"{0,77}[A-Za-z][0-9][A-Za-z])";
+    private static Regex Rx(string pattern,bool ignoreCase=false)=>new(pattern,RegexOptions.CultureInvariant|(ignoreCase?RegexOptions.IgnoreCase:RegexOptions.None));
+    private static readonly Regex[] Shapes=[
+        Rx(B+"sk-"+K+"{20,}"), Rx(B+"(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])"), Rx(B+"eyJ"+K+@"{8,}\."+K+@"{8,}\."+K+"{8,}"),
+        Rx(B+"(?:Bearer|Basic)["+S+"]+[A-Za-z0-9+/_=-]{8,}",true), Rx(B+@"Bearer[ \t]+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}",true),
+        Rx(@"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\z)"),
+        Rx(@"-----BEGIN [A-Z ]{0,32}PRIVATE KEY(?: BLOCK)?-----(?=["+S+@"\\nr]*(?:[A-Za-z-]+: [^\r\n]*["+S+@"\\nr]+)*[A-Za-z0-9+/]{16,})(?:(?!-----END )[\s\S])*(?:-----END [A-Z ]{0,32}PRIVATE KEY(?: BLOCK)?-----)?"),
+        Rx(B+"(?:sk|pk|rk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}"), Rx(B+"gh[pousr]_[A-Za-z0-9]{36,}"), Rx(B+"github_pat_[A-Za-z0-9_]{20,}"),
+        Rx(B+"xox[abprs]-[A-Za-z0-9-]{10,}"), Rx(B+"AIza[0-9A-Za-z_-]{35}"), Rx(B+"glpat-"+K+"{20,}"),
+        Rx(B+"(?:gsk_"+Mix+"[A-Za-z0-9]{52}|xai-"+Mix+K+"{80}|r8_"+Mix+K+"{37}|tgp_v1_"+Mix+K+"{43}|(?<![/.-])pa-"+Mix+K+"{43}"
+            +"|hf_(?=[A-Za-z0-9]{0,32}[A-Z]{2})(?=[A-Za-z0-9]{0,33}[a-z])[A-Za-z0-9]{34}"
+            +"|fw_(?=[A-Za-z]{0,23}[0-9])(?=[A-Z0-9]{0,23}[a-z])(?=[A-Za-z0-9]{0,22}(?:[A-Z]{2}|[0-9][a-z]))(?=[a-z0-9]{0,23}[A-Z])(?:[A-Za-z0-9]{24}|[A-Za-z0-9]{22})"
+            +"|(?:csk-|pplx-)(?=[A-Z0-9]{0,59}[a-z])(?=[A-Za-z]{0,59}[0-9])[A-Za-z0-9]{48,60})(?!"+K+")")];
+    /// <summary>Which characters of input stand in a shape.</summary>
+    private static bool[] Covered(int length,IEnumerable<(int Start,int End)> spans)
     {
-        string expected=Reference.Replace(input,"<redacted>"), actual=JwtScan.Replace(input);
-        Assert.True(expected==actual,$"{label}: input '{(input.Length>200?input[..200]+"...":input)}' expected '{(expected.Length>200?expected[..200]:expected)}' actual '{(actual.Length>200?actual[..200]:actual)}'");
+        var covered=new bool[length];
+        foreach(var (start,end) in spans) for(int i=start;i<end;i++) covered[i]=true;
+        return covered;
     }
-    [Fact] public void JwtShapeMatchesUnboundedReferenceOnRandomStrings()
+    private static bool Same(string input,string label)
     {
-        string[] pieces={"eyJ","eyJaaaaaaaa","aaaaaaaa",".","-","_"," ","x","\u00e9eyJ","\u00e9","\u0301eyJ","\u200deyJ","eyJ-","eyJ_","a.","7","eyJaaaaaaaa.aaaaaaaa.aaaaaaaa","eyJaaaaaaaa.aaaaaaaa."};
-        var rng=new Random(20260101); int changed=0; const int Rounds=30_000;
+        var expected=Covered(input.Length,Shapes.SelectMany(shape=>shape.Matches(input)).Select(match=>(match.Index,match.Index+match.Length)));
+        var actual=Covered(input.Length,CredentialRule.Shapes(input));
+        string Show(bool[] covered)=>string.Concat(input.Select((c,i)=>covered[i]?'#':c));
+        Assert.True(expected.SequenceEqual(actual),$"{label}: input '{input}'\nexpected '{Show(expected)}'\nactual   '{Show(actual)}'");
+        return expected.Contains(true);
+    }
+    [Fact] public void TheReaderFindsTheShapesOfRandomTexts()
+    {
+        string mixed="aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3aB4cD5eF6gH7iJ8kL9mN0oP1qR2sT3uV4wX5yZ6aB7cD8eF9gH0iJ1kL2mN3oP4";
+        string[] starts=["sk-","AKIA","ASIA","eyJ","Bearer ","bEARER\u00a0","Basic ","sk_live_","pk-test-","rk_prod_","ghp_","gho_","github_pat_","xoxb-","AIza","glpat-","gsk_","xai-","r8_","tgp_v1_","pa-","hf_","fw_","csk-","pplx-",
+            "-----BEGIN PRIVATE KEY-----","-----BEGIN RSA PRIVATE KEY-----\n","-----BEGIN DSA PRIVATE KEY-----\n","-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1 x\n\n","-----END PRIVATE KEY-----","-----END RSA PRIVATE KEY-----","-----END DSA PRIVATE KEY-----"];
+        int[] lengths=[0,3,8,10,16,20,22,23,24,34,35,36,37,43,48,52,60,61,80];
+        string[] joints=[" ",".","-","_","","\n","/","\u00e9","\u0301","=","\"","\\n","~"];
+        var random=new Random(20260101); int hits=0; const int Rounds=30_000;
         for(int round=0;round<Rounds;round++)
         {
-            var sb=new StringBuilder(); int n=rng.Next(1,25);
-            for(int i=0;i<n;i++) sb.Append(pieces[rng.Next(pieces.Length)]);
-            string input=sb.ToString();
-            if(Reference.Replace(input,"<redacted>")!=input) changed++;
-            SameAsReference(input,$"random round {round}");
-            string whole=PrivacyCatalog.Text(input,null,false); // through the catalog entry point (no Bearer/Basic/sk-/AKIA/PEM text in these pieces)
-            Assert.True(Reference.Replace(input,"<redacted>")==whole,$"random round {round} via Text: '{input}'");
+            var text=new StringBuilder();
+            for(int n=random.Next(1,6);n>0;n--)
+            {
+                if(random.Next(4)>0) text.Append(starts[random.Next(starts.Length)]);
+                int length=lengths[random.Next(lengths.Length)],from=random.Next(mixed.Length-80);
+                string value=mixed.Substring(from,length);
+                text.Append(random.Next(6) switch { 0=>value.ToUpperInvariant(),1=>value.ToLowerInvariant(),2=>new string('a',length),_=>value }).Append(joints[random.Next(joints.Length)]);
+            }
+            if(Same(text.ToString(),$"round {round}")) hits++;
         }
-        Assert.True(changed>1000,$"only {changed} rounds exercised a match");
-        output.WriteLine($"differential: {Rounds} random rounds, {changed} where the reference redacted something");
+        output.WriteLine($"{Rounds} random texts, {hits} with a shape");
+        Assert.True(hits>5000,$"only {hits} texts hold a shape");
     }
-    [Fact] public void JwtShapeMatchesUnboundedReferenceWhenAValidRunIsBrokenAtEveryPosition()
+    [Fact] public void AJwtThatIsBrokenAtAnyPositionIsReadAsTheShapeSays()
     {
         string run=$"{Header}.{Payload}.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-        int cases=0;
-        foreach(var wrap in new[]{ ("",""),("Bearer ",""),("x-"," tail"),("\u00e9","."),("a.","-eyJ") })
+        foreach(var (before,after) in new[]{ ("",""),("Bearer ",""),("x-"," tail"),("\u00e9","."),("a.","-eyJ") })
             for(int k=0;k<run.Length;k++)
             {
-                foreach(var replacement in new[]{ " ","!","\u00e9","\n" }) { SameAsReference(wrap.Item1+run[..k]+replacement+run[(k+1)..]+wrap.Item2,$"replaced at {k}"); cases++; }
-                SameAsReference(wrap.Item1+run.Remove(k,1)+wrap.Item2,$"removed at {k}"); cases++;
-                SameAsReference(wrap.Item1+run.Insert(k,".")+wrap.Item2,$"dot added at {k}"); cases++;
-                SameAsReference(wrap.Item1+run.Insert(k,"eyJ")+wrap.Item2,$"eyJ added at {k}"); cases++;
-                SameAsReference(wrap.Item1+run.Insert(k,"-")+wrap.Item2,$"dash added at {k}"); cases++;
+                foreach(string replacement in new[]{ " ","!","\u00e9","\n" }) Same(before+run[..k]+replacement+run[(k+1)..]+after,$"replaced at {k}");
+                Same(before+run.Remove(k,1)+after,$"removed at {k}");
+                foreach(string added in new[]{ ".","eyJ","-" }) Same(before+run.Insert(k,added)+after,$"{added} added at {k}");
             }
-        output.WriteLine($"broken-run differential: {cases} cases");
     }
-    [Fact] public void JwtShapeMatchesUnboundedReferenceOnMixedDotDashUnderscoreRuns()
+    // A shape starts after every character that is no ASCII letter, digit or '_': also right after an accented letter, a letter of another
+    // script, a combining mark or a joiner.
+    [Theory]
+    [InlineData("\u00e9")] [InlineData("\u00c9")] [InlineData("\u0301")] [InlineData("\u200c")] [InlineData("\u200d")] [InlineData("\u4e2d")] [InlineData("\u0663")]
+    [InlineData("\u203f")] [InlineData("\ud83d\ude00")] [InlineData("\u00a0")] [InlineData("\u2013")] [InlineData("\u00b2")]
+    public void AJwtNextToAnotherCharacterIsReplaced(string next)
     {
-        string[] pieces={"eyJ","eyJabcdefgh","abcdefgh",".","-","_","..","eyJ-","-eyJ","_eyJ","e","J","y"};
-        var rng=new Random(77); int cases=0;
-        for(int round=0;round<20_000;round++)
-        {
-            var sb=new StringBuilder(); int n=rng.Next(1,30);
-            for(int i=0;i<n;i++) sb.Append(pieces[rng.Next(pieces.Length)]);
-            SameAsReference(sb.ToString(),$"mixed round {round}"); cases++;
-        }
-        output.WriteLine($"mixed-run differential: {cases} rounds");
+        const string jwt=Header+"."+Payload+".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        Assert.Equal(next+"<redacted>"+next+" "+next+"<redacted>",WirePrivacy.ScrubString(next+jwt+next+" "+next+jwt,null,"",null,false));
+        Assert.Equal("a"+jwt,WirePrivacy.ScrubString("a"+jwt,null,"",null,false));
     }
-    // Each expected text is the output of the spec's reference (Reference.scrub at free_text_urls) for the same input: a combining
-    // mark, a joiner or connector punctuation before the token is no word character there, so the token starts at a boundary.
-    private const string Jwt=Header+"."+Payload+".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-    public static TheoryData<string,string> JwtNextToNonAsciiCharacters=>new()
-    {
-        { "\u00E9"+Jwt, "\u00E9"+Jwt },
-        { "a\u00E9"+Jwt+" \u00E9"+Jwt, "a\u00E9"+Jwt+" \u00E9"+Jwt },
-        { "\u00E9eyJ"+Jwt, "\u00E9eyJ"+Jwt },
-        { "\u00E9"+Jwt+"\u00E9", "\u00E9"+Jwt+"\u00E9" },
-        { "a\u00E9"+Jwt+"\u00E9 \u00E9"+Jwt, "a\u00E9"+Jwt+"\u00E9 \u00E9"+Jwt },
-        { "\u00E9eyJ"+Jwt, "\u00E9eyJ"+Jwt },
-        { "\u00C9"+Jwt, "\u00C9"+Jwt },
-        { "a\u00C9"+Jwt+" \u00C9"+Jwt, "a\u00C9"+Jwt+" \u00C9"+Jwt },
-        { "\u00C9eyJ"+Jwt, "\u00C9eyJ"+Jwt },
-        { "\u00C9"+Jwt+"\u00E9", "\u00C9"+Jwt+"\u00E9" },
-        { "a\u00C9"+Jwt+"\u00E9 \u00C9"+Jwt, "a\u00C9"+Jwt+"\u00E9 \u00C9"+Jwt },
-        { "\u00C9eyJ"+Jwt, "\u00C9eyJ"+Jwt },
-        { "\u0301"+Jwt, "\u0301<redacted>" },
-        { "a\u0301"+Jwt+" \u0301"+Jwt, "a\u0301<redacted> \u0301<redacted>" },
-        { "\u0301eyJ"+Jwt, "\u0301<redacted>" },
-        { "\u0301"+Jwt+"\u00E9", "\u0301<redacted>\u00E9" },
-        { "a\u0301"+Jwt+"\u00E9 \u0301"+Jwt, "a\u0301<redacted>\u00E9 \u0301<redacted>" },
-        { "\u0301eyJ"+Jwt, "\u0301<redacted>" },
-        { "\u200C"+Jwt, "\u200C<redacted>" },
-        { "a\u200C"+Jwt+" \u200C"+Jwt, "a\u200C<redacted> \u200C<redacted>" },
-        { "\u200CeyJ"+Jwt, "\u200C<redacted>" },
-        { "\u200C"+Jwt+"\u00E9", "\u200C<redacted>\u00E9" },
-        { "a\u200C"+Jwt+"\u00E9 \u200C"+Jwt, "a\u200C<redacted>\u00E9 \u200C<redacted>" },
-        { "\u200CeyJ"+Jwt, "\u200C<redacted>" },
-        { "\u200D"+Jwt, "\u200D<redacted>" },
-        { "a\u200D"+Jwt+" \u200D"+Jwt, "a\u200D<redacted> \u200D<redacted>" },
-        { "\u200DeyJ"+Jwt, "\u200D<redacted>" },
-        { "\u200D"+Jwt+"\u00E9", "\u200D<redacted>\u00E9" },
-        { "a\u200D"+Jwt+"\u00E9 \u200D"+Jwt, "a\u200D<redacted>\u00E9 \u200D<redacted>" },
-        { "\u200DeyJ"+Jwt, "\u200D<redacted>" },
-        { "\u4E2D"+Jwt, "\u4E2D"+Jwt },
-        { "a\u4E2D"+Jwt+" \u4E2D"+Jwt, "a\u4E2D"+Jwt+" \u4E2D"+Jwt },
-        { "\u4E2DeyJ"+Jwt, "\u4E2DeyJ"+Jwt },
-        { "\u4E2D"+Jwt+"\u00E9", "\u4E2D"+Jwt+"\u00E9" },
-        { "a\u4E2D"+Jwt+"\u00E9 \u4E2D"+Jwt, "a\u4E2D"+Jwt+"\u00E9 \u4E2D"+Jwt },
-        { "\u4E2DeyJ"+Jwt, "\u4E2DeyJ"+Jwt },
-        { "\u0663"+Jwt, "\u0663"+Jwt },
-        { "a\u0663"+Jwt+" \u0663"+Jwt, "a\u0663"+Jwt+" \u0663"+Jwt },
-        { "\u0663eyJ"+Jwt, "\u0663eyJ"+Jwt },
-        { "\u0663"+Jwt+"\u00E9", "\u0663"+Jwt+"\u00E9" },
-        { "a\u0663"+Jwt+"\u00E9 \u0663"+Jwt, "a\u0663"+Jwt+"\u00E9 \u0663"+Jwt },
-        { "\u0663eyJ"+Jwt, "\u0663eyJ"+Jwt },
-        { "\u203F"+Jwt, "\u203F<redacted>" },
-        { "a\u203F"+Jwt+" \u203F"+Jwt, "a\u203F<redacted> \u203F<redacted>" },
-        { "\u203FeyJ"+Jwt, "\u203F<redacted>" },
-        { "\u203F"+Jwt+"\u00E9", "\u203F<redacted>\u00E9" },
-        { "a\u203F"+Jwt+"\u00E9 \u203F"+Jwt, "a\u203F<redacted>\u00E9 \u203F<redacted>" },
-        { "\u203FeyJ"+Jwt, "\u203F<redacted>" },
-        { "\uD83D\uDE00"+Jwt, "\uD83D\uDE00<redacted>" },
-        { "a\uD83D\uDE00"+Jwt+" \uD83D\uDE00"+Jwt, "a\uD83D\uDE00<redacted> \uD83D\uDE00<redacted>" },
-        { "\uD83D\uDE00eyJ"+Jwt, "\uD83D\uDE00<redacted>" },
-        { "\uD83D\uDE00"+Jwt+"\u00E9", "\uD83D\uDE00<redacted>\u00E9" },
-        { "a\uD83D\uDE00"+Jwt+"\u00E9 \uD83D\uDE00"+Jwt, "a\uD83D\uDE00<redacted>\u00E9 \uD83D\uDE00<redacted>" },
-        { "\uD83D\uDE00eyJ"+Jwt, "\uD83D\uDE00<redacted>" },
-        { "\u00A0"+Jwt, "\u00A0<redacted>" },
-        { "a\u00A0"+Jwt+" \u00A0"+Jwt, "a\u00A0<redacted> \u00A0<redacted>" },
-        { "\u00A0eyJ"+Jwt, "\u00A0<redacted>" },
-        { "\u00A0"+Jwt+"\u00E9", "\u00A0<redacted>\u00E9" },
-        { "a\u00A0"+Jwt+"\u00E9 \u00A0"+Jwt, "a\u00A0<redacted>\u00E9 \u00A0<redacted>" },
-        { "\u00A0eyJ"+Jwt, "\u00A0<redacted>" },
-        { "\u2013"+Jwt, "\u2013<redacted>" },
-        { "a\u2013"+Jwt+" \u2013"+Jwt, "a\u2013<redacted> \u2013<redacted>" },
-        { "\u2013eyJ"+Jwt, "\u2013<redacted>" },
-        { "\u2013"+Jwt+"\u00E9", "\u2013<redacted>\u00E9" },
-        { "a\u2013"+Jwt+"\u00E9 \u2013"+Jwt, "a\u2013<redacted>\u00E9 \u2013<redacted>" },
-        { "\u2013eyJ"+Jwt, "\u2013<redacted>" },
-        { "\u00B2"+Jwt, "\u00B2"+Jwt },
-        { "a\u00B2"+Jwt+" \u00B2"+Jwt, "a\u00B2"+Jwt+" \u00B2"+Jwt },
-        { "\u00B2eyJ"+Jwt, "\u00B2eyJ"+Jwt },
-        { "\u00B2"+Jwt+"\u00E9", "\u00B2"+Jwt+"\u00E9" },
-        { "a\u00B2"+Jwt+"\u00E9 \u00B2"+Jwt, "a\u00B2"+Jwt+"\u00E9 \u00B2"+Jwt },
-        { "\u00B2eyJ"+Jwt, "\u00B2eyJ"+Jwt },
-    };
-    [Theory, MemberData(nameof(JwtNextToNonAsciiCharacters))]
-    public void JwtShapeMatchesTheSpecReferenceNextToNonAsciiCharacters(string input,string expected)
-    {
-        Assert.Equal(expected,JwtScan.Replace(input));
-        Assert.Equal(expected,WirePrivacy.ScrubString(input,null,"",null,false));
-        SameAsReference(input,"next to non-ASCII");
-    }
-    // 4 MiB (the 4 * 1024 * 1024 character text budget): the backtracking reference finishes this input in the test.
-    [Fact] public void JwtShapeMatchesUnboundedReferenceOnOneLargeInput()
+    // 4 MiB, the text budget.
+    [Fact] public void ShapesOfOneLargeTextAreTheShapesOfItsParts()
     {
         string unit=$"{Header}.{Payload}.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
         var sb=new StringBuilder(); var rng=new Random(5);
-        while(sb.Length<4*1024*1024)
+        while(sb.Length<4*1024*1024-4096)
         {
             sb.Append(rng.Next(6) switch { 0=>unit, 1=>"eyJ-eyJ.", 2=>"Bearer "+unit, 3=>"eyJ"+B64(rng.Next(3000)), 4=>"."+B64(rng.Next(40)), _=>" x\u00e9 " });
         }
         string input=sb.ToString();
-        var clock=Stopwatch.StartNew(); string expected=Reference.Replace(input,"<redacted>"); var referenceMs=clock.ElapsedMilliseconds;
-        clock.Restart(); string actual=PrivacyCatalog.Text(input,null,false); var oursMs=clock.ElapsedMilliseconds;
-        output.WriteLine($"large input: {input.Length} chars, reference {referenceMs} ms, scan {oursMs} ms");
-        Assert.True(expected==actual,"large input differs from the reference");
+        var clock=Stopwatch.StartNew(); var found=CredentialRule.Shapes(input); clock.Stop();
+        output.WriteLine($"large input: {input.Length} chars, {found.Count} shapes, {clock.ElapsedMilliseconds} ms");
+        var expected=Covered(input.Length,Shapes.Take(5).SelectMany(shape=>shape.Matches(input)).Select(match=>(match.Index,match.Index+match.Length)));
+        Assert.True(expected.SequenceEqual(Covered(input.Length,found)),"large input differs from the shapes");
     }
 }

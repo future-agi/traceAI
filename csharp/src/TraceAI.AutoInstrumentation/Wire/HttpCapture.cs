@@ -165,7 +165,7 @@ internal sealed class HttpCapture : IObserver<DiagnosticListener>, IObserver<Key
         int limit=matched?_config.MaxBody:Math.Min(_config.MaxBody,UnmatchedBodyLimit);
         if(!matched && buffered.Length>limit) return;
         var decoded=BodyDecoder.DecodeComplete(buffered,headers,limit);
-        if(field!=null && WirePrivacy.CredentialKey(field))
+        if(field!=null && (WirePrivacy.CredentialKey(field)||CredentialRule.NewName(field)))
             observation.CredentialDiscoveryIncomplete|=WirePrivacy.ObserveField(field,System.Text.Encoding.UTF8.GetString(decoded.Span));
         else if(content.Headers.ContentType?.MediaType=="application/x-www-form-urlencoded")
             KnownSecrets.Register(WirePrivacy.QuerySecrets("https://credential.invalid/?"+System.Text.Encoding.UTF8.GetString(decoded.Span),observation));

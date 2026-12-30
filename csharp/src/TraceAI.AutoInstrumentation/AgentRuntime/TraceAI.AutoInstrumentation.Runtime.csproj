@@ -16,6 +16,7 @@
     <Compile Include="../Wire/*.cs" Link="Wire/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../Wire/wire-protocols.json" LogicalName="TraceAI.AutoInstrumentation.Wire.wire-protocols.json" />
     <EmbeddedResource Include="../Wire/privacy.json" LogicalName="TraceAI.AutoInstrumentation.Wire.privacy.json" />
+    <EmbeddedResource Include="../Wire/credential-rule.json" LogicalName="TraceAI.AutoInstrumentation.Wire.credential-rule.json" />
     <None Include="../Wire/privacy-fixtures.json" Pack="true" PackagePath="privacy/" />
     <!-- The payload uses the private net8.0 build of the SDK sources. Referencing the
          SDK project would tie the hook's pinned OpenTelemetry to the solution's
