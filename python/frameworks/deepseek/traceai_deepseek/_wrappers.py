@@ -126,7 +126,7 @@ class _ChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
         self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     def __call__(
@@ -180,7 +180,7 @@ class _AsyncChatCompletionWrapper(_WithTracer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config=self._config)
         self._response_extractor = _ChatCompletionResponseAttributesExtractor(config=self._config)
 
     async def __call__(

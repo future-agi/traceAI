@@ -11,6 +11,7 @@ from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes, Messag
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN, Span, Status, StatusCode
 from opentelemetry.util.types import AttributeValue
+from traceai_xai._stream import _AsyncStream, _Stream, _StreamState
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -209,6 +210,21 @@ def _get_stream_output_attributes(
     return attributes
 
 
+def _finish_with_error(span: Span, error: BaseException) -> None:
+    span.record_exception(error)
+    span.set_status(Status(StatusCode.ERROR, str(error)))
+    span.end()
+
+
+def _finish_with_response(span: Span, response: Any) -> None:
+    try:
+        span.set_attributes(_get_output_attributes(response))
+    except Exception:
+        logger.exception("Failed to record the xAI response")
+    span.set_status(Status(StatusCode.OK))
+    span.end()
+
+
 class _CompletionsWrapper(_WithTracer):
     """Wrapper for synchronous chat completions."""
 
@@ -235,49 +251,13 @@ class _CompletionsWrapper(_WithTracer):
         with self._start_span("xAI Chat Completions", input_attrs) as span:
             try:
                 response = wrapped(*args, **kwargs)
-
-                if stream:
-                    return self._wrap_stream(response, span)
-
-                # Non-streaming response
-                output_attrs = _get_output_attributes(response)
-                span.set_attributes(output_attrs)
-                span.set_status(Status(StatusCode.OK))
-                span.end()
-                return response
-
-            except Exception as e:
-                span.record_exception(e)
-                span.set_status(Status(StatusCode.ERROR, str(e)))
-                span.end()
+            except BaseException as e:
+                _finish_with_error(span, e)
                 raise
-
-    def _wrap_stream(self, stream: Any, span: Span) -> Any:
-        """Wrap a streaming response to capture all chunks."""
-        chunks = []
-        full_content = ""
-
-        try:
-            for chunk in stream:
-                chunks.append(chunk)
-                if hasattr(chunk, "choices") and chunk.choices:
-                    choice = chunk.choices[0]
-                    if hasattr(choice, "delta") and hasattr(choice.delta, "content"):
-                        if choice.delta.content:
-                            full_content += choice.delta.content
-                yield chunk
-
-            output_attrs = _get_stream_output_attributes(chunks, full_content)
-            span.set_attributes(output_attrs)
-            span.set_status(Status(StatusCode.OK))
-
-        except Exception as e:
-            span.record_exception(e)
-            span.set_status(Status(StatusCode.ERROR, str(e)))
-            raise
-
-        finally:
-            span.end()
+            if stream:
+                return _Stream(response, _StreamState(span, _get_stream_output_attributes))
+            _finish_with_response(span, response)
+            return response
 
 
 class _AsyncCompletionsWrapper(_WithTracer):
@@ -306,46 +286,10 @@ class _AsyncCompletionsWrapper(_WithTracer):
         with self._start_span("xAI Chat Completions", input_attrs) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-
-                if stream:
-                    return self._wrap_async_stream(response, span)
-
-                # Non-streaming response
-                output_attrs = _get_output_attributes(response)
-                span.set_attributes(output_attrs)
-                span.set_status(Status(StatusCode.OK))
-                span.end()
-                return response
-
-            except Exception as e:
-                span.record_exception(e)
-                span.set_status(Status(StatusCode.ERROR, str(e)))
-                span.end()
+            except BaseException as e:
+                _finish_with_error(span, e)
                 raise
-
-    async def _wrap_async_stream(self, stream: Any, span: Span) -> Any:
-        """Wrap an async streaming response to capture all chunks."""
-        chunks = []
-        full_content = ""
-
-        try:
-            async for chunk in stream:
-                chunks.append(chunk)
-                if hasattr(chunk, "choices") and chunk.choices:
-                    choice = chunk.choices[0]
-                    if hasattr(choice, "delta") and hasattr(choice.delta, "content"):
-                        if choice.delta.content:
-                            full_content += choice.delta.content
-                yield chunk
-
-            output_attrs = _get_stream_output_attributes(chunks, full_content)
-            span.set_attributes(output_attrs)
-            span.set_status(Status(StatusCode.OK))
-
-        except Exception as e:
-            span.record_exception(e)
-            span.set_status(Status(StatusCode.ERROR, str(e)))
-            raise
-
-        finally:
-            span.end()
+            if stream:
+                return _AsyncStream(response, _StreamState(span, _get_stream_output_attributes))
+            _finish_with_response(span, response)
+            return response

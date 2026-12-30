@@ -55,6 +55,18 @@ def is_minimax_client(instance: Any) -> bool:
     return False
 
 
+def _masked_alias(
+    config: Any, standard_key: str, alias_key: str, value: AttributeValue
+) -> Iterator[Tuple[str, AttributeValue]]:
+    """A `minimax.*` attribute that follows the hide settings of the standard attribute it repeats.
+
+    The core masks by attribute key and does not know the `minimax.*` keys.
+    """
+    masked = value if config is None else config.mask(standard_key, value)
+    if masked is not None:
+        yield alias_key, masked
+
+
 def _to_dict(obj: Any) -> Dict[str, Any]:
     """Convert an object to a dictionary."""
     if obj is None:
