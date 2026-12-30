@@ -116,6 +116,33 @@ class KeyTransportAgentTest {
         assertEquals(3, hits.get());
     }
 
+    @Test void aBatchArrivesOnceWhenTheCollectorClosesTheKeptConnection() throws Exception {
+        AtomicInteger answered = new AtomicInteger();
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            Thread accept = new Thread(() -> {
+                while (!server.isClosed()) {
+                    // One answer for each connection; it is closed without an answer when the next request arrives on it.
+                    try (java.net.Socket socket = server.accept()) {
+                        var in = socket.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        while (head.indexOf("\r\n\r\n") < 0) head.append((char) in.read());
+                        String text = head.toString().toLowerCase(Locale.ROOT);
+                        int start = text.indexOf("content-length:") + 15;
+                        in.readNBytes(Integer.parseInt(text.substring(start, text.indexOf("\r\n", start)).trim()));
+                        answered.incrementAndGet();
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                        in.read();
+                    } catch (IOException closed) { /* the next connection */ }
+                }
+            });
+            accept.setDaemon(true); accept.start();
+            OtlpJsonExporter exporter = exporter("http://127.0.0.1:" + server.getLocalPort(), Map.of(), Map.of());
+            for (int i = 0; i < 5; i++) assertTrue(exporter.export(spans()).isSuccess(), exporter.lastExport);
+            assertEquals(5, answered.get());
+            exporter.shutdown();
+        }
+    }
+
     @Test void plaintextUsesTheProxyOfTheJvmExceptToLoopback() throws Exception {
         AtomicInteger hits = new AtomicInteger(), proxied = new AtomicInteger();
         HttpServer loopback = server("127.0.0.1", 200, null, hits);
