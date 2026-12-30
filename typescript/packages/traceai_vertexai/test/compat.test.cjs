@@ -240,12 +240,12 @@ test('media is replaced in chat parts, system instructions and next to function 
   const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
   const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
   const message = (value) => ['look', part(value), file(value)];
-  await model().startChat().sendMessage(message('MEDIA_SENTINEL'));
+  await model().startChat().sendMessage(message('gs://MEDIA_SENTINEL'));
   const generate = (value) => ({
     contents: [{ role: 'function', parts: [result([part(value)])] }],
     systemInstruction: { role: 'system', parts: [part(value), file(value)] },
   });
-  await model().generateContent(generate('MEDIA_SENTINEL'));
+  await model().generateContent(generate('gs://MEDIA_SENTINEL'));
   const inputs = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]));
   assert.deepEqual(inputs, [message('<omitted: media>'), generate('<omitted: media>')]);
   assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL/);
