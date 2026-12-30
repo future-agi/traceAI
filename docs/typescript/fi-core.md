@@ -298,7 +298,7 @@ provider.addSpanProcessor(new BatchSpanProcessor(exporter, {
 | `FI_SECRET_KEY` | Secret key |
 | `FI_PROJECT_NAME` | Default project name |
 | `FI_BASE_URL` | HTTP collector URL |
-| `FI_GRPC_URL` | gRPC collector URL |
+| `FI_GRPC_URL` | gRPC collector URL. Required for `Transport.GRPC` when `FI_BASE_URL` or `FI_TRACES_URL` names a host other than `api.futureagi.com`; without it a warning is printed and no spans are sent over gRPC |
 | `FI_VERBOSE_EXPORTER` | Enable exporter logging |
 | `FI_VERBOSE_PROVIDER` | Enable provider logging |
 

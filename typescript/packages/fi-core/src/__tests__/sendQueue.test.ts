@@ -140,8 +140,9 @@ describe("forceFlush()", () => {
 
   test.each(setups)("returns while other spans keep ending, with everything that ended before it: %s", async (_name, options) => {
     const app = await application(options, 100);
-    // A request to the collector is open at any time.
-    const traffic = setInterval(app.end, 10);
+    // A server that flushes at the end of each of its requests: an export is open at any time.
+    const rejected: unknown[] = [];
+    const traffic = setInterval(() => { app.end(); app.provider.forceFlush().catch(error => rejected.push(error)); }, 10);
     try {
       await new Promise(resolve => setTimeout(resolve, 300));
       for (let i = 0; i < 5; i += 1) {
@@ -155,6 +156,7 @@ describe("forceFlush()", () => {
     } finally { clearInterval(traffic); }
     await app.close();
     expect(app.arrived(app.ended())).toBe(app.ended());
+    expect(rejected).toEqual([]);
   });
 
   test("waits for its own spans only, also when more wait than can be sent at once", async () => {
