@@ -49,11 +49,12 @@ var (
 	reUnixPath = regexp.MustCompile(`(^|[\s"'(=:])(~?/[^\s"'():,]+)`)
 	reIPv4     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b`)
 	reHostPort = regexp.MustCompile(`\b[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9\-]+)*:\d{2,5}\b`)
-	// Credential shapes, the same as in the Python SDK.
+	// Credential shapes of the Python SDK. A match takes the whole word, however long it is.
 	reCredential = regexp.MustCompile(`\b(?:(?:sk|pk)[-_](?:live|test|prod)[-_][A-Za-z0-9]{20,}` +
-		`|sk-[A-Za-z0-9_\-]{2,16}-[A-Za-z0-9_\-]{16,}|sk-[A-Za-z0-9]{20,}` +
+		`|sk-or-v\d+-[A-Za-z0-9_\-]{16,}|sk-[A-Za-z0-9_\-]{2,16}-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9]{20,}` +
 		`|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9\-]{10,}` +
-		`|AIza[0-9A-Za-z_\-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}` +
+		`|(?:gsk_|xai-|hf_|r8_|csk-|fw_|pplx-)[A-Za-z0-9]{20,}|tgp_v1_[A-Za-z0-9_\-]{20,}|pa-[A-Za-z0-9_\-]{40,}` +
+		`|AIza[0-9A-Za-z_\-]{35,}|(?:AKIA|ASIA)[0-9A-Z]{16}\b` +
 		`|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})`)
 	reBearer = regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=\-]{16,}`)
 )
@@ -97,10 +98,11 @@ func (s *scrubber) message(err error) string {
 	if i := strings.IndexAny(msg, "\r\n"); i >= 0 {
 		msg = msg[:i]
 	}
-	msg = reCredential.ReplaceAllString(msg, "<redacted>")
-	msg = reBearer.ReplaceAllString(msg, "${1}<redacted>")
+	// URLs first: a placeholder inside a URL would end the match and leave the rest of its query.
 	msg = reURL.ReplaceAllString(msg, "<url>")
 	msg = reEmail.ReplaceAllString(msg, "<email>")
+	msg = reCredential.ReplaceAllString(msg, "<redacted>")
+	msg = reBearer.ReplaceAllString(msg, "${1}<redacted>")
 	msg = reWinPath.ReplaceAllString(msg, "<path>")
 	msg = reUnixPath.ReplaceAllString(msg, "$1<path>")
 	msg = reIPv4.ReplaceAllString(msg, "<host>")
