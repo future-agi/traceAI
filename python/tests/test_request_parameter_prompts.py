@@ -28,12 +28,28 @@ REQUESTS = {
     },
     "openai create and run": {"assistant_id": "a", "thread": {"messages": [{"role": "user", "content": PROMPT}]}},
     "openai agents response": {"id": "resp_1", "instructions": PROMPT, "model": "m", "temperature": 1.0},
+    "openai conversation": {"items": [{"type": "message", "role": "user", "content": PROMPT}], "metadata": {"topic": "demo"}},
+    "openai realtime": {"session": {"type": "realtime", "instructions": PROMPT}, "expires_after": {"seconds": 60}},
+    "openai completion": {"model": "m", "max_tokens": 5, "suffix": PROMPT},
+    "openai tool outputs": {"stream": False, "tool_outputs": [{"tool_call_id": "c", "output": PROMPT}]},
+    "openai agent session": {"store": True, "agent": {"instructions": PROMPT}, "events": [{"content": PROMPT}]},
+    "openai eval": {"name": "nightly", "testing_criteria": [{"input": PROMPT}], "data_source": {"source": PROMPT}},
+    "openai grader": {"model": "m", "grader": {"input": PROMPT}, "item": {"text": PROMPT}, "model_sample": PROMPT},
+    "openai decision": {"model": "m", "questions": [PROMPT]},
+    "openai chatkit": {"user": "u", "workflow": {"id": "w", "state_variables": {"question": PROMPT}}},
+    "openai transcription": {
+        "model": "m", "language": "en", "keywords": [PROMPT], "known_speaker_names": [PROMPT], "known_speaker_references": [PROMPT],
+    },
+    "openai image edit": {"size": "1024x1024", "markup": PROMPT, "svg": PROMPT, "input_reference": PROMPT},
+    "google live token": {"uses": 1, "live_connect_constraints": {"config": {"system_instruction": PROMPT}}},
+    "google video": {
+        "duration_seconds": 5, "negative_prompt": PROMPT, "last_frame": {"gcs_uri": PROMPT}, "reference_images": [{"image": PROMPT}],
+    },
+    "google video camel case": {"fps": 24, "negativePrompt": PROMPT, "lastFrame": PROMPT, "referenceImages": [PROMPT]},
+    "stability": {"output_format": "png", "search_prompt": PROMPT},
+    "nova try on": {"taskType": "VIRTUAL_TRY_ON", "virtualTryOnParams": {"sourceImage": PROMPT}},
     "portkey": {"prompt_id": "p", "variables": {"question": PROMPT}},
     "langchain bind": {"model": "m", "stream": False, "instructions": PROMPT},
-}
-PROMPT_MEMBERS = {
-    "system", "system_instruction", "systemInstruction", "input", "inputText", "prompt", "messages", "textToImageParams",
-    "instructions", "additional_instructions", "additional_messages", "thread", "prediction", "content", "variables",
 }
 
 
@@ -42,7 +58,7 @@ PROMPT_MEMBERS = {
 def test_the_input_text_settings_leave_the_prompt_out_and_keep_the_parameters(name, setting):
     config = TraceConfig(**{setting: True})
     value = json.dumps(REQUESTS[name], ensure_ascii=False)
-    expected = {key: member for key, member in REQUESTS[name].items() if key not in PROMPT_MEMBERS}
+    expected = {key: member for key, member in REQUESTS[name].items() if PROMPT not in str(member)}
     assert expected
     assert json.loads(config.mask(KEY, value)) == expected
     assert json.loads(config.mask(KEY, lambda: value)) == expected
