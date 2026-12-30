@@ -3,9 +3,13 @@
 ``model_usage`` and ``total_cost_usd`` are running totals of the session, as the SDK sends them.
 """
 
+import json
+import os
+import re
 import sys
 import types
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -13,7 +17,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from traceai_claude_agent_sdk import ClaudeAgentInstrumentor, _usage
+from traceai_claude_agent_sdk import ClaudeAgentInstrumentor
 
 CONVERSATION = "claude_agent.conversation"
 
@@ -31,6 +35,9 @@ class Options:
     resume: Optional[str] = None
     continue_conversation: bool = False
     fork_session: bool = False
+    env: Dict[str, str] = field(default_factory=dict)
+    extra_args: Dict[str, Any] = field(default_factory=dict)
+    session_store: Any = None
 
 
 @dataclass
@@ -57,20 +64,41 @@ def result(turn, session=None, cost=None, session_id="s1", **models):
     )
 
 
+def write_state(msg, folder=None):
+    """What Claude Code adds to a session's transcript when a run ends."""
+    folder = Path(os.environ["CLAUDE_CONFIG_DIR"], "projects", folder or re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(".")))
+    folder.mkdir(parents=True, exist_ok=True)
+    said = {"type": "user", "message": {"content": 'about "cost-state" lines'}}
+    state = {"type": "cost-state", "sessionId": msg.session_id, "totalCostUSD": msg.total_cost_usd,
+             "modelUsage": msg.model_usage}
+    with open(folder / f"{msg.session_id}.jsonl", "a") as transcript:
+        transcript.write(json.dumps(said) + "\n" + (json.dumps(state) + "\n" if msg.model_usage else ""))
+
+
 @pytest.fixture
-def sdk(monkeypatch):
+def sdk(monkeypatch, tmp_path):
     """The two entry points of the SDK, with results that the test sets."""
     module = types.ModuleType("claude_agent_sdk")
     module.HookMatcher = HookMatcher
     module.turns = []
+    module.writes_state = True
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
 
     async def query(prompt, options=None):
-        for turn in module.turns.pop(0):
+        turns = module.turns.pop(0)
+        for turn in turns:
             yield turn
+        if module.writes_state:
+            write_state(turns[-1])
 
     class ClaudeSDKClient:
         def __init__(self, options=None):
             self.options = options
+
+        async def connect(self):
+            pass
 
         async def query(self, prompt):
             pass
@@ -83,7 +111,6 @@ def sdk(monkeypatch):
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)
     monkeypatch.setattr(ClaudeAgentInstrumentor, "_instance", None)
     monkeypatch.setattr(ClaudeAgentInstrumentor, "_is_instrumented", False)
-    monkeypatch.setattr(_usage, "SESSIONS", _usage.SessionTotals(capacity=2))
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -164,14 +191,107 @@ async def test_a_resumed_session_counts_what_is_new(sdk, options, session_id):
 
 
 @pytest.mark.asyncio
+async def test_a_client_that_clears_counts_a_larger_second_session(sdk):
+    client = sdk.ClaudeSDKClient(options=Options())
+    sdk.turns = [
+        [result((20, 5), session=(20, 5), cost=0.5)],
+        [result((0, 0), session_id="s2", cost=0)],
+        [result((30, 6), session=(70, 16), cost=1.25, session_id="s2")],
+        [result((10, 2), session=(80, 18), cost=1.5, session_id="s2")],
+    ]
+    for _ in range(4):
+        await client.query("hi")
+        [m async for m in client.receive_response()]
+    assert used(sdk) == [(20, 5, 0.5, None), (0, 0, None, None), (70, 16, 1.25, None), (10, 2, 0.25, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_another_process_went_on_with_counts_what_is_new(sdk):
+    await run(sdk, result((20, 5), session=(40, 9), cost=0.5))
+    write_state(result((9, 1), session=(140, 29), cost=1.5))
+    await run(sdk, result((10, 2), session=(152, 32), cost=1.75), options=Options(resume="s1"))
+    assert used(sdk)[1] == (12, 3, 0.25, None)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_was_killed_is_not_part_of_the_next_start(sdk):
+    await run(sdk, result((20, 5), session=(40, 9), cost=0.5))
+    sdk.writes_state = False
+    await run(sdk, result((30, 6), session=(70, 15), cost=1.0), options=Options(resume="s1"))
+    await run(sdk, result((10, 2), session=(60, 13), cost=0.75), options=Options(resume="s1"))
+    assert used(sdk)[1:] == [(30, 6, 0.5, None), (20, 4, 0.25, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [Options(resume="s1"), Options(continue_conversation=True)])
+async def test_two_runs_of_a_session_at_the_same_time_give_no_number(sdk, options):
+    await run(sdk, result((20, 5), session=(40, 9), cost=0.5))
+    sdk.turns = [[result((10, 2), session=(52, 12), cost=0.75)]]
+    messages = sdk.query(prompt="hi", options=options)
+    original = sdk.turns[0]
+
+    class Late(list):
+        def __iter__(self):
+            write_state(result((9, 1), session=(49, 10), cost=0.6))
+            return super().__iter__()
+
+    sdk.turns[0] = Late(original)
+    [m async for m in messages]
+    assert used(sdk)[1] == (None, None, None, True)
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_connects_again_starts_from_the_transcript(sdk):
+    await run(sdk, result((20, 5), session=(40, 9), cost=0.5))
+    client = sdk.ClaudeSDKClient(options=Options(resume="s1"))
+    for total, cost in (((50, 11), 0.75), ((65, 14), 1.0)):
+        await client.connect()
+        sdk.turns = [[result((10, 2), session=total, cost=cost)]]
+        await client.query("hi")
+        [m async for m in client.receive_response()]
+        write_state(result((10, 2), session=total, cost=cost))
+    assert used(sdk)[1:] == [(10, 2, 0.25, None), (15, 3, 0.25, None)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("options", [
     Options(resume="elsewhere"),
-    Options(continue_conversation=True),
+    Options(resume="../s1"),
+    Options(resume="s1", session_store=object()),
+    Options(resume="s1", env={"CLAUDE_CONFIG_DIR": "other"}),
     Options(continue_conversation=True, fork_session=True),
+    Options(extra_args={"resume": "elsewhere"}),
 ])
 async def test_without_the_earlier_total_there_is_no_number(sdk, options):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
     await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=options)
     assert used(sdk) == [(None, None, None, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{"resume": "s1"}, {"continue": None}])
+async def test_a_session_resumed_with_extra_arguments_counts_what_is_new(sdk, extra):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(extra_args=extra))
+    assert used(sdk) == [(12, 3, 0.25, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_transcript_gives_no_number(sdk):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    (transcript,) = Path(os.environ["CLAUDE_CONFIG_DIR"]).rglob("s1.jsonl")
+    with open(transcript, "a") as out:
+        out.write('{"type":"cost-state", "totalCo\n')
+    await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(resume="s1"))
+    assert used(sdk) == [(None, None, None, True)]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_in_two_projects_is_taken_from_the_working_directory(sdk):
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    write_state(result((20, 5), session=(45, 10), cost=0.6), folder="-another-project")
+    await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(resume="s1"))
+    assert used(sdk) == [(12, 3, 0.25, None)]
 
 
 @pytest.mark.asyncio
@@ -183,8 +303,9 @@ async def test_after_an_unknown_start_later_turns_count(sdk):
 
 
 @pytest.mark.asyncio
-async def test_a_total_that_is_the_turn_itself_needs_no_earlier_one(sdk):
-    """Some releases count a resumed session from zero."""
+async def test_a_release_that_writes_no_totals_counts_from_zero(sdk):
+    sdk.writes_state = False
+    write_state(ResultMessage(session_id="s1"))
     await run(sdk, result((30, 5), session=(30, 5), cost=0.5))
     await run(sdk, result((40, 6), session=(40, 6), cost=0.6), options=Options(resume="s1"))
     # The same release: this total starts from zero too, with a subagent in it.
@@ -220,8 +341,12 @@ async def test_odd_values_do_not_reach_the_program(sdk):
     assert await run(sdk, message) == [message]
 
 
-def test_the_number_of_remembered_sessions_is_limited():
-    sessions = _usage.SessionTotals(capacity=2)
-    for name in ("a", "b", "c"):
-        sessions.update(name, {"input_tokens": 1})
-    assert sessions.get("a") is None and sessions.get("c") == {"input_tokens": 1}
+def test_a_long_transcript_is_read_from_its_end(sdk, monkeypatch):
+    from traceai_claude_agent_sdk import _session_start
+    from traceai_claude_agent_sdk._usage import running_totals
+
+    write_state(result((20, 5), session=(40, 9), cost=0.5))
+    monkeypatch.setattr(_session_start, "_MAX_BYTES", 60)
+    start = _session_start.SessionStart(Options(resume="s1"), running_totals)
+    # The end that is read has no whole line with the totals: they are not known.
+    assert start.totals("s1", {}) is None

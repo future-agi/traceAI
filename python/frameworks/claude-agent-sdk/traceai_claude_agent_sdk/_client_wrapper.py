@@ -289,6 +289,11 @@ def wrap_claude_sdk_client(
             self._tool_deferrals = deferrals
             self._run_usage = RunUsage(options)
 
+        async def connect(self, *args: Any, **kwargs: Any) -> Any:
+            """Note where a resumed session starts from, right before Claude Code reads it."""
+            _record(self._run_usage.start_process)
+            return await super().connect(*args, **kwargs)
+
         async def query(self, *args: Any, **kwargs: Any) -> Any:
             """Capture prompt and timestamp when query starts."""
             self._start_time = time.time()
