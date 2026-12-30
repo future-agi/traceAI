@@ -145,8 +145,8 @@ def test_model_request_of_a_callback_is_recorded(instrument):  # noqa: F811
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811
     with instrument(
         completion=lambda **kwargs: response(),
-        responses=lambda **kwargs: litellm.completion(model="m", messages=MESSAGES),
+        text_completion=lambda **kwargs: litellm.completion(model="m", messages=MESSAGES),
     ) as (exporter, _):
-        litellm.responses(model="m", input="hi")
+        litellm.text_completion(model="m", prompt="hi")
     (span,) = exporter.get_finished_spans()
-    assert span.name == "responses"
+    assert span.name == "text_completion"
