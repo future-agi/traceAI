@@ -208,43 +208,52 @@ def test_non_empty_bytes_credential_is_kept(transport, monkeypatch):
     assert headers == {"authorization": b"Bearer synthetic"}
 
 
-NON_FINITE = [float("nan"), float("inf"), float("-inf")]
+BAD_TIMEOUTS = {
+    "nan": float("nan"),
+    "inf": float("inf"),
+    "-inf": float("-inf"),
+    "bool": True,
+    "text": "5s",
+    "text-nan": "nan",
+    "text-too-large": "1e400",
+    "list": [5],
+    "huge-int": 10**400,
+    "decimal-nan": Decimal("nan"),
+    "complex": complex(5, 0),
+    "huge-fraction": Fraction(10**400, 1),
+}
 
 
 def _synthetic_value():
     return "synthetic-" + uuid.uuid4().hex
 
 
-@pytest.mark.parametrize("timeout", NON_FINITE, ids=["nan", "inf", "-inf"])
-def test_http_exporter_refuses_non_finite_timeout(timeout):
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)") as raised:
-        otel.HTTPSpanExporter(endpoint="http://127.0.0.1:4318/v1/traces", timeout=timeout)
-    assert repr(timeout) not in str(raised.value)
-
-
-@pytest.mark.parametrize("timeout", NON_FINITE, ids=["nan", "inf", "-inf"])
-def test_grpc_exporter_refuses_non_finite_timeout(timeout):
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)") as raised:
-        otel.GRPCSpanExporter(endpoint="127.0.0.1:4317", insecure=True, timeout=timeout)
-    assert repr(timeout) not in str(raised.value)
+@pytest.fixture
+def timeout_warnings(monkeypatch, caplog):
+    """The warnings about the timeout, as if none was logged in this process before."""
+    monkeypatch.setattr(otel, "_bad_timeout_warned", False, raising=False)
+    return lambda: [r.getMessage() for r in caplog.records if "exporter timeout" in r.getMessage()]
 
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
-@pytest.mark.parametrize(
-    "timeout",
-    [True, "5", [5], 10**400, Decimal("5"), complex(5, 0), Fraction(10**400, 1)],
-    ids=["bool", "str", "list", "huge-int", "decimal", "complex", "huge-fraction"],
-)
-def test_exporter_refuses_a_timeout_that_is_not_a_number(transport, timeout):
-    cls, endpoint = (otel.GRPCSpanExporter, "127.0.0.1:4317") if transport == "grpc" else (otel.HTTPSpanExporter, "http://127.0.0.1:4318/v1/traces")
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
-        cls(endpoint=endpoint, timeout=timeout)
+@pytest.mark.parametrize("timeout", BAD_TIMEOUTS.values(), ids=BAD_TIMEOUTS)
+def test_a_timeout_that_is_not_a_finite_number_uses_the_default(transport, timeout, monkeypatch, timeout_warnings):
+    assert _timeout_given_upstream(transport, timeout, monkeypatch) is None
+    assert _timeout_given_upstream(transport, timeout, monkeypatch) is None
+    (warning,) = timeout_warnings()
+    assert "OTEL_EXPORTER_OTLP_TIMEOUT" in warning
+    assert isinstance(timeout, bool) or str(timeout) not in warning.replace("finite", "")
 
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
-def test_default_exporter_refuses_non_finite_timeout(transport):
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
-        otel.SimpleSpanProcessor(transport=otel.Transport(transport), timeout=float("nan"))
+@pytest.mark.parametrize("timeout, expected", [("5", 5.0), (" 2.5 ", 2.5), (Decimal("5"), 5.0), ("", None), ("  ", None)])
+def test_a_timeout_given_as_text_is_read(transport, timeout, expected, monkeypatch, timeout_warnings):
+    given = _timeout_given_upstream(transport, timeout, monkeypatch)
+    if expected is None:
+        assert given is None
+    else:
+        _assert_socket_timeout(given, expected, float)
+    assert timeout_warnings() == []
 
 
 def _timeout_given_upstream(transport, timeout, monkeypatch):
@@ -305,10 +314,13 @@ class _Accept(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.mark.parametrize("make", ["fraction", "float32"])
-def test_http_export_with_a_real_number_timeout_is_sent(make, monkeypatch):
-    """A Fraction or numpy timeout reaches the HTTP exporter's socket, and a loopback collector receives the export."""
-    timeout = Fraction(5, 2) if make == "fraction" else pytest.importorskip("numpy").float32(2.5)
+@pytest.mark.parametrize("make", ["fraction", "float32", "text", "bool", "inf", "nan"])
+def test_http_export_with_any_timeout_is_sent(make, monkeypatch):
+    """A loopback collector receives the export, whether the timeout is a number, a text or falls back to the default."""
+    if make == "float32":
+        timeout = pytest.importorskip("numpy").float32(2.5)
+    else:
+        timeout = {"fraction": Fraction(5, 2), "text": "2.5", "bool": True, "inf": float("inf"), "nan": float("nan")}[make]
     monkeypatch.setattr(otel, "get_env_fi_auth_header", lambda: None)
     server = http.server.HTTPServer(("127.0.0.1", 0), _Accept)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -327,23 +339,16 @@ def test_http_export_with_a_real_number_timeout_is_sent(make, monkeypatch):
 
 @pytest.mark.parametrize("transport", ["grpc", "http"])
 @pytest.mark.parametrize("kind, value", [("bool_", True), ("float64", "nan"), ("float32", "inf")])
-def test_a_numpy_value_that_is_not_a_finite_number_is_refused(transport, kind, value):
+def test_a_numpy_value_that_is_not_a_finite_number_uses_the_default(transport, kind, value, monkeypatch, timeout_warnings):
     np = pytest.importorskip("numpy")
-    cls, endpoint = (otel.GRPCSpanExporter, "127.0.0.1:4317") if transport == "grpc" else (otel.HTTPSpanExporter, "http://127.0.0.1:4318/v1/traces")
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
-        cls(endpoint=endpoint, timeout=getattr(np, kind)(value))
+    assert _timeout_given_upstream(transport, getattr(np, kind)(value), monkeypatch) is None
+    assert len(timeout_warnings()) == 1
 
 
-def _spy_register_work(monkeypatch, refuse_requests=True):
-    """Spy on what register() does before it builds a processor; with refuse_requests, an HTTP request fails the test."""
+def _spy_register_work(monkeypatch):
+    """Spy on what register() does before it builds a processor."""
     monkeypatch.setenv("FI_API_KEY", _synthetic_value())
     monkeypatch.setenv("FI_SECRET_KEY", _synthetic_value())
-
-    def no_request(*args, **kwargs):
-        raise AssertionError("register() sent an HTTP request")
-
-    if refuse_requests:
-        monkeypatch.setattr(requests.Session, "request", no_request)
     spies = {
         "check_custom_eval_config_exists": Mock(return_value=False),
         "Resource": Mock(wraps=otel.Resource),
@@ -359,30 +364,25 @@ def _spy_register_work(monkeypatch, refuse_requests=True):
 @pytest.mark.parametrize("transport", [otel.Transport.HTTP, otel.Transport.GRPC], ids=["http", "grpc"])
 @pytest.mark.parametrize("batch", [True, False], ids=["batch", "simple"])
 @pytest.mark.parametrize(
-    "timeout", [float("nan"), float("inf"), "5", True, Decimal("5")], ids=["nan", "inf", "str", "bool", "decimal"]
+    "timeout, warned",
+    [(float("nan"), 1), (float("inf"), 1), (True, 1), ("5s", 1), ("5", 0), (Decimal("5"), 0)],
+    ids=["nan", "inf", "bool", "text", "number-text", "decimal"],
 )
-def test_register_refuses_a_bad_timeout_before_any_work(transport, batch, timeout, monkeypatch):
-    spies = _spy_register_work(monkeypatch)
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)") as raised:
-        otel.register(project_name="timeout-check", transport=transport, batch=batch, verbose=False, timeout=timeout)
-    assert repr(timeout) not in str(raised.value)
-    for name, spy in spies.items():
-        assert not spy.called, f"register() reached {name} with a bad timeout"
+def test_register_starts_with_any_timeout(transport, batch, timeout, warned, timeout_warnings):
+    otel.register(project_name="timeout-check", transport=transport, batch=batch, verbose=False, timeout=timeout).shutdown()
+    assert len(timeout_warnings()) == warned
 
 
-def test_register_refuses_a_bad_timeout_next_to_its_own_exporter(monkeypatch):
+def test_register_reports_a_bad_timeout_next_to_its_own_exporter(timeout_warnings):
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-    spies = _spy_register_work(monkeypatch)
-    with pytest.raises(ValueError, match=r"\(code invalid_timeout\)"):
-        otel.register(project_name="timeout-check", span_exporter=InMemorySpanExporter(), verbose=False, timeout=float("nan"))
-    assert not any(spy.called for spy in spies.values())
+    otel.register(project_name="timeout-check", span_exporter=InMemorySpanExporter(), verbose=False, timeout=float("nan")).shutdown()
+    assert len(timeout_warnings()) == 1
 
 
 @pytest.mark.parametrize("timeout", [2.5, Fraction(5, 2), None], ids=["float", "fraction", "none"])
 def test_register_with_a_real_number_timeout_builds_the_provider(timeout, monkeypatch):
-    # The exporter checks the session it sends with, so requests are left as they are here.
-    spies = _spy_register_work(monkeypatch, refuse_requests=False)
+    spies = _spy_register_work(monkeypatch)
     provider = otel.register(project_name="timeout-check", batch=False, verbose=False, timeout=timeout)
     try:
         spies["check_custom_eval_config_exists"].assert_called_once()
