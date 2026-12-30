@@ -678,6 +678,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._delegate = delegate
         self._resource = resource
         self._config = config
+        self._content_settings: Optional[ContentSettings] = None
         # Only the sampler we installed on our own provider can restore export metadata.
         self._metadata_sampler = metadata_sampler
         # The provider's attribute value length limits: for span attributes, then for event and link
@@ -834,7 +835,9 @@ class _ResourceOverlayProcessor(SpanProcessor):
                                tuple(_privacy.cut_keys(event.attributes, other_limit) for event in events),
                                tuple(_privacy.cut_keys(link.attributes, other_limit) for link in links))
         if config is not None:
-            settings = ContentSettings(config)
+            settings = self._content_settings
+            if settings is None or settings.config is not config:
+                settings = self._content_settings = ContentSettings(config)
             if settings.hides:
                 # Content under the names the library itself uses, before the shared names below.
                 scope = getattr(span.instrumentation_scope, "name", None) or ""
