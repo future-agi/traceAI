@@ -239,10 +239,9 @@ def create_pre_tool_use_hook(tracer: trace_api.Tracer) -> Callable:
             )
 
             if tool_input:
-                span.set_attribute(
-                    ClaudeAgentAttributes.TOOL_INPUT,
-                    safe_json_serialize(tool_input),
-                )
+                serialized_input = safe_json_serialize(tool_input)
+                span.set_attribute(ClaudeAgentAttributes.TOOL_INPUT, serialized_input)
+                span.set_attribute(ClaudeAgentAttributes.INPUT_VALUE, serialized_input)
 
             if parent_tool_use_id:
                 span.set_attribute(
@@ -436,6 +435,7 @@ def create_post_tool_use_hook(
                 ClaudeAgentAttributes.TOOL_OUTPUT,
                 serialized_output,
             )
+            span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, serialized_output)
             span.set_attribute(ClaudeAgentAttributes.TOOL_DURATION_MS, duration_ms)
 
             # Check for errors

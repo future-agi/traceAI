@@ -39,6 +39,13 @@ class ClaudeAgentAttributes:
     GEN_AI_SPAN_KIND = "gen_ai.span.kind"
 
     # =========================================================================
+    # Canonical Attributes (shown as a span's input, output and model)
+    # =========================================================================
+    INPUT_VALUE = "input.value"
+    OUTPUT_VALUE = "output.value"
+    GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
+
+    # =========================================================================
     # Agent/Conversation Attributes
     # =========================================================================
     GEN_AI_AGENT_NAME = "claude_agent.name"

@@ -67,7 +67,12 @@ The instrumentation captures comprehensive attributes:
 - `claude_agent.tool.output` - Tool result
 - `claude_agent.tool.source` - "builtin", "mcp", or "custom"
 
-**Usage/Cost:**
+**Input, output and model:**
+- `input.value` - User prompt on the conversation, tool input on a tool
+- `output.value` - Final answer on the conversation, message text on a turn, tool result on a tool
+- `gen_ai.request.model` - Model of a turn
+
+**Usage/Cost** (the run's totals, on the conversation and on its last turn):
 - `gen_ai.usage.input_tokens` - Input token count
 - `gen_ai.usage.output_tokens` - Output token count
 - `claude_agent.cost.total_usd` - Total cost in USD

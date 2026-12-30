@@ -118,9 +118,9 @@ _CLASSES = {
         "claude_agent.prompt", "claude_agent.system_prompt", "claude_agent.tool.input",
         "claude_agent.tool.file_path", "claude_agent.tool.command", "claude_agent.tool.pattern",
         "claude_agent.tool.url", "claude_agent.tool.search_query", "claude_agent.subagent.description",
-        "claude_agent.subagent.prompt",
+        "claude_agent.subagent.prompt", "input.value",
     }),
-    "output": frozenset({"claude_agent.message.content", "claude_agent.tool.output"}),
+    "output": frozenset({"claude_agent.message.content", "claude_agent.tool.output", "output.value"}),
     "mixed": frozenset({"output"}),
     "output_and_error": frozenset({"claude_agent.tool.error_message"}),
     "error": frozenset({"claude_agent.error.message"}),
@@ -155,7 +155,7 @@ _CLASSES = {
         "claude_agent.hook.type", "claude_agent.hook.matcher", "claude_agent.hook.blocked",
         "claude_agent.hook.modified",
         "tool_name", "tool_use_id", "duration_ms", "is_error",
-        "gen_ai.span.kind",
+        "gen_ai.span.kind", "gen_ai.request.model",
     }),
 }
 _CLASSIFIED = frozenset().union(*_CLASSES.values())
@@ -277,9 +277,10 @@ class _StandInClient:
                 )
         yield UserMessage(content=[ToolResultBlock(tool_use_id="tu-bash", content=_MIXED)])
         yield ResultMessage(
-            usage=SimpleNamespace(
-                input_tokens=12, output_tokens=7, cache_read_input_tokens=0, cache_creation_input_tokens=0
-            ),
+            usage={
+                "input_tokens": 12, "output_tokens": 7,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+            },
             total_cost_usd=0.01,
             duration_ms=40,
             duration_api_ms=30,

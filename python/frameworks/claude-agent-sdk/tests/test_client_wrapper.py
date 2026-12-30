@@ -442,14 +442,13 @@ class TestUsageExtraction:
         wrapped = wrap_claude_sdk_client(MockClaudeSDKClient, mock_tracer)
         instance = wrapped()
 
-        mock_usage = MagicMock()
-        mock_usage.input_tokens = 100
-        mock_usage.output_tokens = 50
-        mock_usage.cache_read_input_tokens = 10
-        mock_usage.cache_creation_input_tokens = 5
-
         mock_msg = MagicMock()
-        mock_msg.usage = mock_usage
+        mock_msg.usage = {
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cache_read_input_tokens": 10,
+            "cache_creation_input_tokens": 5,
+        }
 
         result = instance._extract_usage(mock_msg)
 

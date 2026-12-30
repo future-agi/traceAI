@@ -92,6 +92,7 @@ class TurnTracker:
         model = getattr(message, "model", None)
         if model:
             span.set_attribute(ClaudeAgentAttributes.AGENT_MODEL, model)
+            span.set_attribute(ClaudeAgentAttributes.GEN_AI_REQUEST_MODEL, model)
 
         # Extract content
         content = getattr(message, "content", None)
@@ -101,6 +102,8 @@ class TurnTracker:
                 ClaudeAgentAttributes.MESSAGE_CONTENT,
                 content_str[:2000] if content_str else "",
             )
+            if content_str:
+                span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, content_str)
 
             # Check for tool uses
             tool_use_count = sum(
@@ -414,10 +417,7 @@ def wrap_claude_sdk_client(
 
                     # Set final output
                     if collected_messages:
-                        conversation_span.set_attribute(
-                            ClaudeAgentAttributes.OUTPUT,
-                            safe_json_serialize(collected_messages[-1]),
-                        )
+                        _set_conversation_output(conversation_span, collected_messages[-1])
 
                     conversation_span.set_status(Status(StatusCode.OK))
 
@@ -486,6 +486,7 @@ def _build_conversation_span_attributes(
 
     if prompt:
         attrs[ClaudeAgentAttributes.AGENT_PROMPT] = prompt[:2000]
+        attrs[ClaudeAgentAttributes.INPUT_VALUE] = prompt
 
     if options:
         model = getattr(options, "model", None)
@@ -559,15 +560,21 @@ def _extract_result_usage(msg: Any) -> Optional[Dict[str, Any]]:
         return None
 
     return {
-        "input_tokens": getattr(usage, "input_tokens", 0),
-        "output_tokens": getattr(usage, "output_tokens", 0),
-        "cache_read_input_tokens": getattr(
-            usage, "cache_read_input_tokens", 0
-        ),
-        "cache_creation_input_tokens": getattr(
-            usage, "cache_creation_input_tokens", 0
-        ),
+        key: usage.get(key) or 0
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
     }
+
+
+def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
+    span.set_attribute(ClaudeAgentAttributes.OUTPUT, safe_json_serialize(message))
+    # A run that stops after a tool result has no answer to show as its output.
+    if message["role"] == "assistant":
+        span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, message["content"])
 
 
 def _set_conversation_result_attributes(span: Span, msg: Any) -> None:
@@ -680,10 +687,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
                 turn_tracker.end_current_turn(result_usage)
 
                 if collected_messages:
-                    conversation_span.set_attribute(
-                        ClaudeAgentAttributes.OUTPUT,
-                        safe_json_serialize(collected_messages[-1]),
-                    )
+                    _set_conversation_output(conversation_span, collected_messages[-1])
 
                 conversation_span.set_status(Status(StatusCode.OK))
 

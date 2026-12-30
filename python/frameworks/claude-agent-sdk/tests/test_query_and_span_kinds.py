@@ -33,17 +33,16 @@ class AssistantMessage:
     model: str = "claude-sonnet-4-5"
 
 
-@dataclass
-class Usage:
-    input_tokens: int = 12
-    output_tokens: int = 8
-    cache_read_input_tokens: int = 0
-    cache_creation_input_tokens: int = 0
+# The SDK passes the API's usage object on as a plain dict.
+USAGE = {
+    "input_tokens": 12, "output_tokens": 8,
+    "cache_read_input_tokens": 5, "cache_creation_input_tokens": None,
+}
 
 
 @dataclass
 class ResultMessage:
-    usage: Usage = field(default_factory=Usage)
+    usage: Dict[str, Any] = field(default_factory=lambda: dict(USAGE))
     total_cost_usd: float = 0.001
     duration_ms: int = 100
     duration_api_ms: int = 80
@@ -118,6 +117,14 @@ async def test_query_entry_point_is_traced_and_sets_gen_ai_span_kind(monkeypatch
         assert turn.attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "LLM"
         assert turn.attributes[ClaudeAgentAttributes.SPAN_KIND] == "assistant_turn"
         assert turn.parent.span_id == conv.context.span_id
+        for span in (conv, turn):
+            assert span.attributes["gen_ai.usage.input_tokens"] == 12
+            assert span.attributes["gen_ai.usage.output_tokens"] == 8
+            assert span.attributes["output.value"] == "echo: hi"
+        assert conv.attributes["input.value"] == "hi"
+        assert turn.attributes["gen_ai.usage.cache_read_tokens"] == 5
+        assert turn.attributes["gen_ai.usage.cache_creation_tokens"] == 0
+        assert turn.attributes["gen_ai.request.model"] == "claude-sonnet-4-5"
     finally:
         instrumentor.uninstrument()
         assert fake_mod.query is fake_query
@@ -147,6 +154,8 @@ async def test_tool_and_subagent_hooks_set_gen_ai_span_kind():
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
     assert spans["tool.Read"].attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "TOOL"
+    assert spans["tool.Read"].attributes["input.value"] == '{"file_path": "/tmp/a"}'
+    assert spans["tool.Read"].attributes["output.value"] == "ok"
     assert spans["tool.Task"].attributes[ClaudeAgentAttributes.GEN_AI_SPAN_KIND] == "AGENT"
 
 
