@@ -108,11 +108,13 @@ type magicTest struct {
 type compiledPrivacy struct {
 	privacyCatalog
 	fold       *strings.Replacer
+	kept       [256]bool // the characters that normalize leaves as they are
 	exclusions []nameExclusion
 	contextual []*regexp.Regexp
 	// words are the vocabulary words: a credential name when one is the whole name or one of its segments.
 	words    map[string]bool
 	magic    [][]magicTest
+	magicMin int // the fewest bytes that a magic number needs
 	signed   map[string]bool
 	alphabet [256]bool
 	metrics  map[string]bool
@@ -133,6 +135,9 @@ func loadPrivacyCatalog() *compiledPrivacy {
 		pairs = append(pairs, char, "")
 	}
 	p.fold = strings.NewReplacer(pairs...)
+	for _, c := range []byte("abcdefghijklmnopqrstuvwxyz0123456789") {
+		p.kept[c] = p.fold.Replace(string(c)) == string(c)
+	}
 	patterns := map[string]string{}
 	for _, pattern := range p.Credentials.Patterns {
 		patterns[pattern.ID] = pattern.Contains
@@ -160,8 +165,10 @@ func loadPrivacyCatalog() *compiledPrivacy {
 	for i := range len(p.Media.Alphabet) {
 		p.alphabet[p.Media.Alphabet[i]] = true
 	}
+	p.magicMin = p.Media.PrefixBytes
 	for _, rule := range p.Media.Magic {
 		var tests []magicTest
+		need := 0
 		for _, test := range rule.Tests {
 			expected, err := hex.DecodeString(test.Hex)
 			if err != nil {
@@ -176,7 +183,9 @@ func loadPrivacyCatalog() *compiledPrivacy {
 				panic("invalid embedded media mask")
 			}
 			tests = append(tests, magicTest{test.Offset, expected, decodedMask})
+			need = max(need, test.Offset+len(expected))
 		}
+		p.magicMin = min(p.magicMin, need)
 		p.magic = append(p.magic, tests)
 	}
 	p.metrics, p.counts, p.decimals = map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -254,7 +263,14 @@ func asciiLower(s string) string {
 		return c
 	}, s)
 }
-func (p *compiledPrivacy) normalize(s string) string { return p.fold.Replace(asciiLower(s)) }
+func (p *compiledPrivacy) normalize(s string) string {
+	for i := range len(s) {
+		if !p.kept[s[i]] {
+			return p.fold.Replace(asciiLower(s))
+		}
+	}
+	return s
+}
 func pathParts(s string) []string {
 	return strings.FieldsFunc(s, func(c rune) bool { return c == '.' || c == '[' || c == ']' })
 }
@@ -405,8 +421,11 @@ func base64Alphabet(s string) bool {
 func omitted(s string) string {
 	return strings.ReplaceAll(privacyRules.Media.Replacement, "{length}", strconv.Itoa(len(s)))
 }
+
+var standardAlphabet = strings.NewReplacer("-", "+", "_", "/")
+
 func magicMedia(value string) bool {
-	if !base64Alphabet(value) {
+	if len(value)*3/4 < privacyRules.magicMin || !base64Alphabet(value) {
 		return false
 	}
 	count := privacyRules.Media.PrefixBytes
@@ -418,7 +437,7 @@ func magicMedia(value string) bool {
 			prefix.WriteByte(value[i])
 		}
 	}
-	s := strings.TrimRight(strings.NewReplacer("-", "+", "_", "/").Replace(prefix.String()), "=")
+	s := strings.TrimRight(standardAlphabet.Replace(prefix.String()), "=")
 	if len(s)%4 == 1 {
 		s = s[:len(s)-1] // The trailing partial quantum cannot invalidate earlier magic.
 	}
@@ -646,7 +665,6 @@ func mediaContext(path string, inherited mediaHint, hints privacyHints) (mediaHi
 	payload, directAudio := false, false
 	var prefix []string
 	for _, part := range pathParts(path) {
-		prefix = append(prefix, part)
 		name := privacyRules.normalize(part)
 		if !numericPart(part) {
 			if contains(privacyRules.Media.Audio.Metadata, name) {
@@ -659,7 +677,10 @@ func mediaContext(path string, inherited mediaHint, hints privacyHints) (mediaHi
 				payload = true
 			}
 		}
-		context = combineHint(context, hints[strings.Join(prefix, ".")])
+		if len(hints) > 0 {
+			prefix = append(prefix, part)
+			context = combineHint(context, hints[strings.Join(prefix, ".")])
+		}
 	}
 	return context, payload || directAudio
 }

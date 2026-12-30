@@ -132,7 +132,8 @@ type documentWalk struct {
 	secrets []string
 	hints   privacyHints
 	edits   []sourceEdit
-	muted   int // inside a value that is hidden whole, only the syntax is read
+	muted   int                     // inside a value that is hidden whole, only the syntax is read
+	names   map[string][]sourceEdit // the edits of the names already read; most documents repeat a few
 }
 
 // memberOwner says whether a user name stands beside a member, which makes "pass" and "pin" its owner's. It is read only when a
@@ -334,7 +335,14 @@ func (d *documentWalk) container(i int, path, name string, depth int, inherited 
 // name records the edits of an object name: a name is changed only where it holds a known secret, a known shape, a URL
 // credential or media.
 func (d *documentWalk) name(decoded decodedString) {
-	for _, e := range d.budget.nameEdits(decoded.text, d.secrets) {
+	edits, read := d.names[decoded.text]
+	if !read {
+		if edits = d.budget.nameEdits(decoded.text, d.secrets); d.names == nil {
+			d.names = map[string][]sourceEdit{}
+		}
+		d.names[decoded.text] = edits
+	}
+	for _, e := range edits {
 		d.put(decoded.place(e.start), decoded.place(e.end), jsonText(e.text))
 	}
 }
