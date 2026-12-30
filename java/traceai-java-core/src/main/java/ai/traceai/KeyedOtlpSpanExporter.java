@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -37,6 +38,8 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     private final KeyTransport.Sends sends = new KeyTransport.Sends();
     private final Duration waitLimit;
     private final Map<String, String> headers = new LinkedHashMap<>();
+    /** Writes why the last try failed, while its batch is sent again; null otherwise. */
+    private volatile Runnable lastFailure;
 
     KeyedOtlpSpanExporter(KeyTransport.Target target, String apiKey, String secretKey, String projectName) {
         this(target, apiKey, secretKey, projectName, Duration.ofSeconds(10));
@@ -70,7 +73,7 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
                     if (!ok) failures.rejected(answer.status(), answer.body());
                 } catch (Throwable failure) {
                     failures.notSent(failure);
-                } finally { sends.end(); }
+                } finally { lastFailure = null; sends.end(); }
                 if (ok) result.succeed(); else result.fail();
             });
         } catch (Throwable failure) {
@@ -105,6 +108,11 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
                 if (failure != null) throw failure;
                 return answer;
             }
+            KeyTransport.Answer refusal = answer;
+            Throwable error = failure;
+            if (error == null) lastFailure = () -> failures.rejected(refusal.status(), refusal.body());
+            // A timeout says no more than the line for a request that still runs.
+            else if (!(error instanceof HttpTimeoutException)) lastFailure = () -> failures.notSent(error);
             TimeUnit.NANOSECONDS.sleep(wait);
             pause = Math.min(pause * 1.5, TimeUnit.SECONDS.toNanos(5));
         }
@@ -123,11 +131,11 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     }
 
     /**
-     * For TraceAI when it stops waiting: says in the log when a send is still in flight. A batch processor that waits for that send does
-     * not reach {@link #shutdown()} in time.
+     * For TraceAI when it stops waiting: says in the log when a send is still in flight, with the reason of the last try that failed. A
+     * batch processor that waits for that send does not reach {@link #shutdown()} in time.
      */
     void logUnanswered() {
-        if (!sends.awaitIdle(Duration.ZERO)) failures.unanswered();
+        if (!sends.awaitIdle(Duration.ZERO)) failures.unanswered(lastFailure);
     }
 
     /** Refuses further exports, waits for a send in flight up to the wait limit (failure when one still runs), then releases the client. */

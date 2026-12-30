@@ -64,9 +64,13 @@ final class ExportFailureLog {
             + (message.isEmpty() ? "" : ". Error message: " + message) + ". Collector: " + collector, null);
     }
 
-    /** TraceAI stops waiting for an answer. How the request ends after this line is not written any more. */
-    void unanswered() {
-        write(Level.SEVERE, "The request could not be executed. Full error message: timeout, the request was still running when TraceAI was shut down. Collector: " + collector, null);
+    /**
+     * TraceAI stops waiting for an answer. {@code lastFailure} writes why an earlier try of the batch failed, or is null. How the request
+     * ends after this line is not written any more.
+     */
+    void unanswered(Runnable lastFailure) {
+        if (lastFailure != null) lastFailure.run();
+        else write(Level.SEVERE, "The request could not be executed. Full error message: timeout, the request was still running when TraceAI was shut down. Collector: " + collector, null);
         synchronized (this) { closed = true; }
     }
 
