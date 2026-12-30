@@ -9,13 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 //go:embed privacy.json
@@ -112,15 +110,6 @@ type compiledPrivacy struct {
 	fold       *strings.Replacer
 	exclusions []nameExclusion
 	contextual []*regexp.Regexp
-	shapes     []*regexp.Regexp
-	// wordShapes are the value shapes as read at a --name's value start: anchored there, with no leading word boundary.
-	wordShapes []*regexp.Regexp
-	// shapeBounds says, per shape, whether it starts and whether it ends with \b. RE2's \b is ASCII only; the reference's word
-	// boundary (Python 3 re, Unicode) is checked on each match (shapeRuns).
-	shapeBounds [][2]bool
-	// shapeDollar says whether a shape ends at "$" as one alternative (the private key block runs to its END line or to the end
-	// of the text). Python's $ also holds before a final newline; RE2's (no m flag) holds only at the end.
-	shapeDollar []bool
 	// words are the vocabulary words: a credential name when one is the whole name or one of its segments.
 	words    map[string]bool
 	magic    [][]magicTest
@@ -159,24 +148,6 @@ func loadPrivacyCatalog() *compiledPrivacy {
 	}
 	for _, exclusion := range p.Credentials.Contextual {
 		p.contextual = append(p.contextual, regexp.MustCompile("^(?:"+exclusion.Regex+")$"))
-	}
-	for _, shape := range p.Credentials.Shapes {
-		flags := ""
-		for _, flag := range shape.Flags {
-			if !strings.ContainsRune("ims", flag) {
-				panic("invalid embedded credential value shape")
-			}
-			flags += string(flag)
-		}
-		if flags != "" {
-			flags = "(?" + flags + ")"
-		}
-		pattern := shapePattern(shape.Regex, strings.ContainsRune(shape.Flags, 'i'))
-		p.shapes = append(p.shapes, regexp.MustCompile(flags+pattern))
-		p.shapeBounds = append(p.shapeBounds, [2]bool{strings.HasPrefix(shape.Regex, `\b`),
-			strings.HasSuffix(shape.Regex, `\b`) && !strings.HasSuffix(shape.Regex, `\\b`)})
-		p.shapeDollar = append(p.shapeDollar, strings.Contains(shape.Regex, "|$)"))
-		p.wordShapes = append(p.wordShapes, regexp.MustCompile(flags+"^(?:"+strings.TrimPrefix(pattern, `\b`)+")"))
 	}
 	p.words = map[string]bool{}
 	for _, word := range p.Credentials.Vocabulary.Words {
@@ -323,79 +294,6 @@ func (p *compiledPrivacy) excluded(s string) bool {
 	return false
 }
 
-// redactValueShapes replaces every catalog credential value shape (provider
-// keys, access key IDs, JWTs, authorization values, private-key PEM) in text,
-// whatever key the text sits under. The replacement marker matches no shape.
-func redactValueShapes(s string) string {
-	for k := range privacyRules.shapes {
-		runs := shapeRuns(k, s)
-		if len(runs) == 0 {
-			continue
-		}
-		var out strings.Builder
-		last := 0
-		for _, run := range runs {
-			out.WriteString(s[last:run[0]])
-			out.WriteString(CredentialRedacted)
-			last = run[1]
-		}
-		out.WriteString(s[last:])
-		s = out.String()
-	}
-	return s
-}
-
-// pyWord is a word character of Python 3's re in Unicode mode (\w): a letter, a number or '_'.
-func pyWord(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
-}
-
-// pyBoundary is Python's \b at byte offset x of s: a word character on exactly one side.
-func pyBoundary(s string, x int) bool {
-	before, after := false, false
-	if x > 0 {
-		r, _ := utf8.DecodeLastRuneInString(s[:x])
-		before = pyWord(r)
-	}
-	if x < len(s) {
-		r, _ := utf8.DecodeRuneInString(s[x:])
-		after = pyWord(r)
-	}
-	return before != after
-}
-
-// shapeRuns gives the byte spans of value shape k in s, left to right and not overlapping, as Python's re.finditer reads them. RE2
-// finds each candidate (its ASCII \b holds wherever Python's does, so no Python match is skipped); a candidate whose leading or
-// trailing \b does not hold as Python reads it is dropped and the search goes on from the next character. The catalog shapes
-// that end with \b have one length per start, so no shorter match at the same start needs to be tried.
-func shapeRuns(k int, s string) [][2]int {
-	shape, bounds := privacyRules.shapes[k], privacyRules.shapeBounds[k]
-	var runs [][2]int
-	for pos := 0; pos <= len(s); {
-		loc := shape.FindStringIndex(s[pos:])
-		if loc == nil {
-			break
-		}
-		start, end := pos+loc[0], pos+loc[1]
-		if privacyRules.shapeDollar[k] && end == len(s) && end > start && s[end-1] == '\n' && !strings.HasSuffix(s[:end], "-----") {
-			// A lazy run that reached the end: Python's $ held one character earlier, before the final newline.
-			end--
-		}
-		if (!bounds[0] || pyBoundary(s, start)) && (!bounds[1] || pyBoundary(s, end)) {
-			runs = append(runs, [2]int{start, end})
-			if end > start {
-				pos = end
-				continue
-			}
-		}
-		if start >= len(s) {
-			break
-		}
-		_, size := utf8.DecodeRuneInString(s[start:])
-		pos = start + size
-	}
-	return runs
-}
 func (p *compiledPrivacy) pattern(s string) bool {
 	for _, pattern := range p.Credentials.Patterns {
 		if strings.Contains(s, pattern.Contains) {
@@ -405,11 +303,12 @@ func (p *compiledPrivacy) pattern(s string) bool {
 	return false
 }
 
-// CredentialAttributeKey is the ONE name predicate for headers, JSON fields,
-// query names and native/flattened/indexed attributes. Exclusions are local, not
-// subtree exemptions, and a credential ancestor always retains its meaning.
-// A name of more than limits.max_depth components is a credential name here
-// (fail closed); the export walk exports its whole value as the placeholder.
+// CredentialAttributeKey is the name predicate for headers, JSON fields, query
+// names and the variables of the environment: a name that may stand for a
+// credential. Exclusions are local, not subtree exemptions, and a credential
+// ancestor always retains its meaning. A name of more than limits.max_depth
+// components is a credential name here (fail closed); the export walk exports
+// its whole value as the placeholder.
 func CredentialAttributeKey(name string) bool {
 	if len(pathParts(name)) > privacyRules.Limits.Depth {
 		return true
@@ -421,7 +320,9 @@ func CredentialAttributeKey(name string) bool {
 // than limits.max_depth components raises pathBudgetExceeded.
 func credentialName(name string) bool {
 	pathBudget(name)
-	return credentialNameRule(name)
+	// The vocabulary words (pass, pin, pwd) say something only together with
+	// their value (newNameHides); every other name hides whatever stands there.
+	return publishedName(name)
 }
 
 // credentialNameRule tests the catalog patterns and vocabulary words per path
@@ -452,13 +353,42 @@ func credentialNameRule(name string) bool {
 	folded := p.normalize(name)
 	return !p.excluded(folded) && (p.pattern(folded) || vocabulary(name))
 }
-func queryCredentialKey(name string) bool {
-	return privacyRules.signed[privacyRules.normalize(name)] || CredentialAttributeKey(name)
-}
 
-// queryName is queryCredentialKey inside an export (see credentialName).
-func queryName(name string) bool {
-	return privacyRules.signed[privacyRules.normalize(name)] || credentialName(name)
+// vocabulary reports that a segment of the name is one of the catalog's vocabulary words. A segment is split at every UTF-16
+// unit that is not a letter or decimal digit (a character outside the BMP is two such units) and at a lowercase letter followed
+// by an uppercase one; words compare in lowercase.
+func vocabulary(name string) bool {
+	p := privacyRules
+	lowered := strings.ToLower(name)
+	present := false
+	for word := range p.words {
+		present = present || strings.Contains(lowered, word)
+	}
+	if !present {
+		return false
+	}
+	var word []rune
+	var previous rune = -1
+	check := func() bool {
+		found := len(word) > 0 && p.words[string(word)]
+		word = word[:0]
+		return found
+	}
+	for _, c := range name + "-" {
+		letter := c <= 0xFFFF && !(c >= 0xD800 && c <= 0xDFFF) && (unicode.IsLetter(c) || unicode.Is(unicode.Nd, c))
+		boundary := !letter || previous >= 0 && unicode.IsUpper(c) && unicode.IsLower(previous)
+		if boundary && len(word) > 0 && check() {
+			return true
+		}
+		if letter {
+			word = append(word, unicode.ToLower(c))
+		}
+		previous = c
+		if !letter && (c > 0xFFFF || c >= 0xD800 && c <= 0xDFFF) {
+			previous = -1
+		}
+	}
+	return false
 }
 
 func base64Alphabet(s string) bool {
@@ -1022,27 +952,14 @@ func failClosedPartial(s, path string, budget *privacyBudget) string {
 	return out.String()
 }
 
-// privacyMapKey is a map key through the export rules of a string value at a
-// framed site that need no context: a whole data URI or magic-byte media value,
-// then the URL catalog and data URIs, known secrets, value shapes and the pair
-// rule. A key is charged to the text budget once (charge): the re-dump of a
-// parsed document reads its keys again, without a second charge.
-func privacyMapKey(name string, secrets []string, budget *privacyBudget, charge bool) string {
-	if replacement, ok := mediaString(name, "", mediaHint{}, nil, true); ok {
-		return replacement
-	}
-	return privacyText(name, secrets, true, false, false, budget, charge)
-}
-
 func privacyWalk(value any, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) (result any) {
 	if depth == 0 {
-		// A name of more than limits.max_depth components (a path, a map key, a
-		// hint name or a pair name in text) exports the whole value as the
-		// placeholder (fail closed).
+		// A name of more than limits.max_depth components (a path, a map key or
+		// a hint name) exports the whole value as the placeholder (fail closed).
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				switch recovered.(type) {
-				case pathBudgetExceeded, spellingBudgetExceeded:
+				case pathBudgetExceeded:
 					result = CredentialRedacted
 				default:
 					panic(recovered)
@@ -1064,14 +981,14 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 			panic("traceai privacy structure budget")
 		}
 		out := make(map[string]any, len(x))
+		outer := budget.siblings
+		defer func() { budget.siblings = outer }()
 		for key, value := range x {
-			if !budget.take(len(key), depth) {
-				panic("traceai privacy text budget")
-			}
+			// Two keys that are one after scrubbing keep one key, whose value is
+			// the placeholder.
+			name := budget.cleanKey(key, secrets, depth)
+			budget.siblings = x
 			clean := privacyWalk(value, joinPath(path, key), secrets, budget, depth+1, inherited, hints, true)
-			// Keys go through the export text rules. Two keys that are one after
-			// scrubbing keep one key, whose value is the placeholder.
-			name := privacyMapKey(key, secrets, budget, true)
 			if _, collision := out[name]; collision {
 				clean = CredentialRedacted
 			}
@@ -1108,10 +1025,16 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 		}
 		return out
 	case string:
+		if budget.newNameHides(x, path, budget.userBeside) {
+			return CredentialRedacted
+		}
 		return privacyStringWalk(x, path, secrets, budget, depth, inherited, hints, framed)
 	case nil:
 		return nil
 	case bool, float64, int, int64, json.Number:
+		if path != "" && newName(path) && hiddenNumber(numberLiteral(x), ownedKind(path, budget.userBeside)) {
+			return CredentialRedacted
+		}
 		_, payload := mediaContext(path, inherited, hints)
 		if (payload || budget.atRisk(path) && failClosedMediaPath(path)) && !scalarMetric(x, path, inherited, hints) {
 			return privacyRules.Media.Other
@@ -1123,101 +1046,39 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 }
 
 func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) string {
-	if !budget.take(len(x), depth) {
-		panic("traceai privacy text budget")
-	}
-	// Preserve the cut before JSON/credential rewriting changes its length.
-	// Descendant tokens inherit it, but unrelated sibling values do not.
-	previousCut := budget.cutText
-	budget.cutText = previousCut || budget.degraded && budget.risk.Truncated != nil && budget.risk.Truncated(x)
-	defer func() { budget.cutText = previousCut }()
-	if replacement, ok := mediaString(x, path, inherited, hints, framed); ok {
-		return replacement
-	}
-	if budget.failClosedString(x, path, budget.cutText) {
-		return failClosedReplacement(x)
-	}
-	trim := strings.TrimSpace(x)
-	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
-		if parsed, order, ok := parseStructured(x); ok {
-			context, _ := mediaContext(path, inherited, hints)
-			clean := privacyWalk(parsed, path, secrets, budget, depth+1, context, hints, true)
-			if !reflect.DeepEqual(parsed, clean) {
-				x = exportJSON(clean, order, func(key string) string { return privacyMapKey(key, secrets, budget, false) })
-			}
-			// Each leaf string went through the pair rule on its own; the
-			// re-dumped JSON is not read by it again.
-			_, object := parsed.(map[string]any)
-			_, array := parsed.([]any)
-			return budget.text(x, secrets, framed, object || array)
-		}
-	}
-	// The shared text rule reads the text as it is; JSON string tokens of
-	// unparseable (for example cut) JSON are then decoded and walked on their
-	// own, which catches escaped URLs and media the text rule cannot read.
-	text := privacyText(x, secrets, framed, false, budget.cutText, budget, true)
-	text = partialPrivacy(text, secrets, budget, depth+1)
-	if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
-		text = failClosedPartial(text, path, budget)
-	}
-	if budget.cutText {
-		text = truncatedPrivacyText(text)
-	}
-	return text
+	return applySourceEdits(x, budget.stringEdits(x, path, secrets, depth, inherited, hints, framed))
 }
 
-// shapeSpaces is the reference's whitespace (Python's str.isspace) as the body of an RE2 character class.
-const shapeSpaces = `\t-\r\x{1c}-\x{20}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
+// cleanKey is a map key through the export rules of a text. A value-length limit
+// never cuts a key, so the fail-closed mode does not read it.
+func (b *privacyBudget) cleanKey(key string, secrets []string, depth int) string {
+	degraded, cut := b.degraded, b.cutText
+	b.degraded, b.cutText = false, false
+	defer func() { b.degraded, b.cutText = degraded, cut }()
+	return applySourceEdits(key, b.stringEdits(key, "", secrets, depth, mediaHint{}, nil, true))
+}
 
-// shapeFolds are the characters Python's re.I matches beyond ASCII case for the letters s, i and k.
-const shapeFolds = `\x{17f}\x{130}\x{131}\x{212a}`
-
-// shapePattern reads a catalog value shape as the reference's regular expressions do: \s is str.isspace's whitespace (RE2's \s
-// is ASCII only), and under the i flag the letters s, i and k, and every character class that is not negated, also match long s,
-// dotted capital I, dotless i and the Kelvin sign. Each change only widens what a shape matches, and the result is still RE2.
-func shapePattern(pattern string, ignoreCase bool) string {
-	var out strings.Builder
-	inClass := false
-	for k := 0; k < len(pattern); k++ {
-		c := pattern[k]
-		switch {
-		case c == '\\' && k+1 < len(pattern):
-			k++
-			if pattern[k] == 's' {
-				if inClass {
-					out.WriteString(shapeSpaces)
-				} else {
-					out.WriteString("[" + shapeSpaces + "]")
-				}
-			} else {
-				out.WriteByte(c)
-				out.WriteByte(pattern[k])
-			}
-		case c == '[' && !inClass:
-			inClass = true
-			out.WriteByte(c)
-			if k+1 < len(pattern) && pattern[k+1] == '^' {
-				k++
-				out.WriteByte('^')
-			} else if ignoreCase {
-				// At the start of the class, where no '-' before them can form a range.
-				out.WriteString(shapeFolds)
-			}
-		case c == ']' && inClass:
-			inClass = false
-			out.WriteByte(c)
-		case ignoreCase && !inClass && (c|0x20 == 's' || c|0x20 == 'i' || c|0x20 == 'k'):
-			switch c | 0x20 {
-			case 's':
-				out.WriteString(`[sS\x{17f}]`)
-			case 'i':
-				out.WriteString(`[iI\x{130}\x{131}]`)
-			default:
-				out.WriteString(`[kK\x{212a}]`)
-			}
-		default:
-			out.WriteByte(c)
+// userBeside reports a user name among the members of the object being walked.
+func (b *privacyBudget) userBeside() bool {
+	for name, value := range b.siblings {
+		if user, ok := value.(string); ok && user != "" && !strings.ContainsAny(user, ` "`) && credentialWords.userNames[foldName(name)] {
+			return true
 		}
 	}
-	return out.String()
+	return false
+}
+
+// numberLiteral is the text of a typed number, as JSON writes it.
+func numberLiteral(value any) string {
+	switch x := value.(type) {
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case json.Number:
+		return string(x)
+	}
+	return ""
 }

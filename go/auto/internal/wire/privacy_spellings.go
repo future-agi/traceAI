@@ -1,47 +1,18 @@
 package wire
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
-// All edits address the unchanged input in bytes. Streams are produced in
-// source order, including the sweep, whose scanner itself counts runes.
+// A sourceEdit replaces a span of the unchanged input, in bytes.
 type sourceEdit struct {
 	start, end int
 	text       string
 }
 
-func mergeSourceEdits(a, b []sourceEdit) []sourceEdit {
-	if len(b) == 0 {
-		return a
-	}
-	if len(a) == 0 {
-		return b
-	}
-	out := make([]sourceEdit, 0, len(a)+len(b))
-	for len(a)+len(b) != 0 {
-		var e sourceEdit
-		if len(b) == 0 || len(a) > 0 && a[0].start <= b[0].start {
-			e, a = a[0], a[1:]
-		} else {
-			e, b = b[0], b[1:]
-		}
-		if n := len(out); n > 0 && e.start < out[n-1].end {
-			last := &out[n-1]
-			last.end = max(last.end, e.end)
-			if last.text != e.text {
-				last.text = CredentialRedacted
-			}
-		} else {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
+// applySourceEdits writes sorted, disjoint edits.
 func applySourceEdits(s string, edits []sourceEdit) string {
 	if len(edits) == 0 {
 		return s
@@ -57,6 +28,43 @@ func applySourceEdits(s string, edits []sourceEdit) string {
 	return out.String()
 }
 
+// pySpace is the reference's whitespace (Python str.isspace): never unicode.IsSpace, which differs on U+001C-U+001F.
+func pySpace(c rune) bool {
+	switch {
+	case c >= '\t' && c <= '\r', c >= 0x1c && c <= 0x20, c == 0x85, c == 0xa0, c == 0x1680, c >= 0x2000 && c <= 0x200a,
+		c == 0x2028, c == 0x2029, c == 0x202f, c == 0x205f, c == 0x3000:
+		return true
+	}
+	return false
+}
+
+// lineSpace is white space that breaks no line.
+func lineSpace(c rune) bool {
+	return pySpace(c) && (c < '\n' || c > '\r') && c != 0x85 && c != 0x2028 && c != 0x2029
+}
+
+// escapedSpace is the width of a blank written as %20, %09, %C2%A0, \t or \u0020 at s[i], or 0.
+func escapedSpace(s string, i int) int {
+	rest := s[i:]
+	switch {
+	case len(rest) >= 3 && rest[0] == '%':
+		if rest[1] == '2' && rest[2] == '0' || rest[1] == '0' && strings.IndexByte("9abcdABCD", rest[2]) >= 0 {
+			return 3
+		}
+		if prefixASCII(rest, "%c2%a0") {
+			return 6
+		}
+	case len(rest) >= 2 && rest[0] == '\\':
+		if strings.IndexByte("tnrfb", rest[1]) >= 0 {
+			return 2
+		}
+		if u := unicodeEscape(rest[:min(len(rest), 6)]); u >= 0 && pySpace(u) {
+			return 6
+		}
+	}
+	return 0
+}
+
 // source maps UTF-8 byte boundaries in text back to the original spelling.
 // Interior bytes of an escaped scalar point to its start; the next scalar's
 // first byte (or the sentinel at EOF) points just beyond the whole escape.
@@ -66,11 +74,16 @@ type spellingView struct {
 	blocked [][2]int // invalid escapes and literal markers, in view coordinates
 }
 
+// unicodeEscape reads the backslash, the u and the four hexadecimal digits that s begins with, or returns -1.
 func unicodeEscape(s string) rune {
-	if len(s) < 6 || s[:2] != `\u` {
+	if len(s) < 6 || s[:2] != `\u` || !every(s[2:6], isHex) {
 		return -1
 	}
-	return hexValue([]rune(s[2:6]), 0)
+	var v rune
+	for i := 2; i < 6; i++ {
+		v = v*16 + rune(hexDigit(s[i]))
+	}
+	return v
 }
 
 // readSpelling consumes one escape, or the invalid escape's own boundary.
@@ -144,49 +157,10 @@ func scanSpellingView(s string, read func(string) (rune, int, bool)) spellingVie
 	return v
 }
 
-// secrets is the already-admitted snapshot. Coverage is a union by position,
-// not a list of occurrences to sort. Restart one byte past a hit for overlaps.
-func (v spellingView) secretEdits(secrets []string) []sourceEdit {
-	if len(secrets) == 0 {
-		return nil
-	}
-	var edits []sourceEdit
-	for _, run := range v.secretRuns(secrets, false) {
-		edits = append(edits, sourceEdit{run[0], run[1], CredentialRedacted})
-	}
-	return edits
-}
-
-// secretRuns is the union of the secret matches of the view (secretMatches), as sorted source spans: overlapping matches
-// coalesce into one span, and matches that only touch stay apart.
-func (v spellingView) secretRuns(secrets []string, escaped bool) [][2]int {
-	var reach []int
-	v.secretMatches(secrets, escaped, func(first, last int) {
-		if reach == nil {
-			reach = make([]int, len(v.text))
-		}
-		reach[first] = max(reach[first], last)
-	})
-	var runs [][2]int
-	for k := 0; k < len(reach); k++ {
-		end := reach[k]
-		if end == 0 {
-			continue
-		}
-		from := k
-		for k++; k < end; k++ {
-			end = max(end, reach[k])
-		}
-		runs = append(runs, [2]int{v.source[from], v.source[end]})
-		k--
-	}
-	return runs
-}
-
-// secretMatches visits every match [first, last) of the view (view byte positions) of every secret, at every position: a
-// match never holds a boundary (an invalid escape or a marker) or a byte of an escaped scalar it does not hold whole. With
-// escaped, only a match whose source holds at least one escape (its source is longer than the match) is visited.
-func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(first, last int)) {
+// secretMatches visits every match [first, last) of the view (view byte positions) of every secret, at every position, whose
+// source holds at least one escape. A match never holds a boundary (an invalid escape or a marker) or a byte of an escaped
+// scalar it does not hold whole.
+func (v spellingView) secretMatches(secrets []string, visit func(first, last int)) {
 	match := func(first, last int) {
 		for _, secret := range secrets {
 			if secret == "" || secret == CredentialRedacted {
@@ -201,11 +175,7 @@ func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(f
 				end := k + len(secret)
 				// A process registry entry is a Go string, possibly not UTF-8.
 				// A byte substring of an escaped scalar is not that scalar.
-				if k > 0 && v.source[k] == v.source[k-1] || v.source[end] == v.source[end-1] {
-					k++
-					continue
-				}
-				if !escaped || v.source[end]-v.source[k] > end-k {
+				if (k == 0 || v.source[k] != v.source[k-1]) && v.source[end] != v.source[end-1] && v.source[end]-v.source[k] > end-k {
 					visit(k, end)
 				}
 				k++
@@ -220,142 +190,19 @@ func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(f
 	match(start, len(v.text))
 }
 
-// Only userinfo and query values have owners on this read. In particular a
-// path pair, fragment pair or value shape in decoded prose acquires no owner.
-func spellingURL(token string, put func(start, end int, text string)) {
-	base, question, query, _, _ := splitURL(token)
-	if m := userinfoPattern.FindStringSubmatchIndex(base); m != nil {
-		put(m[3], m[1]-1, CredentialRedacted)
-	}
-	if question == "" {
-		return
-	}
-	pairs := queryPairs(query)
-	hints := queryHints(pairs)
-	offset := len(base) + 1
-	for _, pair := range pairs {
-		start := offset + len(pair.rawName) + len(pair.equals)
-		end := start + len(pair.rawValue)
-		offset = end + 1
-		if start == end {
-			continue
-		}
-		if clean, ok := pair.replacement(hints); ok {
-			put(start, end, clean)
-		} else if cut := secondQuestionCut(pair.rawValue); cut >= 0 && start+cut < end {
-			put(start+cut, end, CredentialRedacted)
-		}
-	}
-}
+// pathBudgetExceeded is raised (as a panic) for a name of more than limits.max_depth components: a path, a map key or a hint
+// name. The walk that exports the value recovers it and exports the whole value as the placeholder (fail closed).
+type pathBudgetExceeded struct{}
 
-func (b *privacyBudget) spellingEdits(s string, secrets []string) []sourceEdit {
-	if !strings.Contains(s, `\`) {
-		return nil
+// pathBudget fails closed on a name of more than limits.max_depth components (each non-empty run between '.', '[' and ']').
+func pathBudget(name string) {
+	separators := 0
+	for i := 0; i < len(name); i++ {
+		if name[i] == '.' || name[i] == '[' || name[i] == ']' {
+			separators++
+		}
 	}
-	b.chargeSpellings(len(s))
-	v := newSpellingView(s)
-	var urls []sourceEdit
-	bound := 0
-	privacyTokens(v.text, true, func(start, end int, url bool) {
-		if !url || v.source[end]-v.source[start] == end-start {
-			return
-		}
-		spellingURL(v.text[start:end], func(first, last int, replacement string) {
-			first, last = start+first, start+last
-			for bound < len(v.blocked) && v.blocked[bound][0] < last {
-				k := v.blocked[bound][0]
-				if k >= first && strings.HasPrefix(v.text[k:], "<omitted:") {
-					last = k
-					break
-				}
-				bound++
-			}
-			if last > first {
-				urls = append(urls, sourceEdit{v.source[first], v.source[last], replacement})
-			}
-		})
-	})
-	return mergeSourceEdits(v.secretEdits(secrets), urls)
-}
-
-func (b *privacyBudget) chargeSpellings(size int) {
-	b.bytes -= size
-	if b.bytes < 0 || b.takeEmitText != nil && !b.takeEmitText(size) {
-		panic(spellingBudgetExceeded{})
-	}
-}
-
-type spellingBudgetExceeded struct{}
-
-// A native value and a parsed document use the same tree and collision walk.
-// In a document names records the original -> clean keys for ordered JSON
-// emission. Only its logical strings get spelling edits; its sweep comes later.
-func (b *privacyBudget) emitTree(value any, secrets []string, depth int, names map[string]string) (any, bool) {
-	b.emitNodes--
-	if depth > privacyRules.Limits.Depth || b.emitNodes < 0 {
-		panic(spellingBudgetExceeded{})
-	}
-	switch x := value.(type) {
-	case string:
-		var clean string
-		switch {
-		case names == nil:
-			clean = b.emitText(x, secrets, false)
-		case !strings.Contains(x, `\`):
-			return x, false
-		case pairDocument(x):
-			clean = b.spellingDocument(x, secrets, depth+1)
-		default:
-			clean = applySourceEdits(x, b.spellingEdits(x, secrets))
-		}
-		return clean, clean != x
-	case []string:
-		if len(x) > b.emitNodes {
-			panic(spellingBudgetExceeded{})
-		}
-		out := make([]string, len(x))
-		changed := false
-		for i, item := range x {
-			clean, change := b.emitTree(item, secrets, depth+1, names)
-			out[i], changed = clean.(string), changed || change
-		}
-		return out, changed
-	case []any:
-		if len(x) > b.emitNodes {
-			panic(spellingBudgetExceeded{})
-		}
-		out := make([]any, len(x))
-		changed := false
-		for i, item := range x {
-			clean, change := b.emitTree(item, secrets, depth+1, names)
-			out[i], changed = clean, changed || change
-		}
-		return out, changed
-	case map[string]any:
-		if len(x) > b.emitNodes {
-			panic(spellingBudgetExceeded{})
-		}
-		out := make(map[string]any, len(x))
-		changed := false
-		for k, item := range x {
-			name, seen := names[k]
-			if names == nil {
-				name = b.emitText(k, secrets, true)
-			} else if !seen {
-				name = applySourceEdits(k, b.spellingEdits(k, secrets))
-				names[k] = name
-			}
-			clean, change := b.emitTree(item, secrets, depth+1, names)
-			if _, collision := out[name]; collision {
-				clean = CredentialRedacted
-			}
-			out[name], changed = clean, changed || change || name != k
-		}
-		return out, changed
-	case nil, bool, int, int64, float64, json.Number:
-		return value, false
-	default:
-		// Only detached catalog values have an emission rule.
-		return CredentialRedacted, true
+	if separators >= privacyRules.Limits.Depth && len(pathParts(name)) > privacyRules.Limits.Depth {
+		panic(pathBudgetExceeded{})
 	}
 }
