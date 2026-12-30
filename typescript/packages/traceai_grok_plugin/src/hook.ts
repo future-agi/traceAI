@@ -8,7 +8,8 @@ import { capture, finishTurn, type HandOff } from "./capture.js";
 
 const FINISH = "--finish-turn";
 const HOOK_BUDGET_MS = 8000;
-const FINISH_BUDGET_MS = 20000;
+// Nobody waits for this process, and a busy machine needs most of this to load the SDK.
+const FINISH_BUDGET_MS = 60000;
 
 /** One short-lived process per finished turn. Only paths, IDs and times cross stdin. */
 const handOff = (cwd: unknown): HandOff => (statePath, event) =>
