@@ -7,6 +7,8 @@ processors and every exporter attached to the application's provider.
 
 from contextlib import contextmanager
 
+from fi_instrumentation import get_attributes_from_context
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import trace
 from wrapt import ObjectProxy
 
@@ -55,7 +57,12 @@ class _Tracer(ObjectProxy):
         if not self._self_enabled():
             return trace.INVALID_SPAN
         metadata = _QUERY_ATTRIBUTES.get() or {}
-        safe_attributes = {"db.system": "postgresql", **metadata}
+        safe_attributes = {
+            **dict(get_attributes_from_context()),
+            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+            "db.system": "postgresql",
+            **metadata,
+        }
         operation = metadata.get("db.operation.name", "query")
         span = self.__wrapped__.start_span(
             "postgresql " + operation,

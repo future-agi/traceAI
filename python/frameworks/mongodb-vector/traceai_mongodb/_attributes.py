@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from typing import Any
 
+from fi_instrumentation import get_attributes_from_context
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry.trace import Span, Status, StatusCode
 from pymongo import monitoring
 
@@ -16,6 +18,8 @@ def request_hook(span: Span, event: monitoring.CommandStartedEvent) -> None:
     if not span.is_recording():
         return
     command = event.command
+    span.set_attributes(dict(get_attributes_from_context()))
+    span.set_attribute(SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.VECTOR_DB.value)
     span.set_attribute("db.operation.name", event.command_name)
     collection = command.get("collection") if event.command_name == "getMore" else command.get(event.command_name)
     if isinstance(collection, str):

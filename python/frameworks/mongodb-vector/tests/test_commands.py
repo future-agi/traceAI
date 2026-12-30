@@ -8,6 +8,7 @@ import sys
 import time
 
 import pytest
+from fi_instrumentation import using_attributes
 from opentelemetry.instrumentation.pymongo import PymongoInstrumentor
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.sdk.trace import TracerProvider
@@ -66,6 +67,20 @@ def test_lazy_find_and_no_method_patching(tracing):
         assert exporter.get_finished_spans() == ()
         assert not hasattr(Collection.find, "__wrapped__")
         cursor.close()
+
+
+def test_span_kind_and_context_attributes(tracing):
+    _, _, exporter = tracing
+    with using_attributes(session_id="chat-42", user_id="user-7"):
+        listener().started(started({"find": "rows"}))
+        listener().succeeded(succeeded("find"))
+    listener().started(started({"find": "rows"}))
+    listener().succeeded(succeeded("find"))
+    inside, outside = exporter.get_finished_spans()
+    assert inside.attributes["gen_ai.span.kind"] == outside.attributes["gen_ai.span.kind"] == "VECTOR_DB"
+    assert inside.attributes["session.id"] == "chat-42"
+    assert inside.attributes["user.id"] == "user-7"
+    assert "session.id" not in outside.attributes
 
 
 def test_sync_client_registers_listener(tracing):
