@@ -81,7 +81,7 @@ A foreground subagent span ends with its `tool.Agent` / `tool.Task` result. A su
 | Tools | `claude_agent.tool.name`, `gen_ai.tool.name`, `use_id`, `source` (`builtin` / `mcp` / `custom`), `is_error`, `duration_ms` | `tool_use` / `tool_result` blocks |
 | Errors | span status ERROR; `claude_agent.error.type` / `error.message`; an `exception` event with `exception.type` (and `exception.message` when outputs are visible); `claude_agent.cancelled=true` on abort. No stack trace is ever recorded, and error text has local paths, emails and this machine's user and host names replaced | error result, thrown error, `is_error` tool results, `AbortController` |
 
-The `claude_agent.*` names are the Python package's names (`_attributes.py`); a test fails if one is missing.
+The `claude_agent.*` names are the Python package's names (`_attributes.py`); a test fails if one is not in that list.
 
 An app-set fi-core `session.id` / `user.id` (fi-core context helpers) is kept; the SDK session id still goes to `claude_agent.session.id`.
 
