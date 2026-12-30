@@ -1,6 +1,7 @@
 """Streams, cancellation and hide settings of the OpenAI-compatible provider packages, with the real openai SDK."""
 
 import asyncio
+import importlib
 import json
 
 import httpx
@@ -114,6 +115,44 @@ def test_stream_closed_early_records_what_arrived(provider, traced):
     stream.close()
     (span,) = exporter.get_finished_spans()
     assert "first " in json.dumps(dict(span.attributes))
+
+
+class _StateWithoutSpan:
+    def __init__(self):
+        self.finished = 0
+
+    def process(self, chunk):
+        pass
+
+    def finish(self, error=None, *, completed=False):
+        self.finished += 1
+
+
+class _FirstSdkStream:
+    """The first openai 1.x releases: a stream that can only be read."""
+
+    def __iter__(self):
+        return iter(("chunk",))
+
+    async def __aiter__(self):
+        yield "chunk"
+
+
+@pytest.mark.parametrize("package", ["traceai_minimax", "traceai_xai"])
+def test_close_works_when_the_sdk_stream_has_no_close(package):
+    module = importlib.import_module(f"{package}._stream")
+    state, async_state = _StateWithoutSpan(), _StateWithoutSpan()
+    stream = module._Stream(_FirstSdkStream(), state)
+    assert next(stream) == "chunk"
+    stream.close()
+
+    async def run():
+        async_stream = module._AsyncStream(_FirstSdkStream(), async_state)
+        assert await async_stream.__anext__() == "chunk"
+        await async_stream.close()
+
+    asyncio.run(run())
+    assert (state.finished, async_state.finished) == (1, 1)
 
 
 def test_cancelled_async_call_ends_its_span(provider, traced):

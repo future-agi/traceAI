@@ -78,7 +78,8 @@ class _Stream(ObjectProxy):  # type: ignore[misc]
 
     def close(self) -> None:
         try:
-            self.__wrapped__.close()
+            if hasattr(self.__wrapped__, "close"):  # not in the first openai 1.x releases
+                self.__wrapped__.close()
         finally:
             self._self_state.finish()
 
@@ -116,7 +117,8 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc]
 
     async def close(self) -> None:
         try:
-            await self.__wrapped__.close()
+            if hasattr(self.__wrapped__, "close"):
+                await self.__wrapped__.close()
         finally:
             self._self_state.finish()
 
