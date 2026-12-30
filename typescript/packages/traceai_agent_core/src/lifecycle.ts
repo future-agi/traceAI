@@ -116,7 +116,7 @@ const knownDiagnostics: Readonly<Record<string, string>> = {
   UNSAFE_DIRECTORY_MODE:
     "Other users can write to a folder on the path of the settings. Remove that permission, then run setup again.",
   UNSAFE_FILE:
-    "A settings file is a link, or other users can write to it. Replace it with a regular file that only you can write, then run setup again.",
+    "A settings file is a link, is too large (over 64 KiB), or other users have access to it. Use a smaller regular file that only you can write, then run setup again.",
   UNSAFE_FILE_OWNER:
     "A settings file belongs to another user. Make it yours, then run setup again.",
   INVALID_CONFIG_JSON:
@@ -165,10 +165,7 @@ function safeInspection(
 ): AdapterInspection {
   const allowed = adapterDiagnostics(adapter, inspection.detail);
   const detail =
-    allowed.length ||
-    (!adapter?.diagnostics &&
-      !adapter?.setupErrors &&
-      inspectionCodes.has(inspection.detail ?? ""))
+    allowed.length || inspectionCodes.has(inspection.detail ?? "")
       ? inspection.detail
       : undefined;
   return { ...inspection, detail };

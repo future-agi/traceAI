@@ -331,6 +331,23 @@ test("a rejected host names its reason and what to do, with or without adapter t
   const raw = await rejected("spawn /home/person/bin/pi ENOENT");
   assert.deepEqual(raw.diagnostics, []);
 });
+test("the texts of an adapter do not hide the shared reasons in setup and status", async (t) => {
+  const f = await fixture(t);
+  const found = { registered: false, detail: "PLUGIN_MODIFIED" };
+  const adapter = {
+    id: "pi",
+    version: "0.1.0",
+    diagnostics: { PI_VERSION_UNSUPPORTED: "Update Pi." },
+    detect: async () => ({ supported: true, version: "test" }),
+    install: async () => found,
+    inspect: async () => found,
+  };
+  const result = await f.setup({ configureOnly: false, adapter });
+  assert.equal(result.detail, "PLUGIN_MODIFIED");
+  assert.equal((await c.inspectStatus({ ...f.options, adapter })).detail, "PLUGIN_MODIFIED");
+  found.detail = "/home/person/private text";
+  assert.equal((await f.setup({ configureOnly: false, adapter })).detail, undefined);
+});
 test("setup says why it refuses the settings of a host", async (t) => {
   const f = await fixture(t);
   const settings = path.join(f.home, "settings.json");
