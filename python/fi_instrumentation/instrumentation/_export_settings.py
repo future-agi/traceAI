@@ -288,12 +288,15 @@ class ContentSettings:
             # As FITracer does: message lists are not recorded, other values are marked as hidden.
             # The flattened parts of a list go with it.
             whole = key in _CONTENT or "." not in key or key == "gen_ai.prompt" or key.startswith("lk.")
-            shown = REDACTED_VALUE if whole and not key.endswith(".messages") else None
+            listed = key.endswith((".messages", ".transcript")) and not key.startswith("lk.")
+            shown = REDACTED_VALUE if whole and not listed else None
         elif (
             self.config.hide_input_images and writer != _OWN
             and _content_side(scope, key) & _INPUT and _IMAGE_NAME.search(key)
         ):
             shown = None
+        elif self.config.hide_embedding_vectors and writer != _OWN and key == SpanAttributes.EMBEDDING_EMBEDDINGS:
+            shown = REDACTED_VALUE  # The provider's whole answer; the shared names cover its parts.
         elif self.config.hide_llm_invocation_parameters and key == "llm.invocation_parameters":
             shown = None
         elif key == "input.value" and not self._hidden & _INPUT and scope.startswith(_READABLE_INPUT):

@@ -240,6 +240,28 @@ Which settings apply:
 - Without it, the `FI_HIDE_*` variables. A `TraceConfig` you pass to an instrumentor in code still decides about the spans of that instrumentor.
 - `init(config=...)`: the settings of the automatic instrumentation.
 
+What each setting takes when it is the only one that is on (Python). "Absent" means the attribute is not on the span; everything else that is listed becomes `__REDACTED__`. What the table does not name stays, in particular names, times, the error status and type, model names, finish reasons and token counts.
+
+| Setting | On spans traceAI writes | On spans of other libraries and of your own code |
+|---------|-------------------------|--------------------------------------------------|
+| `hide_inputs` | `input.value`, tool definitions, request parameters, agent and tool descriptions. Absent: the input messages with their roles, tool calls and images | `input.value`, system instructions, tool definitions and descriptions, tool arguments, agent descriptions, invocation parameters, embedded text. Absent: the input messages and the content of message events |
+| `hide_input_messages` | `input.value`, embedded text. Absent: the input messages | as with `hide_inputs`, but agent descriptions and `gen_ai.tool.description` stay |
+| `hide_input_text` | `input.value`, the text in the input messages, embedded text. Roles, tool calls, images and tool definitions stay | as with `hide_input_messages`: a message list in one attribute cannot be divided |
+| `hide_input_images` | `input.value`. Absent: the images in the input messages; their text stays | `input.value`, and a message attribute that has an image. Attributes with text only stay. On LiveKit and Pipecat spans `input.value` stays too when it has no image |
+| `hide_outputs` | `output.value`, the tool result. Absent: the output messages with their roles and tool calls | `output.value`, tool results. Absent: the output messages and the content of message events |
+| `hide_output_messages` | `output.value`. Absent: the output messages | as with `hide_outputs` |
+| `hide_output_text` | `output.value`, the text in the output messages. The role and the tool call with its name and arguments stay | as with `hide_outputs` |
+| `hide_error_details` | Absent: the status description, `exception.message`, `exception.stacktrace` | the same |
+| `hide_llm_invocation_parameters` | Absent: `gen_ai.request.parameters` | Absent: `llm.invocation_parameters` |
+| `hide_embedding_vectors` | Absent: the vectors | Absent: the vectors |
+
+- `hide_error_details` is on by itself with every setting for inputs or outputs except `hide_input_images`, unless you set it to `false`.
+- An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages` and AutoGen's `message`.
+- An earlier answer is part of the input of the next model call. Hide both sides to keep it out of your traces.
+- A copy of a hidden attribute in the JSON of `metadata` is removed from it.
+- `register(trace_config=...)` with an instrumentor that has weaker settings gives the spans of the first column. A list of messages in one attribute is then absent with the text settings.
+- What a library writes for its developer can stay: `llm.prompt_template.template` of OpenInference, and error text that a library puts into its output or message (LangChain, AutoGen) when only `hide_error_details` is on.
+
 `pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`.
 
 ## What's Always Captured

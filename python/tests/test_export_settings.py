@@ -339,6 +339,16 @@ def test_a_whole_message_list_of_traceai_goes_when_its_text_is_not_hidden_yet(co
     assert INPUT not in str(arrived(collector.bodies))
 
 
+def test_a_whole_embedding_answer_goes_with_the_vectors(collector):
+    provider = started(TraceConfig(hide_embedding_vectors=True))
+    for tracer in (FITracer(provider.get_tracer("traceai_openai"), TraceConfig()), provider.get_tracer("other")):
+        tracer.start_span("embed", attributes={
+            "embedding.embeddings": '{"data": [{"embedding": [0.125, 0.25]}]}', "embedding.model_name": "m"}).end()
+    provider.shutdown()
+    for span in map(by_name, arrived(collector.bodies)):
+        assert span == {"embedding.embeddings": "__REDACTED__", "embedding.model_name": "m"}
+
+
 PHONE = "+1 415-555-0132"
 VOICE = {
     "lk.job_id": "job-1", "lk.pii.room_name": "room-1", "lk.pii.user_transcript": INPUT,
@@ -365,6 +375,7 @@ def test_no_copy_of_hidden_content_stays_in_the_metadata(collector, monkeypatch,
     provider.shutdown()
     (span,) = arrived(collector.bodies)
     assert INPUT not in str(span) and PHONE not in str(span)
+    assert "fi.conversation.transcript" not in names(span)
     assert json.loads(by_name(span)["metadata"]) == {
         "lk.job_id": "job-1", "tier": "gold", "lk.llm_metrics": '{"ttft": 0.1}'}
 
