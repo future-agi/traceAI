@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - otel: '1.11.2'
+          - otel: '1.15.3'
             # The startup hook pins its own OpenTelemetry and ignores this version, so its
             # child-process suite runs once on macOS (the other leg) and in the Linux job.
             tests: csharp/tests/FIInstrumentation.Tests/FIInstrumentation.Tests.csproj
