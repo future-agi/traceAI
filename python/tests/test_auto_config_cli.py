@@ -367,7 +367,7 @@ def test_cli_init_config_doctor_validate_bootstrap(tmp_path, monkeypatch, capsys
     assert _cli.main(["validate"]) == 1
 
 
-@pytest.mark.parametrize("name", ['my "best" app', "back\\slash", "café 世界"])
+@pytest.mark.parametrize("name", ['my "best" app', "back\\slash", "café 世界", "one\x85two\u2028three\u2029four"])
 def test_init_config_writes_a_project_name_that_reads_back(tmp_path, monkeypatch, name):
     monkeypatch.chdir(tmp_path)
     assert _cli.main(["init-config", "--project", name]) == 0
@@ -401,6 +401,13 @@ def test_cli_checks_the_omega_destination(omega, capsys, command):
 
 
 def test_cli_reports_an_unusable_omega_destination(omega, capsys, monkeypatch):
+    monkeypatch.setenv("OMEGA_OTLP_TOKEN_HEADER", "x-api-key")
+    for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
+        assert _cli.main(arguments) == 1
+        assert "omega_token_header is invalid or forbidden" in capsys.readouterr().out
+    monkeypatch.delenv("OMEGA_OTLP_TOKEN_HEADER")
+    assert _cli.main(["validate", "--offline"]) == 0
+    assert "Configuration is valid." in capsys.readouterr().out
     monkeypatch.setenv("OMEGA_OTLP_ENDPOINT", "http://omega.example.com")
     for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
         assert _cli.main(arguments) == 1

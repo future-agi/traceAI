@@ -19,6 +19,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from fi_instrumentation.auto import _manager
 from fi_instrumentation.auto._config import CONFIG_TEMPLATE, DEFAULT_CONFIG_FILE, AutoConfig, ConfigError, resolve
+from fi_instrumentation.auto._omega import validate_omega_settings
 
 SITECUSTOMIZE_DIR = Path(__file__).resolve().parent / "_sitecustomize"
 # Windows has no exec: os.execve starts a new process and ends this one, so the shell would
@@ -248,8 +249,11 @@ def _init_config(args: argparse.Namespace) -> int:
         print(f"{path} already exists; pass --force to overwrite it.")
         return 1
     project = args.project or Path.cwd().name
-    # The template holds the quotes; the reader takes JSON string escapes.
+    # The template holds the quotes; the reader takes JSON string escapes and splits the file
+    # at every Unicode line separator.
     escaped = json.dumps(project, ensure_ascii=False)[1:-1]
+    for separator in ("\x85", "\u2028", "\u2029"):
+        escaped = escaped.replace(separator, f"\\u{ord(separator):04x}")
     path.write_text(CONFIG_TEMPLATE.format(project_name=escaped), encoding="utf-8")
     print(f"Wrote {path}. Set FI_API_KEY and FI_SECRET_KEY in the environment, then run: fi-instrument python app.py")
     return 0
@@ -270,6 +274,8 @@ def _validate(args: argparse.Namespace) -> int:
             return 1
         try:
             settings.export_endpoint()
+            if settings.destination == "omega":
+                validate_omega_settings(settings)
         except ConfigError as error:
             print(f"Invalid: {error}")
             return 1
