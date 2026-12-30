@@ -1,19 +1,12 @@
 """Allowlisted metadata hooks for the maintained PyMongo command listener."""
 
-import sys
 from collections.abc import Mapping
 from typing import Any
 
 from opentelemetry.trace import Span, Status, StatusCode
 from pymongo import monitoring
 
-if sys.version_info >= (3, 10):
-    from fi_instrumentation import get_attributes_from_context
-else:
-
-    def get_attributes_from_context():
-        """The core package needs Python 3.10; this package also runs on 3.9."""
-        return ()
+from traceai_mongodb._context import context_attributes
 
 
 def _count(span: Span, name: str, value: Any) -> None:
@@ -21,11 +14,12 @@ def _count(span: Span, name: str, value: Any) -> None:
         span.set_attribute(name, value)
 
 
-def request_hook(span: Span, event: monitoring.CommandStartedEvent) -> None:
+def request_hook(span: Span, event: monitoring.CommandStartedEvent, config: Any = None) -> None:
+    """``config`` holds the privacy settings; without it no context attributes are recorded."""
     if not span.is_recording():
         return
     command = event.command
-    span.set_attributes(dict(get_attributes_from_context()))
+    span.set_attributes(context_attributes(config))
     span.set_attribute("gen_ai.span.kind", "VECTOR_DB")
     span.set_attribute("db.operation.name", event.command_name)
     collection = command.get("collection") if event.command_name == "getMore" else command.get(event.command_name)

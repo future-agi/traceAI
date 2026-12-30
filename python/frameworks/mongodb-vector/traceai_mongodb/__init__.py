@@ -1,6 +1,7 @@
 """MongoDB command tracing with metadata-only Atlas Vector Search enrichment."""
 
 import logging
+from functools import partial
 from threading import RLock
 from typing import Any, Collection
 
@@ -11,6 +12,7 @@ from opentelemetry.instrumentation.pymongo import PymongoInstrumentor
 from opentelemetry.trace import Status, StatusCode
 
 from traceai_mongodb._attributes import request_hook, response_hook, failed_hook
+from traceai_mongodb._context import resolve_config
 from traceai_mongodb.package import _instruments
 from traceai_mongodb.version import __version__
 
@@ -44,9 +46,15 @@ class MongoDBInstrumentor(BaseInstrumentor):
             return
 
         provider = kwargs.get("tracer_provider")
+        start_hook = partial(
+            request_hook,
+            config=resolve_config(
+                kwargs.get("config"), provider or trace_api.get_tracer_provider()
+            ),
+        )
         native.instrument(
             tracer_provider=provider,
-            request_hook=request_hook,
+            request_hook=start_hook,
             response_hook=response_hook,
             failed_hook=failed_hook,
             capture_statement=False,
@@ -67,7 +75,7 @@ class MongoDBInstrumentor(BaseInstrumentor):
         listener._tracer = trace_api.get_tracer(
             __name__, __version__, provider, schema_url=schema_url
         )
-        listener.start_hook = request_hook
+        listener.start_hook = start_hook
         listener.success_hook = response_hook
         listener.failed_hook = failed_hook
         listener.capture_statement = False
