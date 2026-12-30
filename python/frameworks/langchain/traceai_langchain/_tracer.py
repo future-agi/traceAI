@@ -1799,7 +1799,13 @@ def _metadata(run: Run, captured_context: Mapping[str, Any]) -> Iterator[Tuple[s
         yield GEN_AI_CONVERSATION_ID, legacy_session_id
 
     # Also include the full metadata as JSON for completeness
-    context_metadata = json.loads(captured_context.get(METADATA) or "{}")
+    try:
+        context_metadata = json.loads(captured_context.get(METADATA) or "{}")
+    except (TypeError, ValueError):
+        context_metadata = None
+    if not isinstance(context_metadata, dict):
+        # Not a JSON object: nothing to merge, the run's own metadata is kept.
+        context_metadata = {}
     yield METADATA, _safe_json_dumps({**context_metadata, **metadata})
 
 
