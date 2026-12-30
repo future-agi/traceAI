@@ -1,0 +1,104 @@
+"""What a GenerateContent span holds from the request, with the real SDK and a stubbed transport."""
+
+import asyncio
+import json
+
+import pytest
+from fi_instrumentation import TraceConfig
+from fi_instrumentation.fi_types import SpanAttributes
+from google.genai import errors, types
+from google.genai.models import AsyncModels, Models
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+from traceai_google_genai import GoogleGenAIInstrumentor
+
+SYSTEM = "synthetic system instruction"
+ANSWER = types.GenerateContentResponse(
+    candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="ok")]))]
+)
+
+
+@pytest.fixture
+def traced(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = GoogleGenAIInstrumentor()
+
+    def start(answer, config=None):
+        def generate_content(self, *, model, contents, config=None):
+            return answer()
+
+        async def async_generate_content(self, *, model, contents, config=None):
+            return await answer()
+
+        monkeypatch.setattr(Models, "generate_content", generate_content)
+        monkeypatch.setattr(AsyncModels, "generate_content", async_generate_content)
+        instrumentor.instrument(tracer_provider=provider, config=config)
+        return exporter
+
+    yield start
+    instrumentor.uninstrument()
+    provider.shutdown()
+
+
+def only_span(exporter):
+    (span,) = exporter.get_finished_spans()
+    return span
+
+
+SYSTEM_FORMS = {
+    "object": types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0.5),
+    "dict": {"system_instruction": SYSTEM, "temperature": 0.5},
+    "content": types.GenerateContentConfig(
+        system_instruction=types.Content(parts=[types.Part(text=SYSTEM)]), temperature=0.5
+    ),
+    "list": types.GenerateContentConfig(system_instruction=[SYSTEM], temperature=0.5),
+}
+
+
+@pytest.mark.parametrize("form", sorted(SYSTEM_FORMS))
+def test_system_instruction_is_a_message_and_not_a_request_parameter(traced, form):
+    exporter = traced(lambda: ANSWER)
+    Models(None).generate_content(model="gemini-test", contents="hi", config=SYSTEM_FORMS[form])
+    attributes = only_span(exporter).attributes
+    assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"temperature": 0.5}
+    prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0."
+    assert attributes[f"{prefix}message.role"] == "system"
+    assert SYSTEM in [value for key, value in attributes.items() if key.startswith(prefix)]
+
+
+@pytest.mark.parametrize("hidden", ["hide_inputs", "hide_input_messages", "hide_input_text"])
+@pytest.mark.parametrize("form", sorted(SYSTEM_FORMS))
+def test_input_settings_hide_the_system_instruction(traced, hidden, form):
+    exporter = traced(lambda: ANSWER, TraceConfig(**{hidden: True}))
+    Models(None).generate_content(model="gemini-test", contents="hi", config=SYSTEM_FORMS[form])
+    assert SYSTEM not in only_span(exporter).to_json()
+
+
+def test_failed_request_names_its_model(traced):
+    def refuse():
+        raise errors.ServerError(500, {"error": {"message": "synthetic error"}}, None)
+
+    exporter = traced(refuse)
+    with pytest.raises(errors.ServerError):
+        Models(None).generate_content(model="gemini-test", contents="hi")
+    span = only_span(exporter)
+    assert span.attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gemini-test"
+    assert span.status.status_code is StatusCode.ERROR
+
+
+def test_cancelled_request_ends_its_span(traced):
+    exporter = traced(lambda: asyncio.sleep(60))
+
+    async def run():
+        call = asyncio.ensure_future(AsyncModels(None).generate_content(model="gemini-test", contents="hi"))
+        await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(run())
+    assert only_span(exporter).status.status_code is StatusCode.ERROR

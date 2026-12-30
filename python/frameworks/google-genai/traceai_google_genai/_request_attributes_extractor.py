@@ -61,13 +61,20 @@ class _RequestAttributesExtractor:
         if not isinstance(request_parameters, Mapping):
             return
 
-        request_params_dict = dict(request_parameters)
-        request_params_dict.pop("contents", None)  # Remove LLM input contents
-        if config := request_params_dict.get("config", None):
-            # config can either be a TypedDict or a pydantic object so we need to handle both cases
+        # The response's model replaces this one; a failed request has only this one.
+        if model := request_parameters.get("model"):
+            yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
+
+        if config := request_parameters.get("config"):
+            # config can either be a TypedDict or a pydantic object so we need to handle both cases.
+            # The system instruction is recorded as a message, where the input hide settings apply.
             if isinstance(config, dict):
-                config_json = safe_json_dumps(config)
+                system_instruction = config.get("system_instruction") or config.get("systemInstruction")
+                config_json = safe_json_dumps(
+                    {k: v for k, v in config.items() if k not in ("system_instruction", "systemInstruction")}
+                )
             else:
+                system_instruction = getattr(config, "system_instruction", None)
                 config_json = self._serialize_config_safely(config)
             yield (
                 SpanAttributes.GEN_AI_REQUEST_PARAMETERS,
@@ -75,12 +82,15 @@ class _RequestAttributesExtractor:
             )
 
             # We push the system instruction to the first message for replay and consistency
-            system_instruction = getattr(config, "system_instruction", None)
             if system_instruction:
-                yield (
-                    f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{MessageAttributes.MESSAGE_CONTENT}",
-                    system_instruction,
-                )
+                if isinstance(system_instruction, list):
+                    system_instruction = "\n".join(
+                        part if isinstance(part, str) else getattr(part, "text", None) or ""
+                        for part in system_instruction
+                    )
+                for attr, value in self._get_attributes_from_message_param(system_instruction):
+                    if attr != MessageAttributes.MESSAGE_ROLE:
+                        yield f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}", value
                 yield (
                     f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{MessageAttributes.MESSAGE_ROLE}",
                     "system",
@@ -114,7 +124,7 @@ class _RequestAttributesExtractor:
         """
         # Create a copy with serializable values - excluding tools which may contain a python
         # function object which will fail to serialize correctly later on
-        config_dict = config.model_dump(exclude_none=True, exclude={"tools"})
+        config_dict = config.model_dump(exclude_none=True, exclude={"tools", "system_instruction"})
 
         # Handle response_schema if it's a Pydantic model class
         if "response_schema" in config_dict:
