@@ -83,6 +83,9 @@ async function prune(dir: string): Promise<void> {
   }
   if (entries.length >= 256) throw new Error("STATE_LIMIT");
 }
+let unsent = false;
+/** Whether this process holds a turn that it claimed and has not sent yet. */
+export const holdsUnsentTurn = (): boolean => unsent;
 /** Moves the export of a finished turn out of the calling hook process. */
 export type HandOff = (statePath: string, event: GrokEvent) => Promise<void>;
 export async function capture(
@@ -184,7 +187,9 @@ async function exportCompleted(
         e.event === "UserPromptSubmit" &&
         e.sessionId === event.sessionId &&
         e.promptId &&
-        !state.claimed.includes(e.promptId),
+        !state.claimed.includes(e.promptId) &&
+        // The same session can already run its next prompt when this one is finished.
+        (event.event !== "SessionEnd" || e.time <= event.time),
     );
     if (!prompts.length) return;
     // Grok kills every hook of a closing session after 1.5 seconds, less than the
@@ -207,7 +212,7 @@ async function exportCompleted(
         ["Stop", "StopFailure", "StopCancelled"].includes(e.event),
       ),
     );
-    // Leave time for SDK startup and export inside the hook's eight-second budget.
+    // Leave time for SDK startup and export inside the finishing process's budget.
     const deadline = Date.now() +
       (event.event === "SessionEnd" && settling.length ? 6500 : 0);
     let bytesRead = 0;
@@ -270,6 +275,7 @@ async function exportCompleted(
         return { ...old, claimed: [...old.claimed, turnId].slice(-128) };
       });
       if (!acquired) continue;
+      unsent = true;
       const next = state.events.find(
         (e) =>
           e.event === "UserPromptSubmit" &&
@@ -397,6 +403,7 @@ async function exportCompleted(
             : (active.terminal ?? { ...event, outcome: "incomplete" }),
         );
       await tracer.flush();
+      unsent = false;
       await tracer.shutdown();
       for (const e of events) exportedEvents.add(JSON.stringify(e));
     }

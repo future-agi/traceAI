@@ -7,17 +7,20 @@ const http = require("node:http");
 const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 const core = require("@traceai/agent-core");
-const { capture } = require("../dist/capture.js");
+const { capture, finishTurn } = require("../dist/capture.js");
 
 const attrs = (span) => Object.fromEntries(span.attributes.map((a) => [a.key, Object.values(a.value)[0]]));
 
 async function fixture(t, terminal = true) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "grok-completion-"));
   const spans = [];
+  let held;
+  const hold = (onRequest) => { held = onRequest; };
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
+      if (held) return void held();
       for (const resource of JSON.parse(body).resourceSpans)
         for (const scope of resource.scopeSpans) spans.push(...scope.spans);
       res.setHeader("Content-Type", "application/json");
@@ -83,7 +86,7 @@ async function fixture(t, terminal = true) {
     for (let i = 0; i < 120 && !spans.length; i++) await delay(100);
     return spans.length;
   };
-  return { config, file, spans, event, complete, hook, exported };
+  return { home, config, file, spans, hold, event, complete, hook, exported };
 }
 
 test("SessionEnd returns at once and still exports a completion written six seconds later", { timeout: 20000 }, async (t) => {
@@ -101,6 +104,44 @@ test("SessionEnd returns at once and still exports a completion written six seco
   assert.equal(Number(attrs(owners[0])["gen_ai.usage.total_tokens"]), 100);
   await capture(f.event("SessionEnd"), f.config);
   assert.equal(f.spans.length, 2, "repeated terminal hooks cannot replay the claimed turn");
+});
+
+test("a finished turn leaves the next prompt of the same session alone", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  let state;
+  await capture(f.event("SessionEnd"), f.config, async (statePath, event) => {
+    state = statePath;
+    await capture({ ...f.event("UserPromptSubmit"), promptId: "next", time: event.time + 1 }, f.config);
+    await f.complete();
+    await finishTurn(statePath, event, f.config);
+  });
+  assert.equal(f.spans.filter((s) => !s.parentSpanId).length, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(state, "utf8")).claimed, ["prompt"]);
+});
+
+test("a turn that runs out of time counts as dropped with a reason", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  await f.complete();
+  let handed;
+  await capture(f.event("SessionEnd"), f.config, async (statePath, event) => { handed = { statePath, event }; });
+  // The time limit fires while the collector holds the request.
+  const requested = path.join(f.home, "requested"), preload = path.join(f.home, "limit.cjs");
+  f.hold(() => fs.writeFile(requested, ""));
+  await fs.writeFile(preload, `const real = setTimeout, fs = require("node:fs");
+globalThis.setTimeout = (run, ms, ...args) => {
+  if (ms !== 60000) return real(run, ms, ...args);
+  const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(requested)})) { clearInterval(poll); run(); } }, 20);
+  return poll;
+};
+`);
+  const child = spawn(process.execPath, ["--require", preload, path.join(__dirname, "../dist/hook.js"), "--finish-turn"], {
+    cwd: f.home, env: { HOME: f.home, PATH: process.env.PATH }, stdio: ["pipe", "ignore", "ignore"],
+  });
+  child.stdin.end(JSON.stringify(handed));
+  assert.equal(await new Promise((resolve) => child.once("close", resolve)), 0);
+  const { delivery } = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
+  assert.equal(delivery.dropped, 1);
+  assert.equal(delivery.lastError, "EXPORT_TIMEOUT");
 });
 
 test("missing completion exports incomplete after a bounded wait without invented usage", { timeout: 20000 }, async (t) => {

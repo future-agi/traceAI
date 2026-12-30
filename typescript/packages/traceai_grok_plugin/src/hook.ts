@@ -2,9 +2,14 @@
 import { spawn } from "node:child_process";
 import { resolveConfig, deliveryStatePath } from "@traceai/agent-core/config";
 import { updateJson } from "@traceai/agent-core/files";
-import type { DeliveryState } from "@traceai/agent-core";
+import type { DeliveryState, ResolvedConfig } from "@traceai/agent-core";
 import { normalizeHook, record } from "./events.js";
-import { capture, finishTurn, type HandOff } from "./capture.js";
+import {
+  capture,
+  finishTurn,
+  holdsUnsentTurn,
+  type HandOff,
+} from "./capture.js";
 
 const FINISH = "--finish-turn";
 const HOOK_BUDGET_MS = 8000;
@@ -26,8 +31,12 @@ const handOff = (cwd: unknown): HandOff => (statePath, event) =>
 
 export async function main(): Promise<void> {
   const finishing = process.argv[2] === FINISH;
+  let recordLoss = async (): Promise<void> => {};
   const deadline = setTimeout(
-    () => process.exit(0),
+    () => {
+      setTimeout(() => process.exit(0), 2000);
+      void recordLoss().finally(() => process.exit(0));
+    },
     finishing ? FINISH_BUDGET_MS : HOOK_BUDGET_MS,
   );
   deadline.unref();
@@ -47,6 +56,9 @@ export async function main(): Promise<void> {
       typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined,
   });
   const event = finishing ? value.event : normalizeHook(value, config);
+  recordLoss = async () => {
+    if (holdsUnsentTurn()) await recordDrop(config, "EXPORT_TIMEOUT");
+  };
   if (event)
     await (
       finishing
@@ -57,20 +69,19 @@ export async function main(): Promise<void> {
         error instanceof Error && /^[A-Z][A-Z0-9_]{0,80}$/.test(error.message)
           ? error.message
           : "LOCAL_CAPTURE_FAILED";
-      await updateJson<DeliveryState>(
-        deliveryStatePath(config),
-        (old) => ({
-          binding: config.deliveryBinding,
-          pending: 0,
-          exported: old?.exported ?? 0,
-          dropped: (old?.dropped ?? 0) + 1,
-          activatedAt: old?.activatedAt,
-          lastAcceptedAt: old?.lastAcceptedAt,
-          lastError: code,
-        }),
-      ).catch(() => {});
+      await recordDrop(config, code);
     });
 }
+const recordDrop = (config: ResolvedConfig, code: string): Promise<void> =>
+  updateJson<DeliveryState>(deliveryStatePath(config), (old) => ({
+    binding: config.deliveryBinding,
+    pending: 0,
+    exported: old?.exported ?? 0,
+    dropped: (old?.dropped ?? 0) + 1,
+    activatedAt: old?.activatedAt,
+    lastAcceptedAt: old?.lastAcceptedAt,
+    lastError: code,
+  })).catch(() => {});
 if (require.main === module)
   main()
     .catch(() => {})
