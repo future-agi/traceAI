@@ -136,7 +136,8 @@ def test_automatic_instrumentation_applies_its_settings(monkeypatch, source):
     import inspect
 
     import traceai_livekit
-    from fi_instrumentation.auto import _registry
+
+    _registry = pytest.importorskip("fi_instrumentation.auto._registry")
 
     if "config=(" not in inspect.getsource(_registry._livekit_route_mapper):
         pytest.skip("this core release does not pass its settings on")
