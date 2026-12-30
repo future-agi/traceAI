@@ -111,6 +111,11 @@ export function sanitize(input: Obj, config: Pick<ResolvedConfig, 'captureConten
   });
   return { body: { resourceSpans }, count };
 }
+/** Start of the newest turn whose root span is in the body, in epoch milliseconds; 0 without a root. */
+export function newestTurn(body: Obj): number {
+  return Math.max(0, ...body.resourceSpans.flatMap((r: Obj) => r.scopeSpans).flatMap((s: Obj) => s.spans)
+    .filter((span: Obj) => !span.parentSpanId?.length).map((span: Obj) => Number(span.startTimeUnixNano) / 1e6 || 0));
+}
 export function decode(body: Buffer, protobuf: boolean): Obj {
   if (!protobuf) return JSON.parse(body.toString('utf8'));
   return TraceRequest.toObject(TraceRequest.decode(body), { longs: String, bytes: Buffer });

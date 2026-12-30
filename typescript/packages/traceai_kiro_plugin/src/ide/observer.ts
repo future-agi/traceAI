@@ -1,4 +1,4 @@
-import { collectionEnabled, createTurnTracer, updateJson, deliveryStatePath, type DeliveryState, type ResolvedConfig } from "@traceai/agent-core";
+import { collectionEnabled, createTurnTracer, updateJson, deliveryStatePath, nextDeliveryState, type DeliveryState, type ResolvedConfig } from "@traceai/agent-core";
 import { parseIdeEvent, type IdeEventName } from "./events.js";
 import { appendIdeEvent } from "./state.js";
 
@@ -8,10 +8,7 @@ const notification: Partial<Record<IdeEventName, string>> = {
   PreCompact: "compaction.started", PostCompact: "compaction.finished",
 };
 async function dropped(config: ResolvedConfig, code: string): Promise<void> {
-  await updateJson<DeliveryState>(deliveryStatePath(config), old => ({
-    pending: 0, exported: old?.exported ?? 0, dropped: (old?.dropped ?? 0) + 1,
-    lastAcceptedAt: old?.lastAcceptedAt, activatedAt: old?.activatedAt, lastError: code,
-  })).catch(() => {});
+  await updateJson<DeliveryState>(deliveryStatePath(config), old => nextDeliveryState(old, { dropped: 1, error: code })).catch(() => {});
 }
 /** Internal candidate processor. Only the qualified host entry point may call this in production. */
 export async function observeIdeEvent(config: ResolvedConfig, trigger: string, raw: unknown, userPrompt?: string): Promise<void> {

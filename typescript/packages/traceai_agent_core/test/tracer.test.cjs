@@ -210,6 +210,45 @@ test("delivery policy is rechecked before each 413 split and revocation is stick
   assert.equal(tracer.state.exported, 0);
   assert.ok(tracer.state.dropped >= 2);
 });
+test("a refused batch stays in the status until a newer turn is delivered", async (t) => {
+  let refuse = true;
+  const f = await fixture(t, (body, res) =>
+    res.end(
+      refuse && JSON.stringify(body).includes('"model"')
+        ? '{"partialSuccess":{"rejectedSpans":1,"errorMessage":"no"}}'
+        : "{}",
+    ),
+  );
+  const start = (id) => {
+    const tracer = c.createTurnTracer({ config: f.config });
+    return { tracer, turn: tracer.startTurn({ sessionId: "s", turnId: id }) };
+  };
+  const finish = async ({ tracer, turn }) => {
+    turn.end();
+    await tracer.shutdown();
+    return c.inspectStatus(f.options);
+  };
+  const older = start("older"),
+    refused = start("refused");
+  refused.turn.child({ id: "model", kind: "generation", name: "model" }).end();
+  await refused.tracer.flush();
+  // The root of the same turn, and of a turn that began before the loss, arrive afterwards.
+  for (const turn of [refused, older]) {
+    const status = await finish(turn);
+    assert.ok(status.issues.includes("EXPORT_PARTIAL_REJECTION"));
+    assert.equal(status.exitCode, 2);
+    assert.equal(status.delivery.lastDropped, 1);
+    const { action } = status.diagnostics.find((d) => d.code === "EXPORT_PARTIAL_REJECTION");
+    assert.ok(action.startsWith(`Spans not delivered: 1, the last at ${status.delivery.lastDroppedAt}. Future AGI refused them.`));
+  }
+  refuse = false;
+  await new Promise((r) => setTimeout(r, 5));
+  const status = await finish(start("newer"));
+  assert.ok(!status.issues.some((issue) => issue.startsWith("EXPORT_")));
+  assert.equal(status.delivery.lastDropped, undefined);
+  assert.equal(status.delivery.lastDroppedAt, undefined);
+  assert.equal(status.delivery.dropped, 1);
+});
 const usage = {
   input: 100,
   output: 20,

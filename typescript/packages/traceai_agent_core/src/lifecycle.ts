@@ -583,8 +583,28 @@ export interface DeliveryState {
   dropped: number;
   lastAcceptedAt?: string;
   lastError?: string;
+  /** Spans lost since the last turn that arrived without a loss, and when the last of them was lost. */
+  lastDropped?: number;
+  lastDroppedAt?: string;
   activatedAt?: string;
   binding?: string;
+}
+const lossReasons: Readonly<Record<string, string>> = {
+  PARTIAL_REJECTION:
+    "Future AGI refused them. Check that this integration and the server are up to date.",
+  AUTH_REJECTED: "The API keys were refused. Run setup again with valid keys.",
+  RATE_LIMITED: "Future AGI limited the number of requests.",
+  TOO_LARGE: "They were too large.",
+  TRANSPORT_AMBIGUOUS: "Future AGI could not be reached.",
+};
+function lossText(delivery: Pick<DeliveryState, "lastDropped" | "lastDroppedAt" | "lastError">): string {
+  return [
+    `Spans not delivered: ${delivery.lastDropped}, the last at ${delivery.lastDroppedAt}.`,
+    lossReasons[delivery.lastError ?? ""],
+    "This notice ends when a new turn is delivered.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 export interface AgentStatus {
   agent: string;
@@ -674,7 +694,12 @@ export async function inspectStatus(
   if (!config.enabled) issues.push("DISABLED");
   if (inspection?.duplicate) issues.push("DUPLICATE_REGISTRATION");
   if (!activated) issues.push("ACTIVATION_NOT_OBSERVED");
-  if (delivery.lastError) issues.push(`EXPORT_${delivery.lastError}`);
+  if (delivery.lastError) {
+    const code = `EXPORT_${delivery.lastError}`;
+    issues.push(code);
+    if (delivery.lastDroppedAt)
+      diagnostics.push({ code, action: lossText(delivery) });
+  }
   if (inspection?.trust === "required") issues.push("TRUST_REQUIRED");
   if (options.check && check !== "ACCEPTED")
     issues.push("CREDENTIAL_CHECK_NOT_ACCEPTED");

@@ -3,7 +3,7 @@ import { dirname, join, isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import type { ResolveOptions, ResolvedConfig, DeliveryState } from '@traceai/agent-core';
-import { resolveConfig, destinationId, deliveryStatePath } from '@traceai/agent-core/config';
+import { resolveConfig, destinationId, deliveryStatePath, nextDeliveryState } from '@traceai/agent-core/config';
 import { collectionEnabled } from '@traceai/agent-core/fence';
 import { ensurePrivateDirectory, readProtected, writeProtectedUnderLock, updateJson, contentHash } from '@traceai/agent-core/files';
 import { applyEvent, emitTurn, EVENTS, integer, surface, type Conversation, type EventName, type Payload, type Surface, type Turn } from './mapper.js';
@@ -43,8 +43,7 @@ export function unseal(raw: string, config: ResolvedConfig): Conversation {
 }
 async function diagnostic(config: ResolvedConfig, code: string): Promise<void> {
   await updateJson<DeliveryState>(deliveryStatePath(config), old => ({
-    pending: 0, exported: old?.exported ?? 0, dropped: (old?.dropped ?? 0) + 1,
-    activatedAt: old?.activatedAt ?? new Date().toISOString(), lastAcceptedAt: old?.lastAcceptedAt, lastError: code
+    ...nextDeliveryState(old, {dropped: 1, error: code}), activatedAt: old?.activatedAt ?? new Date().toISOString()
   })).catch(() => {});
 }
 async function boundedDirectory(directory: string, target: string): Promise<void> {

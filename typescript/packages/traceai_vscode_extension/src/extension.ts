@@ -42,7 +42,8 @@ export async function activate(context: vscode.ExtensionContext) {
               state = next;
               if (resolved) await updateJson(deliveryStatePath(resolved), () => ({
                 activatedAt: new Date().toISOString(), acceptedAt: next.lastExport,
-                exported: next.exported, dropped: next.dropped, lastError: next.lastError, pending: 0
+                exported: next.exported, dropped: next.dropped, lastError: next.lastError, lastDropped: next.lastDropped,
+                lastDroppedAt: next.lastDroppedAt, pending: 0
               }));
             }
           });

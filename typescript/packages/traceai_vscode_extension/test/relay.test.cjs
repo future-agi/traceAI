@@ -167,6 +167,19 @@ test('project scope fails closed without unambiguous native workspace attributio
   assert.equal(f.received.length, 0);
   assert.equal(await f.post(), 200); await waitFor(() => f.relay.state.exported === 1);
 });
+test('a refused batch stays visible until a newer turn is delivered', async t => {
+  let refuse = true;
+  const f = await fixture(t, {}, (_req, res) => { res.setHeader('Content-Type', 'application/json');
+    res.end(refuse ? '{"partialSuccess":{"rejectedSpans":1,"errorMessage":"no"}}' : '{}'); });
+  const root = start => { const body = sample(); body.resourceSpans[0].scopeSpans[0].spans[0].startTimeUnixNano = `${start}000000`; return JSON.stringify(body); };
+  const before = Date.now() - 1000;
+  assert.equal(await f.post(root(before)), 200); await waitFor(() => f.relay.state.dropped === 1);
+  refuse = false;
+  assert.equal(await f.post(root(before)), 200); await waitFor(() => f.relay.state.exported === 1);
+  assert.equal(f.relay.state.lastError, 'PARTIAL_REJECTION'); assert.equal(f.relay.state.lastDropped, 1);
+  assert.equal(await f.post(root(Date.now() + 5)), 200); await waitFor(() => f.relay.state.exported === 2);
+  assert.equal(f.relay.state.lastError, undefined); assert.equal(f.relay.state.lastDroppedAt, undefined); assert.equal(f.relay.state.dropped, 1);
+});
 test('JSON enum names retain error outcomes', () => {
   const raw = sample(); raw.resourceSpans[0].scopeSpans[0].spans[0].status.code = 'STATUS_CODE_ERROR';
   const out = sanitize(raw, { captureContent: false }).body.resourceSpans[0].scopeSpans[0].spans[0];

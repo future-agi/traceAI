@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import { contentHash, readJson } from "./files.js";
+import type { DeliveryState } from "./lifecycle.js";
 
 import { skillHost, slug } from "./skill-contract.js";
 
@@ -147,6 +148,38 @@ export function deliveryStatePath(config: ResolvedConfig): string {
     config.paths.stateDir,
     `${config.agent}-${config.deliveryBinding ?? `${destinationId(config.endpoint, config.projectName)}-${config.generation}`}.json`,
   );
+}
+export interface DeliveryChange {
+  exported?: number;
+  dropped?: number;
+  error?: string;
+  acceptedAt?: string;
+  /** Start of the newest turn whose root span was accepted, in epoch milliseconds. */
+  turnStartedAt?: number;
+}
+/** The saved delivery state after a change. Other batches of a turn are accepted while one of its batches is refused,
+ * so a loss stays visible until the root of a turn that began after it is accepted. */
+export function nextDeliveryState(
+  old: DeliveryState | undefined,
+  change: DeliveryChange,
+): DeliveryState {
+  const { exported = 0, dropped = 0, error, acceptedAt } = change;
+  const settled =
+    !error &&
+    (old?.lastDroppedAt
+      ? (change.turnStartedAt ?? 0) > Date.parse(old.lastDroppedAt)
+      : !!acceptedAt);
+  const open = settled ? undefined : old;
+  return {
+    ...old,
+    pending: 0,
+    exported: (old?.exported ?? 0) + exported,
+    dropped: (old?.dropped ?? 0) + dropped,
+    lastAcceptedAt: acceptedAt ?? old?.lastAcceptedAt,
+    lastError: error ?? open?.lastError,
+    lastDropped: (open?.lastDropped ?? 0) + dropped || undefined,
+    lastDroppedAt: dropped ? new Date().toISOString() : open?.lastDroppedAt,
+  };
 }
 export function hostDirectory(
   agent: string,
