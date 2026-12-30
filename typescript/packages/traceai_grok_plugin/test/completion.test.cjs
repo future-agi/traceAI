@@ -139,9 +139,9 @@ globalThis.setTimeout = (run, ms, ...args) => {
   });
   child.stdin.end(JSON.stringify(handed));
   assert.equal(await new Promise((resolve) => child.once("close", resolve)), 0);
-  const { delivery } = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
+  const { delivery, issues } = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
   assert.equal(delivery.dropped, 1);
-  assert.equal(delivery.lastError, "EXPORT_TIMEOUT");
+  assert.ok(issues.includes("EXPORT_TIMEOUT"));
 });
 
 test("missing completion exports incomplete after a bounded wait without invented usage", { timeout: 20000 }, async (t) => {

@@ -57,7 +57,7 @@ export async function main(): Promise<void> {
   });
   const event = finishing ? value.event : normalizeHook(value, config);
   recordLoss = async () => {
-    if (holdsUnsentTurn()) await recordDrop(config, "EXPORT_TIMEOUT");
+    if (holdsUnsentTurn()) await recordDrop(config, "TIMEOUT");
   };
   if (event)
     await (
