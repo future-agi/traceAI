@@ -142,7 +142,10 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
     assert.deepEqual([traces.requests.length, api.requests.length], [1, 0]);
     await send();
     assert.deepEqual([traces.requests.length, api.requests.length], [1, 1]);
-    process.env.FI_TRACES_URL = `${traces.url}/path`;
+    process.env.FI_TRACES_URL = `${traces.url}/behind/a/path/`;
+    await send({ baseUrl: undefined });
+    assert.equal(traces.requests.at(-1).url, '/behind/a/path/tracer/v1/traces');
+    process.env.FI_TRACES_URL = `${traces.url}?query=1`;
     assert.throws(() => configure(settings(api, { baseUrl: undefined })), /FI_TRACES_URL must be/);
   } finally {
     for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;

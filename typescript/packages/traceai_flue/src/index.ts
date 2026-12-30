@@ -102,11 +102,13 @@ export function configure(options: FlueTracingOptions = {}): FlueTracing {
   } catch {
     throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
+  // A collector behind a path is valid for the other packages that read FI_TRACES_URL.
+  const basePath = baseName === 'FI_TRACES_URL' ? base.pathname.replace(/\/$/, '') : '';
   if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password ||
-      base.pathname !== '/' || base.search || base.hash) {
+      (!basePath && base.pathname !== '/') || base.search || base.hash) {
     throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
   }
-  const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, base.origin]);
+  const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, base.origin + basePath]);
   if (active) {
     if (active.identity !== identity || active.transform !== options.transform) {
       throw new Error('Flue tracing is already configured; shut it down before changing settings');
@@ -115,7 +117,7 @@ export function configure(options: FlueTracingOptions = {}): FlueTracing {
   }
 
   const processor = new DestinationProcessor(new BatchSpanProcessor(new OTLPTraceExporter({
-    url: `${base.origin}/tracer/v1/traces`,
+    url: `${base.origin}${basePath}/tracer/v1/traces`,
     headers: { 'X-Api-Key': apiKey, 'X-Secret-Key': secretKey },
     // Do not inherit gzip from a global OTEL_EXPORTER_OTLP_COMPRESSION setting.
     compression: CompressionAlgorithm.NONE,
