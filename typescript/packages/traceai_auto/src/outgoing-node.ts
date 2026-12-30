@@ -210,7 +210,8 @@ const stockMethods = {
   httpName: httpAgentProto.getName, httpsName: httpsAgentProto.getName,
   // Node 22.24 gives https agents their own addRequest, which tags the options and
   // then calls the http one. Earlier releases inherit it, so nothing is own here.
-  httpsAddRequest: own(httpsAgentProto, "addRequest"),
+  // This runs at start for everybody, so it must not throw when a library made it an accessor.
+  httpsAddRequest: Object.getOwnPropertyDescriptor(httpsAgentProto, "addRequest")?.value ?? absent,
 };
 function dataMethod(object: object, key: string): unknown {
   let cursor: object | null = object;

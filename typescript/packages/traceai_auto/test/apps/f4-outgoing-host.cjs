@@ -18,6 +18,10 @@ if (process.env.F4_HTTPS_OWN_ADD_REQUEST === '1') {
     return Reflect.apply(http.Agent.prototype.addRequest, this, args);
   };
 }
+if (process.env.F4_HTTPS_ADD_REQUEST_ACCESSOR === '1') {
+  const stock = http.Agent.prototype.addRequest;
+  Object.defineProperty(require('node:https').Agent.prototype, 'addRequest', { configurable: true, get: () => stock });
+}
 const spans = [];
 const exporter = { export(batch, done) { spans.push(...batch); done({ code: 0 }); }, async shutdown() {} };
 const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
