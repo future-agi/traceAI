@@ -103,8 +103,13 @@ test('a plugin with the official id but no official provenance is not accepted',
   await assert.rejects(adapter.install({config:cfg,scope:'user'}),/PLUGIN_REQUIRES_ATTENTION/);
 });
 test('a missing OpenClaw and a failed plugin download have their own reasons', async () => {
-  const missing = createOpenClawAdapter(async () => { throw new Error('spawn openclaw ENOENT'); });
-  assert.deepEqual(await missing.detect(), { supported: false, reason: 'OPENCLAW_NOT_FOUND' });
+  const searchPath = process.env.PATH;
+  process.env.PATH = await mkdtemp(join(tmpdir(), 'fi-openclaw-missing-'));
+  try {
+    assert.deepEqual(await createOpenClawAdapter().detect(), { supported: false, reason: 'OPENCLAW_NOT_FOUND' });
+    await writeFile(join(process.env.PATH, 'openclaw'), '#!/bin/sh\nexit 1\n', {mode:0o700});
+    assert.deepEqual(await createOpenClawAdapter().detect(), { supported: false, reason: 'OPENCLAW_COMMAND_FAILED' });
+  } finally { process.env.PATH = searchPath; }
   const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-download-'));
   await mkdir(join(home,'.openclaw'),{mode:0o700});
   const cfg = await resolveConfig({agent:'openclaw',home,env:{}});

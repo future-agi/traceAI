@@ -322,6 +322,8 @@ test("a rejected host names its reason and what to do, with or without adapter t
   assert.match(missing.diagnostics[0].action, /on PATH/);
   const old = await rejected("PI_VERSION_UNSUPPORTED");
   assert.match(old.diagnostics[0].action, /supported version/);
+  const system = await rejected("UNSUPPORTED_PLATFORM");
+  assert.match(system.diagnostics[0].action, /requirements/);
   const known = await rejected("PI_NOT_FOUND", { PI_NOT_FOUND: "Install Pi." });
   assert.deepEqual(known.diagnostics, [
     { code: "PI_NOT_FOUND", action: "Install Pi." },

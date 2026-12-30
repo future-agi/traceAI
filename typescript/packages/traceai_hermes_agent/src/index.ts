@@ -76,6 +76,9 @@ async function pluginDigest(context: AdapterContext): Promise<string> {
 export function createHermesAdapter(nativeSource = NATIVE_SOURCE): CoreAdapter {
 return {
   id: "hermes", version: VERSION, requiresWorker: false,
+  diagnostics: {
+    HERMES_NATIVE_PLUGINS_REQUIRED: "Update Hermes to a version whose plugins command has install --enable and list --json.",
+  },
   async detect(context) {
     if (process.platform === "win32") return { supported: false, reason: "WINDOWS_ACL_UNSUPPORTED" };
     try {
