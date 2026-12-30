@@ -28,12 +28,24 @@ const TRACES_PATH = "/tracer/v1/traces";
 
 /**
  * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the
- * platform API, as a base URL or with the traces path), then FI_BASE_URL.
+ * platform API, as a base URL or with the traces path), then FI_BASE_URL. null and a blank text count as
+ * not given. Undefined, with a warning, when the address in the environment cannot be used: a mistake there
+ * must not stop the application, or send the spans elsewhere.
  */
-function tracesEndpoint(baseUrl: string | undefined): string {
-  const tracesUrl = process.env.FI_TRACES_URL?.trim().replace(/\/+$/, "");
-  if (baseUrl === undefined && tracesUrl) return tracesUrl.endsWith(TRACES_PATH) ? tracesUrl : `${tracesUrl}${TRACES_PATH}`;
-  return `${(baseUrl ?? process.env.FI_BASE_URL ?? "https://api.futureagi.com").replace(/\/+$/, "")}${TRACES_PATH}`;
+function tracesEndpoint(baseUrl: string | undefined): string | undefined {
+  if (baseUrl?.trim()) return `${baseUrl.replace(/\/+$/, "")}${TRACES_PATH}`;
+  for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
+    const base = process.env[variable]?.trim().replace(/\/+$/, "");
+    if (!base) continue;
+    const url = variable === "FI_TRACES_URL" && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}`;
+    if (isHttpUrl(url)) return url;
+    console.warn(`[@traceai/openrouter-agent] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
+    return undefined;
+  }
+  return `https://api.futureagi.com${TRACES_PATH}`;
+}
+function isHttpUrl(url: string): boolean {
+  try { return ["http:", "https:"].includes(new URL(url).protocol); } catch { return false; }
 }
 
 /** Standalone OTLP/HTTP provider. Does not replace the application's global provider. */
@@ -45,12 +57,13 @@ export function buildTracerProvider({
   spanProcessors,
 }: ProviderOptions = {}): BasicTracerProvider {
   if (!spanProcessors && (!apiKey || !secretKey)) throw new Error("Set FI_API_KEY and FI_SECRET_KEY");
+  const url = spanProcessors ? undefined : tracesEndpoint(baseUrl);
   return new BasicTracerProvider({
     resource: resourceFromAttributes({ project_name: projectName, project_type: "observe" }),
-    spanProcessors: spanProcessors ?? [new BatchSpanProcessor(new OTLPTraceExporter({
-      url: tracesEndpoint(baseUrl),
+    spanProcessors: spanProcessors ?? (url === undefined ? [] : [new BatchSpanProcessor(new OTLPTraceExporter({
+      url,
       headers: { "X-Api-Key": apiKey!, "X-Secret-Key": secretKey! },
-    }))],
+    }))]),
   });
 }
 

@@ -12,6 +12,7 @@ import {
   BatchSpanProcessor,
   type ReadableSpan,
   type Span,
+  type SpanExporter,
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 
@@ -76,6 +77,40 @@ function required(value: string | undefined, name: string): string {
   return value.trim();
 }
 
+const TRACES_PATH = '/tracer/v1/traces';
+/** Stands in when there is no usable address. It reports success, so flush() and shutdown() resolve. */
+const noExport: SpanExporter = { export: (_spans, done) => done({ code: 0 }), shutdown: async () => {} };
+
+function httpUrl(address: string): URL | undefined {
+  try {
+    const url = new URL(address);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the platform API,
+ * with or without the traces path), then FI_BASE_URL. null and a blank text count as not given. An unusable
+ * address in code is an error; one in the environment turns export off, so that it neither stops the
+ * application nor sends the spans elsewhere.
+ */
+function tracesEndpoint(baseUrl: string | undefined): { url?: string; unusable?: string } {
+  if (baseUrl?.trim()) {
+    const base = httpUrl(baseUrl);
+    if (base?.pathname !== '/') throw new Error('baseUrl must be an HTTP(S) origin without credentials, path, query or fragment');
+    return { url: `${base.origin}${TRACES_PATH}` };
+  }
+  for (const variable of ['FI_TRACES_URL', 'FI_BASE_URL']) {
+    const address = process.env[variable]?.trim();
+    if (!address) continue;
+    const url = httpUrl(address);
+    if (!url) return { unusable: variable };
+    const base = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+    return { url: variable === 'FI_TRACES_URL' && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}` };
+  }
+  return { url: `https://api.futureagi.com${TRACES_PATH}` };
+}
+
 let active: { identity: string; transform?: ContentTransform; tracing: FlueTracing } | undefined;
 
 /**
@@ -93,32 +128,18 @@ export function configure(options: FlueTracingOptions = {}): FlueTracing {
   if (!Number.isSafeInteger(timeoutMillis) || timeoutMillis < 1 || timeoutMillis > 60000) {
     throw new Error('timeoutMillis must be an integer between 1 and 60000');
   }
-  // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the platform API.
-  const tracesUrl = process.env.FI_TRACES_URL?.trim();
-  const baseName = options.baseUrl === undefined && tracesUrl ? 'FI_TRACES_URL' : 'FI_BASE_URL';
-  let base: URL;
-  try {
-    base = new URL(options.baseUrl ?? (tracesUrl || process.env.FI_BASE_URL) ?? 'https://api.futureagi.com');
-  } catch {
-    throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
-  }
-  // FI_TRACES_URL may have a path, and may already end in the collector path.
-  const basePath = baseName === 'FI_TRACES_URL'
-    ? base.pathname.replace(/\/+$/, '').replace(/\/tracer\/v1\/traces$/, '') : '';
-  if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password ||
-      (baseName === 'FI_BASE_URL' && base.pathname !== '/') || base.search || base.hash) {
-    throw new Error(`${baseName} must be an HTTP(S) origin without credentials, path, query or fragment`);
-  }
-  const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, base.origin + basePath]);
+  const { url, unusable } = tracesEndpoint(options.baseUrl);
+  const identity = JSON.stringify([apiKey, secretKey, projectName, serviceName, captureContent, timeoutMillis, url]);
   if (active) {
     if (active.identity !== identity || active.transform !== options.transform) {
       throw new Error('Flue tracing is already configured; shut it down before changing settings');
     }
     return active.tracing;
   }
+  if (unusable) console.warn(`[@traceai/flue] No traces are exported: the address in ${unusable} cannot be used. Set it to an http or https URL without credentials, query or fragment.`);
 
-  const processor = new DestinationProcessor(new BatchSpanProcessor(new OTLPTraceExporter({
-    url: `${base.origin}${basePath}/tracer/v1/traces`,
+  const processor = new DestinationProcessor(new BatchSpanProcessor(url === undefined ? noExport : new OTLPTraceExporter({
+    url,
     headers: { 'X-Api-Key': apiKey, 'X-Secret-Key': secretKey },
     // Do not inherit gzip from a global OTEL_EXPORTER_OTLP_COMPRESSION setting.
     compression: CompressionAlgorithm.NONE,

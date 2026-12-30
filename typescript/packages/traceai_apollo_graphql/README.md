@@ -69,7 +69,7 @@ A static import beside Apollo imports is not a substitute for preloading. Apollo
 | Option | Default |
 | --- | --- |
 | `projectName` | `FI_PROJECT_NAME`, otherwise `apollo-graphql` |
-| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, otherwise `https://api.futureagi.com` |
+| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, otherwise `https://api.futureagi.com`. When the variable is not a usable address, a warning names it and no traces are sent |
 | `apiKey`, `secretKey` | `FI_API_KEY`, `FI_SECRET_KEY`; both required |
 | `depth` | `1`: top-level resolver paths only; positive integer. List indexes also count as path components, so nested fields under lists can be excluded at lower depths. |
 | `captureContent` | `FI_APOLLO_CAPTURE_CONTENT === 'true'`, otherwise `false` |

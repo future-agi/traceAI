@@ -12,7 +12,7 @@ npm install @traceai/openrouter-agent @openrouter/agent@0.11.0 @openrouter/sdk@0
 
 ## Use
 
-Set `FI_API_KEY`, `FI_SECRET_KEY`, `FI_PROJECT_NAME` and `OPENROUTER_API_KEY` in your application environment. For self-hosting, set `FI_BASE_URL` to the instance origin; the exporter adds `/tracer/v1/traces`. When the trace collector has its own address, as on self-hosted Docker installs, set `FI_TRACES_URL` to it; it wins over `FI_BASE_URL`, and `baseUrl` in code wins over both.
+Set `FI_API_KEY`, `FI_SECRET_KEY`, `FI_PROJECT_NAME` and `OPENROUTER_API_KEY` in your application environment. For self-hosting, set `FI_BASE_URL` to the instance origin; the exporter adds `/tracer/v1/traces`. When the trace collector has its own address, as on self-hosted Docker installs, set `FI_TRACES_URL` to it; it wins over `FI_BASE_URL`, and `baseUrl` in code wins over both. When the variable is not a usable address, a warning names it and no traces are sent.
 
 ```js
 import { OpenRouter } from '@openrouter/sdk';

@@ -86,6 +86,28 @@ describe("resolveEndpoint", () => {
     );
   });
 
+  it.each([null, undefined, "", " "])("counts %p as not given, in code and in the environment", value => {
+    const given = value as string;
+    if (value != null) process.env.FI_TRACES_URL = process.env.FI_BASE_URL = value;
+    expect(resolveEndpoint({ endpoint: given, baseUrl: given })).toBe("https://api.futureagi.com/tracer/v1/traces");
+    process.env.FI_TRACES_URL = "https://traces.example.com";
+    expect(resolveEndpoint({ endpoint: given, baseUrl: given })).toBe("https://traces.example.com/tracer/v1/traces");
+  });
+
+  it.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_BASE_URL", "collector"]])(
+    "warns and exports nothing when the address in %s cannot be used (%s)", async (variable, address) => {
+      process.env[variable] = address;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const exporter = createFIMastraExporter({ apiKey: "a", secretKey: "b" });
+        expect(warn.mock.calls).toEqual([[expect.stringContaining(`No traces are exported: the address in ${variable} cannot be used.`)]]);
+        await exporter.flush();
+        await exporter.shutdown();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
   it("defaults to api.futureagi.com (not app.futureagi.com)", () => {
     expect(resolveEndpoint({})).toBe(
       "https://api.futureagi.com/tracer/v1/traces",

@@ -3,7 +3,7 @@
 import * as http from "http";
 import { AddressInfo } from "net";
 import { BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { createSpanExporter } from "../otel";
+import { createSpanExporter, resolveTraceEndpoint } from "../otel";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -61,6 +61,22 @@ test.each([
     expect(collector.paths).toEqual([expected]);
   } finally {
     await collector.close();
+  }
+});
+
+test.each(["", " "])("a blank FI_BASE_URL (%p) counts as not set", async (blank) => {
+  const collector = await server();
+  try {
+    process.env.FI_BASE_URL = blank;
+    process.env.FI_COLLECTOR_ENDPOINT = `${collector.url}/full/address`;
+    await exportOneSpan();
+    expect(collector.paths).toEqual(["/full/address"]);
+  } finally {
+    await collector.close();
+  }
+  for (const other of [undefined, "", " "]) {
+    if (other === undefined) delete process.env.FI_COLLECTOR_ENDPOINT; else process.env.FI_COLLECTOR_ENDPOINT = other;
+    expect(resolveTraceEndpoint()).toBe("https://api.futureagi.com/tracer/v1/traces");
   }
 });
 

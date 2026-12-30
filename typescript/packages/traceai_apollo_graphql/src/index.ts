@@ -2,7 +2,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { diag, ProxyTracerProvider, SpanStatusCode, trace } from '@opentelemetry/api';
 import { NodeSDK } from '@opentelemetry/sdk-node';
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace';
+import { BatchSpanProcessor, type SpanExporter } from '@opentelemetry/sdk-trace';
 import { DeadlineOTLPExporter } from './transport';
 import { CompressionAlgorithm } from '@opentelemetry/otlp-exporter-base';
 import { resourceFromAttributes } from '@opentelemetry/resources';
@@ -27,6 +27,46 @@ export interface ApolloTracing {
   shutdown(): Promise<boolean>;
 }
 let configured = false;
+
+const TRACES_PATH = '/tracer/v1/traces';
+/** Stands in when there is no usable address. It reports success, so forceFlush() and shutdown() do too. */
+const noExport: SpanExporter = {
+  export: (_spans, done) => done({ code: 0 }), forceFlush: async () => {}, shutdown: async () => {},
+};
+
+/** The address without a trailing slash, or undefined when it is not an HTTP(S) URL without credentials, query and fragment. */
+function usable(address: string): string | undefined {
+  try {
+    const url = new URL(address);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
+    return url.href.replace(/\/+$/, '');
+  } catch { return undefined; }
+}
+
+/**
+ * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the platform API,
+ * as a base URL or with the traces path), then FI_BASE_URL. null and a blank text count as not given. An unusable
+ * address in code is an error; one in the environment gives a warning and undefined, so that it neither stops
+ * the application nor sends the spans elsewhere.
+ */
+function tracesEndpoint(baseUrl: string | undefined): string | undefined {
+  if (baseUrl?.trim()) {
+    const base = usable(baseUrl);
+    if (base === undefined) throw new Error('baseUrl must be an HTTP(S) URL without credentials, query or fragment');
+    return `${base}${TRACES_PATH}`;
+  }
+  for (const variable of ['FI_TRACES_URL', 'FI_BASE_URL']) {
+    const address = process.env[variable]?.trim();
+    if (!address) continue;
+    const base = usable(address);
+    if (base === undefined) {
+      console.warn(`[@traceai/apollo-graphql] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL without credentials, query or fragment.`);
+      return undefined;
+    }
+    return variable === 'FI_TRACES_URL' && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}`;
+  }
+  return `https://api.futureagi.com${TRACES_PATH}`;
+}
 
 /** Call once, before importing Apollo or graphql. Owns this process's tracing SDK. */
 export function configure(options: ApolloTracingOptions = {}): ApolloTracing {
@@ -56,15 +96,7 @@ export function configure(options: ApolloTracingOptions = {}): ApolloTracing {
   if (!projectName.trim() || !apiKey?.trim() || !secretKey?.trim()) {
     throw new Error('Set FI_PROJECT_NAME, FI_API_KEY and FI_SECRET_KEY, or pass their configure options');
   }
-  // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the platform API in
-  // FI_BASE_URL, as a base URL or with the traces path.
-  const tracesUrl = options.baseUrl === undefined ? process.env.FI_TRACES_URL?.trim() : undefined;
-  const baseUrl = new URL(tracesUrl || (options.baseUrl ?? process.env.FI_BASE_URL ?? 'https://api.futureagi.com'));
-  if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password ||
-      baseUrl.search || baseUrl.hash) {
-    throw new Error(`${tracesUrl ? 'FI_TRACES_URL' : 'baseUrl'} must be an HTTP(S) URL without credentials, query or fragment`);
-  }
-  const base = baseUrl.href.replace(/\/+$/, '');
+  const url = tracesEndpoint(options.baseUrl);
   const depth = options.depth ?? 1;
   if (!Number.isInteger(depth) || depth < 1) throw new Error('depth must be a positive integer');
   // OTel's OTLP HTTP exporter merges ambient headers with supplied headers.
@@ -72,8 +104,8 @@ export function configure(options: ApolloTracingOptions = {}): ApolloTracing {
   if (process.env.OTEL_EXPORTER_OTLP_HEADERS || process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS) {
     throw new Error('Unset OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS before Apollo tracing');
   }
-  const exporter = new FiSanitizingExporter(new DeadlineOTLPExporter({
-    url: tracesUrl && base.endsWith('/tracer/v1/traces') ? base : `${base}/tracer/v1/traces`,
+  const exporter = new FiSanitizingExporter(url === undefined ? noExport : new DeadlineOTLPExporter({
+    url,
     headers: { 'X-Api-Key': apiKey, 'X-Secret-Key': secretKey },
     compression: CompressionAlgorithm.NONE,
   }, 3000), {

@@ -87,7 +87,7 @@ For a long-running application, call this from your application shutdown lifecyc
 | `projectName` | `FI_PROJECT_NAME` or `serviceName` | Future AGI project to receive traces; an explicit option overrides the environment. |
 | `projectType` | `"observe"` | Project type: `"observe"` or `"experiment"`. |
 | `apiKey`, `secretKey` | `FI_API_KEY`, `FI_SECRET_KEY` | Future AGI authentication. |
-| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, then `https://api.futureagi.com` | Collector base URL; `/tracer/v1/traces` is appended. Set `FI_TRACES_URL` when the trace collector has a different address from the platform API, as on self-hosted Docker installs. |
+| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, then `https://api.futureagi.com` | Collector base URL; `/tracer/v1/traces` is appended. Set `FI_TRACES_URL` when the trace collector has a different address from the platform API, as on self-hosted Docker installs. When the variable is not a usable address, a warning names it and no traces are sent. |
 | `endpoint` | Derived from `baseUrl` | Full traces endpoint; overrides `baseUrl`. |
 | `resourceAttributes` | — | Additional OpenTelemetry resource attributes. |
 | `headers` | — | Additional request headers. |

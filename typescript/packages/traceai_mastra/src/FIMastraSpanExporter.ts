@@ -7,7 +7,7 @@ import type { AnyExportedSpan, TracingEvent, InitExporterOptions } from "@mastra
 import { FISpanKind } from "@traceai/fi-semantic-conventions";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { SpanKind, SpanStatusCode, TraceFlags } from "@opentelemetry/api";
 import { generateTraceConfig } from "@traceai/fi-core";
 import { sanitizeSpan } from "./privacy.js";
@@ -27,9 +27,15 @@ function isModelCall(type: string, inferenceEnabled: boolean): boolean {
   return type === "model_inference" || (type === "model_generation" && !inferenceEnabled);
 }
 
+/** Stands in when there is no usable address. It reports success, so flush() and shutdown() resolve. */
+const noExport: SpanExporter = {
+  export: (_spans, done) => done({ code: 0 }),
+  shutdown: async () => {},
+};
+
 export interface FISpanExporterConfig {
-  /** Full OTLP traces endpoint URL. */
-  endpoint: string;
+  /** Full OTLP traces endpoint URL. Undefined when no usable address is known: nothing is exported. */
+  endpoint: string | undefined;
   /** Auth + extra headers for the export request. */
   headers: Record<string, string>;
   /** Service name (also the resource `service.name`). */
@@ -252,7 +258,7 @@ export class FIMastraSpanExporter extends BaseExporter {
         "telemetry.sdk.version": VERSION,
       } } as any,
     });
-    const exporter = new OTLPTraceExporter({
+    const exporter: SpanExporter = config.endpoint === undefined ? noExport : new OTLPTraceExporter({
       url: config.endpoint,
       headers: config.headers,
       ...(config.timeout !== undefined ? { timeoutMillis: config.timeout } : {}),

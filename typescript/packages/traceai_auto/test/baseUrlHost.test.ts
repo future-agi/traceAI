@@ -42,6 +42,21 @@ describe("the resolved base URL", () => {
     expect(resolved({ configFile: file, baseUrl: "https://code.test.invalid" }, env)).toEqual(["https://code.test.invalid", "code"]);
     expect(resolved({ configFile: file }, { ...env, FI_TRACES_URL: " " })).toEqual(["https://api.test.invalid", "environment"]);
   });
+  test("null and a blank address count as not given", () => {
+    writeFileSync(file, 'base_url = "https://file.test.invalid"\n');
+    const resolved = (options: object, values: Record<string, string>) => { const { baseUrl, baseUrlSource } = resolveConfig(options, values); return [baseUrl, baseUrlSource]; };
+    for (const baseUrl of [null, undefined, "", " "]) {
+      expect(resolved({ configFile: file, baseUrl }, { FI_BASE_URL: "", FI_TRACES_URL: " " })).toEqual(["https://file.test.invalid", "config file"]);
+      expect(resolved({ configFile: join(dir, "missing.toml"), baseUrl }, { FI_BASE_URL: " " })).toEqual(["https://api.futureagi.com", "default"]);
+    }
+  });
+  test.each([["FI_TRACES_URL", "collector"], ["FI_TRACES_URL", "localhost:4318"], ["FI_BASE_URL", "collector"], ["FI_TRACES_URL", "http://collector.example.com"]])(
+    "an address in %s that cannot be used (%s) gives a warning that names the variable", async (variable, address) => {
+      const stderr = await runInit({ [variable]: address, FI_TEST_CONFIG_FILE: join(dir, "missing.toml") });
+      expect(stderr.split("\n").filter(line => line.includes(`No traces are exported: the address in ${variable} cannot be used.`))).toHaveLength(1);
+      expect(stderr).toContain("the application will continue.");
+      expect(stderr).not.toContain("collector.example.com");
+    });
   test("from a config file, init() logs the host once and no other part of the URL", async () => {
     writeFileSync(file, `base_url = "${FILE_URL}"\n`);
     const stderr = await runInit({ FI_TEST_CONFIG_FILE: file });

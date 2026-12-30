@@ -64,16 +64,30 @@ export function resolveResourceAttributes(
 }
 
 /** @internal Exported for unit testing; not part of the public package API. */
-export function resolveEndpoint(options: FIMastraExporterOptions): string {
-  if (options.endpoint) return options.endpoint;
+export function resolveEndpoint(options: FIMastraExporterOptions): string | undefined {
+  // null and a blank text count as not given, in code and in the environment.
+  if (options.endpoint?.trim()) return options.endpoint;
+  if (options.baseUrl?.trim()) return options.baseUrl.replace(/\/+$/, "") + FI_TRACES_PATH;
   // Same rule as @traceai/fi-core: FI_TRACES_URL names a collector apart from the
   // platform API in FI_BASE_URL, as a base URL or with the traces path.
-  const tracesUrl = process.env.FI_TRACES_URL?.trim().replace(/\/+$/, "");
-  if (options.baseUrl === undefined && tracesUrl) {
-    return tracesUrl.endsWith(FI_TRACES_PATH) ? tracesUrl : tracesUrl + FI_TRACES_PATH;
+  for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
+    const base = process.env[variable]?.trim().replace(/\/+$/, "");
+    if (!base) continue;
+    const url = variable === "FI_TRACES_URL" && base.endsWith(FI_TRACES_PATH) ? base : base + FI_TRACES_PATH;
+    if (isHttpUrl(url)) return url;
+    // A mistake in the environment must not stop the application, or send the spans elsewhere.
+    console.warn(`[@traceai/mastra] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
+    return undefined;
   }
-  const base = options.baseUrl ?? process.env.FI_BASE_URL ?? DEFAULT_FI_BASE_URL;
-  return base.replace(/\/+$/, "") + FI_TRACES_PATH;
+  return DEFAULT_FI_BASE_URL + FI_TRACES_PATH;
+}
+
+function isHttpUrl(url: string): boolean {
+  try {
+    return ["http:", "https:"].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
 }
 
 /** @internal Exported for unit testing; not part of the public package API. */

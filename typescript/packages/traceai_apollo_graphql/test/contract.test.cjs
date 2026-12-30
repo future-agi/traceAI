@@ -170,7 +170,9 @@ test('exporter rejection is bounded and does not crash the application', async (
 
 test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async () => {
   const c = await collector();
-  const code = `const telemetry = require('@traceai/apollo-graphql').configure({ baseUrl: process.env.IN_CODE });
+  let warnings = '';
+  const code = `const { IN_CODE } = process.env;
+    const telemetry = require('@traceai/apollo-graphql').configure({ baseUrl: IN_CODE === 'null' ? null : IN_CODE });
     require('@opentelemetry/api').trace.getTracer('address').startSpan('address').end();
     telemetry.shutdown().then(ok => { process.exitCode = ok ? 0 : 1; });`;
   const send = async env => {
@@ -179,6 +181,7 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
     let stderr = '';
     child.stderr.on('data', data => { stderr += data; });
     assert.equal(await new Promise(resolve => child.on('close', resolve)), 0, stderr);
+    warnings = stderr;
     return c.requests.pop()?.path;
   };
   try {
@@ -187,6 +190,14 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
       assert.equal(await send({ FI_TRACES_URL: value }), expected);
     }
     assert.equal(await send({ FI_TRACES_URL: c.url, IN_CODE: `${c.url}/in-code` }), '/in-code/tracer/v1/traces');
+    // null and a blank text count as not given.
+    for (const IN_CODE of ['null', '', ' ']) assert.equal(await send({ IN_CODE }), '/api/tracer/v1/traces');
+    // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', `${c.url}?query=1`], ['FI_BASE_URL', 'collector']]) {
+      assert.equal(await send({ [name]: address }), undefined);
+      assert.equal(warnings.split(`No traces are exported: the address in ${name} cannot be used`).length, 2, warnings);
+    }
   } finally { await c.close(); }
 });
 

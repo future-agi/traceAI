@@ -8,14 +8,33 @@ import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 
 // Same rule as @traceai/fi-core: FI_TRACES_URL (a collector apart from the platform API) wins over
 // FI_BASE_URL. Both are base URLs, so the collector path is appended; FI_TRACES_URL may already end in it.
-// An explicit endpoint is a full URL and wins over the environment.
-const DEFAULT_BASE_URL = 'https://api.futureagi.com';
+// An explicit endpoint is a full URL and wins over the environment. A blank or null value counts as not given.
+const DEFAULT_URL = 'https://api.futureagi.com/tracer/v1/traces';
 const COLLECTOR_PATH = '/tracer/v1/traces';
-function collectorUrl(endpoint?: string): string {
-  if (endpoint !== undefined) return endpoint;
-  const tracesUrl = process.env.FI_TRACES_URL?.trim().replace(/\/+$/, '');
-  if (tracesUrl) return tracesUrl.endsWith(COLLECTOR_PATH) ? tracesUrl : `${tracesUrl}${COLLECTOR_PATH}`;
-  return `${(process.env.FI_BASE_URL || DEFAULT_BASE_URL).replace(/\/$/, '')}${COLLECTOR_PATH}`;
+function collectorExporter({ endpoint, apiKey, secretKey }: ReporterOptions): SpanExporter {
+  let url = endpoint?.trim() ? endpoint : undefined;
+  for (const variable of url ? [] : ['FI_TRACES_URL', 'FI_BASE_URL']) {
+    const base = process.env[variable]?.trim().replace(/\/+$/, '');
+    if (!base) continue;
+    url = variable === 'FI_TRACES_URL' && base.endsWith(COLLECTOR_PATH) ? base : `${base}${COLLECTOR_PATH}`;
+    if (!isHttpUrl(url)) return unusableAddress(variable);
+    break;
+  }
+  return new OTLPTraceExporter({
+    url: url ?? DEFAULT_URL,
+    headers: {
+      'x-api-key': apiKey ?? process.env.FI_API_KEY ?? '',
+      'x-secret-key': secretKey ?? process.env.FI_SECRET_KEY ?? '',
+    },
+  });
+}
+function isHttpUrl(url: string): boolean {
+  try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; }
+}
+/** A mistake in the environment must not end the test run: it is reported like any other failed export. */
+function unusableAddress(variable: string): SpanExporter {
+  const error = new Error(`no traces are exported, the address in ${variable} cannot be used. Set it to an http or https URL.`);
+  return { export: (_spans, done) => done({ code: ExportResultCode.FAILED, error }), shutdown: async () => {} };
 }
 // Future AGI files every span under its resource's project; a batch without project_name is refused.
 const DEFAULT_PROJECT = 'vitest-evals';
@@ -145,13 +164,7 @@ export class VitestEvalsReporter {
   constructor(options: ReporterOptions = {}) {
     this.resource = projectResource(options.projectName);
     this.failOnExportError = options.failOnExportError === true;
-    this.exporter = options.exporter ?? new OTLPTraceExporter({
-      url: collectorUrl(options.endpoint),
-      headers: {
-        'x-api-key': options.apiKey ?? process.env.FI_API_KEY ?? '',
-        'x-secret-key': options.secretKey ?? process.env.FI_SECRET_KEY ?? '',
-      },
-    });
+    this.exporter = options.exporter ?? collectorExporter(options);
   }
   async onTestRunEnd(modules: ReadonlyArray<ModuleLike>): Promise<void> {
     const spans: ReadableSpan[] = [];

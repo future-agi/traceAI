@@ -74,7 +74,7 @@ The adapter also flushes on submission settlement, participates in `flue run` di
 | --- | --- |
 | `projectName` | `FI_PROJECT_NAME`, then `flue-agent` |
 | `apiKey`, `secretKey` | `FI_API_KEY`, `FI_SECRET_KEY` (both required) |
-| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, then `https://api.futureagi.com` |
+| `baseUrl` | `FI_TRACES_URL`, then `FI_BASE_URL`, then `https://api.futureagi.com`. When the variable is not a usable address, a warning names it and no traces are sent |
 | `serviceName` | `OTEL_SERVICE_NAME`, then the project name |
 | `captureContent` | `FI_CAPTURE_CONTENT=1/true/yes/on`, otherwise false |
 | `transform` | No additional redaction; stack traces always excluded |

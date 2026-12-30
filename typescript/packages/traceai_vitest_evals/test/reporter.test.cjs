@@ -178,6 +178,32 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL', async () => {
       });
       assert.deepEqual(requests.map(request => request.path), [expected]);
     }
+    // null and a blank endpoint count as not given.
+    for (const endpoint of [null, '', ' ']) {
+      const requests = await withCollector(origin => {
+        process.env.FI_TRACES_URL = origin;
+        return exportWithBaseUrl({ endpoint });
+      });
+      assert.deepEqual(requests.map(request => request.path), ['/tracer/v1/traces']);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.FI_TRACES_URL; else process.env.FI_TRACES_URL = saved;
+  }
+});
+
+test('an unusable address in the environment gives one warning and does not end the test run', async t => {
+  const saved = process.env.FI_TRACES_URL;
+  try {
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'], ['FI_BASE_URL', 'collector']]) {
+      if (name === 'FI_TRACES_URL') process.env.FI_TRACES_URL = address; else delete process.env.FI_TRACES_URL;
+      const warnings = t.mock.method(console, 'warn', () => {});
+      const requests = await withCollector(origin => exportWithBaseUrl({}, name === 'FI_BASE_URL' ? address : origin));
+      assert.deepEqual(requests, []);
+      assert.equal(warnings.mock.callCount(), 1);
+      assert.match(warnings.mock.calls[0].arguments[0], new RegExp(`no traces are exported, the address in ${name} cannot be used`));
+      warnings.mock.restore();
+      await assert.rejects(exportWithBaseUrl({ failOnExportError: true }, address), new RegExp(name));
+    }
   } finally {
     if (saved === undefined) delete process.env.FI_TRACES_URL; else process.env.FI_TRACES_URL = saved;
   }

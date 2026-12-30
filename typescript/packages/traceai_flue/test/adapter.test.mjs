@@ -127,7 +127,7 @@ test('invalid settings and another native registration never leak an exit handle
   } finally { await sink.close(); }
 });
 
-test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async () => {
+test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async (t) => {
   const traces = await recorder();
   const api = await recorder();
   const saved = { FI_TRACES_URL: process.env.FI_TRACES_URL, FI_BASE_URL: process.env.FI_BASE_URL };
@@ -148,8 +148,23 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins ove
       await send({ baseUrl: undefined });
       assert.equal(traces.requests.at(-1).url, expected);
     }
-    process.env.FI_TRACES_URL = `${traces.url}?query=1`;
-    assert.throws(() => configure(settings(api, { baseUrl: undefined })), /FI_TRACES_URL must be/);
+    // null and a blank text count as not given.
+    process.env.FI_TRACES_URL = ' ';
+    for (const baseUrl of [null, '', ' ']) await send({ baseUrl });
+    assert.equal(api.requests.length, 4);
+    // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
+    const sent = traces.requests.length;
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', `${traces.url}?query=1`], ['FI_BASE_URL', 'collector']]) {
+      delete process.env.FI_TRACES_URL;
+      process.env[name] = address;
+      const warnings = t.mock.method(console, 'warn', () => {});
+      await send({ baseUrl: undefined });
+      assert.equal(warnings.mock.callCount(), 1);
+      assert.match(warnings.mock.calls[0].arguments[0], new RegExp(`No traces are exported: the address in ${name} cannot be used`));
+      warnings.mock.restore();
+    }
+    assert.deepEqual([traces.requests.length, api.requests.length], [sent, 4]);
   } finally {
     for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await traces.close(); await api.close();
