@@ -44,8 +44,13 @@ it.each([
   expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe(JSON.stringify(body));
 });
 
-it("a stream with an empty choice is delivered completely", async () => {
-  const chunks = [{ choices: [{ index: 0, delta: { content: "hel" } }] }, { choices: [null] }, { choices: [{ index: 0, delta: { content: "lo" }, finish_reason: "stop" }] }];
+it.each<[string, unknown]>([
+  ["an empty choice", { choices: [null] }],
+  ...[5, { index: 0 }].map((choices): [string, unknown] => [`choices ${JSON.stringify(choices)}`, { choices }]),
+  ...[5, {}, "x", [null]].map((tool_calls): [string, unknown] => [`tool calls ${JSON.stringify(tool_calls)}`, { choices: [{ index: 0, delta: { tool_calls } }] }]),
+  ["an entry that is null", null],
+])("a stream with %s is delivered completely", async (_name, unusual) => {
+  const chunks = [{ choices: [{ index: 0, delta: { content: "hel" } }] }, unusual, { choices: [{ index: 0, delta: { content: "lo" }, finish_reason: "stop" }] }];
   answer = () => new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   const got = [];
   for await (const chunk of await client.chat.completions.create({ ...request, stream: true })) got.push(chunk);

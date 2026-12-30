@@ -47,6 +47,17 @@ it.each([
   for (const span of spans) expect(span.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(JSON.stringify(body));
 });
 
+it("values that are neither text nor a number are delivered", async () => {
+  const other = { toString: null, valueOf: null };
+  answer = { ...reply, response: other, prompt_eval_count: 1, eval_count: other };
+  await expect(client.chat(request)).resolves.toEqual(answer);
+  await expect(client.generate({ model: "fixture-model", prompt: "hi" })).resolves.toEqual(answer);
+  const chunks = [];
+  for await (const chunk of await client.generate({ model: "fixture-model", prompt: "hi", stream: true })) chunks.push(chunk);
+  expect(chunks).toEqual([answer]);
+  expect(exporter.getFinishedSpans()).toHaveLength(3);
+});
+
 it("a call without a request gives the error of the client", async () => {
   await expect(client.chat()).rejects.toThrow("Cannot read properties of undefined (reading 'messages')");
 });

@@ -654,20 +654,22 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
             throw error;
           } finally {
-            const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index).map(({ calls, ...message }) => ({
-              ...message,
-              ...(calls.size ? { tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } : {}),
+            span.setAttributes(readAttributes(() => {
+              const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index).map(({ calls, ...message }) => ({
+                ...message,
+                ...(calls.size ? { tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } : {}),
+              }));
+              // One plain text is the output itself. Several choices, or an answer that
+              // is only a tool call, need the messages.
+              const asJson = chat && (messages.length > 1 || (messages.length === 1 && !messages[0].content && "tool_calls" in messages[0]));
+              return {
+                [SemanticConventions.OUTPUT_VALUE]: chat
+                  ? asJson ? JSON.stringify(messages.length > 1 ? messages : messages[0]) : messages[0]?.content ?? ""
+                  : content,
+                [SemanticConventions.OUTPUT_MIME_TYPE]: asJson ? MimeType.JSON : MimeType.TEXT,
+                ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
+              };
             }));
-            // One plain text is the output itself. Several choices, or an answer that
-            // is only a tool call, need the messages.
-            const asJson = chat && (messages.length > 1 || (messages.length === 1 && !messages[0].content && "tool_calls" in messages[0]));
-            span.setAttributes({
-              [SemanticConventions.OUTPUT_VALUE]: chat
-                ? asJson ? JSON.stringify(messages.length > 1 ? messages : messages[0]) : messages[0]?.content ?? ""
-                : content,
-              [SemanticConventions.OUTPUT_MIME_TYPE]: asJson ? MimeType.JSON : MimeType.TEXT,
-              ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
-            });
             span.end();
           }
         }

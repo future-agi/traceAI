@@ -16,16 +16,19 @@ const exporter = new InMemorySpanExporter();
 const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
 const instrumentation = new TogetherInstrumentation();
 let answer: unknown;
+let streamed: unknown[] | undefined;
 const client = new (sdk as any).Together({
   apiKey: "test-key", baseURL: "http://localhost/v1", maxRetries: 0,
-  fetch: async () => new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } }),
+  fetch: async () => streamed
+    ? new Response(streamed.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+    : new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } }),
 });
 
 beforeAll(() => {
   instrumentation.setTracerProvider(provider);
   instrumentation.manuallyInstrument(sdk as any);
 });
-beforeEach(() => { exporter.reset(); answer = reply; });
+beforeEach(() => { exporter.reset(); answer = reply; streamed = undefined; });
 afterAll(async () => { instrumentation.disable(); await provider.shutdown(); });
 
 it.each([
@@ -54,6 +57,20 @@ it.each(otherAnswers)("completions and embeddings keep an answer with %s", async
   await expect(client.completions.create({ model: "fixture-model", prompt: "hi" })).resolves.toEqual(body);
   await expect(client.embeddings.create({ model: "fixture-model", input: "hi" })).resolves.toEqual(body);
   expect(exporter.getFinishedSpans()).toHaveLength(2);
+});
+
+it.each<[string, unknown]>([
+  ...[5, {}, "x", [null]].map((tool_calls): [string, unknown] => [`tool calls ${JSON.stringify(tool_calls)}`, { choices: [{ index: 0, delta: { tool_calls } }] }]),
+  ["an entry that is null", null],
+])("a stream with %s is delivered completely", async (_name, unusual) => {
+  const chunks = [{ choices: [{ index: 0, delta: { content: "hel" } }] }, unusual, { choices: [{ index: 0, delta: { content: "lo" }, finish_reason: "stop" }] }];
+  streamed = chunks;
+  const got = [];
+  for await (const chunk of await client.chat.completions.create({ ...request, stream: true })) got.push(chunk);
+  expect(got).toEqual(chunks);
+  const spans = exporter.getFinishedSpans();
+  expect(spans).toHaveLength(1);
+  expect(JSON.parse(spans[0].attributes[SemanticConventions.LLM_OUTPUT_MESSAGES] as string)).toEqual([{ role: "assistant", content: "hello" }]);
 });
 
 it("a call without a request gives the error of the SDK", () => {

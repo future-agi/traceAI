@@ -58,7 +58,15 @@ it.each([
   expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe(JSON.stringify(body));
 });
 
-it.each(["textGeneration", "featureExtraction", "summarization", "translation", "questionAnswering"] as const)(
+it("a stream whose choices cannot be put in order is delivered completely", async () => {
+  answer = { ...reply, choices: [{ index: { toString: null, valueOf: null }, delta: { content: "a" } }, { index: 1, delta: { content: "b" } }] };
+  const chunks = [];
+  for await (const chunk of client.chatCompletionStream(request)) chunks.push(chunk);
+  expect(chunks).toEqual([answer]);
+  expect(exporter.getFinishedSpans()).toHaveLength(1);
+});
+
+it.each(["textGeneration","featureExtraction", "summarization", "translation", "questionAnswering"] as const)(
   "%s keeps an empty answer and a missing request", async method => {
     answer = undefined;
     await expect(client[method]({ model: "fixture-model", inputs: "hi" })).resolves.toBeUndefined();

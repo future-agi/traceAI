@@ -372,7 +372,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
               [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
               ...readAttributes(() => getChatOutputMessagesAttributes(result)),
-              ...getChatUsageAttributes(result),
+              ...readAttributes(() => getChatUsageAttributes(result)),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
             span.setStatus({ code: SpanStatusCode.OK });
@@ -449,7 +449,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
               [SemanticConventions.OUTPUT_VALUE]: result.response,
               [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
-              ...getGenerateUsageAttributes(result),
+              ...readAttributes(() => getGenerateUsageAttributes(result)),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
             span.setStatus({ code: SpanStatusCode.OK });
@@ -730,7 +730,12 @@ function wrapStream<T>(
         if (result.done) {
           finish(cancellation ?? { code: SpanStatusCode.OK });
         } else if (!ended) {
-          onChunk(result.value);
+          // The application gets every chunk, also one that cannot be recorded.
+          try {
+            onChunk(result.value);
+          } catch (error) {
+            diag.debug("@traceai/ollama: could not record part of a stream", error);
+          }
         }
         return result;
       } catch (error) {

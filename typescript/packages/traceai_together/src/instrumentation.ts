@@ -574,7 +574,7 @@ function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (ch
     let failed = false;
     try {
       for await (const chunk of { [Symbol.asyncIterator]: iterate }) {
-        span.setAttributes(attributes(chunk));
+        span.setAttributes(readAttributes(() => attributes(chunk)));
         yield chunk;
       }
     } catch (error) {
@@ -598,7 +598,9 @@ function wrapChatStream(stream: TogetherStream<TogetherChatCompletion>, span: Sp
   return observeStream(stream, span, (chunk) => {
     const choice = chunk.choices?.[0];
     content += choice?.delta?.content ?? "";
-    for (const delta of choice?.delta?.tool_calls ?? []) {
+    const toolCalls = choice?.delta?.tool_calls;
+    for (const delta of Array.isArray(toolCalls) ? toolCalls : []) {
+      if (!delta) continue;
       const index = (delta as TogetherToolCall & { index?: number }).index ?? 0;
       const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
       if (delta.id) tool.id = delta.id;
