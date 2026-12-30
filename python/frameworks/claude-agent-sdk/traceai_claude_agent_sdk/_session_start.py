@@ -13,14 +13,14 @@ import re
 import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
 Totals = Dict[str, Any]
 _SESSION_ID = re.compile(r"[0-9A-Za-z-]+\Z")
 _MARK = b'"cost-state"'
-_MAX_BYTES = 64 * 1024 * 1024
+_READ_BYTES = (1 << 20, 1 << 23, 1 << 26)
 
 
 def _projects(options: Any) -> Path:
@@ -70,17 +70,35 @@ class SessionStart:
     def _transcripts(self, options: Any) -> Optional[Dict[Path, int]]:
         if getattr(options, "session_store", None) is not None:
             return None  # Claude Code then reads a copy of the session from the store.
-        projects, project = _projects(options), _project(options)
+        self._projects = _projects(options)
+        folder = self._projects / _project(options)
         if self._resume:
             if not _SESSION_ID.match(str(self._resume)):
                 return None
-            found = list(projects.glob(f"*/{self._resume}.jsonl"))
-            if len(found) > 1:
-                found = [path for path in found if path.parent.name == project]
+            found = [folder / f"{self._resume}.jsonl"]
+            if not found[0].is_file():
+                found = self._elsewhere(self._resume)
             return {path: path.stat().st_size for path in found} if len(found) == 1 else None
-        if self._fork or not (projects / project).is_dir():
+        if self._fork or not folder.is_dir():
             return None
-        return {path: path.stat().st_size for path in (projects / project).glob("*.jsonl")}
+        return {path: path.stat().st_size for path in folder.glob("*.jsonl")}
+
+    def _elsewhere(self, session_id: Any) -> List[Path]:
+        """The transcripts of a session in the folders of all working directories."""
+        return list(self._projects.glob(f"*/{session_id}.jsonl"))
+
+    def _last_state(self, transcript: BinaryIO, size: int) -> Optional[Totals]:
+        """The last totals in the first ``size`` bytes. They are close to the end, so it is read first."""
+        for length in _READ_BYTES:
+            cut = max(0, size - length)
+            transcript.seek(cut)
+            data = transcript.read(size - cut)
+            states = _states(data.partition(b"\n")[2] if cut else data, self._read)
+            if states:
+                return states[-1]
+            if not cut:
+                return {}
+        return None
 
     def totals(self, session_id: Any, now: Totals) -> Optional[Totals]:
         """The session's totals before the run whose first result has ``now``; None if unknown."""
@@ -92,19 +110,22 @@ class SessionStart:
             else:
                 path = next((p for p in self._sizes if p.stem == session_id), None)
                 if path is None:
-                    return {}  # There was no session to continue.
+                    # There was no session to continue here. One from another folder has totals.
+                    for path in self._elsewhere(session_id):
+                        with open(path, "rb") as transcript:
+                            size = os.fstat(transcript.fileno()).st_size
+                            if self._last_state(transcript, size) not in ({}, now):
+                                return None
+                    return {}
                 size = self._sizes[path]
             with open(path, "rb") as transcript:
-                cut = max(0, size - _MAX_BYTES)
-                transcript.seek(cut)
-                before = _states(transcript.read(size - cut), self._read)
+                if os.fstat(transcript.fileno()).st_size < size:
+                    return None  # It is another file now.
+                before = self._last_state(transcript, size)
+                transcript.seek(size)
                 since = _states(transcript.read(), self._read)
         except Exception as error:  # noqa: BLE001 - see above
             logger.debug("The transcript was not read: %s", type(error).__name__)
             return None
         # Another run of the session ended meanwhile; which totals this one started from is open.
-        if any(state != now for state in since):
-            return None
-        if before:
-            return before[-1]
-        return None if cut else {}
+        return None if any(state != now for state in since) else before
