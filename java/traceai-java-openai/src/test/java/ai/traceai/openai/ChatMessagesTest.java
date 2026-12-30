@@ -16,8 +16,11 @@ import com.openai.models.EmbeddingCreateParams;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.testing.junit5.OpenTelemetryExtension;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ChatMessagesTest {
     @RegisterExtension
@@ -110,6 +113,81 @@ class ChatMessagesTest {
         trace.end(true);
         assertThat(attribute("gen_ai.output.messages")).contains("get_weather").doesNotContain("Paris");
         assertThat(attribute("output.value")).doesNotContain("Paris");
+    }
+
+    private static final String HISTORY = "{\"role\":\"user\",\"content\":\"weather?\"},{\"role\":\"assistant\",\"content\":null,"
+        + "\"tool_calls\":[" + TOOL_CALL + ",{\"id\":\"call-2\",\"type\":\"custom\",\"custom\":{\"name\":\"run_sql\",\"input\":\"from Paris\"}}]},"
+        + "{\"role\":\"assistant\",\"content\":null,\"function_call\":{\"name\":\"old_style\",\"arguments\":\"Paris\"}}";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hideInputs", "hideOutputs", "hideInputMessages", "hideOutputMessages"})
+    void everyHideSettingCoversToolArgumentsInTheRequest(String setting) throws Exception {
+        for (String body : List.of("{\"model\":\"m\",\"messages\":[" + HISTORY + "]}",
+                "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":\"weather?\"},"
+                    + "{\"type\":\"function_call\",\"name\":\"get_weather\",\"arguments\":\"Paris\"},"
+                    + "{\"type\":\"custom_tool_call\",\"name\":\"run_sql\",\"input\":\"from Paris\"}]}")) {
+            otel.clearSpans();
+            OpenAITrace trace = new OpenAITrace(tracer(hiding(setting)), "chat");
+            trace.request(body.getBytes(StandardCharsets.UTF_8));
+            trace.end(true);
+            assertThat(otel.getSpans().get(0).getAttributes().toString()).doesNotContain("Paris");
+            if (setting.startsWith("hideOutput")) {
+                assertThat(attribute("input.value")).contains("weather?", "get_weather", "run_sql");
+            }
+        }
+    }
+
+    private static TraceConfig.Builder hiding(String setting) {
+        return switch (setting) {
+            case "hideInputs" -> TraceConfig.builder().hideInputs(true);
+            case "hideOutputs" -> TraceConfig.builder().hideOutputs(true);
+            case "hideInputMessages" -> TraceConfig.builder().hideInputMessages(true);
+            default -> TraceConfig.builder().hideOutputMessages(true);
+        };
+    }
+
+    @Test void requestValueIsUnchangedWhenNothingIsHidden() {
+        OpenAITrace trace = new OpenAITrace(tracer(TraceConfig.builder()), "chat");
+        trace.request(("{\"model\":\"m\",\"messages\":[" + HISTORY + "]}").getBytes(StandardCharsets.UTF_8));
+        trace.end(true);
+        assertThat(attribute("input.value")).isEqualTo(JsonParser.parseString("[" + HISTORY + "]").toString());
+    }
+
+    @Test void customToolCallKeepsItsInputOnlyWhenNothingIsHidden() {
+        String answer = TOOL_RESPONSE.replace(TOOL_CALL,
+            "{\"id\":\"call-2\",\"type\":\"custom\",\"custom\":{\"name\":\"run_sql\",\"input\":\"from Paris\"}}");
+        for (boolean hide : new boolean[] {false, true}) {
+            otel.clearSpans();
+            OpenAITrace trace = new OpenAITrace(tracer(TraceConfig.builder().hideInputs(hide)), "chat");
+            trace.response(answer.getBytes(StandardCharsets.UTF_8));
+            trace.end(true);
+            for (String key : List.of("gen_ai.output.messages", "output.value")) {
+                assertThat(attribute(key)).contains("run_sql");
+                assertThat(attribute(key).contains("Paris")).isEqualTo(!hide);
+            }
+        }
+    }
+
+    @Test void laterChunksWithEmptyIdAndNameKeepTheFirstOnes() {
+        StreamedToolCalls calls = new StreamedToolCalls();
+        for (String delta : List.of("{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}",
+                "{\"index\":0,\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}")) {
+            assertThat(calls.add(JsonParser.parseString("[" + delta + "]"))).isTrue();
+        }
+        assertThat(calls.toJson().get(0)).isEqualTo(JsonParser.parseString(TOOL_CALL));
+    }
+
+    @Test void argumentsBeyondTheLimitAreAPrefix() {
+        StreamedToolCalls calls = new StreamedToolCalls();
+        String start = "a".repeat(31_990);
+        boolean[] complete = new boolean[3];
+        String[] parts = {start, "b".repeat(20), "c"};
+        for (int i = 0; i < parts.length; i++) {
+            complete[i] = calls.add(JsonParser.parseString("[{\"index\":0,\"function\":{\"arguments\":\"" + parts[i] + "\"}}]"));
+        }
+        assertThat(complete).containsExactly(true, false, false);
+        assertThat(calls.toJson().get(0).getAsJsonObject().getAsJsonObject("function").get("arguments").getAsString())
+            .isEqualTo(start + "b".repeat(10));
     }
 
     @Test void embeddingSpanNamesTheRequestedModel() throws Exception {

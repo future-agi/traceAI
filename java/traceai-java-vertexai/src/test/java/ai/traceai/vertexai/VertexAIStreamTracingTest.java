@@ -398,6 +398,18 @@ class VertexAIStreamTracingTest {
     }
 
     @Test
+    void aFunctionCallBeyondTheLimitIsFlagged() throws Exception {
+        Struct arguments = Struct.newBuilder()
+            .putFields("text", Value.newBuilder().setStringValue("x".repeat(33_000)).build()).build();
+        service.streamChunks = List.of(GenerateContentResponse.newBuilder().addCandidates(Candidate.newBuilder()
+            .setContent(Content.newBuilder().setRole("model").addParts(Part.newBuilder()
+                .setFunctionCall(FunctionCall.newBuilder().setName("write_file").setArgs(arguments))))).build());
+        for (GenerateContentResponse ignored : model().generateContentStream("write")) { /* read to the end */ }
+        assertThat(exporter.getFinishedSpanItems().get(0).getAttributes()
+            .get(AttributeKey.booleanKey("fi.stream.tool_calls_truncated"))).isTrue();
+    }
+
+    @Test
     void rawOutputIsProtobufJson() throws Exception {
         service.unaryResponse = lastChunk("Hello");
 

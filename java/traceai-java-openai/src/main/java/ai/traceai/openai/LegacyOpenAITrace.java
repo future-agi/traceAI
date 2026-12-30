@@ -45,7 +45,7 @@ final class LegacyOpenAITrace {
         JsonElement messages = wireJson(span, params.messages());
         if (messages != null) {
             tracer.setInputMessages(span, OpenAITrace.messages(messages));
-            tracer.setInputValue(span, messages.toString());
+            tracer.setInputValue(span, OpenAITrace.inputValue(tracer, messages));
         }
         // An allowlist, not a filtered params object: transport headers, query parameters and
         // arbitrary additional body properties must never enter raw-input serialization.

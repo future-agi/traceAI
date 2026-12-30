@@ -15,6 +15,7 @@ import io.opentelemetry.api.trace.Span;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** Shared, privacy-gated attributes for the additional SDK surfaces. */
 final class CohereAttributes {
@@ -23,6 +24,9 @@ final class CohereAttributes {
     // Never accumulate unbounded output or retain content when capture is disabled.
     private final StringBuilder text = new StringBuilder();
     private boolean truncated;
+    private List<Map<String, Object>> completeToolCalls = List.of();
+    private final Map<Integer, StreamedToolCall> streamedToolCalls = new TreeMap<>();
+    private int toolCallCharacters;
     private boolean failed;
     private static final int MAX_TEXT = 32000;
 
@@ -153,6 +157,10 @@ final class CohereAttributes {
             truncated = false;
             append(response.getText());
         }
+        if (captureOutput() && response.getToolCalls().isPresent()) {
+            JsonNode json = json(response);
+            if (json != null) completeToolCalls = toolCalls(json.path("tool_calls"));
+        }
         return finishReason(end.getFinishReason().toString(), null);
     }
 
@@ -161,6 +169,8 @@ final class CohereAttributes {
             .ifPresent(id -> span.setAttribute(SemanticConventions.LLM_RESPONSE_ID, id));
         event.getContentDelta().flatMap(delta -> delta.getDelta()).flatMap(delta -> delta.getMessage())
             .flatMap(message -> message.getContent()).flatMap(content -> content.getText()).ifPresent(this::append);
+        event.getToolCallStart().ifPresent(this::toolCallPart);
+        event.getToolCallDelta().ifPresent(this::toolCallPart);
         if (event.getMessageEnd().isEmpty()) return TracedCohereStream.EventState.CONTINUE;
         var end = event.getMessageEnd().get();
         end.getId().ifPresent(id -> span.setAttribute(SemanticConventions.LLM_RESPONSE_ID, id));
@@ -186,9 +196,33 @@ final class CohereAttributes {
 
     void streamOutput() {
         if (!captureOutput()) return;
-        tracer.setOutputValue(span, text.toString());
-        tracer.setOutputMessages(span, List.of(FITracer.message("assistant", text.toString())));
+        List<Map<String, Object>> calls = new ArrayList<>(completeToolCalls);
+        streamedToolCalls.values().forEach(call -> calls.add(FITracer.toolCall(call.id, call.name, call.arguments.toString())));
+        tracer.setOutputMessage(span, FITracer.toolCallMessage("assistant", text.toString(), calls));
         if (truncated) span.setAttribute("cohere.stream.output_truncated", true);
+    }
+
+    private static final class StreamedToolCall {
+        private String id;
+        private String name;
+        private final StringBuilder arguments = new StringBuilder();
+    }
+
+    /** v2 sends the id and name with the start of a call and its arguments in parts. */
+    private void toolCallPart(Object event) {
+        if (!captureOutput()) return;
+        JsonNode json = json(event);
+        if (json == null) return;
+        JsonNode part = json.path("delta").path("message").path("tool_calls");
+        StreamedToolCall call = streamedToolCalls.computeIfAbsent(json.path("index").asInt(), ignored -> new StreamedToolCall());
+        if (part.hasNonNull("id")) call.id = part.get("id").asText();
+        JsonNode function = part.path("function");
+        if (function.hasNonNull("name")) call.name = function.get("name").asText();
+        String arguments = function.path("arguments").asText("");
+        int fits = Math.min(MAX_TEXT - toolCallCharacters, arguments.length());
+        call.arguments.append(arguments, 0, fits);
+        toolCallCharacters += fits;
+        truncated |= fits < arguments.length();
     }
 
     private void append(String value) {

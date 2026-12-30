@@ -10,6 +10,7 @@ final class StreamedToolCalls {
     private static final int LIMIT = 32000;
     private final TreeMap<Integer, Call> calls = new TreeMap<>();
     private int size;
+    private boolean full;
 
     private static final class Call {
         private String id;
@@ -17,30 +18,40 @@ final class StreamedToolCalls {
         private final StringBuilder arguments = new StringBuilder();
     }
 
-    /** @return false when text was left out because the limit is reached */
+    /**
+     * Adds the deltas of one chunk. The recorded arguments are always a prefix of the real ones:
+     * after the limit is reached nothing more is added.
+     * @return false when text was left out because the limit is reached
+     */
     boolean add(JsonElement deltas) {
         if (deltas == null || !deltas.isJsonArray()) return true;
-        boolean complete = true;
         for (JsonElement item : deltas.getAsJsonArray()) {
+            if (full) return false;
             JsonObject delta = item.getAsJsonObject();
             int index = delta.has("index") ? delta.get("index").getAsInt() : 0;
-            String id = OpenAITrace.string(delta, "id");
             JsonObject function = delta.has("function") && delta.get("function").isJsonObject()
                 ? delta.getAsJsonObject("function") : new JsonObject();
-            String name = OpenAITrace.string(function, "name");
+            // Some providers repeat these fields as empty text in later chunks.
+            String id = notEmpty(OpenAITrace.string(delta, "id"));
+            String name = notEmpty(OpenAITrace.string(function, "name"));
             String arguments = OpenAITrace.string(function, "arguments");
-            int length = length(id) + length(name) + length(arguments);
-            if (length > LIMIT - size) {
-                complete = false;
-                continue;
+            int header = length(id) + length(name);
+            if (header > LIMIT - size) {
+                full = true;
+                return false;
             }
-            size += length;
+            size += header;
             Call call = calls.computeIfAbsent(index, ignored -> new Call());
             if (id != null) call.id = id;
             if (name != null) call.name = name;
-            if (arguments != null) call.arguments.append(arguments);
+            if (arguments != null) {
+                int fits = Math.min(arguments.length(), LIMIT - size);
+                call.arguments.append(arguments, 0, fits);
+                size += fits;
+                full = fits < arguments.length();
+            }
         }
-        return complete;
+        return !full;
     }
 
     boolean isEmpty() { return calls.isEmpty(); }
@@ -60,6 +71,8 @@ final class StreamedToolCalls {
         }
         return result;
     }
+
+    private static String notEmpty(String value) { return value == null || value.isEmpty() ? null : value; }
 
     private static int length(String value) { return value == null ? 0 : value.length(); }
 }

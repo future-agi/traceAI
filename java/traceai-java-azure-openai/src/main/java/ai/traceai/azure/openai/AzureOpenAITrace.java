@@ -137,13 +137,11 @@ final class AzureOpenAITrace {
                 ChatChoice choice = result.getChoices().get(i);
                 captureOutputChoice(span, i, choice, outputMessages);
             }
-            tracer.setOutputMessages(span, outputMessages);
-
-            // Set primary output value
-            ChatChoice firstChoice = result.getChoices().get(0);
-            if (firstChoice.getMessage() != null && firstChoice.getMessage().getContent() != null) {
-                tracer.setOutputValue(span, firstChoice.getMessage().getContent());
+            // The output value is the text of the first choice, or its tool calls when it has no text.
+            if (result.getChoices().get(0).getMessage() != null) {
+                tracer.setOutputMessage(span, outputMessages.get(0));
             }
+            tracer.setOutputMessages(span, outputMessages);
         }
 
         // Token usage

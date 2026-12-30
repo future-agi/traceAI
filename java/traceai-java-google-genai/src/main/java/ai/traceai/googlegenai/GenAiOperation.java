@@ -7,7 +7,6 @@ import com.google.genai.types.Content;
 import com.google.genai.types.EmbedContentResponse;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
-import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 import io.opentelemetry.api.trace.Span;
@@ -21,7 +20,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** One logical SDK operation, independent of threads and HTTP implementation. */
 final class GenAiOperation {
     private static final int STREAM_CAPTURE_LIMIT = 32768;
-    private static final Gson GSON = new Gson();
     final FITracer tracer;
     final Span span;
     final Context context;
@@ -120,20 +118,20 @@ final class GenAiOperation {
         });
     }
 
-    private static List<Map<String, Object>> toolCalls(GenerateContentResponse response) {
+    private List<Map<String, Object>> toolCalls(GenerateContentResponse response) {
         List<Map<String, Object>> calls = new ArrayList<>();
         var functionCalls = response.functionCalls();
         if (functionCalls != null) {
             for (var call : functionCalls) {
                 calls.add(FITracer.toolCall(call.id().orElse(null), call.name().orElse(null),
-                    GSON.toJson(call.args().orElse(Map.of()))));
+                    tracer.toJson(call.args().orElse(Map.of()))));
             }
         }
         return calls;
     }
 
     private void addStreamedToolCall(Map<String, Object> call) {
-        int length = GSON.toJson(call).length();
+        int length = tracer.toJson(call).length();
         if (length <= STREAM_CAPTURE_LIMIT - toolCallCharacters) {
             streamedToolCalls.add(call);
             toolCallCharacters += length;

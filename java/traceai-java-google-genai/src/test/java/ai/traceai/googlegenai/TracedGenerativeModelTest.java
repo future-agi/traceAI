@@ -146,6 +146,17 @@ class TracedGenerativeModelTest {
     }
 
     @Test
+    void functionArgumentsKeepNullsAndPlainCharacters() {
+        body = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"search\","
+            + "\"args\":{\"unit\":null,\"query\":\"a<b & c='d'\"}}}]}}]}";
+        model.generateContent("question");
+        String messages = span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.LLM_OUTPUT_MESSAGES));
+        assertThat(JsonParser.parseString(messages).getAsJsonArray().get(0).getAsJsonObject().getAsJsonArray("tool_calls")
+            .get(0).getAsJsonObject().getAsJsonObject("function").get("arguments").getAsString())
+            .contains("\"unit\":null", "a<b & c='d'");
+    }
+
+    @Test
     void includesThoughtTokensInGeneration() {
         assertThat(model.generateContent("question").text()).isEqualTo("answer");
         assertThat(number(span(), SemanticConventions.LLM_TOKEN_COUNT_COMPLETION)).isEqualTo(7);

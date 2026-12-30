@@ -1,5 +1,6 @@
 package ai.traceai.openai;
 
+import ai.traceai.ContentKeys;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
@@ -60,11 +61,11 @@ final class OpenAITrace {
                 if (!tracer.getConfig().isHideInputs() && !tracer.getConfig().isHideInputMessages()) {
                     tracer.setRawInput(span, json.toString());
                     tracer.setInputMessages(span, messages(json.get("messages")));
-                    tracer.setInputValue(span, json.get("messages").toString());
+                    tracer.setInputValue(span, inputValue(tracer, json.get("messages")));
                 }
             } else if (!tracer.getConfig().isHideInputMessages()) {
                 tracer.setRawInput(span, json.toString());
-                if (json.has("input")) tracer.setInputValue(span, json.get("input").toString());
+                if (json.has("input")) tracer.setInputValue(span, inputValue(tracer, json.get("input")));
             }
         });
     }
@@ -255,6 +256,34 @@ final class OpenAITrace {
     static String string(JsonObject json, String key) {
         JsonElement value = json.get(key);
         return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
+    }
+
+    /** The request messages or items as text. Any content hide setting also hides the arguments of the tool calls in them. */
+    static String inputValue(FITracer tracer, JsonElement input) {
+        var config = tracer.getConfig();
+        boolean hides = config.isHideInputs() || config.isHideOutputs()
+            || config.isHideInputMessages() || config.isHideOutputMessages();
+        if (!hides || !input.isJsonArray()) return input.toString();
+        JsonElement visible = input.deepCopy();
+        for (JsonElement item : visible.getAsJsonArray()) {
+            if (!item.isJsonObject()) continue;
+            JsonObject message = item.getAsJsonObject();
+            if (message.has("tool_calls")) {
+                message.add("tool_calls", JsonParser.parseString(tracer.toolCallsJson(message.get("tool_calls"))));
+            }
+            if (message.has("function_call") && message.get("function_call").isJsonObject()) {
+                hideArguments(message.getAsJsonObject("function_call"));
+            }
+            String type = string(message, "type");
+            if (type != null && type.endsWith("_call")) hideArguments(message);
+        }
+        return visible.toString();
+    }
+
+    private static void hideArguments(JsonObject call) {
+        for (String field : List.of("arguments", "input", "action", "queries", "code")) {
+            if (call.has(field)) call.addProperty(field, ContentKeys.REDACTED);
+        }
     }
 
     static List<Map<String, Object>> messages(JsonElement value) {

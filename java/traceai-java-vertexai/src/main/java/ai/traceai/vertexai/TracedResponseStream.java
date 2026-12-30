@@ -108,7 +108,10 @@ final class TracedResponseStream extends ResponseStream<GenerateContentResponse>
                 if (!tracer.getConfig().isHideOutputs() && candidate.hasContent()) {
                     for (Map<String, Object> call : TracedGenerativeModel.toolCalls(candidate.getContent())) {
                         toolCallLength += call.toString().length();
-                        if (toolCallLength > LIMIT) break;
+                        if (toolCallLength > LIMIT) {
+                            span.setAttribute("fi.stream.tool_calls_truncated", true);
+                            break;
+                        }
                         toolCalls.add(call);
                     }
                 }

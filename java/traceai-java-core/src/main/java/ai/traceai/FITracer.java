@@ -2,8 +2,10 @@ package ai.traceai;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
@@ -18,7 +20,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Main tracer class for TraceAI instrumentation.
@@ -28,6 +32,11 @@ public class FITracer {
 
     private static final int ATTRIBUTE_LIMIT = 32000;
     private static final String TRUNCATION_MARKER = "...[truncated]";
+    /** Set when tool calls in the recorded messages were cut to leave room for the other messages. */
+    private static final String TOOL_CALLS_TRUNCATED = "traceai.messages.tool_calls_truncated";
+    private static final int SHORT_TOOL_TEXT = 1000;
+    private static final Set<String> READABLE_IN_A_CALL = Set.of("id", "type", "index", "name");
+    private static final Set<String> DETAILS_OF_A_CALL = Set.of("function", "custom");
 
     private final Tracer tracer;
     private final TraceConfig config;
@@ -328,7 +337,7 @@ public class FITracer {
     public void setInputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideInputs() && !config.isHideInputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_INPUT_MESSAGES,
-                truncateIfNeeded(boundedMessagesJson(messages)));
+                truncateIfNeeded(boundedMessagesJson(span, messages)));
         }
     }
 
@@ -342,7 +351,7 @@ public class FITracer {
     public void setOutputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideOutputs() && !config.isHideOutputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_OUTPUT_MESSAGES,
-                truncateIfNeeded(boundedMessagesJson(messages)));
+                truncateIfNeeded(boundedMessagesJson(span, messages)));
         }
     }
 
@@ -387,25 +396,73 @@ public class FITracer {
         Object text = message.get("content");
         boolean hasText = text != null && !text.toString().isEmpty();
         setOutputValue(span, hasText || !message.containsKey("tool_calls")
-            ? (String) text : gson.toJson(withMaskedArguments(message).get("tool_calls")));
+            ? (String) text : toolCallsJson(message.get("tool_calls")));
         setOutputMessages(span, List.of(message));
     }
 
-    /** Tool call arguments follow the hide rule of their own key, whichever message list holds them. */
-    private Map<String, ?> withMaskedArguments(Map<String, ?> message) {
-        if (message == null || message.get("tool_calls") == null || !hidesAnyContent()) {
+    /**
+     * Tool calls as JSON text. While any content hide setting is on, only the id, type and name of each
+     * call are readable, whatever the kind of the call.
+     * @param toolCalls the "tool_calls" of a message, as maps or JSON elements
+     * @return the JSON text
+     */
+    public String toolCallsJson(Object toolCalls) {
+        return gson.toJson(hidesAnyContent() ? maskedToolCalls(gson.toJsonTree(toolCalls)) : toolCalls);
+    }
+
+    private static JsonElement maskedToolCalls(JsonElement calls) {
+        if (!calls.isJsonArray()) {
+            return new JsonPrimitive(ContentKeys.REDACTED);
+        }
+        JsonArray masked = new JsonArray();
+        for (JsonElement call : calls.getAsJsonArray()) {
+            masked.add(maskedToolCall(call, true));
+        }
+        return masked;
+    }
+
+    private static JsonElement maskedToolCall(JsonElement value, boolean call) {
+        if (!value.isJsonObject()) {
+            return new JsonPrimitive(ContentKeys.REDACTED);
+        }
+        JsonObject masked = new JsonObject();
+        for (Map.Entry<String, JsonElement> field : value.getAsJsonObject().entrySet()) {
+            boolean details = call && DETAILS_OF_A_CALL.contains(field.getKey());
+            boolean readable = READABLE_IN_A_CALL.contains(field.getKey()) && !field.getValue().isJsonArray()
+                && !field.getValue().isJsonObject();
+            masked.add(field.getKey(), readable ? field.getValue()
+                : details ? maskedToolCall(field.getValue(), false) : new JsonPrimitive(ContentKeys.REDACTED));
+        }
+        return masked;
+    }
+
+    private Map<String, ?> withToolCalls(Map<String, ?> message, UnaryOperator<JsonElement> change) {
+        Object calls = message == null ? null : message.get("tool_calls");
+        if (calls == null) {
             return message;
         }
-        JsonElement calls = JsonParser.parseString(gson.toJson(message.get("tool_calls")));
-        for (JsonElement call : calls.getAsJsonArray()) {
-            JsonElement function = call.getAsJsonObject().get("function");
-            if (function != null && function.isJsonObject()) {
-                function.getAsJsonObject().addProperty("arguments", ContentKeys.REDACTED);
-            }
+        Map<String, Object> changed = new LinkedHashMap<>(message);
+        changed.put("tool_calls", change.apply(gson.toJsonTree(calls)));
+        return changed;
+    }
+
+    /** Copies the value with every long text in it cut, so that a large call leaves room for the other messages. */
+    private static JsonElement shortened(JsonElement value) {
+        if (value.isJsonArray()) {
+            JsonArray result = new JsonArray();
+            value.getAsJsonArray().forEach(item -> result.add(shortened(item)));
+            return result;
         }
-        Map<String, Object> masked = new LinkedHashMap<>(message);
-        masked.put("tool_calls", calls);
-        return masked;
+        if (value.isJsonObject()) {
+            JsonObject result = new JsonObject();
+            value.getAsJsonObject().entrySet().forEach(field -> result.add(field.getKey(), shortened(field.getValue())));
+            return result;
+        }
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                && value.getAsString().length() > SHORT_TOOL_TEXT) {
+            return new JsonPrimitive(prefix(value.getAsString(), SHORT_TOOL_TEXT) + TRUNCATION_MARKER);
+        }
+        return value;
     }
 
     /**
@@ -549,16 +606,51 @@ public class FITracer {
         return ai.traceai.privacy.KnownSecrets.cap(value, ATTRIBUTE_LIMIT); // OpenTelemetry attribute value limit
     }
 
+    /** The messages with their tool calls as they may be recorded: masked by the hide settings, cut when too large. */
+    private List<Map<String, ?>> withBoundedToolCalls(Span span, List<? extends Map<String, ?>> messages) {
+        List<Map<String, ?>> result = new ArrayList<>(messages);
+        if (messages.stream().noneMatch(message -> message != null && message.get("tool_calls") != null)) {
+            return result;
+        }
+        if (hidesAnyContent()) {
+            result.replaceAll(message -> withToolCalls(message, FITracer::maskedToolCalls));
+        }
+        long size = 1;
+        for (Map<String, ?> message : result) {
+            size += gson.toJson(message).length() + 1;
+        }
+        if (size > ATTRIBUTE_LIMIT) {
+            result.replaceAll(message -> withToolCalls(message, FITracer::shortened));
+            span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+        }
+        return result;
+    }
+
+    /** Leaves the tool calls out of a message that would not fit even with an empty text. */
+    private Map<String, ?> withoutOversizedToolCalls(Map<String, ?> message, int budget) {
+        if (message == null || message.get("tool_calls") == null) {
+            return message;
+        }
+        Map<String, Object> envelope = new LinkedHashMap<>(message);
+        envelope.computeIfPresent("content", (key, content) -> TRUNCATION_MARKER);
+        if (gson.toJson(envelope).length() <= budget) {
+            return message;
+        }
+        Map<String, Object> text = new LinkedHashMap<>(message);
+        text.remove("tool_calls");
+        return text;
+    }
+
     /**
      * Keeps a prefix of messages, shortening the last content to fit its JSON envelope.
      * Counts serialized characters (including escaping), never cuts JSON, and never mutates callers.
      */
-    private String boundedMessagesJson(List<? extends Map<String, ?>> messages) {
+    private String boundedMessagesJson(Span span, List<? extends Map<String, ?>> messages) {
         StringBuilder json = new StringBuilder("[");
-        for (Map<String, ?> original : messages) {
-            Map<String, ?> message = withMaskedArguments(original);
+        for (Map<String, ?> original : withBoundedToolCalls(span, messages)) {
             int separator = json.length() > 1 ? 1 : 0;
             int budget = ATTRIBUTE_LIMIT - json.length() - separator - 1; // closing bracket
+            Map<String, ?> message = withoutOversizedToolCalls(original, budget);
             String encoded = gson.toJson(message);
             boolean truncated = encoded.length() > budget;
             if (truncated) {
