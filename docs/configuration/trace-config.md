@@ -103,6 +103,8 @@ Error text can quote hidden content: provider error bodies echo prompts, and sta
 
 Python replaces API keys and tokens in span text with `<API_KEY>` when it recognises their format. `register()` also reads the usual key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `MISTRAL_API_KEY` or `HF_TOKEN`, and replaces their exact values in span text, whatever their format. Set the variables before you call `register()`. Only a value that looks like a key is replaced: at least 16 characters with letters and digits, and no URL, file path or placeholder such as `your-api-key-here`. `TraceConfig(secret_redaction=False)` or `FI_SECRET_REDACTION=false` turns both off, unless PII redaction is on.
 
+A session, user or conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`, `conversation.id`) that holds a key becomes a marker of its own, such as `<API_KEY:3f2a9c1be07d>`: the key is hidden, and two sessions stay two sessions.
+
 ## Configuration Precedence
 
 Configuration is applied in this order (later overrides earlier):

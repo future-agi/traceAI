@@ -26,6 +26,7 @@ from .logging import logger
 from .pii_redaction import (
     key_carries_free_text,
     redact_pii_in_value,
+    redact_secrets_in_identifier,
     redact_secrets_in_value,
 )
 
@@ -569,6 +570,8 @@ class TraceConfig:
         if self.pii_redaction and (attribute_key is None or key_carries_free_text(attribute_key)):
             return redact_pii_in_value(capped)
         if self.secret_redaction:
+            if attribute_key is not None and not key_carries_free_text(attribute_key):
+                return redact_secrets_in_identifier(capped)
             return redact_secrets_in_value(capped)
         return capped
 

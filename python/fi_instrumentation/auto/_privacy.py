@@ -33,6 +33,7 @@ be checked at all keeps only its identity and timing.
 import base64
 import binascii
 import bisect
+import hashlib
 import json
 import logging
 import os
@@ -63,6 +64,10 @@ WORDS_PATH = os.path.join(os.path.dirname(CATALOG_PATH), "credential-rule.json")
 HIDDEN = "__REDACTED__"
 #: The key traceAI's context helpers and integrations record a session id under.
 SESSION_ID = "session.id"
+# The other ids that Future AGI groups spans by.
+_IDENTIFIERS = frozenset(("user.id", "gen_ai.conversation.id", "conversation.id"))
+# What TraceConfig (redact_secrets_in_identifier) writes for an id that holds a credential.
+_IDENTIFIER_MARKER = re.compile("<API_KEY:[0-9a-f]{12}>")
 #: The process-wide known secrets: at most this many values (least recently registered go first),
 #: each at least this long.
 SECRET_LIMIT = 1024
@@ -1348,13 +1353,20 @@ class _Walker:
             try:
                 budget = self.budget()
                 was_cut = key in cut
-                if session_id is not None and key == SESSION_ID and item == session_id:
+                kept_session = session_id is not None and key == SESSION_ID and item == session_id
+                if kept_session:
                     clean = catalog.scrub(item, "", None, self.secrets, _budget=budget, _cut=was_cut)
                 elif hints is None:
                     clean = catalog.redacted
                 else:
                     clean = catalog.scrub(item, key, None, self.secrets, _depth=1, _budget=budget, _hints=hints,
                                           _cut=was_cut)
+                if type(item) is str and (kept_session or key in _IDENTIFIERS):
+                    # A credential in an id is hidden, and two sessions stay two sessions.
+                    if _IDENTIFIER_MARKER.fullmatch(item):
+                        clean = item
+                    elif shape_spans(item):
+                        clean = f"<redacted:{hashlib.sha256(item.encode('utf-8', 'replace')).hexdigest()[:12]}>"
                 name = catalog.attribute_name(key, self.secrets)
             except Exception as error:
                 logger.debug("traceAI: an attribute could not be checked for Future AGI and was not sent (%s)",

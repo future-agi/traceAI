@@ -2,6 +2,7 @@
 
 import importlib
 import logging
+import re
 import signal
 import sys
 
@@ -2059,10 +2060,13 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
     _manager.init(span_exporter=fi_exporter, batch=False)
     import fakeailib
 
-    with using_session(_PROVIDER_KEY):
-        fakeailib.complete("ping")
-    (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["session.id"] == "<API_KEY>"
+    for session in (_PROVIDER_KEY, _PROVIDER_KEY, _PROVIDER_KEY + "x"):
+        with using_session(session):
+            fakeailib.complete("ping")
+    first, again, other = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
+    assert re.fullmatch("<API_KEY:[0-9a-f]{12}>", first)
+    # The key is hidden, and two sessions stay two sessions.
+    assert first == again != other
 
 
 def test_a_registered_future_agi_provider_gets_the_privacy_catalog_too(fresh_state):

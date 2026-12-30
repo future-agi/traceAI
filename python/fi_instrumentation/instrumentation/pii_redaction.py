@@ -5,6 +5,7 @@ Replaces detected PII with <ENTITY_TYPE> tokens (e.g., <EMAIL_ADDRESS>).
 Zero external dependencies — uses only stdlib `re`.
 """
 
+import hashlib
 import re
 from typing import Any, Optional
 
@@ -656,6 +657,18 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
             _seen.discard(obj_id)
         return out if changed else value
     return value
+
+
+def redact_secrets_in_identifier(value: Any) -> Any:
+    """Replace a session, user or conversation id that holds a credential with a marker of its own.
+
+    ``<API_KEY:`` and the first 12 hexadecimal digits of the SHA-256 of the id: the credential is
+    hidden, and two ids stay two ids.
+    """
+    redacted = redact_secrets_in_value(value)
+    if not isinstance(value, str) or redacted == value:
+        return redacted
+    return f"<API_KEY:{hashlib.sha256(value.encode('utf-8', 'replace')).hexdigest()[:12]}>"
 
 
 def redact_pii_in_string(text: str) -> str:
