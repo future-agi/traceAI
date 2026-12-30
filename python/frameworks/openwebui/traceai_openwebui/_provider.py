@@ -70,7 +70,16 @@ class _ExportSession(requests.Session):
         # temporarily mutating the process environment used by native telemetry.
         kwargs["cert"] = None
         kwargs["allow_redirects"] = False
-        return super().request(method, url, **kwargs)
+        response = super().request(method, url, **kwargs)
+        # requests counts a 3xx as ok; without the error the batch would count
+        # as delivered.
+        if 300 <= response.status_code < 400:
+            response.close()
+            raise requests.exceptions.RequestException(
+                "The trace endpoint answered with a redirect "
+                f"(HTTP {response.status_code}); it is not followed."
+            )
+        return response
 
 
 def make_provider(
