@@ -40,7 +40,7 @@ Any OpenTelemetry SDK that does not use `traceAI` directly can participate in th
 
 ### When to Set the Session
 
-Set the session **before the root span starts**, and keep it set until the root span ends. The bucket is computed when a span starts, so a session that is set later reaches only the spans that start after it. Setting `session.id` as an attribute on a root span that has already started is also too late.
+Set the session **before the root span starts**, and keep it set until the root span ends. The bucket is computed when a span starts, so a session that is set later reaches only the spans that start after it. Setting `session.id` as an attribute on a root span that has already started is also too late for the head sampler and option A.
 
 By default, a span without a session gets a bucket computed from its trace ID. The examples below turn this off, so that a trace is never kept or dropped by a number that has nothing to do with the contact.
 
@@ -50,9 +50,16 @@ By default, a span without a session gets a bucket computed from its trace ID. T
 | Option A (collector) | The root carries the bucket of the trace ID, spans started inside the session carry the bucket of the contact. The collector keeps a trace when **any** span matches, so it also keeps some traces of unsampled contacts. | The root carries no bucket. The spans started inside the session decide for the trace. |
 | Option B (in process) | Every span is decided on its own: the root can arrive without its children, or the children without the root. | The root is not sent to Future AGI. The spans started inside the session follow the contact. |
 
-Use the parent-based form of the head sampler. A `ContactSampler` that is set as the sampler directly decides every span on its own, so a trace can lose its root or its children when the session is not set before the root span starts.
+Use the parent-based form of the head sampler. In Python and Java, a `ContactSampler` that is set as the sampler directly decides every span on its own, so a trace can lose its root or its children when the session is not set before the root span starts. In TypeScript, a span without a session follows its local parent.
 
 With the fallback off, a trace that has no session at all is kept only when it contains an error (option A), or sends only its error spans (option B). The head sampler decides before the outcome is known, so it never keeps a trace because of an error. All other traces without a session are dropped at any rate below `1.0`, also at `0.99`, and nothing reports it. Keep the fallback on if parts of your application run without a session and you want to see a share of their traces.
+
+### Before You Run the Examples
+
+- **Versions:** contact sampling needs a release after `fi-instrumentation-otel` 1.5.2, `@traceai/fi-core` 1.4.2 and `traceai-java-core` 1.4.1.
+- **TypeScript packages:** `npm install @traceai/fi-core @opentelemetry/api@~1.9.0 @opentelemetry/sdk-trace-node@^2.12.1 @opentelemetry/exporter-trace-otlp-http@~0.223.2`. The programs are ES modules: save them as `.mts`, or set `"type": "module"` in `package.json`.
+- **First check:** `contact-1` has bucket 7527, so at a rate of 1% its traces reach only Jaeger. To see a trace in Future AGI, use the contact `c8` (bucket 20), or set the rate to `1.0` (option A: `FI_SAMPLE_BUCKET_MAX=9999` for the collector).
+- **Shutdown:** the batch processors send every few seconds. Shut the provider down when your application stops, or the last spans are lost. The Java and TypeScript programs do it in their last line; in Python the provider does it when the interpreter exits.
 
 ### Option A: Collector Tail-Sampling (Recommended for Jaeger + Future AGI)
 
@@ -105,6 +112,9 @@ context.with(setSession(context.active(), { sessionId: "contact-1" }), () => {
     root.end();
   });
 });
+
+// Sends the spans that are still queued. Call it once, when your application stops.
+await provider.shutdown().catch(console.error);
 ```
 
 **Java:**
@@ -226,6 +236,9 @@ const tracer = trace.getTracer("my-app");
 context.with(setSession(context.active(), { sessionId: "contact-1" }), () => {
   tracer.startActiveSpan("handle-request", (root) => root.end());
 });
+
+// Sends the spans that are still queued. Call it once, when your application stops.
+await provider.shutdown().catch(console.error);
 ```
 
 A filter that is added later with `provider.addSpanProcessor(...)` runs next to the default exporter of `register()`, so every span would be exported.
