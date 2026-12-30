@@ -78,6 +78,16 @@ except ImportError:
     _GRPCSpanExporter = object
     _GRPC_INSTALLED = False
 
+try:
+    from fi_instrumentation.instrumentation._export_settings import apply_settings, bind_settings
+except ImportError:
+    # An older fi_instrumentation.instrumentation beside this module, as above.
+    def apply_settings(spans: Any) -> Any:
+        return spans
+
+    def bind_settings(resource: Any, config: Any, given: bool) -> None:
+        return None
+
 logger = logging.getLogger(__name__)
 
 PROJECT_NAME = "project_name"
@@ -370,6 +380,7 @@ def register(
     from fi_instrumentation.instrumentation.config import TraceConfig
 
     tracer_provider.trace_config = trace_config or TraceConfig()
+    bind_settings(tracer_provider.resource, tracer_provider.trace_config, given=trace_config is not None)
     attachment_config = attachment_config or AttachmentConfig()
     tracer_provider.attachment_manager = create_attachment_manager(
         config=attachment_config, trace_config=tracer_provider.trace_config,
@@ -2123,6 +2134,10 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         finally:
             super().shutdown()
 
+    def export(self, spans: Any, *args: Any, **kwargs: Any) -> Any:
+        """Export ``spans``, with the hide settings applied to those a library wrote itself."""
+        return super().export(apply_settings(spans), *args, **kwargs)
+
 
 # The collector refuses OTLP/HTTP bodies over 16 MiB after decompression; 15 MiB leaves headroom.
 _DEFAULT_HTTP_MAX_REQUEST_BYTES = 15 * 1024 * 1024
@@ -2332,6 +2347,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
             logger.warning("OTLP/HTTP exporter already shut down; the batch was not sent.")
             return SpanExportResult.FAILURE
         started = _monotonic()
+        spans = apply_settings(spans)
         # Only a sized sequence can be measured and then sent; an iterator would be used up by measuring it.
         if not isinstance(spans, (list, tuple)) or not spans:
             return self._fi_export_request(spans, args, kwargs)

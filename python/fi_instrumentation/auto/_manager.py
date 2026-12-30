@@ -28,6 +28,7 @@ from opentelemetry.trace import Link, Status
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
+from fi_instrumentation.instrumentation._export_settings import ContentSettings
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -833,6 +834,12 @@ class _ResourceOverlayProcessor(SpanProcessor):
                                tuple(_privacy.cut_keys(event.attributes, other_limit) for event in events),
                                tuple(_privacy.cut_keys(link.attributes, other_limit) for link in links))
         if config is not None:
+            settings = ContentSettings(config)
+            if settings.hides:
+                # Content under the names the library itself uses, before the shared names below.
+                scope = getattr(span.instrumentation_scope, "name", None) or ""
+                attributes = settings.attributes(scope, attributes)
+                events = [settings.event(scope, event) for event in events]
             attributes = _masked(attributes, config)
             if config.hide_error_details:
                 if status.description is not None:

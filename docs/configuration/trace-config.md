@@ -228,6 +228,20 @@ botocore/boto3, google-genai, google-api-core and mistralai (for example
 status for httpx `HTTPStatusError` (`"404"`), and the fully qualified exception class
 for everything else (for example `sqlalchemy.exc.OperationalError`).
 
+## Spans of Other Libraries
+
+Some libraries write their own OpenTelemetry spans, for example AutoGen, Pydantic AI, Google ADK, Semantic Kernel, Microsoft Agent Framework and the Anthropic SDK. When the provider from `register()` is the global one, these spans are sent to Future AGI too.
+
+In Python, the hide settings hold for these spans as well: message lists, system instructions, tool arguments and results, message events and error text, under the names of OpenTelemetry's GenAI conventions, OpenInference, Traceloop and the libraries above. The settings are applied to the copy sent to Future AGI; other exporters of your application receive the span as the library wrote it. An attribute that a library writes under a name of its own that is not known as content stays on the span.
+
+Which settings apply:
+
+- `register(trace_config=...)`: holds for every span of the provider.
+- Without it, the `FI_HIDE_*` variables. A `TraceConfig` you pass to an instrumentor in code still decides about the spans of that instrumentor.
+- `init(config=...)`: the settings of the automatic instrumentation.
+
+`pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`.
+
 ## What's Always Captured
 
 Even with maximum redaction, these are always captured:

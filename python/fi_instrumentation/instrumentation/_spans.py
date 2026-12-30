@@ -29,6 +29,7 @@ from ._errors import (
     strip_error_details,
     summarize_exception,
 )
+from ._export_settings import written_with_settings
 from ._types import FiMimeType
 from .config import TraceConfig
 
@@ -93,6 +94,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         self, wrapped: Span, config: TraceConfig, span_kind: Optional[AttributeValue] = None
     ) -> None:
         super().__init__(wrapped)
+        written_with_settings(wrapped)
         self._self_config = config
         # Logical kind permits the helper methods even if a sampler omitted the
         # kind. It is not written back unless the sampler or a setter chose it.
