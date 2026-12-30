@@ -26,6 +26,8 @@ include = [
     # The shared privacy catalog the agent applies to everything it sends to Future AGI. It is a
     # byte-identical copy of spec/auto-instrumentation/privacy.json; the directory is not a module.
     { path = "fi_instrumentation/auto/wire/privacy.json", format = ["sdist", "wheel"] },
+    # The word lists of the credential rule, also a byte-identical copy.
+    { path = "fi_instrumentation/auto/wire/credential-rule.json", format = ["sdist", "wheel"] },
 ]
 license = "Apache-2.0"
 keywords = ["traceai", "futureagi", "opentelemetry", "tracing", "observability", "llm"]

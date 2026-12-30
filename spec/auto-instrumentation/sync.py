@@ -19,7 +19,9 @@ SPEC_DIR = Path(__file__).resolve().parent
 ROOT = SPEC_DIR.parents[1]
 CATALOG = SPEC_DIR / "wire-protocols.json"
 REQUIRE_PRIVACY_COPIES = False  # Main flips this after all six SDKs adopt S6.
-FILES = ("wire-protocols.json", "privacy.json", "privacy-fixtures.json")
+# The word lists of the credential rule. An SDK adds its copy when it reads the rule; no copy is required.
+RULE = "credential-rule.json"
+FILES = ("wire-protocols.json", "privacy.json", "privacy-fixtures.json", RULE)
 SDK_ROOTS = {
     "python": "python/fi_instrumentation",
     "typescript": "typescript/packages/traceai_auto",
@@ -98,6 +100,8 @@ def check(write=False, require_privacy=False):
             if not found[name]:
                 print("no SDK wire catalog copies found", file=sys.stderr)
                 failed += 1
+            continue
+        if name == RULE:
             continue
         present = set(found[name])
         for directory, sdk in sorted(destinations.items()):
