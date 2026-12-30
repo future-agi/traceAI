@@ -2,6 +2,7 @@ package ai.traceai.koog
 
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetryConfig
 import ai.traceai.KeyTransport
+import ai.traceai.TracesUrl
 import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.kotlin.OpenTelemetry
 import io.opentelemetry.kotlin.createOpenTelemetry
@@ -75,7 +76,7 @@ class FutureAgiTelemetry(
             const val DEFAULT_BASE_URL = "https://api.futureagi.com"
 
             fun fromEnv(env: (String) -> String? = System::getenv): Config = Config(
-                baseUrl = env("FI_BASE_URL")?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL,
+                baseUrl = TracesUrl.fromEnvironment(env)?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL,
                 apiKey = env("FI_API_KEY").orEmpty(),
                 secretKey = env("FI_SECRET_KEY").orEmpty(),
                 projectName = env("FI_PROJECT_NAME").orEmpty(),

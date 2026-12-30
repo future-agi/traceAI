@@ -28,6 +28,17 @@ class ConfigTest {
     }
 
     @Test
+    fun `the traces url names the collector`() {
+        for (url in listOf("http://localhost:8100", "http://localhost:8100/tracer/v1/traces")) {
+            val c = FutureAgiTelemetry.Config.fromEnv(
+                env("FI_TRACES_URL" to url, "FI_BASE_URL" to "http://localhost:8000", "FI_API_KEY" to "k",
+                    "FI_SECRET_KEY" to "s", "FI_PROJECT_NAME" to "p"),
+            )
+            assertEquals("http://localhost:8100/tracer/v1/traces", c.tracesEndpoint)
+        }
+    }
+
+    @Test
     fun `both keys and the project are required`() {
         assertFailsWith<IllegalArgumentException> { FutureAgiTelemetry.Config.fromEnv(env("FI_API_KEY" to "k", "FI_PROJECT_NAME" to "p")) }
         assertFailsWith<IllegalArgumentException> { FutureAgiTelemetry.Config.fromEnv(env("FI_SECRET_KEY" to "s", "FI_PROJECT_NAME" to "p")) }
