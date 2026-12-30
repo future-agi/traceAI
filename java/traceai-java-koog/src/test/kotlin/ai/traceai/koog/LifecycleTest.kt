@@ -1,6 +1,7 @@
 package ai.traceai.koog
 
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetryConfig
+import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SpanExporter
@@ -98,6 +99,36 @@ class LifecycleTest {
         }
         assertFalse(FutureAgiSpanExporter(throwing, false).export(emptyList()).isSuccess)
         assertFailsWith<IllegalArgumentException> { FutureAgiSpanExporter(pending, false, 0) }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `spans ended on many threads are all exported once`() {
+        val threads = 16
+        val spansPerThread = 100 // 1600 in all, below the queue limit of 2048
+        repeat(5) { round ->
+            val exported = CollectingExporter()
+            val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), exported)
+            val tracer = telemetry.sdk.tracerProvider.getTracer("test")
+            val start = CountDownLatch(1)
+            val pool = Executors.newFixedThreadPool(threads)
+            try {
+                val work = (0 until threads).map { t ->
+                    pool.submit {
+                        start.await()
+                        repeat(spansPerThread) { tracer.startSpan("span-$t-$it").end() }
+                    }
+                }
+                start.countDown()
+                work.forEach { it.get(30, TimeUnit.SECONDS) }
+                runBlocking { telemetry.shutdown() }
+            } finally {
+                pool.shutdownNow()
+            }
+            val names = exported.spans.map { it.name }
+            assertEquals(threads * spansPerThread, names.toSet().size, "round $round: every span arrives")
+            assertEquals(names.toSet().size, names.size, "round $round: no span arrives twice")
+        }
     }
 
     @Test
