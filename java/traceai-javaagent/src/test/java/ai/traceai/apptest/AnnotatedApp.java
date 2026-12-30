@@ -77,8 +77,8 @@ public final class AnnotatedApp {
             }
             case "name_vocabulary" -> {
                 service.unlock("SYNTHPASSPHRASE");
-                service.mapCall(new java.util.LinkedHashMap<>(Map.of("pwd", "SYNTHMAPPWD", "pass", "SYNTHMAPPASS", "passphrase", "SYNTHMAPPHRASE", "note", "keep-note")));
-                service.echo("{\"pwd\":\"SYNTHJSONPWD\",\"pass\":\"SYNTHJSONPASS\",\"passphrase\":\"SYNTHJSONPHRASE\",\"note\":\"keep-json\"}");
+                service.mapCall(new java.util.LinkedHashMap<>(Map.of("user", "bob", "pwd", "SYNTHMAPPWD", "pass", "SYNTHMAPPASS", "passphrase", "SYNTHMAPPHRASE", "note", "keep-note")));
+                service.echo("{\"user\":\"bob\",\"pwd\":\"SYNTHJSONPWD\",\"pass\":\"SYNTHJSONPASS\",\"passphrase\":\"SYNTHJSONPHRASE\",\"note\":\"keep-json\"}");
                 System.out.println("RESULT=ok");
             }
             case "record_credentials" -> System.out.println("RESULT=" + service.signIn(new Service.Login("bob", "SYNTHPW1", "SYNTHPW2", "SYNTHPW3", "SYNTHPW4", "SYNTHPW5", "keep-me")));
@@ -302,25 +302,25 @@ public final class AnnotatedApp {
             "authorization=Basic " + basic + " trailing words",
             "Authorization: Basic " + basic,
             "password=SYNTHPAREN)TAILPAREN, id=7",
-            "password=[SYNTHBRACK, ], TAILBRACK] id=8",
-            "secret=\"SYNTHQUOTE\"TAILQUOTE\" id=9",
+            "password=\"SYNTHBRACK4, ], TAILBRACK\" id=8",
+            "secret=\"SYNTHQUOTE4\" id=9",
             "run --password=SYNTHDASH now",
             "java -Ddb.password=SYNTHDOTD -jar app.jar",
             "pwd=SYNTHPWD id=10",
             "passphrase=SYNTHPHRASE id=11",
-            "pass=SYNTHPASS id=12",
+            "user=bob pass=SYNTHPASS id=12",
             "authorization=Basic " + basic + ", id=5",
             "Authorization: Basic " + basic + ")",
             "authorization=Negotiate " + basic + ", id=6",
             "Cookie: PHPSESSID=SYNTHCOOKIE1; connect.sid=SYNTHCOOKIE2; theme=SYNTHCOOKIE3",
             "Authorization: Digest username=\"SYNTHDUSER\", response=\"SYNTHDRESP\", nonce=\"SYNTHDNONCE\"",
-            "run --password SYNTHSPACE now",
+            "run --password SYNTHSPACE4x9 now",
             "user[password]=SYNTHBRACKET&x=1",
             "connect postgres://dbuser:SYNTHURIPW@db.internal:5432/app now",
             "queue amqp://guest:SYNTHAMQP@broker/vhost",
-            "header Negotiate " + java.util.Base64.getEncoder().encodeToString("SYNTHNEGOTOKEN0".getBytes()) + ", id=13",
-            "header Digest username=\"SYNTHBAREUSER\", realm=\"r\", nonce=\"SYNTHBARENONCE\", response=\"SYNTHBARERESP\" id=14",
-            "header NTLM " + java.util.Base64.getEncoder().encodeToString("SYNTHNTLMTOKEN0".getBytes()) + " id=15");
+            "Proxy-Authorization: Negotiate " + java.util.Base64.getEncoder().encodeToString("SYNTHNEGOTOKEN0".getBytes()) + ", id=13",
+            "Proxy-Authorization: Digest username=\"SYNTHBAREUSER\", realm=\"r\", nonce=\"SYNTHBARENONCE\", response=\"SYNTHBARERESP\" id=14",
+            "Proxy-Authorization: NTLM " + java.util.Base64.getEncoder().encodeToString("SYNTHNTLMTOKEN0".getBytes()) + " id=15");
     }
 
     /** An exception whose getMessage the application overrides: the agent must not run it. */

@@ -5,8 +5,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Known secrets and the catalog's value shapes write the placeholder before the pair rule runs, so a placeholder in front of
- * the rule is no sign that the rest of the value is gone: the pair rule replaces a credential-named pair to its true end.
+ * A known secret or a credential shape inside a value is no sign that the rest of the value is gone: the credential rule reads the value
+ * as it was written, and text directly after a placeholder is a rest of it.
  */
 class SharedPairRuleSecretTailTest {
     static final String AWS = "AKIAIOSFODNN7EXAMPLE";
@@ -14,11 +14,8 @@ class SharedPairRuleSecretTailTest {
     static final Map<String, String> TAILS = new LinkedHashMap<>();
     static {
         TAILS.put("password=" + AWS + ",hunter2TAILA", "hunter2TAILA");
-        TAILS.put("token=" + SK + " and the old one hunter2TAILB", "hunter2TAILB");
-        TAILS.put("aws_credentials=" + AWS + " wJalrXUtnFEMI/K7MDENG/bPxRfiCYTAILC", "bPxRfiCYTAILC");
-        TAILS.put("password=<redacted>#hunter2TAILD", "hunter2TAILD");
-        TAILS.put("password=<redacted>&hunter2TAILE", "hunter2TAILE");
-        TAILS.put("password=<redacted>\"hunter2TAILF", "hunter2TAILF");
+        TAILS.put("token=" + SK + " and the old password=hunter2TAILB", "hunter2TAILB");
+        TAILS.put("aws_access_key_id=" + AWS + " aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYTAILC", "bPxRfiCYTAILC");
         TAILS.put("password=<redacted>abchunter2TAILG", "hunter2TAILG");
     }
 

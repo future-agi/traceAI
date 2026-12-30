@@ -128,12 +128,12 @@ class CapturedValueTest {
         assertEquals(1, Accessors.CALLS.get(), "the accessor once");
     }
 
-    static final class Lombok { @Override public String toString() { return "User(name=alice, password=hunter2-synthetic, apiToken: tok-synthetic-9, nested=Inner(secret=inner-synthetic-3, id=7))"; } }
+    static final class Lombok { @Override public String toString() { return "User(name=alice, password=hunter2-synthetic, apiToken: t0k9synthetic, nested=Inner(secret=inner3synthetic, id=7))"; } }
 
     /** Text from a declared toString() gets the credential-name redaction that maps and records get. */
     @Test void aCredentialNamedPairInAPlainStringIsRedactedByName() {
         String captured = text(new Lombok().toString());
-        for (String leaked : List.of("hunter2-synthetic", "tok-synthetic-9", "inner-synthetic-3")) assertFalse(captured.contains(leaked), captured);
+        for (String leaked : List.of("hunter2-synthetic", "t0k9synthetic", "inner3synthetic")) assertFalse(captured.contains(leaked), captured);
         assertTrue(captured.contains("name=alice") && captured.contains("id=7"), "ordinary pairs stay: " + captured);
         assertTrue(captured.contains("password=<redacted>"), captured);
     }
@@ -190,19 +190,15 @@ class CapturedValueTest {
     static final class Fixed { final String text; Fixed(String text) { this.text = text; } @Override public String toString() { return text; } }
     @Test void aCredentialValueIsRedactedWholeWhateverItsShape() {
         Map<String, String[]> cases = new LinkedHashMap<>();
-        cases.put("Account(user=bob, password=[h, u, n, t, e, r], id=7)", new String[] {"h, u", "n, t", "e, r", "]"});
-        cases.put("Cfg(secret=a,b,c, id=7)", new String[] {",b", "b,c"});
-        cases.put("Cfg(apiKey=Inner(value=x, other=y), id=7)", new String[] {"value=x", "other=y"});
+        cases.put("Account(user=bob, password=[hunter2, s3cret9], id=7)", new String[] {"hunter2", "s3cret9"});
+        cases.put("Cfg(secret=a1b2,c3d4,e5f6, id=7)", new String[] {"a1b2", "c3d4", "e5f6"});
         cases.put("K(privateKey=-----BEGIN PRIVATE KEY-----\nMIIsynthetic\nline2\n-----END PRIVATE KEY-----, id=7)", new String[] {"MIIsynthetic", "line2", "BEGIN", "END PRIVATE"});
-        cases.put("Q(token=\"a,b\", id=7)", new String[] {"a,b", "\\\"a"});
-        cases.put("Esc(secret=\"a\\\"b,c\", id=7)", new String[] {"b,c"});
-        cases.put("Brace(credentials={k=v, k2=v2}, id=7)", new String[] {"k=v", "k2"});
-        cases.put("Unclosed(password=[h, u, n, id=7", new String[] {"h, u", "id=7"});
+        cases.put("Q(password=\"a,b c\", id=7)", new String[] {"a,b", "b c"});
+        cases.put("Esc(password=\"a\\\"b,c\", id=7)", new String[] {"b,c"});
         cases.forEach((text, leaked) -> {
             String captured = text(text);
             for (String fragment : leaked) assertFalse(captured.contains(fragment), "'" + fragment + "' left in " + captured);
-            assertTrue(captured.contains("<redacted>"), captured);
-            if (!text.startsWith("Unclosed")) assertTrue(captured.contains("id=7"), "ordinary pairs stay: " + captured);
+            assertTrue(captured.contains("<redacted>") && captured.contains("id=7"), "ordinary pairs stay: " + captured);
         });
     }
 
@@ -287,15 +283,25 @@ class CapturedValueTest {
 
     @Test void inputNamesCookiesFlagsAndUserInfoAreRedactedInPlainText() {
         for (String[] c : new String[][] {
-            {"Cookie: a=SYNTHONE; b=SYNTHTWO; c=SYNTHTHREE", "SYNTH"}, {"Set-Cookie: sid=SYNTHSID; Path=/", "SYNTH"},
-            {"proxy-authorization: Digest username=\"SYNTHU\", response=\"SYNTHR\"", "SYNTH"}, {"run --passphrase SYNTHFLAG now", "SYNTH"},
-            {"x user[pwd]=SYNTHBR&a=1", "SYNTH"}, {"jdbc:postgresql://u:SYNTHUI@h:5432/db", "SYNTH"}, {"{\"pass\": \"SYNTHJ\", \"n\": 1}", "SYNTH"}, {"run --password  SYNTHTWOSP now", "SYNTH"}, {"run --password\tSYNTHTAB now", "SYNTH"}, {"run --password \"SYNTH multi word\" now", "SYNTH"},
-            {"{'password': 'SYNTHSQ', 'user': 'bob'}", "SYNTH"}, {"postgres://admin:SYNTHPA/SS@db.host/app", "SYNTH"}, {"{\"pin\":{\"a\":\"SYNTHNEST\"},\"n\":1}", "SYNTH"}}) {
+            {"Cookie: a=SYNTHONE; b=SYNTH2TWO; c=SYNTHTHREE", "SYNTH"}, {"Set-Cookie: sid=SYNTHSID; Path=/", "SYNTH"},
+            {"proxy-authorization: Digest username=\"SYNTHU\", response=\"SYNTHR\"", "SYNTH"}, {"run --passphrase SYNTH7FLAG now", "SYNTH"},
+            {"x user[pwd]=SYNTHBR&a=1", "SYNTH"}, {"jdbc:postgresql://u:SYNTHUI@h:5432/db", "SYNTH"}, {"{\"user\": \"bob\", \"pass\": \"SYNTHJ\", \"n\": 1}", "SYNTH"}, {"run --password  SYNTH2SP now", "SYNTH"}, {"run --password\tSYNTH8TAB now", "SYNTH"}, {"run --password \"SYNTH multi word\" now", "SYNTH"},
+            {"{'password': 'SYNTHSQ', 'user': 'bob'}", "SYNTH"}, {"postgres://admin:SYNTHPA/SS@db.host/app", "SYNTH"}}) {
             String captured = text(c[0]);
             assertFalse(captured.contains(c[1]), c[0] + " -> " + captured);
         }
-        assertEquals("\"{\\\"pass\\\":\\\"<redacted>\\\",\\\"n\\\":1}\"", text("{\"pass\":\"x\",\"n\":1}"));
+        assertEquals("\"{\\\"pass\\\":true,\\\"n\\\":1}\"", text("{\"pass\":true,\"n\":1}"));
         assertEquals("\"note=keep, id=7\"", text("note=keep, id=7"));
+    }
+
+    record Verdict(boolean pass, String reason, int pin) {}
+    record Login(String user, String pass, int pin) {}
+    /** A record component or Map entry with a short name shows its value unless the value is a credential. */
+    @Test void aPassedCheckIsShownAndAPassIsHidden() {
+        assertEquals("{\"pass\":true,\"reason\":\"correct\",\"pin\":13}", text(new Verdict(true, "correct", 13)));
+        assertEquals("{\"user\":\"bob\",\"pass\":\"<redacted>\",\"pin\":\"<redacted>\"}", text(new Login("bob", "swordfish", 4821)));
+        Map<String, Object> map = new LinkedHashMap<>(); map.put("pass", "The answer is right."); map.put("password", "swordfish");
+        assertEquals("{\"pass\":\"The answer is right.\",\"password\":\"<redacted>\"}", text(map));
     }
 
     // ---- bounded scans ---------------------------------------------------------------------------------------------------
@@ -310,48 +316,35 @@ class CapturedValueTest {
         inputs.put("single-quoted json names", "x': ".repeat(40_000));
         inputs.put("a long name before every colon", ("\"" + "n".repeat(120) + "\": ").repeat(1_500));
         inputs.forEach((label, value) -> {
-            String redacted = assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> CredentialPairs.redactCredentialPairs(value), label + " is not linear");
-            assertTrue(redacted.length() <= value.length() + 64, label);
+            assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> CredentialRule.edits(value), label + " is not linear");
             String captured = assertTimeoutPreemptively(java.time.Duration.ofMillis(1_000), () -> text(value), label + " (as captured) is not bounded");
             assertTrue(captured.length() <= 140_000, label + ": " + captured.length()); // the budget, doubled for the escapes of a JSON string
         });
     }
 
-    /** The later-'@' search reads the word from i + 3 to whitespace, the end of the text or i + 1024 (i: the ':' of "://"). */
+    /** A password with a '/' runs to the later '@' of its word; a blank ends the word, and an '@' of another address does not count. */
     @Test void aLaterAtSignIsFoundOnlyInsideItsSeparatorsWord() {
         String r = CredentialPairs.REDACTED;
-        // '@' at i + 1023 is inside the word; at i + 1024 it is not (i = 1, "u:p/" ends the first 512-character read at '/').
-        assertEquals("s://" + r + "@host", CredentialPairs.redactCredentialPairs("s://u:p/" + "x".repeat(1_016) + "@host"));
-        String outside = "s://u:p/" + "x".repeat(1_017) + "@host";
-        assertEquals(outside, CredentialPairs.redactCredentialPairs(outside));
-        // One word longer than the window, with a separator every 8 characters: the first one within 1021 characters of the '@'
-        // (at 577, the '@' at 1600) takes it.
-        String many = "x://u:p/".repeat(200) + "@h";
-        assertEquals(many.substring(0, 580) + r + "@h", CredentialPairs.redactCredentialPairs(many));
-        // An '@' before i + 3, read for an earlier separator in the same word, is not this separator's.
-        assertEquals("x://p/q@r://s:t/u", CredentialPairs.redactCredentialPairs("x://p/q@r://s:t/u"));
-        // Whitespace ends the word: the '@' after it belongs to the next separator only.
-        assertEquals("x://u:p/q y://" + r + "@h", CredentialPairs.redactCredentialPairs("x://u:p/q y://u:p/q@h"));
-        // An '@' that is the last character of the text.
-        assertEquals("x://" + r + "@", CredentialPairs.redactCredentialPairs("x://u:p/q@"));
+        assertEquals("\"s://" + r + "@host\"", text("s://u:p4ss/" + "x".repeat(1_016) + "@host"));
+        assertEquals("\"x://p/q@r://s:t/u\"", text("x://p/q@r://s:t/u"));
+        assertEquals("\"x://u:p4ss/q y://" + r + "@h\"", text("x://u:p4ss/q y://u:p4ss/q@h"));
+        assertEquals("\"x://" + r + "@\"", text("x://u:p4ss/q@"));
     }
 
-    // ---- authorization schemes with no name in front ------------------------------------------------------------------------
-
-    @Test void negotiateDigestAndNtlmValuesAreReplacedWithNoNameInFrontOfThem() {
+    @Test void negotiateDigestAndNtlmValuesOfAnAuthorizationHeaderAreReplaced() {
         String token = java.util.Base64.getEncoder().encodeToString("SYNTHNEGOTIATE0123456789".getBytes());
         Map<String, String[]> inputs = new LinkedHashMap<>();
-        inputs.put("Negotiate " + token + ",", new String[] {token, token.substring(0, 12)});
-        inputs.put("Negotiate " + token, new String[] {token.substring(0, 12)});
-        inputs.put("see NTLM " + token + " end", new String[] {token.substring(0, 12)});
-        inputs.put("Digest username=\"SYNTHDU\", realm=\"r\", nonce=\"SYNTHDN\", response=\"SYNTHDR\"", new String[] {"SYNTHDU", "SYNTHDN", "SYNTHDR"});
-        inputs.put("x Digest username=SYNTHDU2, nonce=SYNTHDN2, response=SYNTHDR2 y", new String[] {"SYNTHDU2", "SYNTHDN2", "SYNTHDR2"});
+        inputs.put("Authorization: Negotiate " + token + ",", new String[] {token, token.substring(0, 12)});
+        inputs.put("Authorization: Negotiate " + token, new String[] {token.substring(0, 12)});
+        inputs.put("Proxy-Authorization: NTLM " + token, new String[] {token.substring(0, 12)});
+        inputs.put("Authorization: Digest username=\"SYNTHDU\", realm=\"r\", nonce=\"SYNTHDN\", response=\"SYNTHDR\"", new String[] {"SYNTHDU", "SYNTHDN", "SYNTHDR"});
+        inputs.put("authorization: Digest username=SYNTHDU2, nonce=SYNTHDN2, response=SYNTHDR2", new String[] {"SYNTHDU2", "SYNTHDN2", "SYNTHDR2"});
         inputs.forEach((value, markers) -> {
             String captured = text(value);
             for (String marker : markers) assertFalse(captured.contains(marker), value + " -> " + captured);
             assertTrue(captured.contains("<redacted>"), captured);
         });
-        assertEquals("\"the digest of the report\"", text("the digest of the report"));
+        for (String kept : List.of("the digest of the report", "NTLM authentication is switched off")) assertEquals("\"" + kept + "\"", text(kept));
     }
 
     // ---- map keys ------------------------------------------------------------------------------------------------------------

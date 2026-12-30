@@ -236,12 +236,13 @@ class KnownSecretRegistryTest {
      *  Each expectation is the shared reference's export of the text with the two secrets registered, in either order. */
     @Test void overlappingSecretsNextToACredentialNameAreAppliedOneAtATimeBeforeThePairRule() {
         String[][] cases = {
-            {"abcTAILV", "TAILVpas", "log abcTAILVpassword=v1 then", "log <redacted>sword=v1 then", "log <redacted>sword=v1 then"},
-            {"abcTAILV", "TAILVpas", "log TAILVpassword=v1 abcTAILVtoken: v2", "log <redacted>sword=v1 <redacted>token: <redacted>", "log <redacted>sword=v1 <redacted>token: <redacted>"},
-            {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcTAILVpassword=v1 then", "log abcTAILVpassword=<redacted>", "log abcTAILVpassword=<redacted>"},
+            // The rule reads the name as it was written, so a secret that takes a part of the name does not show the value.
+            {"abcTAILV", "TAILVpas", "log abcTAILVpassword=v1 then", "log <redacted>sword=<redacted> then", "log <redacted>sword=<redacted> then"},
+            {"abcTAILV", "TAILVpas", "log TAILVpassword=v1 abcTAILVpassword: hunter2", "log <redacted>sword=<redacted> <redacted>sword: <redacted>", "log <redacted>sword=<redacted> <redacted>sword: <redacted>"},
+            {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcTAILVpassword=v1 then", "log abcTAILVpassword=<redacted> then", "log abcTAILVpassword=<redacted> then"},
             {"abcdTAILVTAIL", "TAILVTAILVwor", "log abcdTAILVTAILVword=v1 then", "log <redacted>d=v1 then", "log <redacted>d=v1 then"},
             {"abcTAILV", "TAILVpas", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?<redacted>sword=<redacted>&k=1", "https://h.example/p?<redacted>sword=<redacted>&k=1"},
-            {"abcdTAILVTAIL", "TAILVTAILVwor", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?abcTAILVpassword=<redacted>", "https://h.example/p?abcTAILVpassword=<redacted>&k=1"},
+            {"abcdTAILVTAIL", "TAILVTAILVwor", "https://h.example/p?abcTAILVpassword=v1&k=1", "https://h.example/p?abcTAILVpassword=<redacted>&k=1", "https://h.example/p?abcTAILVpassword=<redacted>&k=1"},
         };
         List<String> failures = new ArrayList<>();
         for (String[] item : cases) for (boolean reversed : List.of(false, true)) for (boolean framed : List.of(false, true)) {

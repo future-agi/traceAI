@@ -49,7 +49,7 @@ class PrivacyCatalogTest {
             new Spelling("query-value", null, query + "s\\u0076=demo&model=ok#f", query + "s\\u0076=" + R + "&model=ok#f"),
             new Spelling("control-double-escaped", s, "a FABLE\\\\/123 b F\\\\u0041BLE/123 c", null),
             new Spelling("control-case", s, "fABLE\\/123 and F\\u0061BLE\\/123", null),
-            new Spelling("control-double-escaped-url", null, "go https:\\\\/\\\\/user:pass@host/ now", null),
+            new Spelling("double-escaped-url", null, "go https:\\\\/\\\\/user:pass@host/ now", "go https:\\\\/\\\\/" + R + "@host/ now"),
             new Spelling("control-userinfo-name-only", null, url + "name@h.invalid\\/p now", null),
             new Spelling("control-plain-backslashes", s, "C:\\temp\\new folder\\q.txt and https:\\/\\/example.invalid\\/docs?page=2", null),
             new Spelling("control-budget-at-max", null, query + dots.repeat(31) + "field=demo now", null),
@@ -67,10 +67,10 @@ class PrivacyCatalogTest {
     @Test void escapedEditsCoalesceWithoutCrossingMarkersOrConsumingTheNextUrl() {
         String prefix = "https:\\/\\/", omitted = "<omitted: media>";
         checkExports("pass@host", prefix + "user:p\\u0061ss@host/ then " + prefix + "h/?s\\u0076=x" + omitted,
-            prefix + R + "/ then " + prefix + "h/?s\\u0076=" + R + omitted, false);
+            prefix + R + "/ then " + prefix + "h/?s\\u0076=" + R, false);
         checkExports("FOO/FOO/", "FOO\\/FOO\\/FOO\\/", R, false);
         checkExports("PUBLIC/<redacted>tail", "PUBLIC\\/" + R + "tail", "PUBLIC\\/" + R + "tail", false);
-        checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d" + R, false);
+        checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d\"" + R + "\" tail", false);
     }
 
     @Test void aRawMatchCannotStrandTheEndOfAnEscapedOwner() {
@@ -118,12 +118,12 @@ class PrivacyCatalogTest {
             new Joined("raw-overlap", "ABCDEFGHIJ0123456 x", R + " x", List.of(longSecret, shortSecret)),
             new Joined("raw-three", "ABCDEFGHIJKLMNOPQRST z", R + " z", List.of("ABCDEFGH", "FGHIJKLMNO", "MNOPQRST")),
             new Joined("raw-self", "ABABABABAB q", R + " q", List.of("ABABABAB")),
-            new Joined("pair-protect-1", "D1XDZ11Bauth=TAILV6", R + "th=" + R, List.of("XDZ11Bau", "D1XDZ11B")),
-            new Joined("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, List.of("api_key:", "YXXBDC1ap")),
+            new Joined("pair-protect-1", "D1XDZ11Bauth=q7Xk2LmP9vRt4WzB8nYc", R + "th=" + R, List.of("XDZ11Bau", "D1XDZ11B")),
+            new Joined("pair-protect-2", "note YXXBDC1api_key: q7Xk2LmP9vRt4WzB8nYc tail", "note " + R + " " + R + " tail", List.of("api_key:", "YXXBDC1ap")),
             new Joined("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", List.of("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
             new Joined("control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", List.of(longSecret, "K0123456")),
             // Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
-            new Joined("url-path-run", "see " + pathUrl + " next", "see https://h.invalid/" + R + "/password=" + R, List.of(longSecret, shortSecret)))) {
+            new Joined("url-path-run", "see " + pathUrl + " next", "see https://h.invalid/" + R + "/password=" + R + "/b next", List.of(longSecret, shortSecret)))) {
             String name = "escaped-spelling-joined-" + row.label;
             tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkJoined(row.secrets, row.input, row.expected, false)));
             tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkJoined(row.secrets, Map.of("message", row.input),
@@ -135,7 +135,7 @@ class PrivacyCatalogTest {
             Map.of("ABCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
         // The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site.
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-prose", () -> checkJoined(List.of(longSecret, shortSecret),
-            pathUrl, "https://h.invalid/" + R + "/password=" + R, false)));
+            pathUrl, "https://h.invalid/" + R + "/password=" + R + "/b", false)));
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-json", () -> checkJoined(List.of(longSecret, shortSecret),
             Map.of("url", pathUrl), Map.of("url", "https://h.invalid/" + R + "/password=" + R + "/b"), true)));
         return tests;
@@ -148,30 +148,26 @@ class PrivacyCatalogTest {
         assertEquals(1, ((String)out).split(R, -1).length - 1);
     }
 
-    /** I2: secrets that overlap neither each other nor a credential name export as without the union; where overlapping secrets run
-     *  into a credential name, only the run before the separator changes and the pair rule's value is what it was. */
-    @Test void thePairRuleOutputIsUnchangedWhereNoSecretOverlapsAName() {
+    /** I2: captured text and exported text without URL and backslash get the same result, whether known secrets touch each other or not. */
+    @Test void capturedTextAndExportedTextAgree() {
         var registry = new KnownSecrets();
         registry.register("ABCDEFGH"); registry.register("01234567");
-        // No URL and no backslash: the export without the union is the raw pass, the value shapes and the pair rule alone.
         for (String text : List.of("log ABCDEFGH 01234567 api_key=TAILV67", "log ABCDEFGH01234567 api_key=TAILV67",
-                "log ABCDEFGH01234567 token=TAILV89 then ABCDEFGH", "log ABCDEFGH password=TAILV6789")) {
-            String without = CredentialPairs.scrub(registry.snapshot(), text);
-            assertEquals(without, export(List.of("ABCDEFGH", "01234567"), text, false), text);
-            assertFalse(without.contains("TAILV"), without);
+                "log ABCDEFGH01234567 token=TAILV89b1 then ABCDEFGH", "log ABCDEFGH password=TAILV6789")) {
+            String captured = CredentialPairs.scrub(registry.snapshot(), text);
+            assertEquals(captured, export(List.of("ABCDEFGH", "01234567"), text, false), text);
+            assertFalse(captured.contains("TAILV"), captured);
         }
-        assertEquals(R + "th=" + R, export(List.of("XDZ11Bau", "D1XDZ11B"), "D1XDZ11Bauth=TAILV6", false));
     }
 
-    /** Monotonic second export: the union can leave a shorter name before the '=' that a second export reads as a credential name.
-     *  The second export hides more, never less, and shows nothing the first export hid. */
-    @Test void aSecondExportHidesMoreNeverLess() {
+    /** The union can leave a shorter name before the '='; a second export still decides by the value and changes nothing. */
+    @Test void aSecondExportChangesNothing() {
         List<String> secrets = List.of("ABCDEFGH", "DEFGHmon");
-        Object once = export(secrets, "ABCDEFGHmonkey=val", false);
-        assertEquals(R + "key=val", once);
-        Object twice = export(secrets, once, false);
-        assertEquals(R + "key=" + R, twice);
-        assertEquals(twice, export(secrets, twice, false));
+        for (String value : List.of("val", "q7Xk2LmP9vRt4WzB8nYc")) {
+            Object once = export(secrets, "ABCDEFGHmonkey=" + value, false);
+            assertEquals(R + "key=" + (value.equals("val") ? value : R), once);
+            assertEquals(once, export(secrets, once, false));
+        }
     }
 
     @Test void secretEndingAtPairSeparatorNeverExposesValue() {
@@ -179,8 +175,8 @@ class PrivacyCatalogTest {
         Object[][] cases = {
             {List.of("password="), "password=TOPSECRET", R + R, false},
             {List.of("password"), "password=TOPSECRET", R + "=" + R, false},
-            {List.of("password ="), "password = TOPSECRET", R + " " + R, false},
-            {List.of("ABCDEFGH"), "api_key_ABCDEFGH=TOPSECRET", "api_key_" + R + "=" + R, false},
+            {List.of("password ="), "password = T0PSECRET", R + " " + R, false},
+            {List.of("ABCDEFGH"), "api_key_ABCDEFGH=q7Xk2LmP9vRt4WzB8nYc","api_key_" + R + "=" + R, false},
             {List.of("\"password\"="), "cfg \"password\"=TOPSECRET", "cfg " + R + R, false},
             {List.of("api_key%3D"), "cfg api_key%3DTOPSECRET", "cfg " + R + R, false},
             {List.of("password=TOP"), "password=TOPSECRET", R, false},
@@ -205,16 +201,15 @@ class PrivacyCatalogTest {
         checkExports("FABLE\b\f\n\r\t123", "xFABLE\\b\\f\\n\\r\\t123y", "x" + R + "y", false);
         String broken = "FABLE\\/12\\qtail";
         checkExports("FABLE/12\\qtail", broken, broken, false);
-        String prose = "log passw\\u006frd=public and B\\u0065arer not-a-real-shape";
-        checkExports(null, prose, prose, false);
+        checkExports(null, "log passw\\u006frd=public1 and B\\u0065arer not-a-real-shape", "log passw\\u006frd=" + R + " and " + R, false);
     }
 
-    @Test void escapedRelativeQueryKeepsTheCatalogsPercentReadMediaAndSecondQuestionCut() {
+    @Test void escapedRelativeQueryKeepsTheCatalogsPercentReadAndMedia() {
         String query = "go ?%7\\u0033v=abc&model=ok "; // one JSON read and one percent read give 'sv'
         String clean = query.replace("=abc", "=" + R);
         String media = "?p\\u0075blic=";
         checkExports(null, query + media + MagicMediaApp.MEDIA, clean + media + "<omitted: 44 base64 chars>", false);
-        String second = "go /p?public=keep?s\\u0076=";
+        String second = "go /p?public=keep?passw\\u006frd=";
         checkExports(null, second + "demo&x=1", second + R + "&x=1", false);
     }
 

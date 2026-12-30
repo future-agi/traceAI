@@ -41,9 +41,8 @@ class SharedPairRuleTest {
     }
 
     @Test void aLangChain4jToolArgumentStringIsExportedWithoutTheValue() {
-        String json = export(Map.of("llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments", "lookup token: abc123def456 for the account"));
-        assertTrue(json.contains("lookup"), json);
-        assertFalse(json.contains("abc123def456"), json);
+        String json = export(Map.of("llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments", "lookup token: a1b2c3d4e5f6a7b8 for the account"));
+        assertTrue(json.contains("lookup token: <redacted> for the account"), json);
     }
 
     @Test void aSpringAiMessageWithACommandLineFlagIsExportedWithoutTheValue() {

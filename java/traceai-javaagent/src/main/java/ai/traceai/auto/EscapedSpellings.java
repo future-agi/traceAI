@@ -6,8 +6,8 @@ import java.util.BitSet;
 import java.util.Comparator;
 import java.util.List;
 
-/** A recognition-only view of a logical string. All writes, including the separator sweep's,
- * are expressed as half-open UTF-16 intervals of the unchanged source. */
+/** A recognition-only view of a logical string. All writes are expressed as half-open UTF-16
+ * intervals of the unchanged source. */
 final class EscapedSpellings {
     final String text;
     private final int[] sourceAt;
@@ -93,7 +93,7 @@ final class EscapedSpellings {
     }
 
     /** A raw secret may have removed the middle of an escaped owner before final emit. Carry the
-     * exposed ends onto the final base, without changing what the sweep or any base rule sees.
+     * exposed ends onto the final base, without changing what any base rule sees.
      * Use a position-based projection, never guess offsets by searching for a marker. */
     static void carry(KnownSecrets.Snapshot secrets, String source, String base, Edits finalEdits,
                       List<int[]> documents) {
@@ -257,6 +257,17 @@ final class EscapedSpellings {
         if (groupStart >= 0 && hasEscaped && hasRaw) edits.add(new Edit(groupStart, groupEnd, CredentialPairs.REDACTED));
         return edits;
     }
+    /** The edits of the credential rule on the text of this view, each widened over the escaped spellings of a registered secret that it
+     *  overlaps, so that neither end of the secret is left. */
+    List<Edit> widen(List<Edit> rule, KnownSecrets.Snapshot secrets) {
+        Spans escaped = new Spans();
+        escapedOccurrences(secrets, (start, end) -> escaped.add(start, end, false));
+        List<int[]> places = new ArrayList<>(rule.size());
+        for (Edit edit : rule) places.add(new int[] {edit.start, edit.end});
+        List<Edit> out = new ArrayList<>(rule);
+        for (int[] run : escaped.runs()) if (overlaps(places, run[0], run[1])) out.add(new Edit(run[0], run[1], CredentialPairs.REDACTED));
+        return CredentialRule.merge(out);
+    }
     /** Whether a run of the sorted, disjoint runs overlaps [start, end). */
     private static boolean overlaps(List<int[]> runs, int start, int end) {
         int low = 0, high = runs.size();
@@ -300,12 +311,8 @@ final class EscapedSpellings {
      *  through every step by position ({@link #image}), so its image holds exactly what its characters became; it is written as one
      *  placeholder over its image unless one edit of some step held the whole run. A run that meets an opaque edit never counts as
      *  held at that step, and its image widens to the whole written token. Images that overlap are written as one placeholder; images
-     *  that touch stay apart. */
+     *  that touch stay apart. What the union writes is added to {@code steps}. */
     static String close(String value, List<int[]> runs, List<Step> steps) {
-        return close(value, runs, steps, null);
-    }
-
-    static String close(String value, List<int[]> runs, List<Step> steps, List<Edit> writesOut) {
         if (runs.isEmpty()) return value;
         int n = runs.size();
         int[] starts = new int[n], ends = new int[n];
@@ -349,23 +356,23 @@ final class EscapedSpellings {
             start = starts[i]; end = ends[i];
         }
         if (start >= 0 && !value.substring(start, end).equals(CredentialPairs.REDACTED)) writes.add(new Edit(start, end, CredentialPairs.REDACTED));
-        if (writesOut != null) writesOut.addAll(writes);
-        return apply(value, writes);
+        String closed = apply(value, writes);
+        if (!writes.isEmpty()) steps.add(new Step(value, writes, closed));
+        return closed;
     }
 
-    /** Close any pre-secret credential-pair edits left exposed after a secret ended at or crossed the pair's separator. */
-    static String closePairEdits(String value, List<Edit> pairEdits, List<Step> steps, int fromStep, List<Edit> covered, List<Edit> writesOut) {
-        if (pairEdits == null || pairEdits.isEmpty()) return value;
-        int n = pairEdits.size();
+    /** Joins the edits of the credential rule, read on the text the steps started from, with what the steps wrote: an edit that a step
+     *  already covers is dropped, one that a step overlaps becomes one placeholder over both, every other one is written in its place. */
+    static String join(String value, List<Edit> rule, List<Step> steps) {
+        int n = rule.size();
         int[] starts = new int[n], ends = new int[n];
         String[] reps = new String[n];
         boolean[] kept = new boolean[n], touched = new boolean[n];
         for (int i = 0; i < n; i++) {
-            Edit e = pairEdits.get(i);
+            Edit e = rule.get(i);
             starts[i] = e.start; ends[i] = e.end; reps[i] = e.write;
         }
-        for (int s = fromStep; s < steps.size(); s++) {
-            Step step = steps.get(s);
+        for (Step step : steps) {
             List<Edit> edits = step.edits();
             int m = edits.size();
             if (m == 0) continue;
@@ -387,16 +394,6 @@ final class EscapedSpellings {
                 ends[i] = image(edits, at, shifts, ends[i], true);
             }
         }
-        if (covered != null && !covered.isEmpty()) {
-            int m = covered.size();
-            int[] covAt = new int[m];
-            for (int k = 0; k < m; k++) covAt[k] = covered.get(k).start;
-            for (int i = 0; i < n; i++) {
-                if (kept[i]) continue;
-                int k = floor(covAt, starts[i]);
-                if (k >= 0 && covered.get(k).start <= starts[i] && ends[i] <= covered.get(k).end) kept[i] = true;
-            }
-        }
         List<Edit> writes = new ArrayList<>();
         int start = -1, end = -1;
         String rep = CredentialPairs.REDACTED;
@@ -408,7 +405,6 @@ final class EscapedSpellings {
             start = starts[i]; end = ends[i]; rep = w;
         }
         if (start >= 0 && !value.substring(start, end).equals(rep)) writes.add(new Edit(start, end, rep));
-        if (writesOut != null) writesOut.addAll(writes);
         return apply(value, writes);
     }
     private static boolean meets(List<int[]> opaque, int start, int end) {

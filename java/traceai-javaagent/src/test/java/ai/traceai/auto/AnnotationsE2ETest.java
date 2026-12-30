@@ -330,10 +330,11 @@ class AnnotationsE2ETest {
         String bytes = exported();
         assertFalse(spans.isEmpty());
         String basic = java.util.Base64.getEncoder().encodeToString("user:SYNTHB64PASS".getBytes());
-        for (String marker : List.of(basic, basic.substring(0, 12), "SYNTHPAREN", "TAILPAREN", "SYNTHBRACK", "TAILBRACK", "SYNTHQUOTE", "TAILQUOTE", "SYNTHDASH", "SYNTHDOTD", "SYNTHPWD", "SYNTHPHRASE", "SYNTHPASS", "SYNTHCOOKIE", "SYNTHDUSER", "SYNTHDRESP", "SYNTHDNONCE", "SYNTHSPACE", "SYNTHBRACKET", "SYNTHURIPW", "SYNTHAMQP", "SYNTHBAREUSER", "SYNTHBARENONCE", "SYNTHBARERESP",
+        for (String marker : List.of(basic, basic.substring(0, 12), "SYNTHPAREN", "SYNTHBRACK", "TAILBRACK", "SYNTHQUOTE", "SYNTHDASH", "SYNTHDOTD", "SYNTHPWD", "SYNTHPHRASE", "SYNTHPASS", "SYNTHCOOKIE", "SYNTHDUSER", "SYNTHDRESP", "SYNTHDNONCE", "SYNTHSPACE", "SYNTHBRACKET", "SYNTHURIPW", "SYNTHAMQP", "SYNTHBAREUSER", "SYNTHBARENONCE", "SYNTHBARERESP",
             java.util.Base64.getEncoder().encodeToString("SYNTHNEGOTOKEN0".getBytes()), java.util.Base64.getEncoder().encodeToString("SYNTHNTLMTOKEN0".getBytes()), "SYNTHNEGOTOKEN0"))
             assertFalse(bytes.contains(marker), marker + " reached the exporter: " + bytes);
-        assertTrue(bytes.contains("id=7") || bytes.contains("run ") , "the surrounding text is kept where it is not part of a value: " + bytes);
+        for (String kept : List.of("trailing words", "id=5", "id=7", "id=9", "-jar app.jar", "user=bob pass=", "x=1", "db.internal:5432/app now"))
+            assertTrue(bytes.contains(kept), "the surrounding text is kept, it is not part of a value: " + kept + " in " + bytes);
     }
 
     /** A credential that straddles the read window's edge, after secrets shrank the window a long way, leaves no prefix. */

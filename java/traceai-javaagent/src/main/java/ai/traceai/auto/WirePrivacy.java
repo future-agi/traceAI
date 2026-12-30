@@ -14,7 +14,7 @@ final class WirePrivacy {
     private final boolean hideImages, emit;
     private int nodes, characters;
     /** how deep the walk is inside a parsed JSON string (its leaves and keys) or a JSON fragment in prose. Those texts are
-     *  written into the string that holds them, and only that final string is swept ({@link CredentialPairs#sweep}). */
+     *  written into the string that holds them. */
     private int inner;
     boolean failed;
     record Scope(Map<String, PrivacyCatalog.Hint> hints, Set<String> imageParents) {
@@ -52,7 +52,7 @@ final class WirePrivacy {
     Object clean(String key, Object value) { return clean(key, value, Scope.EMPTY, true); }
     synchronized Object clean(String key, Object value, Scope scope, boolean framed) {
         nodes = 0; characters = 0; inner = 0;
-        try { return clean(value, key, 0, scope, false, false, framed); }
+        try { return clean(value, key, 0, scope, false, false, framed, false); }
         catch (Throwable ignored) { failed = true; return "<redacted>"; }
     }
     static boolean credentialKey(String key) { return CATALOG.credentialName(key); }
@@ -82,9 +82,10 @@ final class WirePrivacy {
         if (++nodes > CATALOG.maxNodes) throw new IllegalStateException("Privacy structure budget");
         return "<redacted>";
     }
-    private Object clean(Object value, String key, int depth, Scope scope, boolean media, boolean audio, boolean framed) {
+    /** {@code user}: whether the object around the value names a user, which makes a short name such as pass a password. */
+    private Object clean(Object value, String key, int depth, Scope scope, boolean media, boolean audio, boolean framed, boolean user) {
         if (++nodes > CATALOG.maxNodes || depth > CATALOG.maxDepth) throw new IllegalStateException("Privacy structure budget");
-        if (credentialKey(key) || hiddenImage(key, scope)) return "<redacted>";
+        if (credentialKey(key) || hiddenImage(key, scope) || CredentialRule.hides(key, value, user)) return "<redacted>";
         boolean jdk = value != null && trustedContainer(value);
         if (jdk && value instanceof Map<?, ?> map) {
             if (map.size() > CATALOG.maxNodes - nodes) throw new IllegalStateException("Privacy structure budget");
@@ -95,12 +96,13 @@ final class WirePrivacy {
                 values.put(name, entry.getValue());
             }
             if (hideImages && imageObject(values)) return "<redacted>";
+            boolean named = CredentialRule.namesUser(values);
             Scope local = scope(values, key, scope); Map<String, Object> result = new LinkedHashMap<>();
             for (var entry : values.entrySet()) {
                 String name = entry.getKey();
                 // A path longer than MAX_PATH is read as a credential name (fail closed): every name check reads the whole path, so one
                 // very long key above many children would cost its length once per child.
-                Object cleaned = longPath(key, name) ? tooLong() : clean(entry.getValue(), key.isEmpty() ? name : key + "." + name, depth + 1, local, media, audio, true);
+                Object cleaned = longPath(key, name) ? tooLong() : clean(entry.getValue(), key.isEmpty() ? name : key + "." + name, depth + 1, local, media, audio, true, named);
                 // Two keys that are one after scrubbing: one key is kept, in the first one's place, and its value is the placeholder.
                 String scrubbed = mapKey(name);
                 result.put(scrubbed, result.containsKey(scrubbed) ? "<redacted>" : cleaned);
@@ -112,7 +114,7 @@ final class WirePrivacy {
             if (list.size() > CATALOG.maxNodes - nodes) throw new IllegalStateException("Privacy structure budget");
             if (context.payload() && !list.isEmpty() && list.stream().allMatch(item -> item instanceof Number || item instanceof Boolean)) return CATALOG.otherMedia();
             List<Object> result = new ArrayList<>(); int i = 0;
-            for (Object item : list) { result.add(longPath(key, "0") ? tooLong() : clean(item, key + "." + i, depth + 1, scope, media, audio, true)); i++; }
+            for (Object item : list) { result.add(longPath(key, "0") ? tooLong() : clean(item, key + "." + i, depth + 1, scope, media, audio, true, user)); i++; }
             return result;
         }
         if (value != null && value.getClass().isArray()) {
@@ -120,7 +122,7 @@ final class WirePrivacy {
             if (length > CATALOG.maxNodes - nodes) throw new IllegalStateException("Privacy structure budget");
             List<Object> array = new ArrayList<>(length);
             for (int i = 0; i < length; i++) array.add(java.lang.reflect.Array.get(value, i));
-            return clean(array, key, depth + 1, scope, media, audio, framed);
+            return clean(array, key, depth + 1, scope, media, audio, framed, user);
         }
         if (value == null) return null;
         if (value instanceof Boolean || value instanceof Long || value instanceof Integer || value instanceof Short || value instanceof Byte || value instanceof Double || value instanceof Float)
@@ -149,26 +151,56 @@ final class WirePrivacy {
         String original = text;
         String trimmed = text.stripLeading();
         boolean structured = trimmed.startsWith("{") || trimmed.startsWith("[");
+        // The credential rule is not run over the JSON of a structured string: its members and each of its strings go through it.
+        List<EscapedSpellings.Edit> rule = structured ? List.of() : CredentialRule.edits(text);
         if (structured) {
             if (!boundedJson(text)) return "<redacted>";
+            text = EscapedSpellings.apply(text, CredentialRule.members(text));
             Object json = WireCore.parse(text);
             if (json instanceof Map || json instanceof List) {
                 var context = CATALOG.context(key, media, audio, scope.hints);
                 Object scrubbed;
                 inner++;
-                try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, context.media(), context.audio(), true); }
+                try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, context.media(), context.audio(), true, false); }
                 finally { inner--; }
                 String sanitized = WireCore.dump(scrubbed);
-                if (!WireCore.dump(json).equals(sanitized)) text = rawLineSeparators(sanitized);
+                if (!WireCore.dump(json).equals(sanitized)) {
+                    List<EscapedSpellings.Edit> own = inItsSpelling(text, sanitized);
+                    text = own == null ? rawLineSeparators(sanitized) : EscapedSpellings.apply(text, own);
+                }
             } else return "<redacted>";
-        } else text = fields(embedded(text, depth));
-        // The pair rule is not run over the re-dumped JSON of a structured string: each leaf string of that JSON has been through it
-        // already, and a second pass can run on across later fields.
+        } else {
+            // JSON inside the text and the rule both read the text as it was written, and the export hides what either of them hides: no
+            // rewrite of the one moves for the other where a value begins or ends.
+            List<EscapedSpellings.Step> steps = new ArrayList<>(2);
+            String cleaned = embedded(text, depth, steps);
+            if (cleaned != null) cleaned = fields(cleaned, steps);
+            if (cleaned == null) { text = "<redacted>"; rule = List.of(); }
+            else if (!steps.isEmpty()) {
+                text = rule.isEmpty() ? cleaned : EscapedSpellings.join(cleaned, overSecrets(text, rule), steps);
+                rule = List.of();
+            }
+        }
         // A raw registry scan can return the marker on exhaustion. Do not mistake that fallback
         // for a successfully inspected escaped leaf and continue exporting its enclosing object.
         if (emit && text.indexOf('\\') >= 0) secrets.requireScanBudget(text.length());
-        if (!structured && framed && CATALOG.wholeUrl(text)) return exportText(original, wholeUrl(text), false, false, true);
-        return exportText(original, scrubText(text, framed, structured, false), false, structured, false);
+        if (!structured && framed && CATALOG.wholeUrl(text)) return exportText(original, wholeUrl(text, rule), false, false, true);
+        return exportText(original, scrubText(text, framed, structured, false, rule), false, structured, false);
+    }
+    /** The edits of the credential rule together with the known secrets of the text: a secret that an edit overlaps is replaced whole. */
+    private List<EscapedSpellings.Edit> overSecrets(String text, List<EscapedSpellings.Edit> rule) {
+        if (!readable(text)) return rule;
+        List<EscapedSpellings.Edit> all = new ArrayList<>(rule);
+        all.addAll(EscapedSpellings.placeholders(secrets.rawRuns(text)));
+        all = CredentialRule.merge(all);
+        return text.indexOf('\\') < 0 ? all : new EscapedSpellings(text, null, List.of()).widen(all, secrets);
+    }
+    /** The edits that clean a JSON document in its own spelling (blanks, numbers, escapes), when the credential rule explains every
+     *  change; null when media or a known secret was replaced too. */
+    private static List<EscapedSpellings.Edit> inItsSpelling(String source, String sanitized) {
+        List<EscapedSpellings.Edit> edits = CredentialRule.edits(source);
+        Object parsed = WireCore.parse(EscapedSpellings.apply(source, edits));
+        return parsed != null && WireCore.dump(parsed).equals(sanitized) ? edits : null;
     }
     /** Do not change an inner string before the base walk has matched the original serialized
      * document (a raw registered secret may cross member punctuation and whitespace). {@code carryAllowed} is false on the text path, whose
@@ -182,7 +214,7 @@ final class WirePrivacy {
             if (!boundedJson(text)) throw new IllegalStateException("Privacy document depth budget");
             Object parsed = WireCore.parse(text);
             if (parsed instanceof Map || parsed instanceof List)
-                return checkedOutput(text, CredentialPairs.sweep(documentEdits(text, parsed, 0).apply(), true));
+                return checkedOutput(text, documentEdits(text, parsed, 0).apply());
         }
         EscapedSpellings.Edits edits = inner == 0 ? spellingEdits(text, key, 0) : new EscapedSpellings.Edits(text);
         if (carry) {
@@ -198,7 +230,6 @@ final class WirePrivacy {
             if (!edits.empty()) throw new IllegalStateException("Privacy nested source projection budget");
             return text;
         }
-        CredentialPairs.sweepEdits(text, edits);
         return checkedOutput(text, edits.apply());
     }
 
@@ -285,75 +316,44 @@ final class WirePrivacy {
         return node instanceof String s ? values.getOrDefault(s, s) : node;
     }
     /** A map key goes through the export rules of a string value at a framed site that need no context: a whole data URI or media
-     *  value, then the URL catalog and data URIs, known secrets, value shapes and the pair rule. A final key is then swept,
-     *  before the collision check. */
+     *  value, then the URL catalog and data URIs, known secrets and value shapes. A key is a name, so of the credential rule only the
+     *  shapes are read in it. */
     private String mapKey(String name) {
         String media = CATALOG.mediaString(name, "", false, false, Map.of(), true);
         if (media != null) return media;
         if (emit && name.indexOf('\\') >= 0) secrets.requireScanBudget(name.length());
-        if (CATALOG.wholeUrl(name)) return exportText(name, wholeUrl(name), true, false, true);
-        return exportText(name, scrubText(name, true, false, true), true, false, false);
+        List<EscapedSpellings.Edit> shapes = CredentialRule.shapes(name);
+        if (CATALOG.wholeUrl(name)) return exportText(name, wholeUrl(name, shapes), true, false, true);
+        return exportText(name, scrubText(name, true, false, true, shapes), true, false, false);
     }
     /**
-     * A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value shapes
-     * move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping only the
-     * placeholder spans still recorded. The skip never looks at placeholder text, and an omission span shields nothing. The overlap
-     * union then closes the runs of overlapping raw registered-secret occurrences of the value (no joined edits, no escaped read); a
-     * run that meets a rewrite the catalog does not record by position makes the whole value the placeholder.
+     * A whole URL value at a framed site: the catalog pass, known secrets and value shapes, each recorded by position. The overlap union
+     * then closes the runs of overlapping raw registered-secret occurrences of the value (no joined edits, no escaped read); a run that
+     * meets a rewrite the catalog does not record by position makes the whole value the placeholder. The edits of the credential rule,
+     * read on the original value, are joined last.
      */
-    private String wholeUrl(String text) {
+    private String wholeUrl(String text, List<EscapedSpellings.Edit> rule) {
         List<int[]> runs = overlapRuns(text, null);
         PrivacyCatalog.Framed framed = CATALOG.framedUrl(text);
-        String preSecret = framed.text.toString();
-        List<int[]> rawSpans = readable(preSecret) ? secrets.rawRuns(preSecret) : List.of();
-        List<EscapedSpellings.Edit> prePairs = List.of();
-        if (!rawSpans.isEmpty() && CredentialPairs.active()) {
-            int count = 0;
-            for (int[] span : framed.spans) if (span[2] == 0) count++;
-            int[] starts = new int[count], ends = new int[count];
-            int k = 0;
-            for (int[] span : framed.spans) if (span[2] == 0) { starts[k] = span[0]; ends[k++] = span[1]; }
-            List<EscapedSpellings.Edit> pp = new ArrayList<>();
-            CredentialPairs.redactCredentialPairs(preSecret, starts, ends, pp);
-            prePairs = CredentialPairs.separatorTouchedPairs(preSecret, pp, rawSpans, false);
+        List<EscapedSpellings.Step> steps = runs.isEmpty() && rule.isEmpty() ? null : new ArrayList<>();
+        if (steps != null) {
+            String written = framed.text.toString();
+            List<PrivacyCatalog.Rewritten> rewrite = written.equals(text) ? List.of() : List.of(new PrivacyCatalog.Rewritten(0, text.length(), true, written));
+            steps.add(EscapedSpellings.catalogStep(text, rewrite, written));
         }
-        boolean track = !runs.isEmpty() || !prePairs.isEmpty();
-        List<EscapedSpellings.Step> steps = track ? new ArrayList<>() : null;
-        if (!runs.isEmpty()) {
-            List<PrivacyCatalog.Rewritten> rewrite = preSecret.equals(text) ? List.of() : List.of(new PrivacyCatalog.Rewritten(0, text.length(), true, preSecret));
-            steps.add(EscapedSpellings.catalogStep(text, rewrite, preSecret));
-        }
-        int pairStepStart = steps == null ? 0 : steps.size();
         if (!secrets.scrub(framed, steps)) return "<redacted>";
         CATALOG.replaceValueShapes(framed, steps);
         String value = framed.text.toString();
-        if (CredentialPairs.active()) {
-            int count = 0;
-            for (int[] span : framed.spans) if (span[2] == 0) count++;
-            int[] starts = new int[count], ends = new int[count];
-            int k = 0;
-            for (int[] span : framed.spans) if (span[2] == 0) { starts[k] = span[0]; ends[k++] = span[1]; }
-            List<EscapedSpellings.Edit> pairs = steps == null ? null : new ArrayList<>();
-            String before = value;
-            value = CredentialPairs.redactCredentialPairs(value, starts, ends, pairs);
-            if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
-        }
-        if (steps == null) return value;
-        List<EscapedSpellings.Edit> closeWrites = new ArrayList<>();
-        String beforeClose = value;
-        value = EscapedSpellings.close(value, runs, steps, closeWrites);
-        if (!closeWrites.isEmpty()) steps.add(new EscapedSpellings.Step(beforeClose, closeWrites, value));
-        if (!prePairs.isEmpty()) value = EscapedSpellings.closePairEdits(value, prePairs, steps, pairStepStart, null, null);
-        return value;
+        return steps == null ? value : EscapedSpellings.join(EscapedSpellings.close(value, runs, steps), rule, steps);
     }
     /**
      * A text value or map key that is not a whole URL value, in the shared reference's order: the joined edits (not for a JSON
-     * document), the URL and data URI catalog, registered secrets (longest first), the catalog's credential value shapes, and the
-     * credential pair rule (not for a JSON document, whose leaves went through it on their own). Each step runs on exactly the text it
-     * read before; when the text holds a run of overlapping registered-secret occurrences, each step also records its edits, and the
-     * overlap union is written after the last step ({@link EscapedSpellings#close}).
+     * document), the URL and data URI catalog, registered secrets (longest first) and the catalog's credential value shapes. Each step
+     * runs on exactly the text it read before; when the text holds a run of overlapping registered-secret occurrences, each step also
+     * records its edits, and the overlap union is written after the last step ({@link EscapedSpellings#close}). {@code rule}, the edits of
+     * the credential rule on {@code source}, is joined last, so no step hides from it the name in front of a value.
      */
-    private String scrubText(String source, boolean framed, boolean structured, boolean key) {
+    private String scrubText(String source, boolean framed, boolean structured, boolean key, List<EscapedSpellings.Edit> rule) {
         String value = source;
         List<EscapedSpellings.Edit> joined = List.of();
         EscapedSpellings view = null;
@@ -362,73 +362,22 @@ final class WirePrivacy {
             // read is charged to the text budget once, before the view is built.
             chargeEscaped(source.length(), 0);
             view = new EscapedSpellings(source, null, documents(source, key));
+            if (!rule.isEmpty()) rule = view.widen(rule, secrets);
             joined = EscapedSpellings.joined(secrets, source, view);
             value = EscapedSpellings.apply(source, joined);
         }
         List<int[]> runs = overlapRuns(source, view);
-        List<EscapedSpellings.Edit> joinedPairs = List.of();
-        if (!structured && !joined.isEmpty() && CredentialPairs.active()) {
-            List<int[]> uSpans = new ArrayList<>();
-            CATALOG.urlTokens(source, (start, end, tokenEnd) -> uSpans.add(new int[]{start, end}));
-            int[] uStarts = new int[uSpans.size()], uEnds = new int[uSpans.size()];
-            for (int idx = 0; idx < uSpans.size(); idx++) { uStarts[idx] = uSpans.get(idx)[0]; uEnds[idx] = uSpans.get(idx)[1]; }
-            List<EscapedSpellings.Edit> jp = new ArrayList<>();
-            CredentialPairs.redactCredentialPairs(source, uStarts, uEnds, jp);
-            List<int[]> jSpans = new ArrayList<>(joined.size());
-            for (EscapedSpellings.Edit je : joined) jSpans.add(new int[]{je.start(), je.end()});
-            joinedPairs = CredentialPairs.separatorTouchedPairs(source, jp, jSpans, false);
-        }
-        boolean recordAll = !runs.isEmpty() || !joinedPairs.isEmpty();
-        List<EscapedSpellings.Step> steps = recordAll ? new ArrayList<>() : null;
+        List<EscapedSpellings.Step> steps = runs.isEmpty() && rule.isEmpty() ? null : new ArrayList<>();
         if (steps != null) steps.add(new EscapedSpellings.Step(source, joined, value));
         List<PrivacyCatalog.Rewritten> written = steps == null ? null : new ArrayList<>();
         String before = value;
         value = CATALOG.text(value, framed, written);
         if (steps != null) steps.add(EscapedSpellings.catalogStep(before, written, value));
         before = value;
-        List<int[]> rawSpans = readable(before) ? secrets.rawRuns(before) : List.of();
-        List<EscapedSpellings.Edit> prePairs = List.of();
-        List<EscapedSpellings.Edit> preSweep = List.of();
-        if (!structured && !rawSpans.isEmpty() && CredentialPairs.active()) {
-            List<EscapedSpellings.Edit> pp = new ArrayList<>();
-            CredentialPairs.redactCredentialPairs(before, null, null, pp);
-            prePairs = CredentialPairs.separatorTouchedPairs(before, pp, rawSpans, false);
-            if (before.indexOf('\\') >= 0) {
-                preSweep = CredentialPairs.separatorTouchedPairs(before, CredentialPairs.sweepEditsList(before), rawSpans, true);
-            }
-        }
-        if (steps == null && (!prePairs.isEmpty() || !preSweep.isEmpty())) steps = new ArrayList<>();
-        int pairStepStart = steps == null ? 0 : steps.size();
         value = secrets.scrub(value);
-        if (steps != null) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(rawSpans), value));
+        if (steps != null) steps.add(new EscapedSpellings.Step(before, readable(before) ? EscapedSpellings.placeholders(secrets.rawRuns(before)) : List.of(), value));
         value = steps == null ? CATALOG.scrubValueShapes(value) : CATALOG.scrubValueShapes(value, steps);
-        if (!structured && CredentialPairs.active()) {
-            List<EscapedSpellings.Edit> pairs = steps == null ? null : new ArrayList<>();
-            before = value;
-            value = CredentialPairs.redactCredentialPairs(value, null, null, pairs);
-            if (steps != null) steps.add(new EscapedSpellings.Step(before, pairs, value));
-        }
-        if (steps == null) return value;
-        List<EscapedSpellings.Edit> closeWrites = new ArrayList<>();
-        before = value;
-        value = EscapedSpellings.close(value, runs, steps, closeWrites);
-        if (!closeWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, closeWrites, value));
-        if (!structured && !joinedPairs.isEmpty()) {
-            List<EscapedSpellings.Edit> jpWrites = new ArrayList<>();
-            before = value;
-            value = EscapedSpellings.closePairEdits(value, joinedPairs, steps, 0, null, jpWrites);
-            if (!jpWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, jpWrites, value));
-        }
-        if (!structured && !prePairs.isEmpty()) {
-            List<EscapedSpellings.Edit> ppWrites = new ArrayList<>();
-            before = value;
-            value = EscapedSpellings.closePairEdits(value, prePairs, steps, pairStepStart, null, ppWrites);
-            if (!ppWrites.isEmpty()) steps.add(new EscapedSpellings.Step(before, ppWrites, value));
-        }
-        if (!structured && !preSweep.isEmpty()) {
-            value = EscapedSpellings.closePairEdits(value, preSweep, steps, pairStepStart, CredentialPairs.sweepEditsList(value), null);
-        }
-        return value;
+        return steps == null ? value : EscapedSpellings.join(EscapedSpellings.close(value, runs, steps), rule, steps);
     }
     /** Whether a text is read for registered-secret occurrences: the snapshot holds a secret, and the text is within the raw scan
      *  budget (past it the raw pass writes the whole text as the placeholder). */
@@ -487,9 +436,9 @@ final class WirePrivacy {
         for (var entry : map.entrySet()) if (imageDiscriminator(entry.getKey(), entry.getValue())) return true;
         return false;
     }
-    /** S1 fallback for malformed/truncated diagnostic JSON. Every quoted token is visited once. */
-    private String fields(String text) {
-        StringBuilder result = null; int copied = 0;
+    /** S1 fallback for malformed/truncated diagnostic JSON. Every quoted token is visited once. Null: the text is hidden as a whole. */
+    private String fields(String text, List<EscapedSpellings.Step> steps) {
+        List<EscapedSpellings.Edit> edits = new ArrayList<>();
         for (int i = 0; i < text.length();) {
             if (text.charAt(i) != '"') { i++; continue; }
             int start = i, end = quotedEnd(text, i); i = end;
@@ -497,32 +446,29 @@ final class WirePrivacy {
             int colon = i; while (colon < text.length() && Character.isWhitespace(text.charAt(colon))) colon++;
             if (colon == text.length() || text.charAt(colon) != ':') { i = colon; continue; }
             Object decoded = WireCore.parse(text.substring(start, end)); String name = decoded instanceof String s ? s : "";
-            // A credential name spelled as it is read is left to the pair rule, which replaces its value to the end the shared spec
-            // gives it (a string to its closing quote, a JSON scalar, else the true end of the value); a name written with JSON
-            // escapes is not read by the pair rule, and its value is replaced here.
-            boolean credential = credentialKey(name) && !(end - start >= 2 && text.substring(start + 1, end - 1).equals(name));
             int value = colon + 1; while (value < text.length() && Character.isWhitespace(text.charAt(value))) value++;
             if (value == text.length()) break;
             i = value; char first = text.charAt(value); int last = value;
             if (first == '{' || first == '[') {
-                if (credential || hideImages && imageKey(name) || CATALOG.context(name, false, false, Map.of()).payload()) return "<redacted>";
+                if (credentialKey(name) || hideImages && imageKey(name) || CATALOG.context(name, false, false, Map.of()).payload()) return null;
                 continue;
             }
             if (first == '"') last = quotedEnd(text, value);
             else while (last < text.length() && ",}]\r\n".indexOf(text.charAt(last)) < 0) last++;
             String replacement = null; Object content = WireCore.parse(text.substring(value, last));
-            if (credential || hideImages && imageKey(name)) replacement = "<redacted>";
-            else if (credentialKey(name)) { i = last; continue; }
-            else if (hideImages && imageDiscriminator(name, content)) return "<redacted>";
+            if (credentialKey(name) || hideImages && imageKey(name)) replacement = "<redacted>";
+            else if (hideImages && imageDiscriminator(name, content)) return null;
             else if (content instanceof String s) replacement = CATALOG.mediaString(s, name, false, false, Map.of(), true);
             else if (CATALOG.context(name, false, false, Map.of()).payload()) replacement = "<redacted>";
-            if (replacement != null) {
-                if (result == null) result = new StringBuilder();
-                result.append(text, copied, value).append(WireCore.dump(replacement)); copied = last;
-            }
+            if (replacement != null) edits.add(new EscapedSpellings.Edit(value, last, WireCore.dump(replacement)));
             i = last;
         }
-        return result == null ? text : result.append(text, copied, text.length()).toString();
+        return step(text, edits, steps);
+    }
+    private static String step(String text, List<EscapedSpellings.Edit> edits, List<EscapedSpellings.Step> steps) {
+        String after = EscapedSpellings.apply(text, edits);
+        if (!after.equals(text)) steps.add(new EscapedSpellings.Step(text, edits, after));
+        return after;
     }
     private static int quotedEnd(String text, int start) {
         for (int i = start + 1; i < text.length(); i++) {
@@ -532,17 +478,21 @@ final class WirePrivacy {
         }
         return text.length();
     }
-    private String embedded(String text, int depth) {
-        StringBuilder result = new StringBuilder(); int[] copied = {0};
+    /** The JSON documents inside a text, each cleaned as a value. Null: the text is hidden as a whole. */
+    private String embedded(String text, int depth, List<EscapedSpellings.Step> steps) {
+        List<EscapedSpellings.Edit> edits = new ArrayList<>();
         if (!fragments(text, (start, end, fragment, json) -> {
             Object scrubbed;
             inner++;
-            try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, false, false, true); }
+            try { scrubbed = clean(json, "", depth + 1, Scope.EMPTY, false, false, true, false); }
             finally { inner--; }
             String sanitized = WireCore.dump(scrubbed);
-            if (!WireCore.dump(json).equals(sanitized)) { result.append(text, copied[0], start).append(sanitized); copied[0] = end; }
-        })) return "<redacted>";
-        return result.append(text, copied[0], text.length()).toString();
+            if (WireCore.dump(json).equals(sanitized)) return;
+            List<EscapedSpellings.Edit> own = inItsSpelling(fragment, sanitized);
+            if (own == null) edits.add(new EscapedSpellings.Edit(start, end, sanitized));
+            else for (EscapedSpellings.Edit edit : own) edits.add(new EscapedSpellings.Edit(start + edit.start(), start + edit.end(), edit.write()));
+        })) return null;
+        return step(text, edits, steps);
     }
     private interface Fragment { void accept(int start, int end, String source, Object parsed); }
     private static boolean fragments(String text, Fragment visitor) {

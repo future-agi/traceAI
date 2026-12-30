@@ -17,8 +17,7 @@ import java.util.*;
  * with a credential name is redacted), a known JDK value type shows its value, and every other object is its type placeholder.
  * Its {@code toString()} is never run. Parsing arbitrary text for credential values cannot be made complete, so text an
  * application object chose to print is not trusted. A plain {@code String} (an argument or a return value) keeps its text, with
- * known secrets and credential shapes replaced, and the value of every credential-named {@code name=value} pair replaced to the
- * end of the pair (see {@link CredentialPairs#redactCredentialPairs}).</li>
+ * known secrets, credential shapes and the values that the shared rule hides replaced (see {@link CredentialRule}).</li>
  * <li>A {@code java.util.Collections} wrapper (unmodifiable, synchronized, checked) is a type placeholder: what it wraps is
  * unknown, and it may be lazy or guarded by a lock that capture must not take.</li>
  * <li>{@code char[]} and {@code byte[]} are the placeholders {@code "<char[n]>"} and {@code "<byte[n]>"}: they are the
@@ -126,8 +125,6 @@ final class CapturedValue {
     private String text(String value) {
         long room = Math.max(maxChars - chars, 0);
         try {
-            // The order on every string path: known secrets, then the catalog's credential shapes, then the pair rule. A shape (a Basic or
-            // Bearer value, a key, a JWT) must be matched before the pair rule removes the word that anchors it.
             KnownSecrets.Snapshot snapshot = KnownSecrets.PROCESS.snapshot();
             if (value.length() <= room) { String clean = replaced(snapshot, value, value.length()); chars += clean.length(); return clean; }
             chars = maxChars;
@@ -156,7 +153,7 @@ final class CapturedValue {
     /** The margin the read window keeps past the cut and the reach. */
     private static final int READ_MARGIN = 1024;
 
-    /** The first {@code reach} characters with known secrets, credential shapes and credential-named pairs replaced, in that order. */
+    /** The first {@code reach} characters without their credentials. */
     private static String replaced(KnownSecrets.Snapshot snapshot, String value, int reach) {
         String head = reach == value.length() ? value : value.substring(0, reach);
         return CredentialPairs.scrub(snapshot, head);
@@ -229,7 +226,7 @@ final class CapturedValue {
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     if (n++ >= MAX_ITEMS || nodes > MAX_NODES || chars >= maxChars) { out.put(CUT, null); break; }
                     String shown = key(entry.getKey());
-                    out.put(shown, CredentialPairs.credentialName(shown) ? "<redacted>" : walk(entry.getValue(), depth + 1));
+                    out.put(shown, member(shown, entry.getValue(), map, depth));
                 }
                 return out;
             }
@@ -244,9 +241,15 @@ final class CapturedValue {
         } finally { path.remove(value); }
     }
 
+    /** The value of a Map entry or record component; {@code object} is what it belongs to, for the user name that may stand next to it. */
+    private Object member(String name, Object value, Map<?, ?> object, int depth) {
+        boolean hidden = CredentialPairs.credentialName(name) || CredentialRule.hides(name, value, false) || CredentialRule.hides(name, value, true) && CredentialRule.namesUser(object);
+        return hidden ? "<redacted>" : walk(value, depth + 1);
+    }
+
     /**
      * A map key. Only the boxed primitives, {@code String}, {@code UUID} and enums are shown, and none of them runs application code: a
-     * String key goes through the same pipeline as any text (known secrets, credential shapes, the pair rule), an enum shows its name.
+     * String key goes through the same pipeline as any text, an enum shows its name.
      * Every other key type, application types and other {@code java.*} types alike, is its type placeholder: no {@code toString},
      * {@code hashCode} or {@code equals} of the key runs.
      */
@@ -281,10 +284,12 @@ final class CapturedValue {
                 }
                 memo.components.put(value, values);
             }
+            Map<String, Object> components = new HashMap<>();
+            for (int i = 0; i < parts.length; i++) components.put(parts[i].getName(), values[i]);
             for (int i = 0; i < parts.length; i++) {
                 if (out.size() >= MAX_ITEMS || nodes > MAX_NODES || chars >= maxChars) { out.put(CUT, null); break; }
                 chars += parts[i].getName().length();
-                out.put(parts[i].getName(), values[i] instanceof Failed ? "<unavailable>" : CredentialPairs.credentialName(parts[i].getName()) ? "<redacted>" : walk(values[i], depth + 1));
+                out.put(parts[i].getName(), values[i] instanceof Failed ? "<unavailable>" : member(parts[i].getName(), values[i], components, depth));
             }
             return out;
         } catch (RuntimeException inaccessible) {

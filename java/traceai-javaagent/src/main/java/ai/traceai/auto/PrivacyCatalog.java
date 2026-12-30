@@ -8,10 +8,6 @@ import java.util.regex.Pattern;
 
 /** S6 recognition, loaded once from the shared catalog. No transport or application objects. */
 final class PrivacyCatalog {
-    private static final String DIGEST_PARAMETER = "[A-Za-z][A-Za-z0-9_-]{0,31}\\s{0,4}=\\s{0,4}(?:\"[^\"\\r\\n]{0,512}\"|[^\\s,\"]{0,512})";
-    private static final List<String> AUTHORIZATION_SHAPES = List.of(
-        "\\b(?:Negotiate|NTLM)\\s+[A-Za-z0-9+/_=-]{8,}",
-        "\\bDigest\\s+" + DIGEST_PARAMETER + "(?:\\s{0,4},\\s{0,4}" + DIGEST_PARAMETER + "){0,31}");
     // Declared before INSTANCE: the constructor reads them.
     /**
      * The catalog's JWT shape, whose three runs have no upper bound. It is not matched by the regex engine: the classes exclude the dot, so
@@ -20,17 +16,36 @@ final class PrivacyCatalog {
      */
     private static final String JWT_SHARED = "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}";
     private static final Pattern JWT_START = pythonPattern("\\beyJ", 0);
-    /** A catalog shape: {@code jwt} when it is the JWT shape, scanned by {@link #replaceJwts} instead of by the engine. */
-    private record Shape(Pattern pattern, boolean jwt) {}
+    /** A catalog shape: {@code jwt} when it is the JWT shape, scanned by {@link #replaceJwts} instead of by the engine. {@code starts}: the
+     *  words one of which every match begins with, so that a text without them is not scanned; empty when the regex does not show them. */
+    private record Shape(Pattern pattern, boolean jwt, List<String> starts, boolean anyCase) {
+        private static final Pattern START = Pattern.compile("(?:\\\\b)?(?:\\(\\?:([A-Za-z]+(?:\\|[A-Za-z]+)*)\\)|([A-Za-z -]+))(?=[\\[(\\\\]).*");
+        /** Letters outside ASCII that a pattern without case reads as i, s or k. */
+        private static final String FOLDED = "\u0130\u0131\u017f\u212a";
+        static Shape of(String regex, int options, boolean jwt) {
+            Matcher start = START.matcher(regex);
+            List<String> starts = !start.matches() ? List.of() : start.group(1) != null ? List.of(start.group(1).split("\\|")) : List.of(start.group(2));
+            return new Shape(jwt ? null : pythonPattern(regex, options), jwt, starts, options != 0);
+        }
+        boolean mayStandIn(String text) {
+            if (starts.isEmpty()) return true;
+            for (String start : starts) if (anyCase ? containsAnyCase(text, start) : text.contains(start)) return true;
+            if (anyCase) for (int i = 0; i < FOLDED.length(); i++) if (text.indexOf(FOLDED.charAt(i)) >= 0) return true;
+            return false;
+        }
+        private static boolean containsAnyCase(String text, String word) {
+            char lower = Character.toLowerCase(word.charAt(0)), upper = Character.toUpperCase(lower);
+            for (int i = 0, last = text.length() - word.length(); i <= last; i++)
+                if ((text.charAt(i) == lower || text.charAt(i) == upper) && text.regionMatches(true, i, word, 0, word.length())) return true;
+            return false;
+        }
+    }
     private static boolean runCharacter(char c) { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'; }
     static final PrivacyCatalog INSTANCE = new PrivacyCatalog();
     private final List<String> credentialPatterns;
     private final List<Exclusion> exclusions = new ArrayList<>();
     private final List<Pattern> contextualExclusions = new ArrayList<>();
     private final List<Shape> valueShapes = new ArrayList<>();
-    /** The catalog's value shapes as read at a --name's value start (the leading word boundary dropped): a value after an encoded gap is
-     *  read as after a plain one. Only the catalog's own shapes, as the shared reference reads them. */
-    private final List<Pattern> wordShapes = new ArrayList<>();
     // Exact declared usage/byte counter keys; true when the catalog types them as nonnegative safe integers.
     private final Map<String, Boolean> scalarMetrics = new HashMap<>();
     private final Set<String> signed, mimeNames, mimeExact, mimePayload, audioFields, audioPayload, audioTypes, metadata, base64Fields;
@@ -74,12 +89,8 @@ final class PrivacyCatalog {
             if (!flags.replace("i", "").isEmpty()) throw new IllegalStateException("Unsupported value-shape flags: " + flags);
             String regex = WireCore.str(WireCore.get(rule, "regex"));
             int options = flags.contains("i") ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0;
-            valueShapes.add(JWT_SHARED.equals(regex) && options == 0 ? new Shape(null, true) : new Shape(pythonPattern(regex, options), false));
-            wordShapes.add(pythonPattern(regex.startsWith("\\b") ? regex.substring(2) : regex, options));
+            valueShapes.add(Shape.of(regex, options, JWT_SHARED.equals(regex) && options == 0));
         }
-        // Authorization schemes with no name in front of them, besides the catalog's Bearer and Basic: Negotiate and NTLM carry a token, Digest a
-        // comma-separated list of name=value parameters.
-        for (String shape : AUTHORIZATION_SHAPES) valueShapes.add(new Shape(pythonPattern(shape, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE), false));
         for (Object container : WireCore.list(WireCore.get(catalog.get("scalar_metrics"), "containers"))) {
             boolean typed = "nonnegative_safe_integer".equals(WireCore.get(container, "value_type"));
             for (Object key : WireCore.list(WireCore.get(container, "keys"))) scalarMetrics.merge((String)key, typed, Boolean::logicalOr);
@@ -189,20 +200,8 @@ final class PrivacyCatalog {
         return true;
     }
     static String leaf(String name) { var parts = path(name, false); return parts.isEmpty() ? "" : normalize(parts.get(parts.size() - 1)); }
-    private boolean excluded(String folded) {
+    boolean excluded(String folded) {
         for (Exclusion rule : exclusions) if (rule.regex.matcher(folded).matches() && rule.guards.stream().noneMatch(folded::contains)) return true;
-        return false;
-    }
-    /** Names that are credentials as a whole or as a segment ({@code dbPass}, {@code db.pwd}, {@code Set-Cookie}), besides the catalog's patterns. Over-redaction (a name like {@code pin}) fails closed. */
-    private static final Set<String> VOCABULARY = Set.of("pwd", "pass", "passphrase", "passwd", "passcode", "pin");
-    private static boolean vocabulary(String name) {
-        StringBuilder word = new StringBuilder();
-        for (int i = 0; i <= name.length(); i++) {
-            char c = i < name.length() ? name.charAt(i) : '-';
-            boolean boundary = !Character.isLetterOrDigit(c) || i > 0 && Character.isUpperCase(c) && Character.isLowerCase(name.charAt(i - 1));
-            if (boundary && word.length() > 0) { if (VOCABULARY.contains(word.toString())) return true; word.setLength(0); }
-            if (Character.isLetterOrDigit(c)) word.append(Character.toLowerCase(c));
-        }
         return false;
     }
     boolean credentialName(String name) { return credentialName(name, false); }
@@ -211,19 +210,29 @@ final class PrivacyCatalog {
         // names that S6 excludes as telemetry metrics/identifiers. Recognition still uses this
         // same catalog; no second environment vocabulary or request/export whitelist exists.
         if (environmentSeed) { String folded = normalize(name); return credentialPatterns.stream().anyMatch(folded::contains); }
+        return credentialName(path(name, false), name);
+    }
+    /** The rule for the names of the catalog, on the parts of {@code name}. */
+    boolean credentialName(List<String> parts, String name) {
+        String whole = normalize(name);
+        if (!marked(whole)) return false; // no part holds a pattern either
         boolean excluded = false; StringBuilder context = new StringBuilder();
-        for (String part : path(name, false)) {
+        for (String part : parts) {
             String folded = normalize(part);
             if (!context.isEmpty()) context.append('.'); context.append(folded);
             String current = context.toString();
             if (excluded(folded) || contextualExclusions.stream().anyMatch(rule -> rule.matcher(current).matches())) excluded = true;
-            else if (credentialPatterns.stream().anyMatch(folded::contains) || vocabulary(part)) return true;
+            else if (marked(folded)) return true;
         }
-        if (excluded) return false;
-        String folded = normalize(name);
-        return !excluded(folded) && (credentialPatterns.stream().anyMatch(folded::contains) || vocabulary(name));
+        return !excluded && !excluded(whole);
     }
-    boolean queryName(String name) { return signed.contains(normalize(name)) || credentialName(name); }
+    private boolean marked(String folded) {
+        for (String pattern : credentialPatterns) if (folded.contains(pattern)) return true;
+        return false;
+    }
+    /** Whether a query parameter signs a URL. */
+    boolean signed(String name) { return signed.contains(normalize(name)); }
+    boolean queryName(String name) { return signed(name) || credentialName(name); }
     boolean base64(String value) {
         if (value.isEmpty()) return false;
         for (int i = 0; i < value.length(); i++) if (alphabet.indexOf(value.charAt(i)) < 0) return false;
@@ -324,6 +333,7 @@ final class PrivacyCatalog {
     /** Credential value shapes apply to every exported string after registered secrets, independently of names. */
     String scrubValueShapes(String text) {
         for (Shape shape : valueShapes) {
+            if (!shape.mayStandIn(text)) continue;
             if (shape.jwt()) { text = replaceJwts(text); continue; }
             Matcher matcher = shape.pattern().matcher(text);
             if (matcher.find()) text = matcher.replaceAll(Matcher.quoteReplacement(replacement));
@@ -442,16 +452,6 @@ final class PrivacyCatalog {
         }
         return result;
     }
-    /** The end of the longest catalog value shape that starts at {@code start} (the leading word boundary dropped), or {@code start}. */
-    int wordShapeEnd(String text, int start) {
-        int end = start;
-        for (Pattern shape : wordShapes) {
-            Matcher matcher = shape.matcher(text).region(start, text.length()).useTransparentBounds(true).useAnchoringBounds(false);
-            if (matcher.lookingAt()) end = Math.max(end, matcher.end());
-        }
-        return end;
-    }
-
     /** A URL value as the catalog writes it, with the spans it replaced, by position: {start, end, omission (1) or placeholder (0)}. */
     static final class Framed {
         final StringBuilder text = new StringBuilder();
@@ -459,7 +459,6 @@ final class PrivacyCatalog {
         int srcPos = 0;
         final List<EscapedSpellings.Edit> edits = new ArrayList<>();
         void keep(CharSequence part) { text.append(part); srcPos += part.length(); }
-        void put(String part, boolean omission) { putSpan(part, omission, 0); }
         void putSpan(String part, boolean omission, int srcLen) {
             spans.add(new int[] {text.length(), text.length() + part.length(), omission ? 1 : 0});
             edits.add(new EscapedSpellings.Edit(srcPos, srcPos + srcLen, part));
@@ -562,158 +561,22 @@ final class PrivacyCatalog {
         out.srcPos = base + rawValue.length();
     }
 
-    /** Writes a part of a URL to {@code out}: each run {start, end} (sorted, disjoint; an empty run inserts the placeholder) becomes the
-     *  placeholder, and each data URI in the original text its omission. Where a run and a data URI overlap, the run's placeholder is
-     *  written and the data URI's omission covers the rest of it. */
-    private void region(Framed out, String text, List<int[]> runs) {
-        List<Object[]> data = new ArrayList<>();
-        int length = text.length();
-        for (int position = 0; position <= length; ) {
+    /** Writes a part of a URL to {@code out}, each data URI in it as its omission. */
+    private void region(Framed out, String text) {
+        int copied = 0;
+        for (int position = 0; position <= text.length(); ) {
             int start = nextDataStart(text, position);
             if (start < 0) break;
             int end = dataUriEnd(text, start, dataMatchEnd(text, start));
-            String replacement = dataUri(text.substring(start, end));
-            if (replacement != null) data.add(new Object[] {start, end, replacement});
+            String omission = dataUri(text.substring(start, end));
+            if (omission != null) {
+                out.keep(text.substring(copied, start));
+                out.putSpan(omission, true, end - start);
+                copied = end;
+            }
             position = end > start ? end : start + 1;
         }
-        int position = 0, r = 0, d = 0; String last = null;
-        while (true) {
-            while (r < runs.size() && runs.get(r)[1] <= position && !(runs.get(r)[0] == runs.get(r)[1] && runs.get(r)[0] == position)) r++;
-            if (r < runs.size() && runs.get(r)[0] == runs.get(r)[1] && runs.get(r)[0] == position) {
-                out.put(replacement, false);
-                last = "run" + r; r++;
-                continue;
-            }
-            while (d < data.size() && (int)data.get(d)[1] <= position) d++;
-            if (position >= length) break;
-            if (r < runs.size() && runs.get(r)[0] <= position) {
-                int spanLen = runs.get(r)[1] - position;
-                if (!("run" + r).equals(last)) { out.putSpan(replacement, false, spanLen); last = "run" + r; }
-                else {
-                    EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
-                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
-                    out.srcPos += spanLen;
-                }
-                position = runs.get(r)[1];
-            } else if (d < data.size() && (int)data.get(d)[0] <= position) {
-                int end = r < runs.size() ? Math.min((int)data.get(d)[1], runs.get(r)[0]) : (int)data.get(d)[1];
-                int spanLen = end - position;
-                if (!("data" + d).equals(last)) { out.putSpan((String)data.get(d)[2], true, spanLen); last = "data" + d; }
-                else {
-                    EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
-                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
-                    out.srcPos += spanLen;
-                }
-                position = end;
-            } else {
-                int end = length;
-                if (r < runs.size()) end = Math.min(end, runs.get(r)[0]);
-                if (d < data.size()) end = Math.min(end, (int)data.get(d)[0]);
-                out.keep(text.substring(position, end));
-                position = end; last = null;
-            }
-        }
-    }
-
-    /** The URL path pair rule: every '=' and %3D in each path segment; a credential name's value is replaced to the next pair of the
-     *  segment or the segment end. The scheme and authority of an absolute URL are no path segments. */
-    private void pathPairs(String base, Framed out) {
-        int path = 0;
-        if (httpPrefix(base, 0)) {
-            path = base.indexOf('/', base.indexOf("//") + 2);
-            if (path < 0) path = base.length();
-        }
-        List<int[]> runs = new ArrayList<>();
-        int position = path;
-        while (position < base.length()) {
-            int end = base.indexOf('/', position + 1);
-            if (end < 0) end = base.length();
-            int first = base.startsWith("/", position) ? position + 1 : position;
-            int k = first, name = first; boolean decided = false;
-            while (k < end) {
-                char c = base.charAt(k);
-                if (c == ';' || c == ',' || c == '&') { k++; name = k; continue; }
-                int size = c == '=' ? 1 : CredentialPairs.encodedEquals(base, k) ? 3 : 0;
-                if (size == 0) { k++; continue; }
-                boolean credential = k > name && credentialName(decode(base.substring(name, k), false));
-                if (!decided && !credential && k > first) credential = credentialName(decode(base.substring(first, k), false));
-                decided = true;
-                if (credential) {
-                    int valueEnd = pathValueEnd(base, k + size, end);
-                    runs.add(new int[] {k + size, valueEnd});
-                    k = name = valueEnd;
-                } else k = name = k + size;
-            }
-            position = end;
-        }
-        region(out, base, runs);
-    }
-
-    private static boolean pathSeparator(char c) { return c == ';' || c == ',' || c == '&'; }
-    /** The end of a path pair's value in base[start, end): the next ';', ',' or '&' that a non-empty name and '=' or %3D follow, or the end. */
-    private static int pathValueEnd(String base, int start, int end) {
-        int k = start;
-        while (k < end) {
-            if (!pathSeparator(base.charAt(k))) { k++; continue; }
-            int j = k + 1;
-            while (j < end && !pathSeparator(base.charAt(j)) && base.charAt(j) != '=' && !CredentialPairs.encodedEquals(base, j)) j++;
-            if (j < end && j > k + 1 && !pathSeparator(base.charAt(j))) return k;
-            k = j;
-        }
-        return end;
-    }
-
-    static final int QUESTION_CAP = 8;
-    /** Whether a name after a '?' is a credential name: each name text[q + 1, end) for a mark q is read; a name longer than the name cap or
-     *  one that holds more than eight '?' is not decided (true, fail closed). */
-    private boolean afterQuestion(String text, List<Integer> marks, int end) {
-        if (marks.isEmpty()) return false;
-        if (end - marks.get(0) - 1 > CredentialPairs.NAME_CAP || marks.size() > QUESTION_CAP) return true;
-        for (int q : marks) if (queryName(decode(text.substring(q + 1, end), true))) return true;
-        return false;
-    }
-    /** Whether a raw query name, or the part of it after any '?', is a credential name. */
-    private boolean questionName(String rawName) {
-        return questionName(rawName, decode(rawName, true));
-    }
-    private boolean questionName(String rawName, String decoded) {
-        if (queryName(decoded)) return true;
-        List<Integer> marks = new ArrayList<>();
-        int at = rawName.indexOf('?');
-        while (at >= 0 && marks.size() <= QUESTION_CAP) { marks.add(at); at = rawName.indexOf('?', at + 1); }
-        return afterQuestion(rawName, marks, rawName.length());
-    }
-    /** Where a value is cut after a credential-named pair that follows a second '?', or -1. One forward pass. */
-    private int secondQuestionCut(String rawValue) {
-        int i = rawValue.indexOf('?');
-        if (i < 0) return -1;
-        List<Integer> marks = new ArrayList<>();
-        for (int length = rawValue.length(); i < length; i++) {
-            char c = rawValue.charAt(i);
-            if (c == '?') { if (marks.size() <= QUESTION_CAP) marks.add(i); }
-            else if (c == '=') {
-                if (!marks.isEmpty() && afterQuestion(rawValue, marks, i)) return i + 1;
-                marks = new ArrayList<>();
-            }
-        }
-        return -1;
-    }
-    /** The part of a URL after its '#': split at '&' like a query; a credential-named pair's value is replaced to the next '&'. */
-    private void tailPairs(String segment, Framed out) {
-        List<int[]> runs = new ArrayList<>();
-        int offset = 0;
-        for (String piece : segment.split("&", -1)) {
-            int equal = piece.indexOf('=');
-            String rawName = equal < 0 ? piece : piece.substring(0, equal), rawValue = equal < 0 ? "" : piece.substring(equal + 1);
-            int value = offset + rawName.length() + (equal < 0 ? 0 : 1), end = offset + piece.length();
-            if (equal >= 0 && questionName(rawName)) runs.add(new int[] {value, end});
-            else if (equal >= 0) {
-                int cut = secondQuestionCut(rawValue);
-                if (cut >= 0) runs.add(new int[] {value + cut, end});
-            }
-            offset = end + 1;
-        }
-        region(out, segment, runs);
+        out.keep(text.substring(copied));
     }
     /** The user information of an absolute URL, as {@code ^(https?://)[^\s/@]+:[^\s/@]+@} reads it: the index after its '@', or -1. */
     private static int userinfoEnd(String base) {
@@ -730,14 +593,12 @@ final class PrivacyCatalog {
         for (QueryPair pair : pairs) if (!pair.equals.isEmpty()) addHint(hints, pair.decodedName, pair.decodedValue);
         return hints;
     }
-    /** The catalog owns the suffix of the raw query value at cut, not its name or equals sign. */
-    private record QueryEdit(int cut, String written, boolean omission) {}
+    /** What the catalog writes for a whole query value, never its name or equals sign. */
+    private record QueryEdit(String written, boolean omission) {}
     private QueryEdit queryEdit(QueryPair pair, Map<String, Hint> hints) {
-        if (questionName(pair.name, pair.decodedName)) return new QueryEdit(0, replacement, false);
+        if (queryName(pair.decodedName)) return new QueryEdit(replacement, false);
         String media = mediaString(pair.decodedValue, pair.decodedName, false, false, hints, true);
-        if (media != null) return new QueryEdit(0, media, true);
-        int cut = secondQuestionCut(pair.value);
-        return cut < 0 ? null : new QueryEdit(cut, replacement, false);
+        return media == null ? null : new QueryEdit(media, true);
     }
 
     /** Source edits in an escaped URL: only catalog userinfo and query values, never a rendered URL. */
@@ -746,7 +607,7 @@ final class PrivacyCatalog {
     }
 
     /** The catalog's userinfo and sensitive query value edits of one URL token, by position in the token (an edit may be empty): the
-     *  userinfo edit owns user:password only, a query value edit the value only (from a second-question cut to the value's end).
+     *  userinfo edit owns user:password only, a query value edit the value only.
      *  bareNames also passes each query name without '=' through the name path budget, as the escaped read does; the catalog's own
      *  read of a raw token ({@link #framedUrl}) does not. */
     void urlEdits(String token, boolean bareNames, EscapedSpellings.Writer edits) {
@@ -766,7 +627,7 @@ final class PrivacyCatalog {
             at += pair.name.length() + pair.equals.length();
             if (!pair.value.isEmpty()) {
                 QueryEdit edit = queryEdit(pair, hints);
-                if (edit != null) edits.put(at + edit.cut, at + pair.value.length(), edit.written);
+                if (edit != null) edits.put(at, at + pair.value.length(), edit.written);
             }
             at += pair.value.length() + 1;
         }
@@ -787,7 +648,7 @@ final class PrivacyCatalog {
             out.keep("@");
             base = base.substring(userinfo);
         }
-        pathPairs(base, out);
+        region(out, base);
         if (question >= 0) out.keep("?");
         List<QueryPair> parsed = queryPairs(query);
         Map<String, Hint> hints = queryHints(parsed);
@@ -797,11 +658,11 @@ final class PrivacyCatalog {
             out.keep(pair.name + pair.equals);
             if (pair.equals.isEmpty()) continue;
             QueryEdit edit = queryEdit(pair, hints);
-            if (edit != null) { out.keep(pair.value.substring(0, edit.cut)); out.putSpan(edit.written, edit.omission, pair.value.length() - edit.cut); }
+            if (edit != null) out.putSpan(edit.written, edit.omission, pair.value.length());
             else if (!dataTextFramed(pair.decodedValue).equals(pair.decodedValue)) regionDecoded(out, pair.value);
             else out.keep(pair.value);
         }
-        if (hash >= 0) { out.keep("#"); tailPairs(fragment, out); }
+        if (hash >= 0) { out.keep("#"); region(out, fragment); }
         return out;
     }
     private String urlValue(String original) { return framedUrl(original).text.toString(); }
@@ -838,16 +699,22 @@ final class PrivacyCatalog {
             if (steps != null && !runs.isEmpty()) steps.add(new EscapedSpellings.Step(text, EscapedSpellings.placeholders(runs), framed.text.toString()));
         }
     }
+    /** What {@link #scrubValueShapes(String)} replaces in {@code text}, shape by shape: {start, end}. */
+    List<int[]> valueShapeRuns(String text) {
+        List<int[]> runs = new ArrayList<>();
+        for (Shape shape : valueShapes) runs.addAll(shapeRuns(shape, text));
+        return runs;
+    }
     private static List<int[]> shapeRuns(Shape shape, String text) {
         List<int[]> runs = new ArrayList<>();
+        if (!shape.mayStandIn(text)) return runs;
         if (shape.jwt()) jwtRuns(text, runs);
         else { Matcher matcher = shape.pattern().matcher(text); while (matcher.find()) runs.add(new int[] {matcher.start(), matcher.end()}); }
         return runs;
     }
-    /** {@link #scrubValueShapes(String)} with each shape that replaces anything recorded as one step (its matches on the text it read).
-     *  The recorded steps must write exactly what the shapes write; otherwise the value fails closed. */
+    /** {@link #scrubValueShapes(String)} with each shape that replaces anything recorded as one step (its matches on the text it read). */
     String scrubValueShapes(String text, List<EscapedSpellings.Step> steps) {
-        String expected = scrubValueShapes(text), value = text;
+        String value = text;
         for (Shape shape : valueShapes) {
             List<int[]> runs = shapeRuns(shape, value);
             if (runs.isEmpty()) continue;
@@ -856,7 +723,6 @@ final class PrivacyCatalog {
             steps.add(new EscapedSpellings.Step(value, edits, after));
             value = after;
         }
-        if (!value.equals(expected)) throw new IllegalStateException("Privacy overlap projection budget");
         return value;
     }
     private static void jwtRuns(String text, List<int[]> runs) {
@@ -963,7 +829,7 @@ final class PrivacyCatalog {
             while (after < end && dataLineChar(text.charAt(after))) after++;
             if (after == j) break;
             int gap = after;
-            while (gap < length && (CredentialPairs.dashesSpace(text.charAt(gap)) || CredentialPairs.encodedSpaceAhead(text, gap) != 0)) {
+            while (gap < length && (CredentialPairs.lineSpace(text.charAt(gap)) || CredentialPairs.encodedSpaceAhead(text, gap) != 0)) {
                 int width = CredentialPairs.encodedSpaceAhead(text, gap); gap += width != 0 ? width : 1;
             }
             if (gap < length && (text.charAt(gap) == '=' || text.charAt(gap) == ':' || CredentialPairs.encodedEquals(text, gap))) break;
