@@ -39,9 +39,19 @@ def test_json_content_keeps_its_text_and_loses_its_images(config, form, image):
 
 
 @pytest.mark.parametrize("image", [DATA, URL], ids=["data", "url"])
+@pytest.mark.parametrize("form", sorted(PARTS))
+def test_content_written_with_str_keeps_its_text_and_loses_its_images(config, form, image):
+    recorded = config.mask(CONTENT, str([TEXT, PARTS[form](image)]))
+    assert image not in recorded
+    assert TEXT["text"] in recorded
+
+
+@pytest.mark.parametrize("image", [DATA, URL], ids=["data", "url"])
 @pytest.mark.parametrize("form", ["openai", "responses", "anthropic", "gemini"])
-def test_content_written_with_str_is_redacted(config, form, image):
-    assert config.mask(CONTENT, str([TEXT, PARTS[form](image)])) == REDACTED_VALUE
+def test_content_that_cannot_be_read_is_redacted(config, form, image):
+    cut = str([PARTS[form](image), TEXT])[:-4]
+    with_repr = f"[{PARTS[form](image)}, <object at 0x1>]"
+    assert config.mask(CONTENT, cut) == config.mask(CONTENT, with_repr) == REDACTED_VALUE
 
 
 @pytest.mark.parametrize("sequence", [list, tuple])

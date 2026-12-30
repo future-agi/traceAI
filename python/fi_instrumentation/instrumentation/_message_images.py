@@ -4,6 +4,7 @@ Some instrumentation packages write a list of content parts as it is, as JSON or
 into the content attribute of a message. The TypeScript SDK does the same in ``messageRedaction.ts``.
 """
 
+import ast
 import json
 import re
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 _IMAGE_TYPES = frozenset({"image", "image_url", "input_image"})
 _MIME_KEYS = ("mime_type", "mimeType", "media_type", "mediaType")
 _DATA_URL = re.compile(r"data:image/[^\s\"'<>)\\]*", re.IGNORECASE)
-# Content parts in a string that is not JSON.
+# Content parts in a string that cannot be read, such as one with an object's repr or a cut end.
 _SERIALIZED_IMAGE = re.compile(
     r"""['"](?:image_url|input_image)['"]|['"]type['"]\s*:\s*['"]image['"]|['"]image/[a-z+.-]+['"]""",
     re.IGNORECASE,
@@ -24,18 +25,19 @@ def without_images(value: Any, marker: str) -> Any:
         return _redacted(value, marker)
     if not isinstance(value, str) or "image" not in value.lower():
         return value
-    try:
-        content = json.loads(value)
-    except (ValueError, RecursionError):
-        content = None
-    if isinstance(content, (dict, list)):
-        try:
-            return json.dumps(_redacted(content, marker), ensure_ascii=False)
-        except (ValueError, RecursionError):
-            return marker
+    if value.lstrip()[:1] in ("[", "{", "("):
+        for read, write in ((json.loads, _to_json), (ast.literal_eval, str)):
+            try:
+                return write(_redacted(read(value), marker))
+            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                continue
     if _SERIALIZED_IMAGE.search(value):
         return marker
     return _DATA_URL.sub(marker, value)
+
+
+def _to_json(content: Any) -> str:
+    return json.dumps(content, ensure_ascii=False)
 
 
 def _redacted(content: Any, marker: str) -> Any:
