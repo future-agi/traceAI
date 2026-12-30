@@ -95,7 +95,7 @@ async function command(c: AdapterContext, args: string[]): Promise<string> {
     const result = await exec("pi", args, {
       env,
       cwd: c.projectDir,
-      timeout: args[0] === "--version" ? 5000 : 120000,
+      timeout: args[0] === "--version" ? 15000 : 120000,
       maxBuffer: 256 * 1024,
     });
     return result.stdout;

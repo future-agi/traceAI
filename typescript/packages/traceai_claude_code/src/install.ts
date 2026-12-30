@@ -77,7 +77,7 @@ export async function detectClaude(): Promise<{
 }> {
   try {
     const { stdout } = await exec("claude", ["--version"], {
-      timeout: 5000,
+      timeout: 15000,
       maxBuffer: 4096,
     });
     const version = /^(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
@@ -338,6 +338,7 @@ export const claudeAdapter: CoreAdapter = {
   version: VERSION,
   requiresWorker: false,
   diagnostics: {
+    UNQUALIFIED_TRANSCRIPT_SCHEMA: "Use Claude Code 2.x.",
     HOST_HOOKS_DISABLED:
       "Claude Code disableAllHooks is enabled. Review that host setting and re-enable hooks to resume tracing; setup does not change it.",
   },

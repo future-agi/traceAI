@@ -394,10 +394,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       );
     if (result.configured && !result.registered && !opts.configureOnly && !json)
       stderr.write(
-        p.agent === "antigravity"
-          ? `Registration: ${result.code}. ${result.diagnostics?.map(d => d.action).join(" ") || "Configuration alone is not an installed integration."}\n`
-          : `Registration: ${adapterRelease(p.agent)!.reason}. Configuration alone is not an installed integration.\n`,
+        `Registration: ${result.code}. ${result.diagnostics?.map(d => d.action).join(" ") || "Configuration alone is not an installed integration."}\n`,
       );
+    if (result.inspection?.recovery && !json)
+      stderr.write(`Next step: ${result.inspection.recovery}\n`);
     return (result.registered && result.trust !== "required" && result.code !== "TRUST_REQUIRED") ||
       (opts.configureOnly && result.configured)
       ? 0

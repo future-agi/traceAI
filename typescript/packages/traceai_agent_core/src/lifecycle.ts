@@ -111,6 +111,16 @@ const knownDiagnostics: Readonly<Record<string, string>> = {
   HOOK_RUNTIME_MISSING: "Run update to restore the owned hook runtime.",
   HOOK_RUNTIME_CHANGED:
     "Review the runtime changes and run update to repair the integration.",
+  UNSAFE_DIRECTORY:
+    "A folder on the path of the settings is a symbolic link or not a folder. Use a real folder, then run setup again.",
+  UNSAFE_DIRECTORY_MODE:
+    "Other users can write to a folder on the path of the settings. Remove that permission, then run setup again.",
+  UNSAFE_FILE:
+    "A settings file is a link, is too large (over 64 KiB), or other users have access to it. Use a smaller regular file that only you can write, then run setup again.",
+  UNSAFE_FILE_OWNER:
+    "A settings file belongs to another user. Make it yours, then run setup again.",
+  INVALID_CONFIG_JSON:
+    "A settings file is not valid JSON. Correct it, then run setup again.",
 };
 function adapterDiagnostics(
   adapter: CoreAdapter | undefined,
@@ -129,6 +139,21 @@ function adapterDiagnostics(
       : [],
   );
 }
+/** Every rejected host names its reason, also when the adapter has no text for it. */
+function unsupportedHost(
+  adapter: CoreAdapter,
+  reason: string | undefined,
+): AdapterDiagnostic[] {
+  const known = adapterDiagnostics(adapter, reason);
+  if (known.length || !reason || !/^[A-Z][A-Z0-9_]{0,80}$/.test(reason))
+    return known;
+  const step = reason.endsWith("_NOT_FOUND")
+    ? "Install the agent and make sure its command is on PATH"
+    : /VERSION|_OR_NEWER_/.test(reason)
+      ? "Install a supported version of the agent"
+      : "Check the requirements in the README of this integration";
+  return [{ code: reason, action: `${step}, then run setup again.` }];
+}
 const inspectionCodes = new Set(
   "AUGMENT_REGISTRATION_NEEDS_ATTENTION CLOUD_ENVIRONMENT_NOT_PREPARED CURSOR_IDE_SHARED_HOOKS_RETAINED DEVIN_SIGN_IN_AND_NATIVE_PLUGIN_TRUST_REQUIRED DEVIN_SIGN_IN_TRUST_OR_POLICY_REQUIRED ENABLE_PLUGIN_IN_AGY EXISTING_PLUGIN_REQUIRES_MANUAL_UPDATE_OR_ENABLE GUI_ACTIVATION_NOT_QUALIFIED HOOK_MODIFIED_PRESERVED HOOK_REMOVED_SHARED_PROFILE_RETAINED INSTALLED_CONTENT_MISMATCH KIRO_IDE_PROJECT_DIRECTORY_REQUIRED NATIVE_PLUGIN_NOT_VERIFIED NATIVE_SOURCE_VERIFICATION_REQUIRED_BEFORE_REMOVAL NODE_INTERPRETER_MISSING NOT_INSTALLED NOT_OWNED_OR_CHANGED_REMOVE_WITH_OMP NOT_OWNED_REMOVE_WITH_PI NOT_REGISTERED NO_OWNED_GUI_REGISTRATION NO_OWNED_REGISTRATION OWNERSHIP_CHANGED_NOT_REMOVED OWNERSHIP_REVIEW_REQUIRED PLUGIN_MODIFIED PROFILE_RETAINED PROJECT_HOOKS_MISSING PROJECT_PLUGIN_INSTALL_UNQUALIFIED REGISTRATION_CHANGED REMOVE_DUPLICATE_FUTUREAGI_HOOKS REMOVE_LEGACY_FUTUREAGI_HOOKS RUNTIME_MODIFIED_OR_OUTDATED SETUP_REQUIRED UNEXPECTED_INSTALL_LOCATION UNINSTALLED UNOWNED_PLUGIN_CONFLICT UNOWNED_PLUGIN_PRESERVED USER_PLUGIN_REQUIRED_USE_PROJECT_CONFIG_OVERRIDE USE_USER_HOOKS_AND_PROJECT_CONFIG_OVERRIDE".split(
     " ",
@@ -140,10 +165,7 @@ function safeInspection(
 ): AdapterInspection {
   const allowed = adapterDiagnostics(adapter, inspection.detail);
   const detail =
-    allowed.length ||
-    (!adapter?.diagnostics &&
-      !adapter?.setupErrors &&
-      inspectionCodes.has(inspection.detail ?? ""))
+    allowed.length || inspectionCodes.has(inspection.detail ?? "")
       ? inspection.detail
       : undefined;
   return { ...inspection, detail };
@@ -481,7 +503,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
         configured: true,
         registered: false,
         code: "UNSUPPORTED_HOST_VERSION",
-        diagnostics: adapterDiagnostics(options.adapter, detected.reason),
+        diagnostics: unsupportedHost(options.adapter, detected.reason),
         inspection: safeInspection(options.adapter, {
           registered: false,
           hostVersion: detected.version,
@@ -540,9 +562,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
       ),
     };
   } catch (error) {
+    // Protected files are opened without following links, which fails with ELOOP.
+    const linked = (error as NodeJS.ErrnoException)?.code === "ELOOP";
     const diagnostics = adapterDiagnostics(
       options.adapter,
-      error instanceof Error ? error.message : undefined,
+      linked ? "UNSAFE_FILE" : error instanceof Error ? error.message : undefined,
     );
     return {
       configured: true,

@@ -520,6 +520,29 @@ for (const accepted of [true, false]) test(`masked saved-key recovery: replaceme
   assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
 });
 
+test('setup prints the next step when the host still needs an approval', async t => {
+  const f = await fixture(t);
+  const server = http.createServer((q, r) => {
+    q.resume(); q.on('end', () => { r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const bin = path.join(f.home, 'bin'); await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, 'hermes'),
+    '#!/bin/sh\ncase "$*" in *--help*) echo "--enable --json";; *--version*) echo "Hermes 1.0.0";; *list*) echo "[]";; esac\n', { mode: 0o755 });
+  const vars = {
+    PATH: `${bin}:${process.env.PATH}`, HERMES_HOME: path.join(f.home, '.hermes'),
+    FI_API_KEY: 'synthetic-api', FI_SECRET_KEY: 'synthetic-secret',
+    FI_OTLP_ENDPOINT: `http://127.0.0.1:${server.address().port}/tracer/v1/traces`,
+  };
+  const setup = await f.run(['setup', 'hermes', '--project', 'coding-agents'], vars);
+  assert.equal(setup.code, 2);
+  assert.match(setup.stderr, /^Registration: TRUST_REQUIRED\./m);
+  assert.match(setup.stderr, /^Next step: Run npx @traceai\/agents setup hermes in a terminal/m);
+  const status = await f.run(['status', 'hermes', '--json'], vars);
+  assert.match(JSON.parse(status.stdout).recovery, /setup hermes in a terminal/);
+});
+
 test('setup honors FI_TRACES_URL when FI_OTLP_ENDPOINT is unset', async t => {
   const f = await fixture(t);
   let hits = 0;

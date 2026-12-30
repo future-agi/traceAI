@@ -304,6 +304,72 @@ test("failed installation reports NOT REGISTERED, retry is idempotent, status ne
     "required",
   );
 });
+test("a rejected host names its reason and what to do, with or without adapter text", async (t) => {
+  const f = await fixture(t);
+  const rejected = (reason, setupErrors) =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        setupErrors,
+        detect: async () => ({ supported: false, reason }),
+      },
+    });
+  const missing = await rejected("PI_NOT_FOUND");
+  assert.equal(missing.code, "UNSUPPORTED_HOST_VERSION");
+  assert.equal(missing.diagnostics[0].code, "PI_NOT_FOUND");
+  assert.match(missing.diagnostics[0].action, /on PATH/);
+  const old = await rejected("PI_VERSION_UNSUPPORTED");
+  assert.match(old.diagnostics[0].action, /supported version/);
+  const system = await rejected("UNSUPPORTED_PLATFORM");
+  assert.match(system.diagnostics[0].action, /requirements/);
+  const known = await rejected("PI_NOT_FOUND", { PI_NOT_FOUND: "Install Pi." });
+  assert.deepEqual(known.diagnostics, [
+    { code: "PI_NOT_FOUND", action: "Install Pi." },
+  ]);
+  const raw = await rejected("spawn /home/person/bin/pi ENOENT");
+  assert.deepEqual(raw.diagnostics, []);
+});
+test("the texts of an adapter do not hide the shared reasons in setup and status", async (t) => {
+  const f = await fixture(t);
+  const found = { registered: false, detail: "PLUGIN_MODIFIED" };
+  const adapter = {
+    id: "pi",
+    version: "0.1.0",
+    diagnostics: { PI_VERSION_UNSUPPORTED: "Update Pi." },
+    detect: async () => ({ supported: true, version: "test" }),
+    install: async () => found,
+    inspect: async () => found,
+  };
+  const result = await f.setup({ configureOnly: false, adapter });
+  assert.equal(result.detail, "PLUGIN_MODIFIED");
+  assert.equal((await c.inspectStatus({ ...f.options, adapter })).detail, "PLUGIN_MODIFIED");
+  found.detail = "/home/person/private text";
+  assert.equal((await f.setup({ configureOnly: false, adapter })).detail, undefined);
+});
+test("setup says why it refuses the settings of a host", async (t) => {
+  const f = await fixture(t);
+  const settings = path.join(f.home, "settings.json");
+  const install = () =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        detect: async () => ({ supported: true, version: "test" }),
+        install: async () => c.readJson(settings, false),
+      },
+    });
+  await fs.writeFile(path.join(f.home, "target.json"), "{}", { mode: 0o600 });
+  await fs.symlink(path.join(f.home, "target.json"), settings);
+  const linked = await install();
+  assert.equal(linked.code, "UNSAFE_FILE");
+  assert.match(linked.detail, /regular file/);
+  await fs.unlink(settings);
+  await fs.writeFile(settings, "{ not json", { mode: 0o600 });
+  assert.equal((await install()).code, "INVALID_CONFIG_JSON");
+});
 test("disable needs no credentials and fences stale tracer queues before export", async (t) => {
   const f = await fixture(t);
   await f.setup();

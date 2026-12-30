@@ -11,7 +11,7 @@ export const TESTED_HOST_COMMIT = "90d6b98fd86d20981ee06ddd5b7d93e4320f26a4";
 function query(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
   return new Promise((ok, fail) => {
     execFile("hermes", args, { env, timeout: 30000, maxBuffer: 256 * 1024, encoding: "utf8" }, (error, stdout) => {
-      if (error) fail(new Error("HERMES_COMMAND_FAILED"));
+      if (error) fail(new Error(error.code === "ENOENT" ? "HERMES_NOT_FOUND" : "HERMES_COMMAND_FAILED"));
       else ok(stdout.replace(/\u001b\[[0-9;]*m/g, ""));
     });
   });
@@ -54,9 +54,10 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   const hostVersion = (await query(["--version"], environment(context))).split("\n")[0].slice(0, 160);
   const ready = rows.length === 1 && rows[0].status === "enabled" && rows[0].version === PYTHON_VERSION;
   return { registered: ready, hostVersion, duplicate: rows.length > 1, trust: ready ? "confirmed" : "required",
-    detail: ready ? "Native Python observer enabled. Restart an existing Hermes gateway when idle; new CLI clients reuse its launch environment. No Node runtime required."
+    detail: ready ? "Native Python observer enabled. Restart an existing Hermes gateway when idle; new CLI clients reuse its launch environment. No Node runtime required." : undefined,
+    recovery: ready ? undefined
       : rows.length ? "Check Hermes dependency consent, plugin version and enablement; run hermes plugins enable futureagi."
-      : "Native Future AGI plugin is not installed." };
+      : "Run npx @traceai/agents setup hermes in a terminal and accept the Hermes plugin prompt." };
 }
 interface Ownership { schemaVersion: 1; profiles: Record<string, { source: string; version: string; digest: string }> }
 function ownership(context: AdapterContext): string { return join(context.config.paths.configDir, "hermes-install.json"); }
@@ -76,6 +77,9 @@ async function pluginDigest(context: AdapterContext): Promise<string> {
 export function createHermesAdapter(nativeSource = NATIVE_SOURCE): CoreAdapter {
 return {
   id: "hermes", version: VERSION, requiresWorker: false,
+  diagnostics: {
+    HERMES_NATIVE_PLUGINS_REQUIRED: "Update Hermes to a version whose plugins command has install --enable and list --json.",
+  },
   async detect(context) {
     if (process.platform === "win32") return { supported: false, reason: "WINDOWS_ACL_UNSUPPORTED" };
     try {
@@ -96,7 +100,7 @@ return {
         ...old?.profiles, [dirname(context.config.paths.user)]: { source: nativeSource, version: PYTHON_VERSION, digest },
       } }));
     }
-    if (code !== 0) return { registered: false, trust: "required", detail: "Native installation did not complete. No consent was bypassed." };
+    if (code !== 0) return { registered: false, trust: "required", recovery: `Hermes did not finish the installation. Run hermes plugins install ${nativeSource} --enable, accept its prompt and run setup again.` };
     return inspect(context);
   },
   inspect,
