@@ -247,19 +247,27 @@ What each setting takes when it is the only one that is on (Python). "Absent" me
 | `hide_inputs` | `input.value`, tool definitions, request parameters, agent and tool descriptions. Absent: the input messages with their roles, tool calls and images | `input.value`, system instructions, tool definitions and descriptions, tool arguments, agent descriptions, invocation parameters, embedded text. Absent: the input messages and the content of message events |
 | `hide_input_messages` | `input.value`, embedded text. Absent: the input messages | as with `hide_inputs`, but agent descriptions and `gen_ai.tool.description` stay |
 | `hide_input_text` | `input.value`, the text in the input messages, embedded text. Roles, tool calls, images and tool definitions stay | as with `hide_input_messages`: a message list in one attribute cannot be divided |
-| `hide_input_images` | `input.value`. Absent: the images in the input messages; their text stays | `input.value`, and a message attribute that has an image. Attributes with text only stay. On LiveKit and Pipecat spans `input.value` stays too when it has no image |
+| `hide_input_images` | `input.value`. Absent: the images in the input messages; their text stays | `input.value`, and a message attribute that has an image. Attributes with text only stay. On LiveKit, Pipecat and Semantic Kernel spans `input.value` stays too when it has no image |
 | `hide_outputs` | `output.value`, the tool result. Absent: the output messages with their roles and tool calls | `output.value`, tool results. Absent: the output messages and the content of message events |
 | `hide_output_messages` | `output.value`. Absent: the output messages | as with `hide_outputs` |
 | `hide_output_text` | `output.value`, the text in the output messages. The role and the tool call with its name and arguments stay | as with `hide_outputs` |
 | `hide_error_details` | Absent: the status description, `exception.message`, `exception.stacktrace` | the same |
 | `hide_llm_invocation_parameters` | Absent: `gen_ai.request.parameters` | Absent: `llm.invocation_parameters` |
-| `hide_embedding_vectors` | Absent: the vectors | Absent: the vectors |
+| `hide_embedding_vectors` | Absent: the vectors | Absent: the vectors. Vectors in `output.value` stay (OpenInference OpenAI writes the whole answer there); add `hide_outputs` |
+
+Some names go with these settings on both kinds of spans:
+
+- `input.mime_type` is absent with `hide_inputs`, and `output.mime_type` with `hide_outputs`.
+- `llm.prompt_template.variables` and `gen_ai.prompt.template.variables` become `__REDACTED__` with each setting for the input and with `hide_input_images`, stop sequences with `hide_inputs`, and retrieved documents with `hide_outputs`.
+- What the user said is input, also where the speech-to-text span of LiveKit or Pipecat shows it as its output.
+
+More about the settings:
 
 - `hide_error_details` is on by itself with every setting for inputs or outputs except `hide_input_images`, unless you set it to `false`.
-- An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages` and AutoGen's `message`.
+- An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages`, the state of a LangGraph node before and after its run, and AutoGen's `message`.
 - An earlier answer is part of the input of the next model call. Hide both sides to keep it out of your traces.
 - A copy of a hidden attribute in the JSON of `metadata` is removed from it.
-- `register(trace_config=...)` with an instrumentor that has weaker settings gives the spans of the first column. A list of messages in one attribute is then absent with the text settings.
+- `register(trace_config=...)` with an instrumentor that has weaker settings gives the spans of the first column, and hides the names that only that package writes, for example `pydantic_ai.run.prompt`, `autogen.task.result` or `claude_agent.tool.input`. A list of messages in one attribute is then absent with the text settings. A message in parts (`gen_ai.input.messages.0.message.role`) follows the first column on every span.
 - What a library writes for its developer can stay: `llm.prompt_template.template` of OpenInference, and error text that a library puts into its output or message (LangChain, AutoGen) when only `hide_error_details` is on.
 
 `pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`.

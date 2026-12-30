@@ -39,6 +39,7 @@ _CONTENT = {
     "gen_ai.tool.definitions": _INPUT,
     "gen_ai.tool.call.arguments": _INPUT,
     "gen_ai.tool.call.result": _OUTPUT,
+    "gen_ai.tool.result": _OUTPUT,
     "gen_ai.retrieval.query": _INPUT,
     "gen_ai.retrieval.documents": _OUTPUT,
     "gen_ai.memory.query": _INPUT,
@@ -54,6 +55,9 @@ _CONTENT = {
     "llm.function_call": _OUTPUT,
     "llm.tools": _INPUT,
     "tool.description": _INPUT,
+    "tool.parameters": _INPUT,
+    "tool.arguments": _INPUT,
+    "tool.result": _OUTPUT,
     "llm.invocation_parameters": _INPUT,
     "input.documents": _INPUT,
     "output.documents": _OUTPUT,
@@ -64,6 +68,8 @@ _CONTENT = {
     "traceloop.entity.output": _OUTPUT,
     "traceloop.prompt.template_variables": _INPUT,
     "llm.request.functions": _INPUT,
+    "mcp.response.value": _OUTPUT,
+    "db.query.result.document": _OUTPUT,
     # Google ADK
     "gcp.vertex.agent.llm_request": _INPUT,
     "gcp.vertex.agent.llm_response": _OUTPUT,
@@ -104,8 +110,100 @@ _CONTENT = {
     "lk.sip.phoneNumber": _INPUT,
     "lk.rpc.payload": _INPUT,
     "lk.rpc.response": _OUTPUT,
-    # traceAI's voice exporters: the turns of a call
+    # traceAI's voice exporters: the turns of a call, and where its recording is
     "fi.conversation.transcript": _BOTH,
+    "conversation.transcript": _BOTH,
+    "livekit.recording.file_locations": _BOTH,
+    "livekit.recording.stream_locations": _BOTH,
+    # traceAI packages write these next to the shared names. They hide them from their own
+    # settings, so the names matter when the settings were given to register().
+    "ag2.human_input.prompt": _BOTH,
+    "ag2.human_input.response": _BOTH,
+    "ag2.code_execution.output": _OUTPUT,
+    "ag2.chats.summaries": _OUTPUT,
+    "agno.workflow.description": _INPUT,
+    "autogen.agent.description": _INPUT,
+    "autogen.agent.system_message": _INPUT,
+    "autogen.input.last_message": _INPUT,
+    "autogen.output.content": _OUTPUT,
+    "autogen.message.content": _BOTH,
+    "autogen.handoff.content": _BOTH,
+    "autogen.task.content": _INPUT,
+    "autogen.task.result": _OUTPUT,
+    "autogen.task.stop_reason": _OUTPUT,
+    "autogen.tool.args": _INPUT,
+    "autogen.tool.description": _INPUT,
+    "autogen.tool.result": _OUTPUT,
+    "autogen.code.content": _BOTH,
+    "autogen.code.output": _OUTPUT,
+    "claude_agent.prompt": _INPUT,
+    "claude_agent.system_prompt": _INPUT,
+    "claude_agent.message.content": _OUTPUT,
+    "claude_agent.tool.input": _INPUT,
+    "claude_agent.tool.output": _OUTPUT,
+    "claude_agent.tool.command": _INPUT,
+    "claude_agent.tool.file_path": _INPUT,
+    "claude_agent.tool.pattern": _INPUT,
+    "claude_agent.tool.search_query": _INPUT,
+    "claude_agent.tool.url": _INPUT,
+    "claude_agent.subagent.description": _INPUT,
+    "claude_agent.subagent.prompt": _INPUT,
+    "cognee.search.query": _INPUT,
+    "cognee.db.query": _INPUT,
+    "memory.query.text": _INPUT,
+    "langfuse.observation.input": _INPUT,
+    "langfuse.observation.output": _OUTPUT,
+    "cohere.tool_calls": _OUTPUT,
+    "deepseek.reasoning_content": _OUTPUT,
+    "deepseek.output_reasoning": _OUTPUT,
+    "deepseek.tool_calls": _OUTPUT,
+    "deepseek.tools": _INPUT,
+    "elevenlabs.user.text": _INPUT,
+    "elevenlabs.agent.text": _OUTPUT,
+    "elevenlabs.reasoning": _OUTPUT,
+    "elevenlabs.tool.params": _INPUT,
+    "elevenlabs.tool.result": _OUTPUT,
+    "elevenlabs.rag.retrieval_query": _INPUT,
+    "elevenlabs.dynamic_variable": _INPUT,
+    "elevenlabs.data_collection": _OUTPUT,
+    "elevenlabs.analysis": _OUTPUT,
+    "elevenlabs.event.data": _BOTH,
+    "exa.answer": _OUTPUT,
+    "haystack.component.outputs": _OUTPUT,
+    "huggingface.tools": _INPUT,
+    "huggingface.tool_calls": _OUTPUT,
+    "huggingface.choices": _OUTPUT,
+    "instructor.validation_errors": _OUTPUT,
+    "langgraph.state.input": _INPUT,
+    "langgraph.state.output": _OUTPUT,
+    "langgraph.state.updates": _BOTH,
+    "langgraph.state.before": _BOTH,
+    "langgraph.state.after": _BOTH,
+    "langgraph.state.diff": _BOTH,
+    "langgraph.conditional.condition_value": _BOTH,
+    "langgraph.conditional.reason": _BOTH,
+    "langgraph.interrupt.reason": _BOTH,
+    "langgraph.interrupt.state_snapshot": _BOTH,
+    "langgraph.resume.input": _INPUT,
+    "langgraph.human.feedback": _INPUT,
+    "langgraph.human.metadata": _INPUT,
+    "langgraph.supervisor.routing_reason": _OUTPUT,
+    "minimax.tools": _INPUT,
+    "minimax.tool_calls": _OUTPUT,
+    "parallel.objective": _INPUT,
+    "pydantic_ai.agent.instructions": _INPUT,
+    "pydantic_ai.run.prompt": _INPUT,
+    "pydantic_ai.run.result": _OUTPUT,
+    "pydantic_ai.message.content": _BOTH,
+    "pydantic_ai.message.tool_calls": _BOTH,
+    "pydantic_ai.tool.args": _INPUT,
+    "pydantic_ai.tool.description": _INPUT,
+    "pydantic_ai.tool.result": _OUTPUT,
+    "pydantic_ai.retry.reason": _BOTH,
+    "smolagents.task": _INPUT,
+    "smolagents.additional_args": _INPUT,
+    "strands.system_prompt": _INPUT,
+    "strands.event.data": _BOTH,
 }
 _MESSAGE_LISTS = frozenset({"gen_ai.input.messages", "gen_ai.output.messages"})
 # These names say what was called, not what was said.
@@ -124,10 +222,25 @@ _CONTENT_OF_SCOPE = {
     "logfire": {"request_data": _INPUT, "response_data": _OUTPUT},
     "pipecat": {
         "input": _INPUT, "text": _INPUT, "system": _INPUT, "system_instruction": _INPUT,
-        "instructions": _INPUT, "tool.arguments": _INPUT, "output": _OUTPUT,
-        "text_output": _OUTPUT, "tool.result": _OUTPUT, "transcript": _BOTH,
+        "instructions": _INPUT, "tools": _INPUT, "tools.definitions": _INPUT, "output": _OUTPUT,
+        "text_output": _OUTPUT, "transcript": _BOTH,
+    },
+    "traceai": {
+        "agent.description": _INPUT, "agent.instructions": _INPUT, "prompt.variables": _INPUT,
+        "crew_inputs": _INPUT, "crew_agents": _INPUT, "crew_tasks": _INPUT,
+        "formatted_description": _INPUT, "formatted_expected_output": _INPUT,
     },
 }
+_LONGEST_NAME = max(map(len, _CONTENT))
+# ``smolagents.managed_agents.0.description``
+_MANAGED_AGENT = re.compile(
+    r"smolagents\.managed_agents\.\d+\.(?:description|additional_prompting|managed_agent_prompt)\Z"
+)
+# Only traceAI writes a message in parts under these names, also onto spans of other libraries.
+_MESSAGE_PART = re.compile(r"gen_ai\.(?:input|output)\.messages\.\d+\.message\.")
+# A span with what the user said as text: its output is the user's input.
+_USER_TRANSCRIPTS = {"livekit-agents": ("lk.pii.user_transcript", "lk.user_transcript"), "pipecat": ("transcript",)}
+_OUTPUT_NAMES = ("output.", "gen_ai.output.messages", "llm.output_messages")
 # A message as an event: what it says is in the attributes, under names that differ by library.
 # An earlier answer of the model and a tool's result are input again on the next call.
 _MESSAGE_EVENTS = {
@@ -145,20 +258,21 @@ _MESSAGE_METADATA = frozenset({
 })
 # ``gen_ai.prompt.0.content`` is a message; ``gen_ai.prompt.name`` names a stored prompt.
 _NUMBERED_PROMPT = re.compile(r"gen_ai\.prompt(\.\d+(\..*)?)?\Z")
-# A quote in JSON, in JSON inside a JSON text, or in the text of a Python object.
+# A quote in JSON, in JSON inside a JSON text, or in the text of a Python object. The expressions
+# begin with the quote itself: a search that begins with a repetition is not linear.
 _Q = r"""\\*['"]"""
 _IMAGE_PART = re.compile(
     r"data:image/|\b(?:image_url|input_image|image_content)\b|\bImageUrl\("
     # {"type": "image"}, {"modality": "image"} of the GenAI conventions, {"kind": "image-url"} of Pydantic AI
-    rf"|{_Q}(?:type|modality|kind){_Q}\s*:\s*{_Q}image|{_Q}image{_Q}\s*:\s*\{{|{_Q}image/[a-z+.-]+",
+    rf"|['\"](?:(?:type|modality|kind){_Q}\s*:\s*{_Q}image|image{_Q}\s*:\s*\{{|image/[a-z+.-])",
     re.IGNORECASE,
 )
 # ``llm.input_messages.0.message.contents.1.message_content.image.image.url`` of OpenInference
 _IMAGE_NAME = re.compile(r"\.image(?:_url)?(?:\.|\Z)")
-_JSON_NAME =re.compile(rf"{_Q}([\w.-]+){_Q}\s*:")
+_JSON_NAME = re.compile(rf"['\"]([\w.-]+){_Q}\s*:")
 
 # Their exporters write input.value from a text or a message list, so an image in it can be seen.
-_READABLE_INPUT = ("livekit-agents", "pipecat")
+_READABLE_INPUT = ("livekit-agents", "pipecat", "semantic_kernel")
 
 # Who wrote a span. The shared names of ``TraceConfig.mask`` hold for all of them.
 _FOREIGN = 0  # another library or the application: the names above hold as well
@@ -193,12 +307,35 @@ def _content_side(scope: str, key: str) -> int:
         if key in _LIVEKIT_IDENTIFIERS:
             return 0
         return _CONTENT.get("lk." + key[len("lk.pii."):], _BOTH)
-    name = key
+    if _MANAGED_AGENT.match(key):
+        return _INPUT
+    # Of a longer name only the beginning can be listed.
+    name = key if len(key) <= _LONGEST_NAME else key[:_LONGEST_NAME + 1].rpartition(".")[0]
     while name:
         if name in _CONTENT:
             return _CONTENT[name]
         name = name.rpartition(".")[0]
     return 0
+
+
+@lru_cache(maxsize=4096)
+def _is_masked(key: str) -> bool:
+    """Whether ``TraceConfig.mask`` knows ``key`` as content. Then it decides which setting hides it."""
+    return TraceConfig(hide_inputs=True, hide_outputs=True).mask(key, _KEPT) != _KEPT
+
+
+def _has_image(text: str) -> bool:
+    """Whether an image is in ``text``. Most texts do not even have the word."""
+    return "image" in text.lower() and _IMAGE_PART.search(text) is not None
+
+
+def _is_user_speech(scope: str, attributes: Mapping[str, Any]) -> bool:
+    """Whether a span is the speech-to-text of the user. Some exporters show its text as the output."""
+    for library, names in _USER_TRANSCRIPTS.items():
+        if scope.startswith(library):
+            # A realtime model writes its own words under the same name, and says so.
+            return attributes.get("transcript.is_input") is not False and any(name in attributes for name in names)
+    return False
 
 
 class ContentSettings:
@@ -232,11 +369,15 @@ class ContentSettings:
     def attributes(self, scope: str, attributes: Mapping[str, Any], writer: int = _FOREIGN) -> Dict[str, Any]:
         """The attributes that may leave. A value that cannot be checked is left out."""
         kept = {}
+        heard = writer != _OWN and self._hidden & _INPUT and _is_user_speech(scope, attributes)
         for key, value in attributes.items():
             try:
-                value = self._value(scope, key, value, writer)
+                if heard and key.startswith(_OUTPUT_NAMES):
+                    shown = self._decision(scope, key.replace("output", "input", 1), writer)
+                    value = value if shown == _KEPT else shown
+                value = value if value is None else self._value(scope, key, value, writer)
                 if key == SpanAttributes.METADATA and writer != _OWN and isinstance(value, str):
-                    value = self._metadata(scope, value, writer)
+                    value = self._metadata(scope, value, writer, heard)
             except Exception as error:
                 logger.debug("An attribute was left out: %s", type(error).__name__)
                 continue
@@ -244,19 +385,23 @@ class ContentSettings:
                 kept[key] = value
         return kept
 
-    def _metadata(self, scope: str, text: str, writer: int) -> str:
+    def _metadata(self, scope: str, text: str, writer: int, heard: bool) -> str:
         """Exporters copy attributes into the metadata object; a copy goes when its attribute does."""
         try:
             metadata = json.loads(text)
         except ValueError:
             # A limit of the provider may have cut it. Then it is text, and goes with a name of content.
             names = set(_JSON_NAME.findall(text)) if text.lstrip().startswith("{") else ()
-            hidden = any(self._decision(scope, name, writer) != _KEPT for name in names)
+            hidden = any(
+                self._decision(scope, name, writer) != _KEPT or (heard and name.startswith(_OUTPUT_NAMES))
+                for name in names
+            )
             return REDACTED_VALUE if hidden else text
         if not isinstance(metadata, dict):
             return text
         kept = {key: value for key, value in metadata.items()
-                if self._value(scope, key, value, writer) == value}
+                if self._value(scope, key, value, writer) == value
+                and not (heard and key.startswith(_OUTPUT_NAMES))}
         return text if len(kept) == len(metadata) else json.dumps(kept)
 
     def _value(self, scope: str, key: str, value: Any, writer: int) -> Any:
@@ -265,19 +410,21 @@ class ContentSettings:
             return shown
         if (
             writer != _OWN and self.config.hide_input_images and isinstance(value, str)
-            and (key == "input.value" or _content_side(scope, key) & _INPUT) and _IMAGE_PART.search(value)
+            and (key == "input.value" or _content_side(scope, key) & _INPUT) and _has_image(value)
         ):
             value = self.config.mask(key, value)
-            return REDACTED_VALUE if _IMAGE_PART.search(str(value)) else value
+            return REDACTED_VALUE if _has_image(str(value)) else value
         return value
 
     def _listed(self, scope: str, key: str, writer: int) -> bool:
         """Whether ``key`` goes because of the names above, not because of ``TraceConfig.mask``."""
         if writer == _OWN or not _content_side(scope, key) & self._hidden:
             return False
-        # On a span of traceAI, mask knows the parts of a message and hides the text in them only.
+        # mask knows the parts of a message that traceAI writes and hides the text in them only.
         # The whole list in one text cannot be divided.
-        return writer == _FOREIGN or not key.startswith("gen_ai.") or key in _MESSAGE_LISTS
+        if _MESSAGE_PART.match(key):
+            return False
+        return writer == _FOREIGN or key in _MESSAGE_LISTS or not _is_masked(key)
 
     def _decision(self, scope: str, key: str, writer: int) -> Any:
         """``_KEPT``, or what takes the place of every value of ``key``: a marker or nothing."""
@@ -287,7 +434,10 @@ class ContentSettings:
         if self._listed(scope, key, writer):
             # As FITracer does: message lists are not recorded, other values are marked as hidden.
             # The flattened parts of a list go with it.
-            whole = key in _CONTENT or "." not in key or key == "gen_ai.prompt" or key.startswith("lk.")
+            whole = (
+                key in _CONTENT or "." not in key or key == "gen_ai.prompt" or key.startswith("lk.")
+                or any(key in names for names in _CONTENT_OF_SCOPE.values())
+            )
             listed = key.endswith((".messages", ".transcript")) and not key.startswith("lk.")
             shown = REDACTED_VALUE if whole and not listed else None
         elif (
@@ -297,6 +447,11 @@ class ContentSettings:
             shown = None
         elif self.config.hide_embedding_vectors and writer != _OWN and key == SpanAttributes.EMBEDDING_EMBEDDINGS:
             shown = REDACTED_VALUE  # The provider's whole answer; the shared names cover its parts.
+        elif (
+            self.config.hide_outputs and writer == _WEAKER and scope.startswith("traceai_openai")
+            and (key == SpanAttributes.EMBEDDING_EMBEDDINGS or key.endswith(".embedding.vector"))
+        ):
+            shown = None  # As the package does with its own settings.
         elif self.config.hide_llm_invocation_parameters and key == "llm.invocation_parameters":
             shown = None
         elif key == "input.value" and not self._hidden & _INPUT and scope.startswith(_READABLE_INPUT):

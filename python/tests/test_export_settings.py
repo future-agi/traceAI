@@ -6,13 +6,18 @@ read what arrived there.
 
 import gzip
 import json
+import re
+import time
 from concurrent import futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
 import pytest
 from fi_instrumentation import FITracer, TraceConfig
 from fi_instrumentation.fi_types import ProjectType
+from fi_instrumentation.instrumentation import _export_settings
+from fi_instrumentation.instrumentation._export_settings import _WEAKER, ContentSettings
 from fi_instrumentation.otel import HTTPSpanExporter, Transport, register
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
@@ -392,8 +397,8 @@ def test_metadata_that_a_limit_has_cut_goes_as_a_whole_when_it_has_content(colle
     assert other["metadata"] == '{"tier": "gold", "pla' and text["metadata"] == "free text"
 
 
-@pytest.mark.parametrize("scope", ["livekit-agents", "pipecat.turn"])
-def test_the_image_setting_keeps_the_text_of_a_voice_agent(collector, scope):
+@pytest.mark.parametrize("scope", ["livekit-agents", "pipecat.turn", "semantic_kernel.functions.kernel_function"])
+def test_the_image_setting_keeps_the_text_of_a_known_library(collector, scope):
     provider = started(TraceConfig(hide_input_images=True))
     tracer = provider.get_tracer(scope)
     tracer.start_span("text", attributes={"input.value": MESSAGES % INPUT}).end()
@@ -413,6 +418,173 @@ def test_the_input_settings_hide_the_text_of_a_voice_agent(collector):
     provider.shutdown()
     (span,) = arrived(collector.bodies)
     assert INPUT not in str(span)
+
+
+@pytest.mark.parametrize("scope, transcript", [
+    ("livekit-agents", "lk.pii.user_transcript"), ("livekit-agents", "lk.user_transcript"),
+    ("pipecat.stt", "transcript"),
+])
+@pytest.mark.parametrize("setting", INPUT_SETTINGS)
+def test_what_the_user_said_is_input_also_when_it_is_the_output_of_speech_to_text(
+    collector, scope, transcript, setting
+):
+    said = {
+        transcript: INPUT, "output.value": INPUT, "gen_ai.output.messages.0.message.role": "assistant",
+        "gen_ai.output.messages.0.message.content": INPUT,
+    }
+    provider = started(TraceConfig(**{setting: True}))
+    tracer = provider.get_tracer(scope)
+    tracer.start_span("heard", attributes={**said, "metadata": json.dumps(said)}).end()
+    tracer.start_span("answer", attributes={"output.value": OUTPUT}).end()
+    provider.shutdown()
+    heard, answer = arrived(collector.bodies)
+    assert INPUT not in str(heard)
+    assert OUTPUT in str(answer)
+
+
+def test_the_words_of_a_realtime_model_are_output(collector):
+    attributes = {"transcript": OUTPUT, "transcript.is_input": False, "output.value": OUTPUT}
+    provider = started(TraceConfig(hide_inputs=True))
+    provider.get_tracer("pipecat.llm").start_span("said", attributes=attributes).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span)["output.value"] == OUTPUT
+
+
+@pytest.mark.parametrize("setting", ["hide_input_text", "hide_output_text"])
+def test_a_text_setting_keeps_the_parts_of_a_message_on_any_scope(collector, setting):
+    """traceAI completes the spans of some libraries: Agent Framework, Pipecat."""
+    config = TraceConfig(**{setting: True})
+    parts = {key: value for key, value in OWN_CALL.items() if ".messages." in key}
+    masked = {key: value for key, value in ((k, config.mask(k, v)) for k, v in parts.items()) if value is not None}
+    provider = started(config)
+    provider.get_tracer("agent_framework").start_span("chat", attributes=parts).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span) == masked
+    assert "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.name" in masked
+
+
+# (scope, input names, output names) that a package writes next to the shared names.
+OWN_NAMES = [
+    ("traceai_ag2", ["ag2.human_input.response"], ["ag2.chats.summaries", "ag2.code_execution.output"]),
+    ("traceai_agno", ["agent.description", "agent.instructions", "agno.workflow.description"], ["gen_ai.tool.result"]),
+    ("traceai_autogen", ["autogen.task.content", "autogen.input.last_message", "autogen.tool.args",
+                         "autogen.agent.system_message", "autogen.message.content"],
+     ["autogen.task.result", "autogen.output.content", "autogen.tool.result", "autogen.code.output"]),
+    ("traceai_claude_agent_sdk", ["claude_agent.prompt", "claude_agent.system_prompt", "claude_agent.tool.input",
+                                  "claude_agent.tool.command", "claude_agent.subagent.prompt"],
+     ["claude_agent.message.content", "claude_agent.tool.output"]),
+    ("traceai_cognee", ["cognee.search.query", "langfuse.observation.input"], ["langfuse.observation.output"]),
+    ("traceai_crewai", ["crew_inputs", "formatted_description", "tool.parameters"], []),
+    ("traceai_deepseek", ["deepseek.tools.0.description"],
+     ["deepseek.reasoning_content", "deepseek.tool_calls.0.function.arguments"]),
+    ("traceai_elevenlabs_agents", ["elevenlabs.user.text", "elevenlabs.tool.params", "elevenlabs.dynamic_variable.x"],
+     ["elevenlabs.agent.text", "elevenlabs.tool.result", "elevenlabs.analysis.summary"]),
+    ("traceai_exa", [], ["exa.answer"]),
+    ("traceai_huggingface", ["huggingface.tools"], ["huggingface.choices.0.tool_calls.0.arguments"]),
+    ("traceai_langchain", ["langgraph.state.input", "langgraph.state.before", "langgraph.resume.input",
+                           "langgraph.human.feedback"], ["langgraph.state.output", "langgraph.state.updates"]),
+    ("traceai_minimax", ["minimax.tools.0.description"], ["minimax.tool_calls.0.function.arguments"]),
+    ("traceai_promptflow", ["prompt.variables"], []),
+    ("traceai_pydantic_ai", ["pydantic_ai.run.prompt", "pydantic_ai.tool.args", "pydantic_ai.agent.instructions"],
+     ["pydantic_ai.run.result", "pydantic_ai.tool.result", "pydantic_ai.message.content"]),
+    ("traceai_smolagents", ["smolagents.task", "smolagents.additional_args",
+                            "smolagents.managed_agents.0.description"], []),
+    ("traceai_strands", ["strands.system_prompt", "agent.description"], ["strands.event.data", "gen_ai.tool.result"]),
+]
+
+
+@pytest.mark.parametrize("scope, inputs, outputs", OWN_NAMES, ids=[names[0] for names in OWN_NAMES])
+def test_settings_given_to_register_hold_for_the_own_names_of_a_package(collector, scope, inputs, outputs):
+    provider = started(TraceConfig(hide_inputs=True, hide_outputs=True))
+    attributes = {**NONE_HIDDEN, **dict.fromkeys(inputs, INPUT), **dict.fromkeys(outputs, OUTPUT)}
+    # The instrumentor has no settings of its own.
+    FITracer(provider.get_tracer(scope), TraceConfig()).start_span("run", attributes=attributes).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert INPUT not in str(span) and OUTPUT not in str(span)
+    assert set(NONE_HIDDEN) <= names(span)
+
+
+CONTENT_WORDS = (
+    "content|prompt|system_prompt|args|arguments|params|result|results|output|outputs|input|text|answer|query"
+    "|feedback|instructions|description|command|response|transcript|reasoning|reasoning_content|system_message"
+    "|last_message|summaries|search_query|objective|additional_args|variables|feedback"
+)
+# They end in one of these words and hold no text of a user, a model or a tool.
+NO_CONTENT = {
+    "elasticsearch.result",  # created, updated
+    "langgraph.conditional.result",  # the branch that was taken
+    "gen_ai.cost.input", "gen_ai.cost.output", "llm.cost.prompt", "llm.token_count.prompt",
+    "gen_ai.usage.input_tokens.text", "gen_ai.usage.output_tokens.text", "gen_ai.usage.output_tokens.reasoning",
+    # The names of spans, modules, events and the places files are taken from.
+    "lancedb.query", "openai.realtime.response", "on_stream_delta.text", "output_tokens.reasoning",
+    "weaviate.collections.queries.{method}.query", "function.output", "tool.output", "tool_result.input",
+    "tool_result.output", "messages.create.input", "responses.create.input", "responses.create.output",
+    "responses.stream.output", "chat.completions.create.input", "audio.speech.create.output",
+    "audio.transcriptions.create.input", "audio.translations.create.input", "images.generate.output",
+}
+
+
+def test_every_content_name_in_the_sources_of_the_packages_is_known():
+    packages = Path(__file__).parents[1] / "frameworks"
+    literal = re.compile(rf"""["']([a-z][a-z0-9_]*(?:\.[a-zA-Z0-9_{{}}]+)*\.(?:{CONTENT_WORDS}))["']""")
+    settings = ContentSettings(TraceConfig(hide_inputs=True, hide_outputs=True))
+    left = set()
+    for source in packages.glob("*/traceai_*/**/*.py"):
+        scope = source.relative_to(packages).parts[1]
+        for name in literal.findall(source.read_text(encoding="utf-8")):
+            key = re.sub(r"\{\w*\}", "0", name)
+            if name not in NO_CONTENT and settings.attributes(scope, {key: INPUT}, _WEAKER).get(key) == INPUT:
+                left.add(f"{scope}: {name}")
+    assert not left
+
+
+UNITS = {
+    "backslash": "\\", "quote": '"', "apostrophe": "'", "escaped quote": '\\"', "bracket": "[", "brace": "{",
+    "blank": " ", "line": "\n", "colon": ":", "dot": ".", "digit": "1", "word": "a", "image": "image",
+    "type": '"type"', "type and blanks": '"type"   ', "data uri": "data:image/png;base64,",
+    "name": '"image":', "numbered": ".0",
+}
+STARTS = ["", '"', '"type"', '"type":', '"image', "data:image/png;base64,", "gen_ai.prompt.0", "\\\"image\\\""]
+EXPRESSIONS = {name: value for name, value in vars(_export_settings).items() if isinstance(value, re.Pattern)}
+
+
+def assert_linear(step):
+    """``step`` of 100,000 characters takes a moment. A shorter text first, so that a failure ends soon."""
+    for length, limit in ((5_000, 0.3), (100_000, 1.0)):
+        begin = time.process_time()
+        step(length)
+        assert time.process_time() - begin < limit
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("name", EXPRESSIONS)
+def test_each_expression_runs_in_linear_time(name, unit):
+    expression, unit = EXPRESSIONS[name], UNITS[unit]
+
+    def search(length):
+        for start in STARTS:
+            text = start + unit * (length // len(unit))
+            expression.search(text), expression.match(text), expression.findall(text)
+
+    assert_linear(search)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_span_is_checked_in_linear_time(unit):
+    settings = ContentSettings(TraceConfig(**dict.fromkeys(HIDE_SETTINGS[3:], True)))
+    unit = UNITS[unit]
+
+    def check(length):
+        for start in STARTS:
+            text = start + unit * (length // len(unit))
+            settings.attributes("some.library", {
+                "input.value": text, "gen_ai.input.messages": text, "metadata": "{" + text, text: "value",
+            })
+
+    assert_linear(check)
 
 
 def native_spans(provider, exporter):
