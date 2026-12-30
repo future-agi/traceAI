@@ -1,3 +1,4 @@
+import logging
 from enum import Enum
 from functools import wraps
 from inspect import signature, isgeneratorfunction, unwrap
@@ -30,6 +31,8 @@ from traceai_smolagents._stream import _trace_stream
 
 if TYPE_CHECKING:
     from smolagents.tools import Tool
+
+logger = logging.getLogger(__name__)
 
 
 def _flatten(
@@ -744,7 +747,13 @@ def _to_dict(result: Any) -> Any:
     # if isinstance(result, ChatMessage):
     #     return result.dict()
     if hasattr(result, "to_dict"):
-        return result.to_dict()
+        try:
+            return result.to_dict()
+        except Exception as error:  # noqa: BLE001 - recording a value must not fail the call
+            # Tool.to_dict() validates the tool's source for export and rejects tools
+            # that run fine, such as one that calls a module-level helper.
+            logger.debug("%s.to_dict() raised %s", type(result).__name__, type(error).__name__)
+            return {"name": getattr(result, "name", type(result).__name__)}
     elif hasattr(result, "__dict__"):
         return result.__dict__
     elif isinstance(result, list):
