@@ -333,7 +333,7 @@ authorization values and private-key PEM blocks.
 
 **Credentials in text** follow the credential rule that all traceAI languages share.
 Its word lists are `credential-rule.json` and its examples
-`spec/auto-instrumentation/credential-rule-fixtures.jsonl` (7,548 texts with their exact
+`spec/auto-instrumentation/credential-rule-fixtures.jsonl` (7,587 texts with their exact
 result; this SDK gives the same result for each of them). In short:
 
 - Only the credential is replaced; the text around it stays as it was written, and so

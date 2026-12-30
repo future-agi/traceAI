@@ -47,6 +47,9 @@ public class PairRuleSharedSpecTests : InitIsolation
         foreach (string line in File.ReadLines(Path.Combine(WireFixtureTests.Repo, "spec/auto-instrumentation/credential-rule-fixtures.jsonl")))
         {
             var example = JsonNode.Parse(line)!;
+            // A text with a long run of key characters is written as the list of its parts.
+            foreach (string name in new[] { "value", "expected" })
+                if (example[name + "_parts"] is JsonArray parts) example[name] = string.Concat(parts.Select(static part => part!.GetValue<string>()));
             string key = example["key"]!.GetValue<string>(), want = example["expected"]!.ToJsonString(Relaxed);
             object value = Value(example["value"]!);
             string actual = JsonSerializer.Serialize(WirePrivacy.ExportScrub(value, [], key), Relaxed);
@@ -61,11 +64,11 @@ public class PairRuleSharedSpecTests : InitIsolation
             if (actual != want && !(WirePrivacy.CredentialKey(key) && actual == "\"__REDACTED__\"")) failures.Add($"{example["id"]} {key} on a span\n  expected {want}\n  actual   {actual}");
         }
         Assert.True(failures.Count == 0, $"{failures.Count} differences\n" + string.Join('\n', failures.Take(30)));
-        Assert.True(count >= 7548, $"{count} examples");
+        Assert.True(count >= 7587, $"{count} examples");
         Assert.True(attributes >= 200, $"{attributes} attributes");
     }
 
-    // Key forms that the shared file does not spell out. The keys are put together here.
+    // Keys that are known by their form alone, in several places of a text. They are put together here.
     [Theory]
     [InlineData("my key {0} ok")]
     [InlineData("token={0}")]
