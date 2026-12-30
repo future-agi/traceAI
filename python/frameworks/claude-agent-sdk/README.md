@@ -101,7 +101,7 @@ instrumentor = instrument_claude_agent_sdk()
 
 ### With a TraceConfig
 
-Pass a `TraceConfig` to choose what content the spans record. Without one, settings are read from the `FI_*` environment variables when instrumentation starts.
+Pass a `TraceConfig`, or a dict of its settings such as `{"hide_inputs": True}`, to choose what content the spans record. A setting that does not exist, or a value of the wrong type, raises a `TypeError`. Without a config, settings are read from the `FI_*` environment variables when instrumentation starts.
 
 ```python
 from fi_instrumentation import TraceConfig
