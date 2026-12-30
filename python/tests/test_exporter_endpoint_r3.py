@@ -217,14 +217,11 @@ BAD_TIMEOUTS = {
     "text-nan": "nan",
     "text-too-large": "1e400",
     "list": [5],
-    "huge-int": 10**400,
     "decimal-nan": Decimal("nan"),
     "complex": complex(5, 0),
-    "huge-fraction": Fraction(10**400, 1),
     "negative": -5,
     "text-negative": "-5",
-    "beyond-the-clock": 1e10,
-    "text-beyond-the-clock": "1e30",
+    "huge-negative-int": -(10**400),
 }
 
 
@@ -257,6 +254,17 @@ def test_a_timeout_given_as_text_is_read(transport, timeout, expected, monkeypat
         assert given is None
     else:
         _assert_socket_timeout(given, expected, float)
+    assert timeout_warnings() == []
+
+
+@pytest.mark.parametrize("transport", ["grpc", "http"])
+@pytest.mark.parametrize(
+    "timeout",
+    [2147483647, "2147483647", 10**9 + 1, 2e9, 1e10, "1e30", Decimal("1e30"), 10**400, Fraction(10**400, 1)],
+    ids=["max-int32", "text-max-int32", "one-more", "two-billion", "float", "text", "decimal", "huge-int", "huge-fraction"],
+)
+def test_a_longer_timeout_than_a_socket_takes_is_the_longest_one(transport, timeout, monkeypatch, timeout_warnings):
+    _assert_socket_timeout(_timeout_given_upstream(transport, timeout, monkeypatch), 10**9, int)
     assert timeout_warnings() == []
 
 

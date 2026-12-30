@@ -73,7 +73,7 @@ def slow_server(monkeypatch):
 
 # One number is the limit of requests for the connection, and then for the answer.
 @pytest.mark.parametrize("site", SITES)
-@pytest.mark.parametrize("setting, expected", [(None, 60), ("", 60), ("120", 120), (" 0.5 ", 0.5)])
+@pytest.mark.parametrize("setting, expected", [(None, 60), ("", 60), ("120", 120), (" 0.5 ", 0.5), ("1e30", 10**9)])
 def test_one_setting_limits_both_waits(site, setting, expected, monkeypatch, waits):
     if setting is not None:
         monkeypatch.setenv("FI_SETUP_TIMEOUT", setting)
@@ -81,7 +81,7 @@ def test_one_setting_limits_both_waits(site, setting, expected, monkeypatch, wai
     assert waits == [expected]
 
 
-@pytest.mark.parametrize("setting", ["soon", "0", "-1", "nan", "inf", "1e30"])
+@pytest.mark.parametrize("setting", ["soon", "0", "-1", "nan", "inf"])
 def test_a_bad_setting_keeps_the_default(setting, monkeypatch, waits, caplog):
     monkeypatch.setenv("FI_SETUP_TIMEOUT", setting)
     SITES["eval-template"]("https://collector.example")

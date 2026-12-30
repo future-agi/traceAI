@@ -246,8 +246,8 @@ def register(
             (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
             milliseconds for the batch params above). A number, also as text such as
-            `"5"`. For a value that is not a number from 0 to 1000000000 the default is
-            used, with one warning. `init()` reads it the same way, for every destination.
+            `"5"`. For a value that is not a number of seconds, 0 or more, the default is
+            used, with one warning. The longest limit is 1000000000. `init()` reads it the same way, for every destination.
         max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
             the default HTTP exporter sends. A larger batch is split at span boundaries.
             Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC.
@@ -907,16 +907,20 @@ def _seconds(value: Any) -> int | float | None:
 
     A number is any ``numbers.Real`` other than bool (int, float, ``fractions.Fraction``, numpy integer and
     floating types), a ``decimal.Decimal``, or a text that ``float`` reads, such as ``"5"`` or ``" 2.5 "``.
-    One below 0 or above ``_MOST_SECONDS`` is None too.
+    One above ``_MOST_SECONDS`` is read as ``_MOST_SECONDS``. One below 0, infinity and nan are None.
     """
     if isinstance(value, bool) or not isinstance(value, (numbers.Real, Decimal, str)):
         return None
     try:
         number = float(value)
-    except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
+    except OverflowError:  # a whole number or a fraction that is too large for a float
+        return _MOST_SECONDS if value > 0 else None
+    except (TypeError, ValueError):
         return None
-    if not 0 <= number <= _MOST_SECONDS:  # also for nan
+    if not 0 <= number < float("inf"):  # also for nan
         return None
+    if number > _MOST_SECONDS:
+        return _MOST_SECONDS
     return int(value) if isinstance(value, numbers.Integral) else number
 
 
@@ -926,9 +930,10 @@ _bad_timeout_warned = False
 def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
     """Return an exporter timeout as a builtin int or float, or None for the default.
 
-    None, 0 and a blank text pass: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. Any other value that is not
-    a usable number of seconds (see ``_seconds``) uses that default too, with one warning per process that names no value,
-    because OpenTelemetry would keep such a value and then fail every export.
+    None and a blank text are the default: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. 0 is passed on: over
+    gRPC, and over HTTP with OpenTelemetry 1.29.0, it is the default too, but the newest releases use it as given over HTTP.
+    Any other value that is not a usable number of seconds (see ``_seconds``) uses the default, with one warning per
+    process that names no value, because OpenTelemetry would keep such a value and then fail every export.
     """
     global _bad_timeout_warned
     if timeout is None or (isinstance(timeout, str) and not timeout.strip()):
@@ -937,9 +942,8 @@ def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
     if seconds is None and not _bad_timeout_warned:
         _bad_timeout_warned = True
         logger.warning(
-            "The exporter timeout is not a number of seconds from 0 to %d, so the default is used: "
-            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT or OTEL_EXPORTER_OTLP_TIMEOUT, else 10 seconds.",
-            _MOST_SECONDS,
+            "The exporter timeout is not a number of seconds, 0 or more, so the default is used: "
+            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT or OTEL_EXPORTER_OTLP_TIMEOUT, else 10 seconds."
         )
     return seconds
 
@@ -2017,7 +2021,7 @@ def _setup_timeout() -> float:
         return _DEFAULT_SETUP_TIMEOUT
     seconds = _positive_seconds(_seconds(raw))
     if seconds is None:
-        logger.warning("%s must be a number of seconds above 0 and up to %d; using 60", _SETUP_TIMEOUT_ENV, _MOST_SECONDS)
+        logger.warning("%s must be a number of seconds above 0; using 60", _SETUP_TIMEOUT_ENV)
         return _DEFAULT_SETUP_TIMEOUT
     return seconds
 
