@@ -320,7 +320,8 @@ asyncio.run(main())
 
 ### Tool Spans
 
-Each tool call an agent makes has one span. Current autogen-core releases write their own `execute_tool <name>` span on the global
+Each call of an agent's own tools, and of tools from `mcp_server_tools(...)`, has one span. Tools behind an `McpWorkbench` are not
+covered. Current autogen-core releases write their own `execute_tool <name>` span on the global
 tracer provider: when traceAI exports through that provider too, the attributes below are added to that span. Otherwise the span is
 `autogen.tool.call.<name>`, on the provider you passed.
 
