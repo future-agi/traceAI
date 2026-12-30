@@ -95,11 +95,23 @@ class _WithTracer(ABC):
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
-            yield _WithSpan(
+            with_span = _WithSpan(
                 span=span,
                 context_attributes=dict(context_attributes),
                 extra_attributes=dict(attributes),
             )
+            try:
+                yield with_span
+            except BaseException as error:
+                # A cancelled call raises CancelledError, which is not an Exception.
+                # A span that has already ended is left as it is.
+                if not with_span.is_finished:
+                    with_span.record_exception(error)
+                    with_span.finish_tracing(status=trace_api.Status(
+                        status_code=trace_api.StatusCode.ERROR,
+                        description=f"{type(error).__name__}: {error}",
+                    ))
+                raise
 
 
 # ============================================================================

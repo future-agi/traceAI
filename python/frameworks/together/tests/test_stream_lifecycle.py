@@ -282,6 +282,38 @@ def test_a_failing_async_stream_marks_the_span_as_an_error_once(traced, kind):
     assert _only(exporter).status.status_code.name == "ERROR"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["plain", "stream"])
+def test_an_async_call_cancelled_before_the_response_ends_its_span_with_an_error(kind, stream, monkeypatch):
+    _, async_cls = _classes(kind)
+
+    async def never_answers(self, *args, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(async_cls, "create", never_answers)
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    args = {"messages": [{"role": "user", "content": "hi"}]} if kind == "chat" else {"prompt": "hi"}
+
+    async def run():
+        call = asyncio.ensure_future(async_cls.__new__(async_cls).create(model="m", stream=stream, **args))
+        await asyncio.sleep(0.01)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    instrumentor = TogetherInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        asyncio.run(run())
+    finally:
+        instrumentor.uninstrument()
+    span = _only(exporter)
+    assert span.status.status_code.name == "ERROR"
+    assert _exception_types(span) == ["asyncio.exceptions.CancelledError"]
+    assert span.attributes["gen_ai.request.model"] == "m"
+
+
 def _exception_types(span):
     return [event.attributes.get("exception.type") for event in span.events if event.name == "exception"]
 
