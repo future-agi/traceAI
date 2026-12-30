@@ -4,7 +4,7 @@
   "bump-patch-for-minor-pre-major": true,
   "skip-changelog": true,
   "release-search-depth": 1000,
-  "commit-search-depth": 1500,
+  "commit-search-depth": 3000,
   "separate-pull-requests": false,
   "sequential-calls": true,
   "include-component-in-tag": true,
