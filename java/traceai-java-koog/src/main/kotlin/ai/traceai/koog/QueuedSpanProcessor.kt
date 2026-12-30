@@ -10,10 +10,15 @@ import io.opentelemetry.kotlin.tracing.export.SpanProcessor
 import io.opentelemetry.kotlin.tracing.model.ReadWriteSpan
 import io.opentelemetry.kotlin.tracing.model.ReadableSpan
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -22,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -38,6 +44,11 @@ internal class QueuedSpanProcessor(private val exporter: SpanExporter) : SpanPro
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val draining = Mutex()
     private val closed = AtomicBoolean()
+    private val shutdownResult = CompletableDeferred<OperationResultCode>()
+    private val warned = AtomicBoolean()
+
+    /** Set by [shutdown]: no further batch is started after this time. */
+    @Volatile private var lastStart: Long? = null
 
     init {
         scope.launch {
@@ -60,28 +71,50 @@ internal class QueuedSpanProcessor(private val exporter: SpanExporter) : SpanPro
 
     override fun isEndRequired(): Boolean = true
 
-    override suspend fun forceFlush(): OperationResultCode =
-        within(BatchTelemetryDefaults.FORCE_FLUSH_TIMEOUT_MS) { drain() }
+    /** Runs on the processor's own scope, so a caller that gives up does not stop a running export. */
+    override suspend fun forceFlush(): OperationResultCode {
+        val running = scope.async { drain() }
+        return withTimeoutOrNull(BatchTelemetryDefaults.FORCE_FLUSH_TIMEOUT_MS) { running.await() }
+            ?: OperationResultCode.Failure
+    }
 
-    /** Sends what is queued, then closes the exporter. Later spans are ignored. */
-    override suspend fun shutdown(): OperationResultCode {
-        if (!closed.compareAndSet(false, true)) return OperationResultCode.Success
-        val flushed = forceFlush()
-        val stopped = within(BatchTelemetryDefaults.SHUTDOWN_TIMEOUT_MS) { exporter.shutdown() }
-        scope.cancel()
-        return if (flushed == OperationResultCode.Success) stopped else flushed
+    /**
+     * Sends what is queued, then closes the exporter. Later spans are ignored.
+     *
+     * A running export is awaited, and new batches are started for [BatchTelemetryDefaults.SHUTDOWN_TIMEOUT_MS].
+     * The SDK gives up waiting earlier than that by cancelling the caller, which must not leave the exporter
+     * open, so this cannot be cancelled. The exporter's own time limit bounds the wait.
+     */
+    override suspend fun shutdown(): OperationResultCode = withContext(NonCancellable + Dispatchers.IO) {
+        if (!closed.compareAndSet(false, true)) return@withContext shutdownResult.await()
+        lastStart = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(BatchTelemetryDefaults.SHUTDOWN_TIMEOUT_MS)
+        var result: OperationResultCode = OperationResultCode.Failure
+        try {
+            val flushed = drain()
+            val stopped = exporter.shutdown()
+            result = if (flushed == OperationResultCode.Success) stopped else flushed
+        } finally {
+            scope.cancel()
+            shutdownResult.complete(result)
+        }
+        result
     }
 
     private suspend fun drain(): OperationResultCode = draining.withLock {
         var result: OperationResultCode = OperationResultCode.Success
-        while (true) {
+        while (queue.isNotEmpty()) {
+            if (lastStart?.let { System.nanoTime() - it > 0 } == true) return@withLock OperationResultCode.Failure
             val batch = ArrayList<SpanData>()
-            if (queue.drainTo(batch, BatchTelemetryDefaults.MAX_EXPORT_BATCH_SIZE) == 0) break
+            queue.drainTo(batch, BatchTelemetryDefaults.MAX_EXPORT_BATCH_SIZE)
             val sent = try {
                 exporter.export(batch)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Throwable) {
+                // A failed batch must not end the loop that sends the later ones.
+                if (warned.compareAndSet(false, true)) {
+                    LOGGER.log(Level.WARNING, "A batch of spans could not be exported: {0}", e.javaClass.name)
+                }
                 OperationResultCode.Failure
             }
             if (sent != OperationResultCode.Success) result = sent
@@ -89,9 +122,7 @@ internal class QueuedSpanProcessor(private val exporter: SpanExporter) : SpanPro
         result
     }
 
-    /** Runs [operation] on the processor's own scope, so a caller that gives up does not cancel an export. */
-    private suspend fun within(millis: Long, operation: suspend () -> OperationResultCode): OperationResultCode {
-        val running = scope.async { operation() }
-        return withTimeoutOrNull(millis) { running.await() } ?: OperationResultCode.Failure
+    private companion object {
+        val LOGGER: Logger = Logger.getLogger(QueuedSpanProcessor::class.java.name)
     }
 }
