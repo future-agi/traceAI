@@ -103,6 +103,25 @@ class AutoConfig:
         """Omega destination is selected with both endpoint and token, and export is not turned off."""
         return self.destination == "omega" and bool(self.omega_endpoint and self.omega_token) and not self.export_off
 
+    @property
+    def has_export_route(self) -> bool:
+        """The selected destination has what it needs to receive traces."""
+        return self.has_omega_destination if self.destination == "omega" else self.has_credentials
+
+    def export_endpoint(self) -> str:
+        """The URL the selected destination's exporter sends to.
+
+        Raises:
+            ConfigError: the Omega endpoint is missing or not allowed.
+        """
+        if self.destination == "omega":
+            from fi_instrumentation.auto._omega import validate_omega_endpoint
+
+            return validate_omega_endpoint(self.omega_endpoint or "")
+        from fi_instrumentation.otel import _normalized_endpoint
+
+        return _normalized_endpoint(self.collector_base_url)[1]
+
     def is_selected(self, name: str, default: bool = True) -> bool:
         name = name.lower()
         if self.sdk_disabled or name in self.disabled_instrumentations:

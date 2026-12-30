@@ -367,6 +367,50 @@ def test_cli_init_config_doctor_validate_bootstrap(tmp_path, monkeypatch, capsys
     assert _cli.main(["validate"]) == 1
 
 
+@pytest.mark.parametrize("name", ['my "best" app', "back\\slash", "café 世界"])
+def test_init_config_writes_a_project_name_that_reads_back(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    assert _cli.main(["init-config", "--project", name]) == 0
+    assert resolve(environ={}).project_name == name
+
+
+@pytest.fixture
+def omega(monkeypatch, tmp_path):
+    """An Omega destination on a local server, with Future AGI keys and address set as well."""
+    monkeypatch.chdir(tmp_path)
+    with MockServer() as server, MockServer() as future_agi:
+        for key, value in {
+            "TRACEAI_DESTINATION": "omega", "OMEGA_OTLP_ENDPOINT": server.url, "OMEGA_OTLP_TOKEN": "omega-PLACEHOLDER",
+            "FI_API_KEY": "fi-api-PLACEHOLDER", "FI_SECRET_KEY": "fi-secret-PLACEHOLDER", "FI_BASE_URL": future_agi.url,
+        }.items():
+            monkeypatch.setenv(key, value)
+        yield server
+        assert future_agi.requests == []
+
+
+@pytest.mark.parametrize("command", ["doctor", "validate"])
+def test_cli_checks_the_omega_destination(omega, capsys, command):
+    assert _cli.main([command]) == 0
+    out = capsys.readouterr().out
+    assert f"{omega.url}/v1/traces accepted a test export" in out
+    assert "omega-PLACEHOLDER" not in out
+    (request,) = omega.requests
+    headers = {name.lower(): value for name, value in request["headers"].items()}
+    assert headers["authorization"] == "Bearer omega-PLACEHOLDER"
+    assert not {"x-api-key", "x-secret-key"} & set(headers)
+
+
+def test_cli_reports_an_unusable_omega_destination(omega, capsys, monkeypatch):
+    monkeypatch.setenv("OMEGA_OTLP_ENDPOINT", "http://omega.example.com")
+    for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
+        assert _cli.main(arguments) == 1
+        assert "refuses plaintext http://" in capsys.readouterr().out
+    monkeypatch.delenv("OMEGA_OTLP_TOKEN")
+    assert _cli.main(["doctor"]) == 1
+    assert "Set OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN" in capsys.readouterr().out
+    assert omega.requests == []
+
+
 def test_cli_run_needs_a_program(capsys):
     assert _cli.main(["run"]) == 2
     assert "give the program to run" in capsys.readouterr().err

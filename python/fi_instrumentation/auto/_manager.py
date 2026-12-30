@@ -1369,8 +1369,7 @@ def init(
         logger.info("traceAI: OTEL_SDK_DISABLED is set; tracing is off")
         _state.initialized = True
         return None
-    has_active_route = settings.has_omega_destination if settings.destination == "omega" else settings.has_credentials
-    if tracer_provider is None and not has_active_route and "span_exporter" not in register_kwargs:
+    if tracer_provider is None and not settings.has_export_route and "span_exporter" not in register_kwargs:
         if not _warned_credentials:
             _warned_credentials = True
             # An incomplete pair, or a config file that turned export off, was already reported

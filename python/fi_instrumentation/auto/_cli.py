@@ -27,6 +27,11 @@ _WINDOWS = os.name == "nt"
 COMMANDS = ("run", "doctor", "bootstrap", "init-config", "validate")
 NOT_TRACED_HINT = ("Libraries marked missing_instrumentor are not traced yet: this version traces a library only "
                    "through its traceAI package. Run `fi-instrument bootstrap --install`, then restart the app.")
+# What each destination needs, and where its address comes from, for messages.
+_DESTINATION_VARIABLES = {
+    "futureagi": ("FI_API_KEY and FI_SECRET_KEY", "FI_BASE_URL/FI_TRACES_URL"),
+    "omega": ("OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN", "OMEGA_OTLP_ENDPOINT"),
+}
 
 
 _BARE_PYTHON_NAMES = frozenset({"python", "python.exe", "python3", "python3.exe"})
@@ -95,20 +100,29 @@ def _wait_for(command: List[str], env: dict) -> int:
 
 
 def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, str]:
-    """Send an empty OTLP export with the configured keys and report whether it was accepted."""
+    """Send an empty OTLP export to the selected destination and report whether it was accepted."""
     import requests
     from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, attach, detach, set_value
 
-    from fi_instrumentation.otel import _guard_future_agi_request, _normalized_endpoint, _post_with_keys
+    from fi_instrumentation.auto._omega import validate_omega_settings
+    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
 
-    if not settings.has_credentials:
-        return False, settings.export_off or "FI_API_KEY and FI_SECRET_KEY are not set"
-    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
-    keys = (
-        {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
-        if _guard_future_agi_request(endpoint, named=True, base=(getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
-        else {}
-    )
+    omega = settings.destination == "omega"
+    credentials, addresses = _DESTINATION_VARIABLES[settings.destination]
+    if not settings.has_export_route:
+        return False, settings.export_off or f"{credentials} are not set"
+    if omega:
+        try:
+            endpoint, keys = validate_omega_settings(settings)
+        except ConfigError as error:
+            return False, str(error)
+    else:
+        endpoint = settings.export_endpoint()
+        keys = (
+            {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
+            if _guard_future_agi_request(endpoint, named=True, base=settings.collector_base_url)
+            else {}
+        )
     token = attach(set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
     try:
         response = _post_with_keys(
@@ -126,9 +140,9 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
     if code in (401, 403):
         from urllib.parse import urlparse as _urlparse
         _host = _urlparse(endpoint).netloc or endpoint
-        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check FI_API_KEY/FI_SECRET_KEY and FI_BASE_URL/FI_TRACES_URL"
+        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check {credentials.replace(' and ', '/')} and {addresses}"
     if code == 404 or code >= 500:
-        return False, f"{endpoint} answered HTTP {code}; check FI_TRACES_URL / FI_BASE_URL"
+        return False, f"{endpoint} answered HTTP {code}; check {addresses}"
     if code >= 400:
         return True, f"{endpoint} is reachable and did not reject the keys (HTTP {code} for an empty export)"
     return True, f"{endpoint} accepted a test export (HTTP {code})"
@@ -160,9 +174,9 @@ def _doctor(args: argparse.Namespace) -> int:
     if collector is not None:
         print()
         print(("Collector: OK, " if collector[0] else "Collector: PROBLEM, ") + collector[1])
-    if not settings.has_credentials:
+    if not settings.has_export_route:
         print()
-        print(settings.export_off or "Set FI_API_KEY and FI_SECRET_KEY to start exporting traces.")
+        print(settings.export_off or f"Set {_DESTINATION_VARIABLES[settings.destination][0]} to start exporting traces.")
     return 0 if collector is None or collector[0] else 1
 
 
@@ -234,7 +248,9 @@ def _init_config(args: argparse.Namespace) -> int:
         print(f"{path} already exists; pass --force to overwrite it.")
         return 1
     project = args.project or Path.cwd().name
-    path.write_text(CONFIG_TEMPLATE.format(project_name=project), encoding="utf-8")
+    # The template holds the quotes; the reader takes JSON string escapes.
+    escaped = json.dumps(project, ensure_ascii=False)[1:-1]
+    path.write_text(CONFIG_TEMPLATE.format(project_name=escaped), encoding="utf-8")
     print(f"Wrote {path}. Set FI_API_KEY and FI_SECRET_KEY in the environment, then run: fi-instrument python app.py")
     return 0
 
@@ -249,8 +265,16 @@ def _validate(args: argparse.Namespace) -> int:
         if settings.export_off:
             print(f"Invalid: {settings.export_off}")
             return 1
-        print("Configuration is valid." if settings.has_credentials else "Configuration is valid; keys are not set.")
-        return 0 if settings.has_credentials else 1
+        if not settings.has_export_route:
+            print("Configuration is valid; keys are not set.")
+            return 1
+        try:
+            settings.export_endpoint()
+        except ConfigError as error:
+            print(f"Invalid: {error}")
+            return 1
+        print("Configuration is valid.")
+        return 0
     ok, detail = check_collector(settings)
     print(("Valid: " if ok else "Invalid: ") + detail)
     return 0 if ok else 1
