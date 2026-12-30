@@ -20,7 +20,12 @@ from traceai_deepseek._response_attributes_extractor import (
 )
 from traceai_deepseek._stream import _AsyncStream, _Stream, _StreamState
 from traceai_deepseek._utils import (
-    _finish_tracing, _to_dict, is_deepseek_client, shared_openai_is_active,
+    _finish_tracing,
+    _readable_attributes,
+    _reusable_messages,
+    _to_dict,
+    is_deepseek_client,
+    shared_openai_is_active,
 )
 from traceai_deepseek._with_span import _WithSpan
 
@@ -48,7 +53,7 @@ class _WithTracer(ABC):
     ) -> Iterator[_WithSpan]:
         try:
             span = self._tracer.start_span(
-                name=span_name, attributes=dict(extra_attributes)
+                name=span_name, attributes=_readable_attributes(extra_attributes)
             )
         except Exception:
             span = INVALID_SPAN
@@ -60,8 +65,8 @@ class _WithTracer(ABC):
         ) as span:
             yield _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
 
     def _finalize_response(
@@ -151,6 +156,7 @@ class _ChatCompletionWrapper(_WithTracer):
         if not is_deepseek_client(client) and not is_deepseek_client(instance):
             return wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
 
         span_name = "deepseek.chat.completions"
@@ -163,7 +169,7 @@ class _ChatCompletionWrapper(_WithTracer):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -203,6 +209,7 @@ class _AsyncChatCompletionWrapper(_WithTracer):
         if not is_deepseek_client(client) and not is_deepseek_client(instance):
             return await wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
 
         span_name = "deepseek.chat.completions"

@@ -44,6 +44,18 @@ class _StreamState:
             logger.exception("Failed to finalize MiniMax stream")
             self._span.finish_tracing(status=status)
 
+    def __del__(self) -> None:
+        # The application dropped the stream without reading it to the end or closing it.
+        try:
+            self.finish()
+        except Exception:
+            pass
+
+
+def _sdk_close(stream: Any, response_close: str) -> Any:
+    """The stream's own close, or its response's: the first openai 1.x streams have none."""
+    return getattr(stream, "close", None) or getattr(getattr(stream, "response", None), response_close, None)
+
 
 class _Stream(ObjectProxy):  # type: ignore[misc]
     def __init__(self, stream: Any, state: _StreamState) -> None:
@@ -78,8 +90,8 @@ class _Stream(ObjectProxy):  # type: ignore[misc]
 
     def close(self) -> None:
         try:
-            if hasattr(self.__wrapped__, "close"):  # not in the first openai 1.x releases
-                self.__wrapped__.close()
+            if close := _sdk_close(self.__wrapped__, "close"):
+                close()
         finally:
             self._self_state.finish()
 
@@ -117,8 +129,8 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc]
 
     async def close(self) -> None:
         try:
-            if hasattr(self.__wrapped__, "close"):
-                await self.__wrapped__.close()
+            if close := _sdk_close(self.__wrapped__, "aclose"):
+                await close()
         finally:
             self._self_state.finish()
 

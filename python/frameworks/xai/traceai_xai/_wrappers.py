@@ -4,7 +4,7 @@ import logging
 import sys
 from abc import ABC
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Tuple
+from typing import Any, Dict, Iterable, Iterator, Mapping, Tuple
 
 from fi_instrumentation import safe_json_dumps
 from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes, MessageAttributes
@@ -130,6 +130,30 @@ def _get_input_attributes(
     return attributes
 
 
+def _reusable_messages(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The same arguments, with a one-time iterable of messages as a list that tracing and the SDK can both read."""
+    messages = arguments.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple, str, Mapping)):
+        return {**arguments, "messages": list(messages)}
+    return arguments
+
+
+def _read_input_attributes(args: Tuple[Any, ...], kwargs: Mapping[str, Any]) -> Dict[str, AttributeValue]:
+    """The input attributes, or the basic ones when the input cannot be read: tracing never makes the call fail."""
+    model = kwargs.get("model", args[0] if args else "unknown")
+    messages = kwargs.get("messages", args[1] if len(args) > 1 else [])
+    extra_kwargs = {k: v for k, v in kwargs.items() if k not in ("model", "messages", "stream")}
+    try:
+        return _get_input_attributes(model, messages or [], **extra_kwargs)
+    except Exception as error:
+        logger.warning("Could not record the xAI request (%s)", type(error).__name__)
+        return {
+            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.LLM.value,
+            SpanAttributes.GEN_AI_PROVIDER_NAME: "xai",
+            SpanAttributes.GEN_AI_REQUEST_MODEL: str(model),
+        }
+
+
 def _get_output_attributes(response: Any) -> Dict[str, AttributeValue]:
     """Extract output attributes from response."""
     attributes: Dict[str, AttributeValue] = {}
@@ -216,9 +240,16 @@ def _finish_with_error(span: Span, error: BaseException) -> None:
     span.end()
 
 
+def _is_raw_response(response: Any) -> bool:
+    """Whether this is the container that `with_raw_response` and `with_streaming_response` return."""
+    return callable(getattr(type(response), "parse", None))
+
+
 def _finish_with_response(span: Span, response: Any) -> None:
     try:
-        span.set_attributes(_get_output_attributes(response))
+        # A raw response holds the client's request options, and only the application may read its body.
+        if not _is_raw_response(response):
+            span.set_attributes(_get_output_attributes(response))
     except Exception:
         logger.exception("Failed to record the xAI response")
     span.set_status(Status(StatusCode.OK))
@@ -239,22 +270,16 @@ class _CompletionsWrapper(_WithTracer):
         if _shared_instrumentor_enabled() or not _is_xai_client(instance):
             return wrapped(*args, **kwargs)
 
-        # Extract parameters
-        model = kwargs.get("model", args[0] if args else "unknown")
-        messages = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        kwargs = _reusable_messages(kwargs)
         stream = kwargs.get("stream", False)
 
-        # Get input attributes - exclude model, messages, stream from kwargs
-        extra_kwargs = {k: v for k, v in kwargs.items() if k not in ("model", "messages", "stream")}
-        input_attrs = _get_input_attributes(model, messages, **extra_kwargs)
-
-        with self._start_span("xAI Chat Completions", input_attrs) as span:
+        with self._start_span("xAI Chat Completions", _read_input_attributes(args, kwargs)) as span:
             try:
                 response = wrapped(*args, **kwargs)
             except BaseException as e:
                 _finish_with_error(span, e)
                 raise
-            if stream:
+            if stream and not _is_raw_response(response):
                 return _Stream(response, _StreamState(span, _get_stream_output_attributes))
             _finish_with_response(span, response)
             return response
@@ -274,22 +299,16 @@ class _AsyncCompletionsWrapper(_WithTracer):
         if _shared_instrumentor_enabled() or not _is_xai_client(instance):
             return await wrapped(*args, **kwargs)
 
-        # Extract parameters
-        model = kwargs.get("model", args[0] if args else "unknown")
-        messages = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        kwargs = _reusable_messages(kwargs)
         stream = kwargs.get("stream", False)
 
-        # Get input attributes - exclude model, messages, stream from kwargs
-        extra_kwargs = {k: v for k, v in kwargs.items() if k not in ("model", "messages", "stream")}
-        input_attrs = _get_input_attributes(model, messages, **extra_kwargs)
-
-        with self._start_span("xAI Chat Completions", input_attrs) as span:
+        with self._start_span("xAI Chat Completions", _read_input_attributes(args, kwargs)) as span:
             try:
                 response = await wrapped(*args, **kwargs)
             except BaseException as e:
                 _finish_with_error(span, e)
                 raise
-            if stream:
+            if stream and not _is_raw_response(response):
                 return _AsyncStream(response, _StreamState(span, _get_stream_output_attributes))
             _finish_with_response(span, response)
             return response

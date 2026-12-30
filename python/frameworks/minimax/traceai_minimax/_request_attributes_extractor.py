@@ -45,7 +45,7 @@ class _ChatCompletionRequestAttributesExtractor:
     ) -> Iterator[Tuple[str, AttributeValue]]:
         """Extract extra attributes including messages."""
         # A conversation may hold the SDK's own message objects next to dicts.
-        messages = [_to_dict(message) for message in request_parameters.get("messages", [])]
+        messages = [_to_dict(message) for message in request_parameters.get("messages") or []]
 
         # Track input messages
         for i, msg in enumerate(messages):

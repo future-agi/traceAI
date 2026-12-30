@@ -18,7 +18,15 @@ from traceai_minimax._response_attributes_extractor import (
     _StreamingChatCompletionResponseExtractor,
 )
 from traceai_minimax._stream import _AsyncStream, _Stream, _StreamState
-from traceai_minimax._utils import _finish_tracing, _to_dict, is_minimax_client, shared_openai_is_active
+from traceai_minimax._utils import (
+    _finish_tracing,
+    _is_raw_response,
+    _readable_attributes,
+    _reusable_messages,
+    _to_dict,
+    is_minimax_client,
+    shared_openai_is_active,
+)
 from traceai_minimax._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -42,7 +50,7 @@ class _WithTracer(ABC):
     ) -> Iterator[_WithSpan]:
         try:
             span = self._tracer.start_span(
-                name=span_name, attributes=dict(extra_attributes)
+                name=span_name, attributes=_readable_attributes(extra_attributes)
             )
         except Exception:
             span = INVALID_SPAN
@@ -54,8 +62,8 @@ class _WithTracer(ABC):
         ) as span:
             yield _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
 
 
@@ -90,6 +98,7 @@ class _ChatCompletionWrapper(_WithTracer):
         if not is_minimax_client(client) and not is_minimax_client(instance):
             return wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         is_streaming = request_parameters.get("stream", False)
 
@@ -111,6 +120,11 @@ class _ChatCompletionWrapper(_WithTracer):
                 )
                 span.finish_tracing(status=status)
                 raise
+
+            if _is_raw_response(response):
+                # It holds the client's request options, and only the application may read its body.
+                span.finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+                return response
 
             if is_streaming:
                 extractor = _StreamingChatCompletionResponseExtractor(self._config)
@@ -161,6 +175,7 @@ class _AsyncChatCompletionWrapper(_WithTracer):
         if not is_minimax_client(client) and not is_minimax_client(instance):
             return await wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         is_streaming = request_parameters.get("stream", False)
 
@@ -182,6 +197,11 @@ class _AsyncChatCompletionWrapper(_WithTracer):
                 )
                 span.finish_tracing(status=status)
                 raise
+
+            if _is_raw_response(response):
+                # It holds the client's request options, and only the application may read its body.
+                span.finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+                return response
 
             if is_streaming:
                 extractor = _StreamingChatCompletionResponseExtractor(self._config)

@@ -47,6 +47,13 @@ class _StreamState:
             logger.exception("Failed to finalize DeepSeek stream")
             self.span.finish_tracing(status=status)
 
+    def __del__(self) -> None:
+        # The application dropped the stream without reading it to the end or closing it.
+        try:
+            self.finish()
+        except Exception:
+            pass
+
 
 class _Stream(ObjectProxy):
     def __init__(self, stream: Any, state: _StreamState) -> None:

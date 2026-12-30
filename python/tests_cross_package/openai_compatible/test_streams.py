@@ -1,11 +1,13 @@
 """Streams, cancellation and hide settings of the OpenAI-compatible provider packages, with the real openai SDK."""
 
 import asyncio
+import gc
 import importlib
 import json
 
 import httpx
 import openai
+import pydantic
 import pytest
 from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
@@ -70,9 +72,9 @@ def traced(provider):
     instrumentor.uninstrument()
 
 
-def _create(provider):
+def _create(provider, respond=_respond):
     client = openai.OpenAI(
-        api_key="k", base_url=PROVIDERS[provider][0], http_client=httpx.Client(transport=httpx.MockTransport(_respond)))
+        api_key="k", base_url=PROVIDERS[provider][0], http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     return client.chat.completions.create
 
 
@@ -115,6 +117,74 @@ def test_stream_closed_early_records_what_arrived(provider, traced):
     stream.close()
     (span,) = exporter.get_finished_spans()
     assert "first " in json.dumps(dict(span.attributes))
+
+
+@pytest.mark.parametrize("provider", ["minimax", "xai", "deepseek", "vllm"])
+def test_stream_dropped_after_the_first_chunk_is_exported(provider, traced):
+    exporter = traced()
+    for _ in _create(provider)(model="m", messages=MESSAGES, stream=True):
+        break
+    gc.collect()
+    (span,) = exporter.get_finished_spans()
+    assert "first " in json.dumps(dict(span.attributes))
+
+
+@pytest.mark.parametrize("provider", ["minimax", "xai", "deepseek", "vllm"])
+def test_async_stream_dropped_after_the_first_chunk_is_exported(provider, traced):
+    exporter = traced()
+
+    async def run():
+        async for _ in await _async_create(provider)(model="m", messages=MESSAGES, stream=True):
+            break
+        gc.collect()
+
+    asyncio.run(run())
+    (span,) = exporter.get_finished_spans()
+    assert "first " in json.dumps(dict(span.attributes))
+
+
+@pytest.mark.parametrize("provider", ["minimax", "xai", "deepseek"])
+def test_raw_streaming_response_reaches_the_application(provider, traced):
+    exporter = traced()
+    raw_create = _create(provider).__self__.with_raw_response.create
+    raw = raw_create(model="m", messages=MESSAGES, stream=True)
+    assert raw.http_response.status_code == 200
+    assert len(list(raw.parse())) == len(CHUNKS)
+    assert len(exporter.get_finished_spans()) == 1
+
+
+class _Message(pydantic.BaseModel):
+    role: str
+    content: str
+
+
+@pytest.mark.parametrize("provider", ["minimax", "xai", "deepseek"])
+@pytest.mark.parametrize("form", ["model", "tuple", "generator"])
+def test_every_form_of_messages_is_sent_as_it_would_be_without_tracing(provider, traced, form):
+    exporter = traced()
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content)["messages"])
+        return _respond(request)
+
+    message = {"role": "user", "content": "hi"}
+    messages = {"model": [_Message(**message)], "tuple": (message,), "generator": (m for m in [message])}[form]
+    _create(provider, respond)(model="m", messages=messages)
+    assert sent == [[message]]
+    (span,) = exporter.get_finished_spans()
+    assert "hi" in json.dumps(dict(span.attributes))
+
+
+@pytest.mark.parametrize("provider", ["minimax", "deepseek"])
+def test_a_message_that_tracing_cannot_read_leaves_the_call_and_its_span(provider, traced):
+    exporter = traced()
+    unreadable = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "function": None}]}
+    answer = _create(provider)(model="m", messages=[*MESSAGES, unreadable])
+    assert answer.id == "c1"
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["gen_ai.provider.name"] == provider
+    assert span.attributes["gen_ai.input.messages.0.message.content"] == "hi"
 
 
 class _StateWithoutSpan:
