@@ -136,13 +136,13 @@ class ExportFailureLogTest {
         String address = serving(exchange -> {
             try (exchange) {
                 exchange.getRequestBody().readAllBytes();
-                exchange.sendResponseHeaders(503, 100);
-                exchange.getResponseBody().write(status("try later"));
+                exchange.sendResponseHeaders(500, 100);
+                exchange.getResponseBody().write(status("next hop is down"));
                 exchange.getResponseBody().flush();
                 done.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
         });
-        try { assertThat(exportOneSpan("http://" + address, API_KEY).getMessage()).contains("HTTP status code 503. Error message: try later. Collector"); }
+        try { assertThat(exportOneSpan("http://" + address, API_KEY).getMessage()).contains("HTTP status code 500. Error message: next hop is down. Collector"); }
         finally { done.countDown(); }
     }
 
@@ -158,7 +158,7 @@ class ExportFailureLogTest {
         try {
             LogRecord record = exportOneSpan("http://" + address, API_KEY);
             assertThat(record.getLevel()).isEqualTo(Level.SEVERE);
-            assertThat(record.getMessage()).endsWith("Full error message: timeout, no answer until TraceAI was shut down. Collector: http://" + address);
+            assertThat(record.getMessage()).endsWith("Full error message: timeout, the request was still running when TraceAI was shut down. Collector:http://" + address);
         } finally { answer.countDown(); }
         Thread.sleep(1000);
         assertThat(records.stream().filter(record -> record.getMessage().startsWith("Failed to export spans."))).hasSize(1);

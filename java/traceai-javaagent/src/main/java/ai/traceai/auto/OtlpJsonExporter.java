@@ -25,7 +25,8 @@ final class OtlpJsonExporter implements SpanExporter {
     }
     @Override public CompletableResultCode export(Collection<SpanData> spans) {
         if (spans.isEmpty()) return CompletableResultCode.ofSuccess();
-        // A failed batch is dropped: never retried, never sent to a different target. After shutdown nothing is sent.
+        // A failed batch is dropped and never sent to a different target. It is sent once more only when the collector closed a kept
+        // connection before any answer. After shutdown nothing is sent.
         if (!sends.begin()) { lastExport = "refused (shut down)"; return CompletableResultCode.ofFailure(); }
         try {
             config.checkKeyTransport();
@@ -38,15 +39,7 @@ final class OtlpJsonExporter implements SpanExporter {
             Map<String, String> headers = Map.of("Content-Type", "application/json", "X-Api-Key", config.get("FI_API_KEY"),
                 "X-Secret-Key", config.get("FI_SECRET_KEY"), "fi-project-name", projectHeader(config.get("FI_PROJECT_NAME")));
             int status;
-            try (AutoCloseable ignored = TraceAIAuto.suppress()) {
-                // The JDK client cannot address a host name with an underscore.
-                if (endpoint.getHost() == null) status = KeyTransport.postByName(endpoint, timeout, headers, body);
-                else {
-                    HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(body));
-                    headers.forEach(request::header);
-                    status = client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-                }
-            }
+            try (AutoCloseable ignored = TraceAIAuto.suppress()) { status = KeyTransport.postNow(client, endpoint, timeout, headers, body); }
             KeyTransport.checkStatus(status);
             if (status >= 200 && status < 300) { lastExport = "accepted"; return CompletableResultCode.ofSuccess(); }
             lastExport = "rejected (HTTP " + status + ")";
