@@ -50,6 +50,8 @@ internal static partial class PrivacyCatalog
         var bytes=Convert.FromHexString(test!["hex"]!.GetValue<string>());
         return new MagicTest(test["offset"]!.GetValue<int>(),bytes,test["mask"] is {} mask?Convert.FromHexString(mask.GetValue<string>()):Enumerable.Repeat((byte)255,bytes.Length).ToArray());
     }).ToArray()).ToArray();
+    // Per signature, how many characters of the original value (CR/LF included) it needs.
+    private static readonly int[] MagicMinChars=Media["magic"]!.AsArray().Select(rule=>rule!["min_chars"]?.GetValue<int>()??0).ToArray();
     internal static readonly int MaxDepth=Catalog["limits"]!["max_depth"]!.GetValue<int>(), MaxNodes=Catalog["limits"]!["max_nodes"]!.GetValue<int>(), MaxText=Catalog["limits"]!["max_text_chars"]!.GetValue<int>();
     private static readonly int PrefixBytes=Media["base64_prefix_decoded_bytes"]!.GetValue<int>(), Threshold=Media["unrecognized_base64_min_chars_exclusive"]!.GetValue<int>();
     internal static readonly string Redacted=Credentials["replacement"]!.GetValue<string>(), OtherMedia=Media["other_replacement"]!.GetValue<string>();
@@ -172,7 +174,7 @@ internal static partial class PrivacyCatalog
         byte[] decoded;
         try { decoded=Convert.FromBase64String(prefix.ToString()); } catch(FormatException) { return false; }
         int length=Math.Min(decoded.Length,PrefixBytes);
-        return Magic.Any(rule=>rule.All(test=>test.Offset+test.Bytes.Length<=length&&Enumerable.Range(0,test.Bytes.Length).All(i=>(decoded[test.Offset+i]&test.Mask[i])==(test.Bytes[i]&test.Mask[i]))));
+        return Magic.Where((_,index)=>value.Length>=MagicMinChars[index]).Any(rule=>rule.All(test=>test.Offset+test.Bytes.Length<=length&&Enumerable.Range(0,test.Bytes.Length).All(i=>(decoded[test.Offset+i]&test.Mask[i])==(test.Bytes[i]&test.Mask[i]))));
     }
     internal readonly record struct Hint(bool Media,bool Audio);
     private static Hint GetHint(string name,object? value,Budget budget)

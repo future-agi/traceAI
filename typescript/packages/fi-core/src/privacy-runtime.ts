@@ -18,7 +18,7 @@ interface PrivacyCatalog {
     base64_alphabet: string; base64_prefix_decoded_bytes: number;
     replacement: string; other_replacement: string;
     unrecognized_base64_fields: string[]; unrecognized_base64_min_chars_exclusive: number;
-    magic: { tests: { offset: number; hex: string; mask?: string }[] }[];
+    magic: { min_chars?: number; tests: { offset: number; hex: string; mask?: string }[] }[];
     data_uri: { other_replacement: string };
     mime_siblings: { names: string[]; prefixes: string[]; exact: string[]; payload_fields: string[] };
     image: { type_names: string[]; modality_names: string[]; payload_fields: string[] };
@@ -161,6 +161,7 @@ const omitted = (value: string) => media.replacement.replace("{length}", String(
 const omission = /^<omitted: (?:[0-9]+ base64 chars|media|data URI)>$/;
 const bytes = (hex: string) => hex.match(/../g)!.map(pair => parseInt(pair, 16));
 const magicRules = media.magic.map(rule => rule.tests.map(test => ({ offset: test.offset, expected: bytes(test.hex), mask: bytes(test.mask ?? "ff".repeat(test.hex.length / 2)) })));
+const magicMinChars = media.magic.map(rule => rule.min_chars ?? 0);
 function magic(value: string, partial = false): boolean {
   // Reject a non-matching decoded prefix before validating the whole base64
   // string. No full decode and no whole-string scan for ordinary non-media.
@@ -175,7 +176,7 @@ function magic(value: string, partial = false): boolean {
     if (bits >= 8) { bits -= 8; decoded.push((accumulator >> bits) & 255); }
     if (decoded.length === media.base64_prefix_decoded_bytes) break;
   }
-  const complete = magicRules.some(tests => tests.every(test => test.expected.every((expected, i) => decoded[test.offset + i] !== undefined && (decoded[test.offset + i] & test.mask[i]) === (expected & test.mask[i]))));
+  const complete = magicRules.some((tests, rule) => value.length >= magicMinChars[rule] && tests.every(test => test.expected.every((expected, i) => decoded[test.offset + i] !== undefined && (decoded[test.offset + i] & test.mask[i]) === (expected & test.mask[i]))));
   // S1 also receives shortened SDK values. A strong (at least six-byte) prefix
   // of a single offset-zero signature can be omitted there; never infer RIFF's
   // missing second discriminator or alter S6's complete-input matching rule.

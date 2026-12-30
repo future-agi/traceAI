@@ -469,6 +469,10 @@ reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retai
    all tests within a rule must match. URL-safe, unpadded, and CR/LF-wrapped base64 are
    supported. Recognized media under **any key** is omitted, even below 256 characters.
    A RIFF header alone, or `ftyp` at the wrong offset, does not match.
+   A rule with `min_chars` needs a value of at least that many characters, CR/LF included.
+   MP3 frame sync has only eleven bits, which names such as `__end__` and paths such as
+   `//api` also begin with, so it needs 64. A shorter MP3 piece is omitted only where its
+   field, MIME sibling or data URI says that it is audio.
 
    A `data:` URI is omitted in any captured text, whether base64, percent-encoded, or literal;
    count percent-decoded base64 payload characters without translating `+` to space.

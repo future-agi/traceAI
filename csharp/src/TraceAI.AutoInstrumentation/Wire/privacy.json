@@ -666,6 +666,7 @@
       },
       {
         "id": "mp3-frame-sync",
+        "min_chars": 64,
         "tests": [
           {
             "offset": 0,

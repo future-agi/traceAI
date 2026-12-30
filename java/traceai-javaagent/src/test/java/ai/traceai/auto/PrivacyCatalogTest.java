@@ -267,6 +267,7 @@ class PrivacyCatalogTest {
         List<String> failures = new ArrayList<>();
         for (Object rule : WireCore.list(media.get("magic"))) {
             List<Object> tests = WireCore.list(WireCore.get(rule, "tests")); int minimum = 0;
+            int minChars = WireCore.get(rule, "min_chars") instanceof Number n ? n.intValue() : 0;
             for (Object test : tests) minimum = Math.max(minimum, ((Number)WireCore.get(test, "offset")).intValue() + HexFormat.of().parseHex((String)WireCore.get(test, "hex")).length);
             for (int size = minimum; size <= 2 * prefixBytes + 2; size++) {
                 byte[] bytes = new byte[size]; Arrays.fill(bytes, (byte)0xfb);
@@ -281,7 +282,9 @@ class PrivacyCatalogTest {
                         for (int i = 0; i < encoded.length(); i += 7) wrapped.add(encoded.substring(i, Math.min(encoded.length(), i + 7)));
                         String value = wrapped.toString();
                         String actual = PrivacyCatalog.INSTANCE.mediaString(value, "arbitrary", false, false, Map.of(), true);
-                        if (!PrivacyCatalog.INSTANCE.omitted(value.length()).equals(actual)) failures.add(WireCore.get(rule, "id") + " bytes=" + size + " value=" + value.replace("\r", "\\r").replace("\n", "\\n"));
+                        // A signature with min_chars leaves a shorter value readable.
+                        String expected = value.length() < minChars ? null : PrivacyCatalog.INSTANCE.omitted(value.length());
+                        if (!Objects.equals(expected, actual)) failures.add(WireCore.get(rule, "id") + " bytes=" + size + " value=" + value.replace("\r", "\\r").replace("\n", "\\n"));
                         checks++;
                     }
                 }
