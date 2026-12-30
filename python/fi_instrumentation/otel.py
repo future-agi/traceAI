@@ -46,6 +46,13 @@ from fi_instrumentation.settings import (
 )
 
 try:
+    from fi_instrumentation.instrumentation._configured_keys import remember_configured_keys
+except ImportError:
+    # Older fi_instrumentation modules beside this one, as below.
+    def remember_configured_keys() -> None:
+        return None
+
+try:
     from fi_instrumentation.settings import get_env_traces_endpoint
 except ImportError:
     # An older fi_instrumentation.settings beside this module (the published-core
@@ -53,13 +60,6 @@ except ImportError:
     def get_env_traces_endpoint() -> Optional[str]:
         traces = (os.getenv("FI_TRACES_URL") or "").strip()
         return traces or get_env_collector_endpoint()
-
-try:
-    from fi_instrumentation.instrumentation._configured_keys import remember_configured_keys
-except ImportError:
-    # An older fi_instrumentation.instrumentation beside this module, as above.
-    def remember_configured_keys() -> None:
-        return None
 
 from jsonschema import ValidationError
 from opentelemetry import trace as trace_api
