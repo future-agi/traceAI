@@ -3,6 +3,7 @@ package traceaianthropic
 import (
 	"bytes"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -271,17 +272,18 @@ func invocationParameters(body map[string]json.RawMessage) (string, bool) {
 	return string(b), err == nil
 }
 
-// sanitizeInputValue returns the request body for input.value. Credentials
-// that a request can carry (the authorization_token of an MCP server) are
-// always replaced with the redaction sentinel, and so is base64 image and
-// document data longer than the configured maximum, or any image data when
-// images are hidden. A body that is not JSON is used as it is.
+// sanitizeInputValue returns the request body for input.value. Fields that can
+// hold credentials (see redactSettings, and the authorization_token of an MCP
+// server) are always replaced with the redaction sentinel, and so is base64
+// image and document data longer than the configured maximum, or any image data
+// when images are hidden. A body that is not JSON is used as it is.
 func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 	var doc any
 	if json.Unmarshal(body, &doc) != nil {
 		return string(body)
 	}
-	if !redactInput(doc, cfg.imageMax(), cfg.HideInputImages) {
+	settings := redactSettings(doc, false)
+	if !redactInput(doc, cfg.imageMax(), cfg.HideInputImages) && !settings {
 		return string(body)
 	}
 	b, err := json.Marshal(doc)
@@ -294,6 +296,71 @@ func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 // credentialKeys are request fields whose value is a credential. They are
 // never exported, whatever the TraceConfig says.
 var credentialKeys = []string{"authorization_token"}
+
+// contentKeys are the parts of a request that hold content or a JSON schema.
+// redactSettings leaves them alone.
+var contentKeys = map[string]bool{"messages": true, "system": true, "input_schema": true}
+
+// credentialSettings are settings whose text is a credential, and
+// connectionSettings are settings with the headers or query parameters of a
+// call. Both are compared in lower case without "-" and "_".
+var (
+	credentialSettings = map[string]bool{"apikey": true, "xapikey": true, "authorization": true, "authorizationtoken": true,
+		"accesstoken": true, "authtoken": true, "bearertoken": true, "clientsecret": true, "password": true}
+	connectionSettings = map[string]bool{"headers": true, "extraheaders": true, "defaultheaders": true, "httpheaders": true,
+		"extraquery": true, "defaultquery": true}
+)
+
+var settingName = strings.NewReplacer("-", "", "_", "")
+
+// redactSettings walks the settings of a decoded request, not its content, and
+// replaces the values that can hold a credential. The URL of an MCP server
+// keeps its address and loses its user info, query and fragment. It reports
+// whether it changed anything.
+func redactSettings(v any, mcpServer bool) bool {
+	changed := false
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if contentKeys[k] {
+				continue
+			}
+			name := strings.ToLower(settingName.Replace(k))
+			text, isText := child.(string)
+			switch {
+			case isText && credentialSettings[name], child != nil && connectionSettings[name]:
+				t[k] = redactedValue
+				changed = true
+			case isText && mcpServer && k == "url":
+				if address := withoutUserAndQuery(text); address != text {
+					t[k] = address
+					changed = true
+				}
+			case redactSettings(child, k == "mcp_servers"):
+				changed = true
+			}
+		}
+	case []any:
+		for _, child := range t {
+			if redactSettings(child, mcpServer) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func withoutUserAndQuery(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return redactedValue
+	}
+	if u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+		return address
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
 
 // redactInput walks a decoded JSON value and replaces every credential, and
 // the data of every {"type":"base64","data":...} source that is too long or

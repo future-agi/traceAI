@@ -303,7 +303,7 @@ func (c *call) recordRequest(ctx context.Context, req *http.Request, body []byte
 			c.set(keyAnthropicTruncated.Bool(true))
 		}
 		if tools := bytes.TrimSpace(r.Tools); len(tools) > 0 && !bytes.Equal(tools, []byte("null")) {
-			c.set(keyToolDefinitions.String(string(tools)))
+			c.set(keyToolDefinitions.String(sanitizeInputValue(tools, cfg)))
 		}
 	}
 	if !cfg.inputMessagesHidden() {
