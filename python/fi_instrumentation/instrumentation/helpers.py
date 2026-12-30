@@ -3,6 +3,8 @@ from typing import Any
 
 from opentelemetry.trace import Span
 
+from ._request_credentials import as_text
+
 
 def get_span_id(span: Span) -> str:
     span_id = span.get_span_context().span_id.to_bytes(8, "big").hex()
@@ -18,6 +20,7 @@ def safe_json_dumps(obj: Any, **kwargs: Any) -> str:
     """
     A convenience wrapper around `json.dumps` that ensures that any object can
     be safely encoded without a `TypeError` and that non-ASCII Unicode
-    characters are not escaped.
+    characters are not escaped. An object that JSON cannot hold is written as text,
+    an SDK's model without the fields that can hold a credential.
     """
-    return json.dumps(obj, default=str, ensure_ascii=False, **kwargs)
+    return json.dumps(obj, default=as_text, ensure_ascii=False, **kwargs)

@@ -237,6 +237,16 @@ Even with maximum redaction, these are always captured:
 - Token counts
 - Error status and `error.type` (error messages are hidden with `hide_error_details`)
 
+## What's Never Captured from a Request (Python)
+
+Request fields that can hold credentials are left out of `input.value`, `gen_ai.request.parameters` and the tool definitions, whatever the settings are:
+- Connection options: `extra_headers`, `extra_query`, `default_headers`, `default_query` and the headers in `http_options` or `request_options`
+- The headers and environment variables of a tool server (MCP)
+
+A key, token or password by its field name, such as `api_key` or `authorization`, shows `<redacted>` instead of its value, also inside `extra_body`.
+
+The model, messages, settings, tool names and tool schemas stay.
+
 ## Best Practices
 
 1. **Start permissive in development** - Capture everything for debugging
