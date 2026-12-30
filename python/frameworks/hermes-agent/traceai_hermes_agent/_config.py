@@ -6,11 +6,9 @@ tracing, never for the agent. The env-only Python installation stays independent
 """
 from __future__ import annotations
 
-import grp
 import hashlib
 import json
 import os
-import pwd
 import stat
 from pathlib import Path
 from typing import Any, Callable
@@ -34,9 +32,12 @@ def shared_writable(st: os.stat_result) -> bool:
     if not uid or st.st_gid != uid or os.getgid() != uid:
         return True
     try:
+        # Both modules exist on Unix only; the package is imported on Windows too.
+        import grp
+        import pwd
         user = pwd.getpwuid(uid).pw_name
         members = grp.getgrgid(uid).gr_mem
-    except KeyError:
+    except (ImportError, KeyError):
         return True
     return members not in ([], [user]) or any(
         other.pw_gid == uid and other.pw_name != user for other in pwd.getpwall())

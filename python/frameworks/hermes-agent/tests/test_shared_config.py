@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import pwd
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -327,3 +329,16 @@ def test_project_cannot_raise_protected_profile_consent(shared, repository_captu
     assert resolved["hide_inputs"] and resolved["hide_outputs"]
     env["FI_AGENT_CAPTURE_CONTENT"] = "true"
     assert resolve(env.get, host=host, project=root)["capture_content"]
+
+
+def test_the_package_works_without_unix_account_modules():
+    code = """
+import os, sys
+sys.modules['grp'] = sys.modules['pwd'] = None
+import traceai_hermes_agent
+from traceai_hermes_agent._config import shared_writable
+uid = os.getuid()
+os.getgid = lambda: uid
+assert shared_writable(os.stat_result((0o775, 0, 0, 1, uid, uid, 0, 0, 0, 0)))
+"""
+    subprocess.run([sys.executable, '-c', code], check=True, timeout=60)
