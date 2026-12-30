@@ -73,10 +73,11 @@ export class SpanProcessorRegistry implements SpanProcessor {
       if (!inFITracerStart() && parentContext) {
         const contextAttributes = getAttributesFromContext(parentContext);
         if (Object.keys(contextAttributes).length > 0) {
-          rememberContextValues(span.spanContext(), maskAttributes({
+          const masked = maskAttributes({
             config: this.traceConfig,
             attributes: contextAttributes,
-          }));
+          });
+          rememberContextValues(span.spanContext(), masked);
         }
       }
     } catch { /* Context propagation must not affect application execution. */ }
