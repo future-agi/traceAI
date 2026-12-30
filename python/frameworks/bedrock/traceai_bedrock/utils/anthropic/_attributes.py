@@ -212,12 +212,9 @@ def _validate_invocation_parameter(parameter: Any) -> bool:
         True if the parameter should be included in invocation parameters,
         False if it should be excluded
     """
-    # The messages and the system prompt are content: they are in the input attributes,
-    # where the input hide settings apply.
     excluded_params = (
         "messages",
         "modelId",
-        "system",
     )
     return parameter not in excluded_params
 

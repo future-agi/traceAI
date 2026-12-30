@@ -14,7 +14,7 @@ The module supports multiple model providers including:
 - And other Bedrock-supported models
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span
@@ -155,17 +155,6 @@ def _set_token_count_attributes(span: Span, metadata: Dict[str, Any]) -> None:
             _set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total_token_count)
 
 
-def split_request_body(request_body: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """The user's content and the model settings of a request body.
-
-    Only the settings may be recorded as request parameters: the input hide settings
-    apply to the content attributes.
-    """
-    content = {key: value for key, value in request_body.items() if key in _CONTENT_FIELDS}
-    parameters = {key: value for key, value in request_body.items() if key not in _CONTENT_FIELDS}
-    return content, parameters
-
-
 def set_input_attributes(span: Span, request_body: Dict[str, Any]) -> None:
     """
     Set input-related attributes on the span from the request body.
@@ -177,7 +166,8 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any]) -> None:
         span: The OpenTelemetry span to set attributes on
         request_body: The request body containing prompt and other parameters
     """
-    content, parameters = split_request_body(request_body)
+    content = {key: value for key, value in request_body.items() if key in _CONTENT_FIELDS}
+    parameters = {key: value for key, value in request_body.items() if key != "prompt"}
     if isinstance(prompt := content.get("prompt"), str):
         _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
     elif len(content) == 1 and isinstance(text := next(iter(content.values())), str):

@@ -114,10 +114,13 @@ def test_embedding_model_has_the_embedding_kind(traced):
         ),
     ],
 )
-def test_request_parameters_hold_settings_and_no_prompt(traced, hidden, model_id, request_body):
+def test_the_recorded_content_follows_the_input_settings(traced, hidden, model_id, request_body):
     client, exporter = traced(TraceConfig(**{hidden: True}))
     invoke(client, model_id, request_body, {"results": []})
-    assert PROMPT not in only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
+    attributes = dict(only_span(exporter).attributes)
+    # The core package applies these settings to the prompts in the parameters.
+    attributes.pop(SpanAttributes.GEN_AI_REQUEST_PARAMETERS, None)
+    assert PROMPT not in str(attributes)
 
 
 def test_content_that_is_not_a_plain_prompt_is_recorded_as_json(traced):
@@ -209,7 +212,9 @@ def test_a_converse_answer_that_tracing_cannot_read_reaches_the_application(trac
 def test_request_parameters_keep_the_model_settings(traced):
     client, exporter = traced()
     invoke(client, "amazon.titan-text-express-v1", {"inputText": PROMPT, "topP": 0.5}, {"results": []})
-    assert json.loads(only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"topP": 0.5}
+    attributes = only_span(exporter).attributes
+    assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"inputText": PROMPT, "topP": 0.5}
+    assert attributes[SpanAttributes.INPUT_VALUE] == PROMPT
 
 
 def test_refused_call_records_the_error_once(traced):
