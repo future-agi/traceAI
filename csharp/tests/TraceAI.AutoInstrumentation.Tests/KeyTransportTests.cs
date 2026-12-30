@@ -147,7 +147,8 @@ public class KeyTransportAutoTests : InitIsolation
         try
         {
             Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
-            Assert.Throws<ArgumentException>(() => Agent.FiRouteOptions(Config(baseUrl, allow: true)));
+            var refused = Assert.Throws<CollectorAddressException>(() => Agent.FiRouteOptions(Config(baseUrl, allow: true)));
+            Assert.DoesNotContain("collector.example", refused.Message);
         }
         finally { Restore(); }
     }
