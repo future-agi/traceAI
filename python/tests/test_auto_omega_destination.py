@@ -7,7 +7,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from requests.adapters import HTTPAdapter
+from urllib3.connectionpool import HTTPConnectionPool
 
 from auto_mock_server import MockServer, decode_spans
 from fi_instrumentation.auto import _manager
@@ -304,13 +304,13 @@ def test_init_omega_destination_reads_the_timeout_as_register_does(clean_manager
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "7")
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", raising=False)
     waits = []
-    send = HTTPAdapter.send
+    urlopen = HTTPConnectionPool.urlopen
 
-    def send_and_note(self, request, **kwargs):
-        waits.append(kwargs["timeout"])
-        return send(self, request, **kwargs)
+    def urlopen_and_note(self, *args, **kwargs):
+        waits.append(kwargs["timeout"].connect_timeout)
+        return urlopen(self, *args, **kwargs)
 
-    monkeypatch.setattr(HTTPAdapter, "send", send_and_note)
+    monkeypatch.setattr(HTTPConnectionPool, "urlopen", urlopen_and_note)
     with MockServer() as server:
         provider = _manager.init(
             destination="omega",
