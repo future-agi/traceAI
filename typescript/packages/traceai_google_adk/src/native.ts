@@ -5,7 +5,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchSpanProcessor, ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { generateTraceConfig, REDACTED_VALUE, resolveTraceEndpoint, TraceConfig } from "@traceai/fi-core";
+import { createSpanExporter, generateTraceConfig, REDACTED_VALUE, TraceConfig } from "@traceai/fi-core";
 import { nativeContent } from "./native-content";
 import { isPatched } from "./instrumentation";
 import { nativeTracingEnabled, enableNativeTracing } from "./native-state";
@@ -20,9 +20,10 @@ export interface GoogleADKNativeOptions {
 export interface GoogleADKConfigureOptions extends GoogleADKNativeOptions {
   projectName: string;
   /**
-   * Full OTLP/HTTP traces URL, not a collector base URL. Without it, the
-   * destination follows the environment as `register()` in `@traceai/fi-core` does:
-   * `FI_TRACES_URL`, `FI_BASE_URL`, then https://api.futureagi.com.
+   * Full OTLP/HTTP traces URL, not a collector base URL: HTTPS, or HTTP on localhost.
+   * Without it, the destination follows the environment as `register()` in
+   * `@traceai/fi-core` does: `FI_TRACES_URL`, `FI_BASE_URL`, `FI_COLLECTOR_ENDPOINT`
+   * (a full URL), then https://api.futureagi.com.
    */
   endpoint?: string;
   apiKey?: string;
@@ -188,6 +189,50 @@ export class GoogleADKSpanExporter implements SpanExporter {
   forceFlush(): Promise<void> { return this.exporter.forceFlush?.() ?? Promise.resolve(); }
 }
 
+/** An address passed in code: a mistake is reported to the caller at once. */
+function explicitExporter(endpoint: string, headers: Record<string, string>): SpanExporter {
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
+    throw new Error("Use HTTPS for remote trace export (HTTP is allowed only on localhost)");
+  }
+  if (url.username || url.password) throw new Error("Exporter endpoint must not contain credentials");
+  return new OTLPTraceExporter({ url: url.href, headers });
+}
+
+/** The variable that names the collector, in the order of fi-core's `register()`. A blank one counts as not set. */
+function environmentEndpoint(): { variable: string; endpoint: string } {
+  const read = (name: string) => process.env[name]?.trim() || undefined;
+  for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
+    const base = read(variable);
+    if (base) return { variable, endpoint: `${base.replace(/\/$/, "")}/tracer/v1/traces` };
+  }
+  const collector = read("FI_COLLECTOR_ENDPOINT");
+  if (collector) return { variable: "FI_COLLECTOR_ENDPOINT", endpoint: collector };
+  return { variable: "FI_BASE_URL", endpoint: "https://api.futureagi.com/tracer/v1/traces" };
+}
+
+/**
+ * An address from the environment follows fi-core's rule for keys: HTTPS, or HTTP to
+ * localhost, a private host, or any host with FI_ALLOW_INSECURE_HTTP=1. A refused one
+ * turns export off with a warning. It neither stops the application nor falls back to
+ * another host.
+ */
+function environmentExporter(headers: Record<string, string>): SpanExporter | undefined {
+  const { variable, endpoint } = environmentEndpoint();
+  try {
+    const url = new URL(endpoint);
+    if (!["https:", "http:"].includes(url.protocol)) throw new Error("It is not an http or https URL.");
+    url.username = "";
+    url.password = "";
+    // Creating fi-core's exporter does no I/O and throws when keys may not go to this address.
+    void createSpanExporter({ endpoint: url.href, headers }).shutdown();
+    return new OTLPTraceExporter({ url: url.href, headers });
+  } catch (error) {
+    console.warn(`[traceai:google-adk] No traces are exported: the address in ${variable} cannot be used. ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 /** Configure native ADK tracing in a standalone Node process (traces only). */
 export function configure(options: GoogleADKConfigureOptions): NodeTracerProvider {
   if (!options.projectName?.trim()) throw new Error("projectName is required");
@@ -197,21 +242,17 @@ export function configure(options: GoogleADKConfigureOptions): NodeTracerProvide
   const apiKey = options.apiKey ?? process.env.FI_API_KEY;
   const secretKey = options.secretKey ?? process.env.FI_SECRET_KEY;
   if (!apiKey || !secretKey) throw new Error("FI_API_KEY and FI_SECRET_KEY are required");
-  const url = new URL(options.endpoint ?? resolveTraceEndpoint());
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
-    throw new Error("Use HTTPS for remote trace export (HTTP is allowed only on localhost)");
-  }
-  if (url.username || url.password) throw new Error("Exporter endpoint must not contain credentials");
-  const exporter = new GoogleADKSpanExporter(new OTLPTraceExporter({
-    url: url.href, headers: { "x-api-key": apiKey, "x-secret-key": secretKey },
-  }), options);
+  const headers = { "x-api-key": apiKey, "x-secret-key": secretKey };
+  const exporter = options.endpoint !== undefined
+    ? explicitExporter(options.endpoint, headers)
+    : environmentExporter(headers);
   const provider = new NodeTracerProvider({
     resource: resourceFromAttributes({
       "service.name": options.projectName,
       project_name: options.projectName,
       project_type: "observe",
     }),
-    spanProcessors: [new BatchSpanProcessor(exporter)],
+    spanProcessors: exporter ? [new BatchSpanProcessor(new GoogleADKSpanExporter(exporter, options))] : [],
   });
   if (!trace.setGlobalTracerProvider(provider)) {
     void provider.shutdown();

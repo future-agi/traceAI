@@ -146,18 +146,40 @@ test('the destination follows the environment unless an endpoint is passed', asy
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const host = `127.0.0.1:${server.address().port}`;
+  const {port} = server.address();
   // configure() installs global tracing once per process, so each case gets its own.
+  // Every host name resolves to this machine: nothing leaves it.
   const send = (env, options = {}) => promisify(execFile)(process.execPath, ['-e', `
+    require('node:dns').lookup = (name, options, done) => options.all ? done(null, [{address: '127.0.0.1', family: 4}]) : done(null, '127.0.0.1', 4);
     const provider = require(process.argv[1]).configure({projectName: 'app', apiKey: 'a', secretKey: 's', ...JSON.parse(process.argv[2])});
     provider.getTracer('gcp.vertex.agent').startSpan('call_llm').end();
-    provider.shutdown();
+    provider.shutdown().then(() => console.log('application finished'));
   `, require.resolve('../dist/src'), JSON.stringify(options)], {env: {PATH: process.env.PATH, ...env}});
+  const delivered = async (env, options) => {
+    received.length = 0;
+    const {stdout, stderr} = await send(env, options);
+    assert.match(stdout, /application finished/);
+    return {received: [...received], stderr};
+  };
   try {
-    await send({FI_BASE_URL: `http://${host}`});
-    await send({FI_BASE_URL: 'http://127.0.0.1:9', FI_TRACES_URL: `http://${host}/`});
-    await send({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`});
+    const traces = `${host}/tracer/v1/traces`;
+    assert.deepEqual((await delivered({FI_BASE_URL: `http://${host}`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9', FI_TRACES_URL: `http://${host}/`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
+    // Private hosts over HTTP, as register() accepts them.
+    assert.deepEqual((await delivered({FI_BASE_URL: `http://collector:${port}`})).received, [`collector:${port}/tracer/v1/traces`]);
+    // A blank line in a .env file is not an address.
+    assert.deepEqual((await delivered({FI_TRACES_URL: ' ', FI_BASE_URL: '', FI_COLLECTOR_ENDPOINT: `http://${host}/full`})).received, [`${host}/full`]);
+    // A public host over HTTP needs the opt-in; without it nothing is sent and the application goes on.
+    const publicHost = {FI_BASE_URL: `http://collector.example.com:${port}`};
+    const refused = await delivered(publicHost);
+    assert.deepEqual(refused.received, []);
+    assert.match(refused.stderr, /No traces are exported: the address in FI_BASE_URL cannot be used/);
+    assert.doesNotMatch(refused.stderr, /example\.com/);
+    assert.deepEqual((await delivered({...publicHost, FI_ALLOW_INSECURE_HTTP: '1'})).received, [`collector.example.com:${port}/tracer/v1/traces`]);
+    const invalid = await delivered({FI_TRACES_URL: 'collector'});
+    assert.match(invalid.stderr, /the address in FI_TRACES_URL cannot be used/);
   } finally { await new Promise(resolve => server.close(resolve)); }
-  assert.deepEqual(received, [`${host}/tracer/v1/traces`, `${host}/tracer/v1/traces`, `${host}/custom`]);
 });
 
 test('configuration validates inputs and refuses to replace an existing provider', async () => {
