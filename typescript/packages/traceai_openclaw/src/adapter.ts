@@ -101,7 +101,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         : undefined,
     };
   }
-  return {
+  const adapter = {
     id: 'openclaw', version: VERSION, requiresWorker: false,
     diagnostics: {
       OPENCLAW_SETUP_REQUIRED: 'Native plugin registration missing, modified, or incompatible; run setup again. The native direct exporter is disabled.',
@@ -117,7 +117,9 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
       return { supported: supportedHostVersion(version), version, reason: supportedHostVersion(version) ? undefined : 'OPENCLAW_VERSION_NOT_QUALIFIED' };
     },
-    async install(context) {
+    // Setup keeps an installed plugin that still fits; only an update replaces it.
+    update(context: AdapterContext): Promise<AdapterInspection> { return adapter.install(context, true); },
+    async install(context: AdapterContext, replace = false): Promise<AdapterInspection> {
       const path = nativePath(context);
       const original = parseHost(await readProtected(path, false));
       if (hasOtherExporter(original)) throw new Error('EXISTING_OPENCLAW_EXPORTER');
@@ -134,7 +136,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       const lifecycle = await plugin(PLUGIN);
       if (lifecycle && lifecycle.packageName !== '@traceai/futureagi-openclaw')
         throw new Error('OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION');
-      if (!lifecycle || lifecycle.version !== VERSION) {
+      if (!lifecycle || (replace ? lifecycle.version !== VERSION : !compatiblePlugin(lifecycle.version, VERSION))) {
         const distribution = join(context.config.paths.configDir, 'openclaw-lifecycle', VERSION);
         for (const name of ['package.json', 'openclaw.plugin.json', 'index.cjs']) {
           const asset = await readFile(join(__dirname, '..', 'native', name), 'utf8');
@@ -248,6 +250,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         await unlink(temp).catch(() => {});
       }
     },
-  };
+  } satisfies CoreAdapter;
+  return adapter;
 }
 export const openclawAdapter = createOpenClawAdapter();

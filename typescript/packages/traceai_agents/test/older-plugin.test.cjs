@@ -132,8 +132,16 @@ function fixture(t, id, version) {
       return JSON.parse(fs.readFileSync(state, "utf8"));
     },
     status: () => core.inspectStatus({ agent: id, home, adapter }),
-    update: async () =>
+    setup: async () =>
       adapter.install({ config: await core.resolveConfig({ agent: id, home }), scope: "user" }),
+    update: async () =>
+      adapter.update({ config: await core.resolveConfig({ agent: id, home }), scope: "user" }),
+    files: () =>
+      Object.fromEntries(
+        fs.readdirSync(home, { recursive: true })
+          .filter((name) => fs.statSync(path.join(home, name)).isFile())
+          .map((name) => [name, fs.readFileSync(path.join(home, name), "utf8")]),
+      ),
   };
 }
 
@@ -176,6 +184,22 @@ for (const id of Object.keys(hosts)) {
     assert.equal(status.update, undefined);
   });
 }
+
+// The Copilot launcher has no plugin that setup could replace.
+for (const id of ["codex", "openclaw", "pi", "oh-my-pi"])
+  test(`${id}: a repeated setup keeps an older plugin that fits`, async (t) => {
+    const f = fixture(t, id, released(hosts[id].package));
+    const trust = (await f.status()).trust, before = f.files();
+    const result = await f.setup();
+    assert.equal(result.registered, true);
+    assert.equal(result.pluginVersion, released(hosts[id].package));
+    assert.equal(result.trust ?? "unknown", trust, "setup asks for nothing new");
+    const after = f.files();
+    assert.deepEqual(Object.keys(after), Object.keys(before));
+    const content = (text) => { try { return JSON.parse(text); } catch { return text; } };
+    for (const name of Object.keys(before))
+      assert.deepEqual(content(after[name]), content(before[name]), name);
+  });
 
 for (const id of ["pi", "oh-my-pi"])
   test(`${id}: update still replaces an older plugin that fits`, async (t) => {

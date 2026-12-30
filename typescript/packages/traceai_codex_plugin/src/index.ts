@@ -315,6 +315,13 @@ export const codexAdapter: CoreAdapter = {
     }
   },
   async install(context) {
+    // Setup keeps an installed plugin that still works, so Codex asks for no new review.
+    const before = await inspect(context).catch(() => undefined);
+    return before?.registered && before.pluginVersion !== VERSION
+      ? before
+      : codexAdapter.update!(context);
+  },
+  async update(context) {
     const detected = await this.detect(context);
     if (!detected.supported)
       return {

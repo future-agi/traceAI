@@ -222,6 +222,11 @@ export const piAdapter: CoreAdapter = {
   },
   inspect,
   async install(c) {
+    // Setup keeps an installed plugin that still works; only an update replaces it.
+    const before = await inspect(c);
+    return before.registered ? before : piAdapter.update!(c);
+  },
+  async update(c) {
     const before = await inspect(c);
     if (before.duplicate || before.issues?.includes("EXTENSION_DISABLED")) return before;
     if (before.registered && before.pluginVersion === VERSION) return before; // do not take ownership of a pre-existing native install

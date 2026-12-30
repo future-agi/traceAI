@@ -124,6 +124,11 @@ export const ohMyPiAdapter: CoreAdapter = {
   },
   inspect,
   async install(c) {
+    // Setup keeps an installed plugin that still works; only an update replaces it.
+    const before = await inspect(c);
+    return before.registered ? before : ohMyPiAdapter.update!(c);
+  },
+  async update(c) {
     const before = await inspect(c);
     if (before.registered && before.pluginVersion === VERSION) return before;
     if (before.duplicate) return before;
