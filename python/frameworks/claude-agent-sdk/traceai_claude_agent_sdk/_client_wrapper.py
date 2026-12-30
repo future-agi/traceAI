@@ -7,8 +7,9 @@ automatically trace all conversations, turns, and tool executions.
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from fi_instrumentation import TraceConfig
@@ -123,36 +124,14 @@ class TurnTracker:
 
         return span
 
-    def end_current_turn(self, usage: Optional[Dict[str, Any]] = None) -> None:
+    def end_current_turn(self) -> None:
         """End the current turn span.
 
-        Args:
-            usage: Optional usage metrics to attach
+        A turn carries no token counts: the SDK reports them for the whole run, and
+        they are recorded once, on the conversation span.
         """
         if not self.current_turn_span:
             return
-
-        if usage:
-            if "input_tokens" in usage:
-                self.current_turn_span.set_attribute(
-                    ClaudeAgentAttributes.USAGE_INPUT_TOKENS,
-                    usage["input_tokens"],
-                )
-            if "output_tokens" in usage:
-                self.current_turn_span.set_attribute(
-                    ClaudeAgentAttributes.USAGE_OUTPUT_TOKENS,
-                    usage["output_tokens"],
-                )
-            if "cache_read_input_tokens" in usage:
-                self.current_turn_span.set_attribute(
-                    ClaudeAgentAttributes.USAGE_CACHE_READ_TOKENS,
-                    usage["cache_read_input_tokens"],
-                )
-            if "cache_creation_input_tokens" in usage:
-                self.current_turn_span.set_attribute(
-                    ClaudeAgentAttributes.USAGE_CACHE_CREATION_TOKENS,
-                    usage["cache_creation_input_tokens"],
-                )
 
         self.current_turn_span.set_status(Status(StatusCode.OK))
         self.current_turn_span.end()
@@ -304,6 +283,7 @@ def wrap_claude_sdk_client(
             # Store for tracing
             self._tracer = tracer
             self._prompt: Optional[str] = None
+            self._prompt_is_text = True
             self._start_time: Optional[float] = None
             self._options = options
             self._tool_deferrals = deferrals
@@ -311,7 +291,9 @@ def wrap_claude_sdk_client(
         async def query(self, *args: Any, **kwargs: Any) -> Any:
             """Capture prompt and timestamp when query starts."""
             self._start_time = time.time()
-            self._prompt = str(kwargs.get("prompt") or (args[0] if args else ""))
+            prompt = kwargs.get("prompt") or (args[0] if args else "")
+            self._prompt = str(prompt)
+            self._prompt_is_text = isinstance(prompt, str)
             return await super().query(*args, **kwargs)
 
         async def receive_response(self) -> AsyncGenerator[Any, None]:
@@ -340,84 +322,82 @@ def wrap_claude_sdk_client(
                 )
 
                 collected_messages: List[Dict[str, Any]] = []
-                result_usage: Optional[Dict[str, Any]] = None
                 message_index = 0
+
+                def observe(msg: Any) -> None:
+                    msg_type = type(msg).__name__
+
+                    if msg_type == "AssistantMessage":
+                        # Start new turn
+                        turn_tracker.start_turn(msg)
+
+                        # Collect for output
+                        content = self._extract_content(msg)
+                        if content:
+                            collected_messages.append({
+                                "role": "assistant",
+                                "content": content,
+                            })
+
+                    elif msg_type == "UserMessage":
+                        # Tool-result media first, from the original typed blocks,
+                        # before any text flattening or truncation.
+                        # A tool span the PostToolUse hook completed is still recording
+                        # (deferred end), so the media refs are projected on it.
+                        if attachments is not None:
+                            try:
+                                capture_tool_results(
+                                    attachments,
+                                    msg,
+                                    conversation_span,
+                                    _active_tool_spans,
+                                    deferrals.ends if deferrals is not None else {},
+                                    message_index=message_index,
+                                    trace_config=trace_config,
+                                    capture=attachment_capture,
+                                )
+                            finally:
+                                for tool_use_id in tool_result_ids(msg):
+                                    end_deferred_tool(deferrals, tool_use_id)
+                        # End current turn, mark next start
+                        turn_tracker.end_current_turn()
+                        turn_tracker.mark_next_start()
+
+                        # Collect for output
+                        content = self._extract_content(msg)
+                        if content:
+                            collected_messages.append({
+                                "role": "user",
+                                "content": content,
+                            })
+
+                    elif msg_type == "ResultMessage":
+                        # Set conversation-level attributes
+                        self._set_result_attributes(conversation_span, msg)
+
+                    elif msg_type == "SystemMessage":
+                        # Capture session initialization
+                        subtype = getattr(msg, "subtype", None)
+                        if subtype == "init":
+                            session_id = getattr(msg, "session_id", None)
+                            if session_id:
+                                conversation_span.set_attribute(
+                                    ClaudeAgentAttributes.AGENT_SESSION_ID,
+                                    session_id,
+                                )
 
                 try:
                     async for msg in messages:
-                        msg_type = type(msg).__name__
                         message_index += 1
-
-                        if msg_type == "AssistantMessage":
-                            # Start new turn
-                            turn_tracker.start_turn(msg)
-
-                            # Collect for output
-                            content = self._extract_content(msg)
-                            if content:
-                                collected_messages.append({
-                                    "role": "assistant",
-                                    "content": content,
-                                })
-
-                        elif msg_type == "UserMessage":
-                            # Tool-result media first, from the original typed blocks,
-                            # before any text flattening or truncation.
-                            # A tool span the PostToolUse hook completed is still recording
-                            # (deferred end), so the media refs are projected on it.
-                            if attachments is not None:
-                                try:
-                                    capture_tool_results(
-                                        attachments,
-                                        msg,
-                                        conversation_span,
-                                        _active_tool_spans,
-                                        deferrals.ends if deferrals is not None else {},
-                                        message_index=message_index,
-                                        trace_config=trace_config,
-                                        capture=attachment_capture,
-                                    )
-                                finally:
-                                    for tool_use_id in tool_result_ids(msg):
-                                        end_deferred_tool(deferrals, tool_use_id)
-                            # End current turn, mark next start
-                            turn_tracker.end_current_turn()
-                            turn_tracker.mark_next_start()
-
-                            # Collect for output
-                            content = self._extract_content(msg)
-                            if content:
-                                collected_messages.append({
-                                    "role": "user",
-                                    "content": content,
-                                })
-
-                        elif msg_type == "ResultMessage":
-                            # Extract usage and metrics
-                            result_usage = self._extract_usage(msg)
-
-                            # Set conversation-level attributes
-                            self._set_result_attributes(conversation_span, msg)
-
-                        elif msg_type == "SystemMessage":
-                            # Capture session initialization
-                            subtype = getattr(msg, "subtype", None)
-                            if subtype == "init":
-                                session_id = getattr(msg, "session_id", None)
-                                if session_id:
-                                    conversation_span.set_attribute(
-                                        ClaudeAgentAttributes.AGENT_SESSION_ID,
-                                        session_id,
-                                    )
-
+                        _record(observe, msg)
                         yield msg
 
                     # End final turn
-                    turn_tracker.end_current_turn(result_usage)
+                    turn_tracker.end_current_turn()
 
                     # Set final output
                     if collected_messages:
-                        _set_conversation_output(conversation_span, collected_messages[-1])
+                        _record(_set_conversation_output, conversation_span, collected_messages[-1])
 
                     conversation_span.set_status(Status(StatusCode.OK))
 
@@ -439,7 +419,9 @@ def wrap_claude_sdk_client(
 
         def _build_span_attributes(self) -> Dict[str, Any]:
             """Build span attributes from options and prompt."""
-            return _build_conversation_span_attributes(self._prompt, self._options)
+            return _build_conversation_span_attributes(
+                self._prompt, self._options, prompt_is_text=self._prompt_is_text
+            )
 
         def _extract_content(self, msg: Any) -> Optional[str]:
             """Extract content from a message."""
@@ -474,11 +456,23 @@ def wrap_claude_sdk_client(
     return TracedClaudeSDKClient
 
 
+def _record(step: Any, *args: Any) -> None:
+    """Run one recording step. The caller's message stream goes on when it fails."""
+    try:
+        step(*args)
+    except Exception as e:
+        logger.debug(f"A message was not fully recorded: {type(e).__name__}")
+
+
 def _build_conversation_span_attributes(
     prompt: Optional[str],
     options: Any,
+    prompt_is_text: bool = True,
 ) -> Dict[str, Any]:
-    """Build conversation span attributes from options and prompt."""
+    """Build conversation span attributes from options and prompt.
+
+    ``prompt_is_text`` is False for a streamed prompt, whose text is not known here.
+    """
     attrs: Dict[str, Any] = {
         ClaudeAgentAttributes.SPAN_KIND: ClaudeAgentSpanKind.CONVERSATION.value,
         ClaudeAgentAttributes.GEN_AI_SPAN_KIND: "AGENT",
@@ -486,7 +480,8 @@ def _build_conversation_span_attributes(
 
     if prompt:
         attrs[ClaudeAgentAttributes.AGENT_PROMPT] = prompt[:2000]
-        attrs[ClaudeAgentAttributes.INPUT_VALUE] = prompt
+        if prompt_is_text:
+            attrs[ClaudeAgentAttributes.INPUT_VALUE] = prompt
 
     if options:
         model = getattr(options, "model", None)
@@ -559,8 +554,10 @@ def _extract_result_usage(msg: Any) -> Optional[Dict[str, Any]]:
     if not usage:
         return None
 
+    # The SDK passes a dict; test doubles and other transports may pass an object.
+    read = usage.get if isinstance(usage, Mapping) else partial(getattr, usage)
     return {
-        key: usage.get(key) or 0
+        key: value if isinstance(value := read(key, None), int) else 0
         for key in (
             "input_tokens",
             "output_tokens",
@@ -577,10 +574,20 @@ def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
         span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, message["content"])
 
 
-def _set_conversation_result_attributes(span: Span, msg: Any) -> None:
-    """Set conversation result attributes."""
+def _set_conversation_result_attributes(
+    span: Span, msg: Any, totals: Optional[Dict[str, int]] = None
+) -> None:
+    """Set conversation result attributes.
+
+    A streamed prompt yields one result per user turn. Their usage is per turn and is
+    added up in ``totals``; their cost is already a running total.
+    """
     usage = _extract_result_usage(msg)
     if usage:
+        if totals is not None:
+            for key, value in usage.items():
+                totals[key] = totals.get(key, 0) + value
+            usage = totals
         span.set_attribute(
             ClaudeAgentAttributes.USAGE_INPUT_TOKENS,
             usage.get("input_tokens", 0),
@@ -588,6 +595,14 @@ def _set_conversation_result_attributes(span: Span, msg: Any) -> None:
         span.set_attribute(
             ClaudeAgentAttributes.USAGE_OUTPUT_TOKENS,
             usage.get("output_tokens", 0),
+        )
+        span.set_attribute(
+            ClaudeAgentAttributes.USAGE_CACHE_READ_TOKENS,
+            usage["cache_read_input_tokens"],
+        )
+        span.set_attribute(
+            ClaudeAgentAttributes.USAGE_CACHE_CREATION_TOKENS,
+            usage["cache_creation_input_tokens"],
         )
 
         total = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
@@ -632,7 +647,9 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             if mcp_servers:
                 set_mcp_servers(mcp_servers)
 
-        span_attributes = _build_conversation_span_attributes(prompt_str, options)
+        span_attributes = _build_conversation_span_attributes(
+            prompt_str, options, prompt_is_text=isinstance(raw_prompt, str)
+        )
 
         with tracer.start_as_current_span(
             CONVERSATION_SPAN_NAME,
@@ -642,52 +659,53 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             set_parent_span(conversation_span)
             turn_tracker = TurnTracker(tracer, conversation_span, start_time)
             collected_messages: List[Dict[str, Any]] = []
-            result_usage: Optional[Dict[str, Any]] = None
+            usage_totals: Dict[str, int] = {}
+
+            def observe(msg: Any) -> None:
+                msg_type = type(msg).__name__
+
+                if msg_type == "AssistantMessage":
+                    turn_tracker.start_turn(msg)
+                    content = _extract_message_content(msg)
+                    if content:
+                        collected_messages.append({
+                            "role": "assistant",
+                            "content": content,
+                        })
+
+                elif msg_type == "UserMessage":
+                    turn_tracker.end_current_turn()
+                    turn_tracker.mark_next_start()
+                    content = _extract_message_content(msg)
+                    if content:
+                        collected_messages.append({
+                            "role": "user",
+                            "content": content,
+                        })
+
+                elif msg_type == "ResultMessage":
+                    _set_conversation_result_attributes(conversation_span, msg, usage_totals)
+
+                elif msg_type == "SystemMessage":
+                    subtype = getattr(msg, "subtype", None)
+                    if subtype == "init":
+                        session_id = getattr(msg, "session_id", None)
+                        if session_id:
+                            conversation_span.set_attribute(
+                                ClaudeAgentAttributes.AGENT_SESSION_ID,
+                                session_id,
+                            )
 
             try:
                 messages = original_query(*args, **kwargs)
                 async for msg in messages:
-                    msg_type = type(msg).__name__
-
-                    if msg_type == "AssistantMessage":
-                        turn_tracker.start_turn(msg)
-                        content = _extract_message_content(msg)
-                        if content:
-                            collected_messages.append({
-                                "role": "assistant",
-                                "content": content,
-                            })
-
-                    elif msg_type == "UserMessage":
-                        turn_tracker.end_current_turn()
-                        turn_tracker.mark_next_start()
-                        content = _extract_message_content(msg)
-                        if content:
-                            collected_messages.append({
-                                "role": "user",
-                                "content": content,
-                            })
-
-                    elif msg_type == "ResultMessage":
-                        result_usage = _extract_result_usage(msg)
-                        _set_conversation_result_attributes(conversation_span, msg)
-
-                    elif msg_type == "SystemMessage":
-                        subtype = getattr(msg, "subtype", None)
-                        if subtype == "init":
-                            session_id = getattr(msg, "session_id", None)
-                            if session_id:
-                                conversation_span.set_attribute(
-                                    ClaudeAgentAttributes.AGENT_SESSION_ID,
-                                    session_id,
-                                )
-
+                    _record(observe, msg)
                     yield msg
 
-                turn_tracker.end_current_turn(result_usage)
+                turn_tracker.end_current_turn()
 
                 if collected_messages:
-                    _set_conversation_output(conversation_span, collected_messages[-1])
+                    _record(_set_conversation_output, conversation_span, collected_messages[-1])
 
                 conversation_span.set_status(Status(StatusCode.OK))
 
