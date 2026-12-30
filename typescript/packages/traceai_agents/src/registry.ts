@@ -66,7 +66,7 @@ const explicitAdapters: AdapterRelease[] = [
   {
     id: "openclaw", packageName: "@traceai/openclaw", version: "0.1.0",
     mechanism: "official diagnostics-otel with in-process normalization; explicit local launcher",
-    hostRange: ">=2026.10.5 <2027.0.0", qualified: true,
+    hostRange: ">=2026.10.5", qualified: true,
     reason: "LOCAL_AGENT_QUALIFIED_GATEWAY_NOT_SUPPORTED",
   },
   {
