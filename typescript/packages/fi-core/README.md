@@ -140,7 +140,7 @@ These classes keep a fixed share of your contacts, always the same ones, with al
 
 | Class | What it does |
 | --- | --- |
-| `ContactFilteringSpanProcessor` | Sends only the sampled contacts to one exporter. Other exporters still get everything |
+| `ContactFilteringSpanProcessor` | Sends the sampled contacts to one exporter, and the error spans of all others (`keepErrors: false` turns that off). Other exporters still get everything. |
 | `SampleBucketSpanProcessor` | Writes `fi.sample.bucket` (0 to 9999) on each span, for a rule in your collector |
 | `parentBasedContactSampler()` | Samples at the start of a trace, for all exporters |
 | `ContactSampler` | The same without the parent-based wrapper |
