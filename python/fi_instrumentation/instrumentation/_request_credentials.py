@@ -1,66 +1,93 @@
-"""Leaves the values of a request that can be a credential out of what is recorded.
+"""Hides the values of a recorded request that can be a credential.
 
-Connection options are left out whole; a member that is a credential by its name keeps its name.
 Integrations record a request as JSON: the call's arguments, its parameters and its tools. Next to
 the model and the messages, an SDK also takes connection options there, such as extra headers or the
 key of a tool server. The core calls this module for every attribute that holds a request and for
 every object it writes as text, so an integration does not have to know these fields.
 
-Names are compared without case, ``_`` and ``-``. Messages, prompts and JSON schemas are not read.
+A hidden member keeps its name and shows ``<redacted>``, headers one by one. Messages, prompts and schemas are not read,
+and data of the application stays: words such as ``headers`` or ``token`` count only where a request
+or a connection is described.
 """
 
 import json
 import re
 from typing import Any, Dict, Optional
 
-# Attributes that always describe a request or its tools. ``input.value`` can also be text or data of the application.
-_REQUEST_KEYS = ("gen_ai.request.parameters", "llm.invocation_parameters", "gen_ai.tool.definitions", "huggingface.tools")
-_INPUT_KEYS = ("input.value", "raw.input")
+from . import _server_address
 
-# Connection options: left out wherever they are.
-_OPTIONS = frozenset({
+_PARAMETER_KEYS = ("gen_ai.request.parameters", "llm.invocation_parameters")
+_TOOL_KEYS = ("gen_ai.tool.definitions", "huggingface.tools")
+_INPUT_KEYS = ("input.value", "raw.input")
+# A step that prepares a request has it as its output.
+_OUTPUT_KEY = "output.value"
+
+# Connection options, hidden wherever they are. Of headers and query values the names stay.
+_NAMED_VALUES = frozenset({
     "extraheaders", "extraquery", "defaultheaders", "defaultquery", "httpheaders", "additionalheaders",
-    "additionalqueryparameters", "authconfig", "apiauth",
+    "additionalqueryparameters",
 })
-# Left out only inside a request, a tool server or one of _CONTAINERS: elsewhere they are ordinary words.
-_OPTIONS_OF_A_REQUEST = frozenset({"headers", "cookies", "env"})
-_CONTAINERS = frozenset({
-    "additionalbodyparameters", "asyncclientargs", "clientargs", "clientkwargs", "extrabody", "httpoptions",
-    "mcpservers", "requestoptions", "streamablehttptransport",
+_AUTHENTICATION = frozenset({"authconfig", "apiauth"})
+# Objects that describe a connection, or fields the SDK merges into the request.
+_CONNECTIONS = frozenset({
+    "additionalbodyparameters", "additionalkwargs", "asyncclientargs", "clientargs", "clientkwargs", "extrabody",
+    "httpoptions", "mcpservers", "requestoptions", "streamablehttptransport",
 })
-_CREDENTIAL = re.compile(
-    r"(?:api_?key(?:string|secret)?|accesskey|accesskeyid|secretkey|privatekey|clientsecret|"
-    r"(?:access|ad|api|auth|authorization|bearer|hf|id|refresh|session)token|credentials?)$"
-    r"|^(?:authorization|token|secret|password|passwd)$"
+# Hidden only as a direct member of a request, a tool server or one of _CONNECTIONS. Elsewhere they are
+# ordinary words: the headers of a mail or of a table.
+_OPTIONS_OF_A_CONNECTION = frozenset({"headers", "cookies", "env"})
+# What the fields can be: data, those of a request or a connection, or those of a tool server.
+_DATA, _CONNECTION, _SERVER = 0, 1, 2
+_SERVERS = frozenset({"mcpservers", "streamablehttptransport"})
+
+# A credential by the end of its name. The names of the second group are ordinary words outside a request.
+_KEY_NAME = re.compile(
+    r"(?:api_?keys?(?:_string|_secret)?|proxy_?authorization|.(?:secret|password|passwd)|"
+    r"(?:^|_)(?:access_?key(?:_id)?|secret_?key|private_?key|encryption_?key|signing_?key|subscription_?key|"
+    r"(?:access|ad|api|app|auth|authorization|bearer|bot|client|github|gitlab|hf|id|refresh|session|slack|user)_?token))$"
 )
-# In the place of a member that is a credential by its name: the marker zero-code start already writes there.
+_CREDENTIAL_WORD = re.compile(r"(?:^|_)(?:credentials?|cookie)$|^(?:authentication|authorization|passwd|password|secret|token)$")
+# Which names count: none, those of a key, all of them here, all of them here and further down.
+_NO_NAMES, _KEY_NAMES, _ALL_NAMES, _ALL_LEVELS = 0, 1, 2, 3
+# The marker zero-code start already writes in these places.
 _MARKER = "<redacted>"
 # A SecretStr writes stars, and some integrations write a marker of their own. Both stay.
 _HIDDEN_ALREADY = re.compile(r"(?:\*+|[\[<_*]*redacted[\]>_*]*|<API_KEY>)$", re.IGNORECASE)
+
 # What the model reads, and descriptions of data: a member called api_key in there is not a key.
 _NOT_READ = frozenset({
-    "content", "contents", "documents", "input", "inputs", "instructions", "messages", "prompt", "system",
-    "systeminstruction", "text", "texts",
-    "defs", "inputschema", "jsonschema", "parameters", "parametersjsonschema", "properties", "responseformat",
-    "responsejsonschema", "responseschema", "schema",
+    "arguments", "content", "contents", "documents", "examples", "input", "inputexamples", "inputs", "instructions",
+    "messages", "prompt", "system", "systeminstruction", "text", "texts",
+    "defs", "definitions", "inputschema", "jsonschema", "outputschema", "parameterdefinitions", "parametersjsonschema",
+    "properties", "responseformat", "responsejsonschema", "responseschema", "schema",
+})
+_SCHEMA_TYPES = frozenset({
+    "string", "object", "array", "integer", "number", "boolean", "null", "str", "int", "float", "bool", "list", "dict",
 })
 _MAY_HOLD_ONE = re.compile(
-    r'"[\w.\- ]{0,40}(?:headers|query|key(?!s|w)|token(?!s)|secret|passw|auth|credential|env|cookies)[\w\- ]{0,24}"\s*:',
+    r'"[\w.\- ]{0,40}(?:headers|query|api_?key|key(?!s|w)|token(?!s)|secret|passw|auth|credential|env|cookie|mcp|server_?url)'
+    r'[\w\- ]{0,24}"\s*:',
     re.IGNORECASE,
 )
+_WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _MAX_DEPTH = 40
 
 
 def without_request_credentials(key: Optional[str], value: Any) -> Any:
-    """The JSON *value* of the attribute *key* without these fields, or the same object when it has none."""
+    """The JSON *value* of the attribute *key* with these values hidden, or the same object when it has none."""
     if key is None or not isinstance(value, str) or value.lstrip()[:1] not in ("{", "["):
         return value
-    request = key.startswith(_REQUEST_KEYS)
-    if not (request or key in _INPUT_KEYS) or _MAY_HOLD_ONE.search(value) is None:
+    parameters, tools = key.startswith(_PARAMETER_KEYS), key.startswith(_TOOL_KEYS)
+    if not (parameters or tools or key in _INPUT_KEYS or (key == _OUTPUT_KEY and '"messages"' in value)):
+        return value
+    if _MAY_HOLD_ONE.search(value) is None:
         return value
     try:
         recorded = json.loads(value)
-        cleaned = _clean(recorded, request or _is_request(recorded), 0)
+        if key == _OUTPUT_KEY and not _is_prepared_request(recorded):
+            return value
+        names = _ALL_NAMES if parameters else _NO_NAMES if tools else _names_of(recorded)
+        cleaned = _clean(recorded, names, _CONNECTION if names == _ALL_NAMES else _DATA, 0)
         if cleaned is recorded:
             return value
         # Half of a surrogate pair cannot be exported, so it goes back to its JSON escape.
@@ -69,74 +96,187 @@ def without_request_credentials(key: Optional[str], value: Any) -> Any:
         return value
 
 
-def as_text(value: Any) -> str:
-    """``str(value)`` for an object that JSON cannot hold, without these fields when it is an SDK's model."""
+def as_json(value: Any, **kwargs: Any) -> str:
+    """``json.dumps(value)`` that writes an object JSON cannot hold as text, an SDK's model with these values hidden."""
+    models = False
+
+    def text(item: Any) -> str:
+        nonlocal models
+        models = models or _is_model(item)
+        return _as_text(item, _NO_NAMES, _DATA)
+
+    written = json.dumps(value, default=text, ensure_ascii=False, **kwargs)
+    if models:
+        # json.dumps() does not say in which field an object is, and a model can be one of _CONNECTIONS.
+        named = _with_connections_as_text(value, _DATA, 0)
+        if named is not value:
+            return json.dumps(named, default=text, ensure_ascii=False, **kwargs)
+    return written
+
+
+def _with_connections_as_text(value: Any, connection: int, depth: int) -> Any:
+    if depth > _MAX_DEPTH:
+        return value
+    if isinstance(value, (list, tuple)):
+        items = [_with_connections_as_text(item, connection, depth + 1) for item in value]
+        return value if all(a is b for a, b in zip(items, value)) else items
+    if isinstance(value, dict):
+        fields = {}
+        for name, field in value.items():
+            folded = _folded(_spelled(name))
+            below = _DATA if folded in _NOT_READ or folded == "tools" else _connection_in(folded) or connection
+            fields[name] = _with_connections_as_text(field, below, depth + 1)
+        return value if all(fields[name] is field for name, field in value.items()) else fields
+    return _as_text(value, _ALL_LEVELS, connection) if connection and _is_model(value) else value
+
+
+def _as_text(value: Any, names: int, connection: int) -> str:
     try:
         if _is_model(value):
-            value = _clean(value, False, 0)
+            value = _clean(value, names, connection, 0)
     except Exception:
-        # The class cannot be copied, so its fields cannot be left out.
+        # The class cannot be copied, so its values cannot be hidden.
         return f"<{type(value).__name__}>"
     return str(value)
-
-
-def _fold(name: Any) -> str:
-    return str(name).replace("_", "").replace("-", "").lower()
 
 
 def _is_model(value: Any) -> bool:
     return hasattr(type(value), "model_fields") and hasattr(type(value), "model_copy")
 
 
-def _is_request(value: Any) -> bool:
-    return isinstance(value, dict) and (
-        any(name in value for name in ("messages", "contents", "prompt"))
-        or ("model" in value and any(name in value for name in ("input", "inputs", "texts")))
-    )
+def _spelled(name: Any) -> str:
+    return _WORD_START.sub("_", str(name)).replace("-", "_").lower()
+
+
+def _folded(spelled: str) -> str:
+    return spelled.replace("_", "").lstrip("$")
+
+
+def _connection_in(folded: str) -> int:
+    return _SERVER if folded in _SERVERS else _CONNECTION if folded in _CONNECTIONS else _DATA
+
+
+def _names_of(value: Any) -> int:
+    """The credential names that count at the top of an ``input.value``: a provider call, or the state of an application."""
+    if isinstance(value, list) and value:
+        value = value[0]
+    if not isinstance(value, dict):
+        return _NO_NAMES
+    if "model" in value and any(name in value for name in ("messages", "contents", "prompt", "input", "inputs", "texts")):
+        return _ALL_NAMES
+    args = value.get("args")
+    if isinstance(args, list) and args and _are_messages(args[0]):
+        return _ALL_NAMES
+    return _KEY_NAMES if args is not None or any(name in value for name in ("messages", "contents", "prompt")) else _NO_NAMES
+
+
+def _are_messages(value: Any) -> bool:
+    """Messages given by position, as objects or as text such as ``ChatMessage(...)``."""
+    if not isinstance(value, list) or not value:
+        return False
+    return "role" in value[0] if isinstance(value[0], dict) else isinstance(value[0], str) and value[0].startswith("ChatMessage(")
+
+
+def _is_prepared_request(value: Any) -> bool:
+    return isinstance(value, dict) and "messages" in value and any(name in value for name in ("model", "tools", "tool_choice"))
 
 
 def _is_tool_server(fields: Dict[str, Any]) -> bool:
-    return fields.get("type") == "mcp" or "server_url" in fields
+    return fields.get("type") == "mcp" or "server_url" in fields or "serverUrl" in fields
 
 
-def _clean(value: Any, request: bool, depth: int) -> Any:
+def _is_schema(value: Any) -> bool:
+    return isinstance(value, dict) and (
+        "$defs" in value or "$ref" in value or isinstance(value.get("properties"), dict)
+        or (isinstance(value.get("type"), str) and value["type"] in _SCHEMA_TYPES)
+    )
+
+
+def _clean(value: Any, names: int, connection: int, depth: int) -> Any:
     if depth > _MAX_DEPTH:
         return value
     if isinstance(value, (list, tuple)):
-        items = [_clean(item, request, depth + 1) for item in value]
+        items = [_clean(item, names, connection, depth + 1) for item in value]
         return value if all(a is b for a, b in zip(items, value)) else items
     if isinstance(value, dict):
-        kept = _clean_fields(value, request, depth)
-        return value if kept is None else {name: field for name, field in kept.items() if field is not _LEFT_OUT}
+        return _clean_fields(value, names, connection, depth) or value
     if _is_model(value):
-        kept = _clean_fields(dict(value.__dict__), request, depth)
-        if kept is None:
-            return value
-        changed = {name: None if field is _LEFT_OUT else field for name, field in kept.items() if field is not value.__dict__[name]}
-        return value.model_copy(update=changed)
+        fields = value.__dict__
+        if "headers" in fields and ("timeout" in fields or "base_url" in fields):
+            # The options of an HTTP client, also when they are not in one of _CONNECTIONS.
+            names, connection = _ALL_LEVELS, _SERVER
+        cleaned = _clean_fields(dict(fields), names, connection, depth)
+        if cleaned is not None:
+            return value.model_copy(update={name: field for name, field in cleaned.items() if field is not fields[name]})
     return value
 
 
-_LEFT_OUT = object()
+def _clean_fields(fields: Dict[str, Any], names: int, connection: int, depth: int) -> Optional[Dict[str, Any]]:
+    """The fields with these values hidden, or None when there is nothing to hide.
 
-
-def _clean_fields(fields: Dict[str, Any], request: bool, depth: int) -> Optional[Dict[str, Any]]:
-    """The fields with ``_LEFT_OUT`` or the marker in the place of these, or None when nothing changes."""
-    request = request or _is_tool_server(fields)
-    kept = {}
+    *names* says which credential names count here, *connection* what the fields are.
+    """
+    if _is_schema(fields):
+        return None
+    if _is_tool_server(fields):
+        names, connection = _ALL_LEVELS, _SERVER
+    if names == _ALL_LEVELS:
+        nested = _ALL_LEVELS
+    else:
+        # What a request nests is mostly data. There only the names count that are always a key.
+        nested = _KEY_NAMES if names == _ALL_NAMES or (names and depth) else _NO_NAMES
+    cleaned = {}
     for name, field in fields.items():
-        folded = _fold(name)
-        if _is_empty_or_hidden(field):
-            kept[name] = field
-        elif folded in _OPTIONS or (request and folded in _OPTIONS_OF_A_REQUEST and not isinstance(field, str)):
-            kept[name] = _LEFT_OUT
-        elif request and _CREDENTIAL.search(folded):
-            kept[name] = _MARKER
-        elif folded in _NOT_READ or field is None or isinstance(field, (str, int, float)):
-            kept[name] = field
+        spelled = _spelled(name)
+        folded = _folded(spelled)
+        if _is_empty_or_hidden(field) or folded in _NOT_READ or _is_schema(field):
+            cleaned[name] = field
+        elif folded in _NAMED_VALUES or (connection and folded in _OPTIONS_OF_A_CONNECTION and _is_mapping(field)):
+            cleaned[name] = _hide_the_values(field)
+        elif (
+            folded in _AUTHENTICATION
+            or (names and _KEY_NAME.search(spelled))
+            or (names >= _ALL_NAMES and _CREDENTIAL_WORD.search(spelled))
+        ):
+            cleaned[name] = _MARKER
+        elif connection == _SERVER and folded in ("serverurl", "url") and isinstance(field, str):
+            address = _server_address.without_credentials(field)
+            cleaned[name] = field if address == field else address
+        elif folded == "mcpservers" and isinstance(field, dict) and all(isinstance(server, dict) for server in field.values()):
+            # The servers by the name the application gave them.
+            servers = list(field.values())
+            hidden = _clean(servers, _ALL_LEVELS, _SERVER, depth + 1)
+            cleaned[name] = field if hidden is servers else dict(zip(field, hidden))
+        elif folded in _CONNECTIONS or (names and folded == "headers"):
+            cleaned[name] = _clean(field, _ALL_LEVELS, _connection_in(folded), depth + 1)
+        elif folded == "kwargs":
+            # More arguments of the same call, or all of them.
+            request = _names_of(field) == _ALL_NAMES
+            cleaned[name] = _clean(field, _ALL_NAMES if request else names, connection or int(request), depth + 1)
+        elif folded == "tools":
+            # A tool can take a parameter with any name. Only a tool server among them is read.
+            cleaned[name] = _clean(field, _NO_NAMES, _DATA, depth + 1)
         else:
-            kept[name] = _clean(field, request or folded in _CONTAINERS, depth + 1)
-    return None if all(kept[name] is field for name, field in fields.items()) else kept
+            cleaned[name] = _clean(field, nested, _DATA, depth + 1)
+    return None if all(cleaned[name] is field for name, field in fields.items()) else cleaned
+
+
+def _hide_the_values(field: Any) -> Any:
+    """The names with a marker for each value, or only the marker when the field is not an object."""
+    if not isinstance(field, dict):
+        return _MARKER
+    hidden = {
+        name: value if value is None or (isinstance(value, str) and _is_empty_or_hidden(value)) else _MARKER
+        for name, value in field.items()
+    }
+    return field if all(hidden[name] is value for name, value in field.items()) else hidden
+
+
+def _is_mapping(field: Any) -> bool:
+    """An object, also as text such as ``Headers({...})``, or a list of pairs, but not the header row of a table."""
+    if isinstance(field, str):
+        return field[-1] in ")]}>"
+    return isinstance(field, dict) or (isinstance(field, (list, tuple)) and isinstance(field[0], (list, tuple)))
 
 
 def _is_empty_or_hidden(field: Any) -> bool:

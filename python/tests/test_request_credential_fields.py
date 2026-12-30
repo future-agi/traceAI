@@ -1,6 +1,7 @@
-"""The fields of a recorded request that can hold a credential are left out, everything else stays."""
+"""The fields of a recorded request that can hold a credential show a marker, everything else stays."""
 
 import json
+import time
 from typing import Any, Optional
 
 import pydantic
@@ -13,6 +14,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 INPUT, PARAMETERS, TOOL = "input.value", "gen_ai.request.parameters", "gen_ai.tool.definitions.0.tool.json_schema"
 TOKEN, HIDDEN = "synthetic-token", "<redacted>"
+NAMES_ONLY = {"X-Team": HIDDEN}
+# Made-up values that look like keys.
+KEY, HEX = "a8F3kd92Ls0qPz81XvTn", "3f9a1bc77de204f86a5c"
 MESSAGES = [{"role": "user", "content": "What is api_key?"}]
 SERVER = {"type": "mcp", "server_label": "crm", "server_url": "https://mcp.example.com"}
 FUNCTION = {
@@ -40,25 +44,65 @@ def recorded(key, value, **settings):
 @pytest.mark.parametrize(
     "options,kept",
     [
-        ({"extra_headers": {"X-Team": TOKEN}}, {}),
-        ({"extra_query": {"key": TOKEN}, "timeout": 5}, {"timeout": 5}),
+        ({"extra_headers": {"X-Team": TOKEN, "X-Size": 1, "X-None": None}}, {"extra_headers": {"X-Team": HIDDEN, "X-Size": HIDDEN, "X-None": None}}),
+        ({"extra_headers": [["X-Team", TOKEN]]}, {"extra_headers": HIDDEN}),
+        ({"extra_query": {"k": TOKEN}, "timeout": 5}, {"extra_query": {"k": HIDDEN}, "timeout": 5}),
         ({"extra_body": {"api_key": TOKEN, "top_k": 3}}, {"extra_body": {"api_key": HIDDEN, "top_k": 3}}),
         (
             {"extra_body": {"mcp_servers": [{"name": "crm", "url": "https://mcp.example.com", "authorization_token": TOKEN}]}},
             {"extra_body": {"mcp_servers": [{"name": "crm", "url": "https://mcp.example.com", "authorization_token": HIDDEN}]}},
         ),
         (
-            {"tools": [{**SERVER, "headers": {"Authorization": TOKEN}, "authorization": TOKEN}, FUNCTION]},
-            {"tools": [{**SERVER, "authorization": HIDDEN}, FUNCTION]},
+            {"tools": [{**SERVER, "headers": {"X-Team": TOKEN}, "authorization": TOKEN}, FUNCTION]},
+            {"tools": [{**SERVER, "headers": NAMES_ONLY, "authorization": HIDDEN}, FUNCTION]},
         ),
-        ({"api_key": TOKEN, "headers": {"X-Team": TOKEN}, "seed": 1}, {"api_key": HIDDEN, "seed": 1}),
-        ({"config": {"http_options": {"headers": {"X-Team": TOKEN}, "timeout": 5}}}, {"config": {"http_options": {"timeout": 5}}}),
-        ({"config": {"httpOptions": {"headers": {"X-Team": TOKEN}, "apiVersion": "v1"}}}, {"config": {"httpOptions": {"apiVersion": "v1"}}}),
+        (
+            {"api_key": TOKEN, "extraHeaders": {"X-Team": TOKEN}, "seed": 1},
+            {"api_key": HIDDEN, "extraHeaders": NAMES_ONLY, "seed": 1},
+        ),
+        (
+            {"extra_body": {"headers": {"X-Team": TOKEN}, "cookies": {"a": TOKEN}, "top_k": 3}},
+            {"extra_body": {"headers": NAMES_ONLY, "cookies": {"a": HIDDEN}, "top_k": 3}},
+        ),
+        (
+            {"config": {"http_options": {"headers": {"X-Team": TOKEN}, "timeout": 5}}},
+            {"config": {"http_options": {"headers": NAMES_ONLY, "timeout": 5}}},
+        ),
+        (
+            {"config": {"httpOptions": {"headers": {"X-Team": TOKEN}, "apiVersion": "v1"}}},
+            {"config": {"httpOptions": {"headers": NAMES_ONLY, "apiVersion": "v1"}}},
+        ),
         (
             {"mcp_servers": [{"command": "crm", "args": ["-v"], "env": {"CRM": TOKEN}}]},
-            {"mcp_servers": [{"command": "crm", "args": ["-v"]}]},
+            {"mcp_servers": [{"command": "crm", "args": ["-v"], "env": {"CRM": HIDDEN}}]},
         ),
-        ({"request_options": {"additional_headers": {"X": TOKEN}, "max_retries": 2}}, {"request_options": {"max_retries": 2}}),
+        ({"kwargs": {"headers": {"X-Team": TOKEN}, "user": "ann"}}, {"kwargs": {"headers": NAMES_ONLY, "user": "ann"}}),
+        (
+            {"extra_body": {"provider": {"token": TOKEN, "order": ["a"]}, "list": [{"secret": TOKEN}]}},
+            {"extra_body": {"provider": {"token": HIDDEN, "order": ["a"]}, "list": [{"secret": HIDDEN}]}},
+        ),
+        (
+            {"extra_body": {"data_sources": [{"type": "search", "parameters": {"index_name": "docs", "authentication": {"type": "api_key", "key": TOKEN}}}]}},
+            {"extra_body": {"data_sources": [{"type": "search", "parameters": {"index_name": "docs", "authentication": HIDDEN}}]}},
+        ),
+        (
+            {"mcp_servers": {"crm": {"url": f"https://mcp.example.com/{KEY}", "headers": {"X-Team": TOKEN}}}},
+            {"mcp_servers": {"crm": {"url": f"https://mcp.example.com/{HIDDEN}", "headers": NAMES_ONLY}}},
+        ),
+        (
+            {"tools": [{"type": "mcp", "server_url": f"https://ann:{TOKEN}@mcp.example.com/{KEY}/crm?k={TOKEN}"}]},
+            {"tools": [{"type": "mcp", "server_url": f"https://{HIDDEN}@mcp.example.com/{HIDDEN}/crm?k={HIDDEN}"}]},
+        ),
+        # The address of a document is not one of a tool server.
+        ({"extra_body": {"url": f"https://example.com/{KEY}?page=2"}}, {"extra_body": {"url": f"https://example.com/{KEY}?page=2"}}),
+        (
+            {"request_options": {"additional_headers": {"X-Team": TOKEN}, "max_retries": 2}},
+            {"request_options": {"additional_headers": NAMES_ONLY, "max_retries": 2}},
+        ),
+        (
+            {"extra_body": {name: TOKEN for name in ("api_secret", "db_password", "github_token", "signing_key", "Cookie", "region")}},
+            {"extra_body": {**{name: HIDDEN for name in ("api_secret", "db_password", "github_token", "signing_key", "Cookie")}, "region": TOKEN}},
+        ),
         (
             {"aws_secret_access_key": TOKEN, "azure_ad_token": TOKEN, "region": "eu"},
             {"aws_secret_access_key": HIDDEN, "azure_ad_token": HIDDEN, "region": "eu"},
@@ -66,9 +110,20 @@ def recorded(key, value, **settings):
     ],
 )
 @pytest.mark.parametrize("key", [INPUT, PARAMETERS])
-def test_the_options_are_left_out_and_the_request_stays(key, options, kept):
+def test_the_options_are_hidden_and_the_request_stays(key, options, kept):
     value = recorded(key, safe_json_dumps({**REQUEST, **options}))
     assert json.loads(value) == {**REQUEST, **kept}
+
+
+def test_headers_next_to_the_model():
+    value = safe_json_dumps({**REQUEST, "headers": {"X-Team": TOKEN}})
+    as_object = safe_json_dumps({**REQUEST, "headers": f"Headers({{'x-team': '{TOKEN}'}})"})
+    for key in (INPUT, PARAMETERS):
+        assert json.loads(recorded(key, value)) == {**REQUEST, "headers": NAMES_ONLY}
+        assert json.loads(recorded(key, as_object)) == {**REQUEST, "headers": HIDDEN}
+    # Without a model it can be the state of an application.
+    state = {"messages": MESSAGES, "headers": {"From": "ann@example.com", "Authorization": TOKEN}}
+    assert json.loads(recorded(INPUT, json.dumps(state)))["headers"] == {"From": "ann@example.com", "Authorization": HIDDEN}
 
 
 def test_the_input_of_a_model_that_takes_a_key():
@@ -76,9 +131,18 @@ def test_the_input_of_a_model_that_takes_a_key():
     assert json.loads(value) == {"prompt": "hello", "openai_api_key": HIDDEN, "hf_token": HIDDEN, "seed": 3}
 
 
+def test_the_arguments_of_a_call_next_to_its_messages():
+    call = {"messages": MESSAGES, "additional_kwargs": {"api_key": TOKEN, "headers": {"X-Team": TOKEN}, "tools": [FUNCTION]}}
+    kept = {"messages": MESSAGES, "additional_kwargs": {"api_key": HIDDEN, "headers": NAMES_ONLY, "tools": [FUNCTION]}}
+    assert json.loads(recorded(INPUT, json.dumps(call))) == kept
+    call = {"args": [MESSAGES], "api_key": TOKEN, "kwargs": {**REQUEST, "headers": {"X-Team": TOKEN}}}
+    kept = {"args": [MESSAGES], "api_key": HIDDEN, "kwargs": {**REQUEST, "headers": NAMES_ONLY}}
+    assert json.loads(recorded(INPUT, json.dumps(call))) == kept
+
+
 def test_a_tool_server_among_the_tool_definitions():
-    server = {**SERVER, "allowed_tools": ["search"], "headers": {"Authorization": TOKEN}, "authorization": TOKEN}
-    kept = {**SERVER, "allowed_tools": ["search"], "authorization": HIDDEN}
+    server = {**SERVER, "allowed_tools": ["search"], "headers": {"X-Team": TOKEN}, "authorization": TOKEN}
+    kept = {**SERVER, "allowed_tools": ["search"], "headers": NAMES_ONLY, "authorization": HIDDEN}
     assert json.loads(recorded(TOOL, json.dumps(server))) == kept
     assert json.loads(recorded("huggingface.tools", json.dumps([server, FUNCTION]))) == [kept, FUNCTION]
 
@@ -93,6 +157,7 @@ def test_no_setting_brings_them_back(settings):
 class Transport(pydantic.BaseModel):
     url: str
     headers: Optional[dict] = None
+    timeout: Optional[int] = None
 
 
 class Server(pydantic.BaseModel):
@@ -116,17 +181,65 @@ class Config(pydantic.BaseModel):
 
 
 def test_a_model_of_the_sdk_that_is_recorded_as_text():
-    transport = Transport(url="https://mcp.example.com", headers={"Authorization": TOKEN})
+    transport = Transport(url="https://mcp.example.com", headers={"X-Team": TOKEN})
     config = Config(
         http_options=Options(headers={"X-Team": TOKEN}, timeout=5), temperature=0.5,
         tools=[Tool(mcp_servers=[Server(name="crm", streamable_http_transport=transport)])],
     )
     text = json.loads(safe_json_dumps({"config": config}))["config"]
     clean = config.model_copy(deep=True)
-    clean.http_options.headers = clean.tools[0].mcp_servers[0].streamable_http_transport.headers = None
+    clean.http_options.headers = clean.tools[0].mcp_servers[0].streamable_http_transport.headers = NAMES_ONLY
     assert text == str(clean)
     # The object of the application keeps its values.
-    assert config.http_options.headers == {"X-Team": TOKEN} and transport.headers == {"Authorization": TOKEN}
+    assert config.http_options.headers == transport.headers == {"X-Team": TOKEN}
+
+
+def test_a_model_of_the_sdk_in_a_dict():
+    options, transport = Options(headers={"X-Team": TOKEN}, timeout=5), Transport(url="https://mcp.example.com", headers={"X-Team": TOKEN})
+    tools = [{"mcp_servers": [{"name": "crm", "streamable_http_transport": transport}]}]
+    value = safe_json_dumps({"model": "m", "contents": "hello", "config": {"http_options": options, "tools": tools, "temperature": 0.5}})
+    hidden_transport = str(transport.model_copy(update={"headers": NAMES_ONLY}))
+    for key in (INPUT, PARAMETERS):
+        assert json.loads(recorded(key, value))["config"] == {
+            "http_options": str(options.model_copy(update={"headers": NAMES_ONLY})),
+            "tools": [{"mcp_servers": [{"name": "crm", "streamable_http_transport": hidden_transport}]}],
+            "temperature": 0.5,
+        }
+
+
+class Plain(pydantic.BaseModel):
+    """Nothing but its field says what this object is."""
+
+    url: str = "https://mcp.example.com"
+    headers: Optional[dict] = None
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        lambda options: {"http_options": options},
+        lambda options: {"request_options": [options]},
+        lambda options: {"mcp_servers": [options, options]},
+        lambda options: {"mcp_servers": {"crm": options}},
+        lambda options: {"tools": [{"mcp_servers": [{"name": "crm", "streamable_http_transport": options}]}]},
+    ],
+)
+def test_the_field_says_what_an_object_is(place):
+    options = Plain(headers={"X-Team": TOKEN})
+    hidden = str(options.model_copy(update={"headers": NAMES_ONLY}))
+    value = safe_json_dumps({**REQUEST, "config": place(options), "messages": [{"role": "user", "content": options}]})
+    assert json.loads(value) == {**REQUEST, "config": place(hidden), "messages": [{"role": "user", "content": str(options)}]}
+    assert options.headers == {"X-Team": TOKEN}
+
+
+class Mail(pydantic.BaseModel):
+    headers: dict
+    body: str
+
+
+def test_a_model_of_the_application_stays():
+    mail = Mail(headers={"From": "ann@example.com"}, body="Hello")
+    assert json.loads(safe_json_dumps({"messages": [], "mail": mail}))["mail"] == str(mail)
 
 
 class CannotBeCopied(Config):
@@ -162,6 +275,156 @@ def test_everything_else_is_recorded_byte_for_byte(value):
     assert recorded(INPUT, value) == value
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"messages": [["user", "Is this spam?"]], "headers": {"From": "ann@example.com", "Subject": "Your invoice"}, "body": "Hello"},
+        {"messages": [["user", "Which column is a date?"]], "headers": ["name", "born"], "rows": [["Ann", "1990-01-01"]]},
+        {"messages": [], "env": {"language": "en"}, "cookies": ["oat", "almond"], "token": "NOUN", "secret": "a surprise"},
+        {"prompt": "Summarize this table", "table": {"headers": ["Name", "Age"], "rows": [["Ann", 3]], "credentials": "MD"}},
+        {"model": "m", "messages": [], "headers": ["name", "born"], "table": {"headers": ["a"], "env": {"b": "c"}}},
+    ],
+)
+def test_the_state_of_an_application_stays(state):
+    value = json.dumps(state)
+    assert recorded(INPUT, value) == value
+
+
+NAMES = ("Token", "Credentials", "password", "api_key", "authorization", "headers", "cookies", "env")
+SCHEMA = {
+    "type": "object", "$defs": {name: {"type": "object", "properties": {name: {"type": "string"}}} for name in NAMES},
+    "properties": {name: {"$ref": f"#/$defs/{name}"} for name in NAMES},
+}
+
+
+@pytest.mark.parametrize(
+    "described",
+    [
+        {"format": SCHEMA},
+        {"extra_body": {"guided_json": SCHEMA}},
+        {"extra_body": {"structured_outputs": {"json": SCHEMA}}},
+        {"tools": [{"name": "login", "parameter_definitions": {name: {"type": "str", "required": True} for name in NAMES}}]},
+        {"tools": [{"name": "login", "input_schema": SCHEMA, "input_examples": [{name: "x" for name in NAMES}]}]},
+        {"pad_token": "<pad>", "valid_token": "a", "thread_token": "b"},
+        # One tool with these parameters in the form of each provider.
+        {"tools": [{"type": "function", "function": {"name": "login", "parameters": SCHEMA}}]},
+        {"tools": [{"type": "function", "name": "login", "parameters": SCHEMA, "strict": True}]},
+        {"tools": [{"function_declarations": [{"name": "login", "parameters": SCHEMA}]}]},
+        {"tools": [{"functionDeclarations": [{"name": "login", "parametersJsonSchema": SCHEMA}]}]},
+        {"toolConfig": {"tools": [{"toolSpec": {"name": "login", "inputSchema": {"json": SCHEMA}}}]}},
+        {"functions": [{"name": "login", "parameters": SCHEMA}]},
+        {"tools": [{"name": "login", "inputs": {name: {"type": "string", "description": "d"} for name in NAMES}}]},
+        {"tools": [{"name": "login", "args": {name: {"title": name, "type": "string"} for name in NAMES}}]},
+    ],
+)
+def test_a_schema_and_a_tool_keep_every_name(described):
+    value = json.dumps({**REQUEST, **described})
+    assert recorded(INPUT, value) == recorded(PARAMETERS, value) == value
+    for tool in described.get("tools", ()):
+        assert json.loads(recorded(TOOL, json.dumps(tool))) == tool
+
+
+def address(url):
+    """The recorded address of the same server in the two forms of a request."""
+    value = json.dumps({**REQUEST, "tools": [{**SERVER, "server_url": url}], "mcp_servers": [{"type": "url", "url": url}]})
+    request = json.loads(recorded(INPUT, value))
+    assert request["tools"][0]["server_url"] == request["mcp_servers"][0]["url"]
+    return request["tools"][0]["server_url"]
+
+
+HOST = "https://mcp.example.com"
+
+
+# The same cases as in the TypeScript packages, typescript/packages/fi-core/src/__tests__/mcpCredentials.test.ts.
+@pytest.mark.parametrize(
+    "url",
+    [
+        HOST, "http://localhost:3000/mcp", "localhost:3000/sse", "stdio:///opt/tools/server",
+        *(HOST + path for path in (
+            "/", "/api/v2/github", "/v1.12.3/sse", "/v2.1.0-beta.20261231/sse", "/2026-12-31/mcp", "/2026-12-31T22:00:00Z/mcp",
+            "/20261231T220000Z/mcp", "/release-2026-12-31/mcp", "/workspace-1234567890/mcp",
+            "/workspaces/3f2504e0-4f89-41d3-9a0c-0305e82c3301/mcp", "/3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+            "/internationalization-and-localization/mcp", "/Donaudampfschifffahrtsgesellschaft/mcp", "/my-company-mcp-server-v2/sse",
+            "/myCompanyServer2024/sse", "/customer_support_eu1_prod/sse", "/gpt-4o-mini-2024-07-18/mcp", "/ACME-support-2024-01/mcp",
+            "/team%20alpha%20workspace%2012/mcp", "/12345678901234567890/mcp", "/@modelcontextprotocol/server-everything2/mcp",
+            "/mcp?stream", "/docs#part-2",
+        )),
+    ],
+)
+def test_an_ordinary_address_of_a_tool_server_stays(url):
+    assert address(url) == url
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        (f"{HOST}/s/{KEY}/mcp", f"{HOST}/s/{HIDDEN}/mcp"),
+        (f"{HOST}/s/{HEX}", f"{HOST}/s/{HIDDEN}"),
+        (f"{HOST}/tenant-{HEX}/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/production-customer-support-team-{KEY}/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/Xk3-9fLq2mZpR7tB_w/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/ABCD-1234-EF56-7890/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/ab12-cd34-ef56-ab78/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/a8F3kd92%2DLs0qPz81/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        (f"{HOST}/sk-proj-abcdefghijklmnopqrstuvwxyz/mcp", f"{HOST}/{HIDDEN}/mcp"),
+        ("https://key@mcp.example.com/mcp", f"https://{HIDDEN}@mcp.example.com/mcp"),
+        (f"{HOST}/mcp?a=1&b=&c=x=y&stream#t=1", f"{HOST}/mcp?a={HIDDEN}&b=&c={HIDDEN}&stream#t={HIDDEN}"),
+        (f"{HOST}/mcp?{KEY}", f"{HOST}/mcp?{HIDDEN}"),
+        (f"localhost:3000/s/{KEY}/mcp", f"localhost:3000/s/{HIDDEN}/mcp"),
+        (f"/{KEY}/mcp", f"/{HIDDEN}/mcp"),
+    ],
+)
+def test_what_can_be_a_key_in_the_address_of_a_tool_server(url, expected):
+    assert address(url) == expected
+    # What is recorded once does not change when it is read again.
+    assert address(expected) == expected
+
+
+def test_a_long_address_is_read_in_linear_time():
+    start = time.process_time()
+    address(f"{HOST}/{'a-' * 50_000}/{'Ab1' * 30_000}?{'x&' * 50_000}")
+    assert time.process_time() - start < 10
+
+
+NAMED = (
+    "webhook_secret", "clientSecret", "db_password", "smtp_passwd", "dbpassword", "OPENAI_API_KEY", "xApiKey", "access_token",
+    "auth_token", "refreshToken", "github_token", "proxy_authorization", "Proxy-Authorization",
+)
+COUNTS = {
+    "max_tokens": 5, "prompt_tokens": 3, "token_count": 8, "stop_token_ids": [1, 2], "eos_token": "</s>", "max_token": "9",
+    "prompt_cache_key": "chat-1", "sort_key": "date", "secret_name": "db", "password_policy": "strong", "next_page_token": "p2",
+}
+
+
+@pytest.mark.parametrize("key", [INPUT, PARAMETERS])
+def test_the_end_of_a_name_says_that_it_is_a_credential(key):
+    options = {**{name: TOKEN for name in NAMED}, **COUNTS}
+    hidden = {**{name: HIDDEN for name in NAMED}, **COUNTS}
+    value = json.dumps({**REQUEST, **options, "extra_body": options, "service": options})
+    assert json.loads(recorded(key, value)) == {**REQUEST, **hidden, "extra_body": hidden, "service": hidden}
+
+
+def test_a_request_that_is_the_output_of_a_step():
+    prepared = {"messages": ["user: hello"], "tools": [FUNCTION], "tool_choice": "auto"}
+    value = json.dumps({**prepared, "extra_headers": {"X-Team": TOKEN}, "extra_body": {"api_key": TOKEN, "top_k": 3}})
+    assert json.loads(recorded("output.value", value)) == {**prepared, "extra_headers": NAMES_ONLY, "extra_body": {"api_key": HIDDEN, "top_k": 3}}
+
+
+@pytest.mark.parametrize("messages", [["ChatMessage(role='user', content='hello')"], MESSAGES])
+def test_messages_by_position(messages):
+    call = {"args": [messages], "headers": {"X-Team": TOKEN}, "temperature": 0.5}
+    assert json.loads(recorded(INPUT, json.dumps(call))) == {**call, "headers": NAMES_ONLY}
+    # The arguments of an ordinary function.
+    value = json.dumps({"args": [["a", "b"]], "headers": {"From": "ann@example.com"}, "token": "NOUN"})
+    assert recorded(INPUT, value) == value
+
+
+def test_a_request_that_is_recorded_twice():
+    value = safe_json_dumps({**REQUEST, "extra_headers": {"X-Team": TOKEN, "X-None": None}, "headers": {"X-Team": TOKEN}})
+    once = recorded(INPUT, value)
+    assert recorded(INPUT, once) == once
+
+
 def test_another_attribute_is_not_a_request():
     value = '{"extra_headers": {"X-Team": "x"}}'
     assert recorded("output.value", value) == value
@@ -171,4 +434,4 @@ def test_another_attribute_is_not_a_request():
 def test_half_an_emoji_in_the_request_can_be_exported():
     value = recorded(INPUT, r'{"messages": [{"content": "cut \ud83d"}], "extra_query": {"key": "x"}}')
     value.encode("utf-8")
-    assert json.loads(value) == {"messages": [{"content": "cut \ud83d"}]}
+    assert json.loads(value) == {"messages": [{"content": "cut \ud83d"}], "extra_query": {"key": HIDDEN}}

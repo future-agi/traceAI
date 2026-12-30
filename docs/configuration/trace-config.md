@@ -239,13 +239,15 @@ Even with maximum redaction, these are always captured:
 
 ## What's Never Captured from a Request (Python)
 
-Request fields that can hold credentials are left out of `input.value`, `gen_ai.request.parameters` and the tool definitions, whatever the settings are:
-- Connection options: `extra_headers`, `extra_query`, `default_headers`, `default_query` and the headers in `http_options` or `request_options`
-- The headers and environment variables of a tool server (MCP)
+Request fields that can hold credentials keep their name and show `<redacted>`, whatever the settings are. This applies to `input.value`, `raw.input`, `gen_ai.request.parameters`, `llm.invocation_parameters`, the tool definitions (`gen_ai.tool.definitions`, `huggingface.tools`) and, when it holds a prepared request, `output.value`:
+- Connection options, each header or query value on its own: `extra_headers`, `extra_query`, `default_headers`, `default_query`, `http_headers`, `additional_headers`, `additional_query_parameters`, `auth_config` and `api_auth`
+- `headers`, `cookies` and `env` as arguments of a provider call, of a tool server (MCP), or in `extra_body`, `http_options`, `request_options` and `client_args`
+- A key, token, secret or password by the end of its field name, such as `api_key`, `access_token`, `db_password` or `authorization`, also inside `extra_body`
+- In the address of a tool server: the user part, the values of the query, and parts of the path that look like a key
 
-A key, token or password by its field name, such as `api_key` or `authorization`, shows `<redacted>` instead of its value, also inside `extra_body`.
+A value under another name, such as `team_code`, is recorded, and so are counts and settings such as `max_tokens`.
 
-The model, messages, settings, tool names and tool schemas stay.
+The model, messages, prompts, settings, tool names and schemas stay. So does the data of an application that is not a provider call, such as the `headers` of a mail in the state of a graph; there only the connection options above, tool servers, and keys, tokens and passwords by a name such as `api_key`, `access_token` or `db_password` next to the messages or in `headers` show `<redacted>`.
 
 ## Best Practices
 
