@@ -3,8 +3,11 @@ import {
   Attributes,
   Context,
   Link,
+  SpanContext,
   SpanKind,
   SpanStatusCode,
+  TraceFlags,
+  isSpanContextValid,
   trace,
 } from "@opentelemetry/api";
 import {
@@ -95,6 +98,52 @@ function extractContactId(
   return undefined;
 }
 
+interface StartedSpan {
+  span: Span;
+  bucket: number | undefined;
+}
+
+/**
+ * The spans a processor saw start, found again as the local parent of later spans. The key is
+ * the context object that children receive: FITracer's span wrapper hides the attributes but
+ * returns the same object. A remote parent is never found. Entries are released with their span.
+ */
+class StartedSpans {
+  private readonly spans = new WeakMap<SpanContext, StartedSpan>();
+
+  add(span: Span, bucket: number | undefined): void {
+    this.spans.set(span.spanContext(), { span, bucket });
+  }
+
+  parentIn(parentContext: Context): StartedSpan | undefined {
+    const parent = trace.getSpanContext(parentContext);
+    return parent && this.spans.get(parent);
+  }
+}
+
+/**
+ * Bucket of the contact that the span names, in its attributes, its context or on its local
+ * parent; else the bucket of that parent; else the bucket of the trace ID.
+ */
+function resolveBucket(
+  span: Span,
+  parentContext: Context,
+  parent: StartedSpan | undefined,
+  options: { contactAttribute: string; salt: string; fallbackToTraceId: boolean },
+): number | undefined {
+  const contactId =
+    extractContactId(parentContext, span.attributes, options.contactAttribute) ??
+    normalizeContactValue(parent?.span.attributes?.[options.contactAttribute]);
+  if (contactId !== undefined) {
+    return contactSampleBucket(contactId, options.salt);
+  }
+  if (parent?.bucket !== undefined) {
+    return parent.bucket;
+  }
+  const { traceId } = span.spanContext();
+  return options.fallbackToTraceId && traceId ? contactSampleBucket(traceId, options.salt) : undefined;
+}
+
 export interface ContactSamplerOptions {
   /** Sampling rate in [0.0, 1.0], configurable down to 0.0001 (0.01%). */
   rate: number;
@@ -113,7 +162,8 @@ export interface ContactSamplerOptions {
  *
  * Resolves `contactAttribute` (default `"session.id"`) from the span start attributes
  * or active OpenTelemetry context, hashes it into `0..9999`, and keeps every trace
- * whose bucket is strictly below `Math.round(rate * 10_000)`.
+ * whose bucket is strictly below `Math.round(rate * 10_000)`. A span that names no contact
+ * follows the decision of its local parent, so a trace is kept or dropped as a whole.
  */
 export class ContactSampler implements Sampler {
   readonly rate: number;
@@ -144,6 +194,9 @@ export class ContactSampler implements Sampler {
     const traceState = parentSpanCtx?.traceState;
 
     const contactId = extractContactId(context, attributes, this.contactAttribute);
+    // The parent's contact is not enough here: it may have been set after the parent was sampled.
+    const parentDecides =
+      contactId === undefined && parentSpanCtx !== undefined && isSpanContextValid(parentSpanCtx) && !parentSpanCtx.isRemote;
     let bucket: number | undefined;
     if (contactId !== undefined) {
       bucket = contactSampleBucket(contactId, this.salt);
@@ -156,6 +209,12 @@ export class ContactSampler implements Sampler {
       kept = true;
     } else if (this.threshold <= 0) {
       kept = false;
+    } else if (parentDecides) {
+      kept = (parentSpanCtx.traceFlags & TraceFlags.SAMPLED) !== 0;
+      const parentBucket = (trace.getSpan(context) as { attributes?: Attributes } | undefined)?.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
+      if (isValidBucket(parentBucket)) {
+        bucket = parentBucket;
+      }
     } else if (bucket !== undefined) {
       kept = bucket < this.threshold;
     }
@@ -205,11 +264,13 @@ export interface SampleBucketSpanProcessorOptions {
 /**
  * Stamps `fi.sample.bucket` on every recording span on start so an external OTel Collector
  * can apply `numeric_attribute` tail-sampling policies consistently across all traces of a contact.
+ * A span that names no contact takes the contact or the bucket of its local parent.
  */
 export class SampleBucketSpanProcessor implements SpanProcessor {
   private readonly contactAttribute: string;
   private readonly salt: string;
   private readonly fallbackToTraceId: boolean;
+  private readonly started = new StartedSpans();
 
   constructor(options: SampleBucketSpanProcessorOptions = {}) {
     this.contactAttribute = options.contactAttribute ?? DEFAULT_CONTACT_ATTRIBUTE;
@@ -223,16 +284,17 @@ export class SampleBucketSpanProcessor implements SpanProcessor {
     }
     const existing = span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
     if (isValidBucket(existing)) {
+      this.started.add(span, existing);
       return;
     }
-    const contactId = extractContactId(parentContext, span.attributes, this.contactAttribute);
-    if (contactId !== undefined) {
-      span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, contactSampleBucket(contactId, this.salt));
-    } else if (this.fallbackToTraceId) {
-      const traceId = span.spanContext().traceId;
-      if (traceId) {
-        span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, contactSampleBucket(traceId, this.salt));
-      }
+    const bucket = resolveBucket(span, parentContext, this.started.parentIn(parentContext), {
+      contactAttribute: this.contactAttribute,
+      salt: this.salt,
+      fallbackToTraceId: this.fallbackToTraceId,
+    });
+    this.started.add(span, bucket);
+    if (bucket !== undefined) {
+      span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, bucket);
     }
   }
 
@@ -258,7 +320,8 @@ export interface ContactFilteringSpanProcessorOptions extends ContactSamplerOpti
 
 /**
  * Filters spans for a single destination exporter by contact bucket without affecting sibling
- * exporters attached to the same TracerProvider.
+ * exporters attached to the same TracerProvider. A span that names no contact takes the contact
+ * or the bucket of its local parent, so a trace is kept or dropped as a whole.
  */
 export class ContactFilteringSpanProcessor implements SpanProcessor {
   private readonly delegate: SpanProcessor;
@@ -270,6 +333,7 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
   private readonly fallbackToTraceId: boolean;
   private readonly stampBucket: boolean;
   private readonly pendingBuckets = new Map<string, number>();
+  private readonly started = new StartedSpans();
 
   constructor(options: ContactFilteringSpanProcessorOptions) {
     this.delegate = options.delegate;
@@ -310,22 +374,21 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
 
   onStart(span: Span, parentContext: Context): void {
     if (span.isRecording()) {
-      const contactId = extractContactId(parentContext, span.attributes, this.contactAttribute);
-      let bucket: number | undefined;
-      if (contactId !== undefined) {
-        bucket = contactSampleBucket(contactId, this.salt);
-      } else if (this.fallbackToTraceId) {
-        const traceId = span.spanContext().traceId;
-        if (traceId) {
-          bucket = contactSampleBucket(traceId, this.salt);
-        }
-      }
+      const bucket = resolveBucket(span, parentContext, this.started.parentIn(parentContext), {
+        contactAttribute: this.contactAttribute,
+        salt: this.salt,
+        fallbackToTraceId: this.fallbackToTraceId,
+      });
+      const stamped = span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE];
+      const usesStamp = this.stampBucket && this.usesDefaultBucketSpec();
+      // Children follow the bucket this span is judged by, which can be one stamped before.
+      this.started.add(span, usesStamp && isValidBucket(stamped) ? stamped : bucket);
 
       if (bucket !== undefined) {
-        if (!this.stampBucket || !this.usesDefaultBucketSpec()) {
+        if (!usesStamp) {
           this.rememberBucket(span, bucket);
         }
-        if (this.stampBucket && !isValidBucket(span.attributes?.[SAMPLE_BUCKET_ATTRIBUTE])) {
+        if (this.stampBucket && !isValidBucket(stamped)) {
           span.setAttribute(SAMPLE_BUCKET_ATTRIBUTE, bucket);
         }
       }
