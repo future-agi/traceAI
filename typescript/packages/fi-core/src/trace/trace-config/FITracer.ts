@@ -13,7 +13,7 @@ import {
     TraceConfigOptions,
   } from "./types";
   import { FISpan } from "./FISpan";
-  import { startingFITracer, startingStandalone } from "../../runtime-metadata";
+  import { rememberPiiRedactionOnTracer, startingFITracer, startingStandalone } from "../../runtime-metadata";
   import { activeFIContext, runInFIContext } from "./activeContext";
   import { generateTraceConfig } from "./traceConfig";
   import { getAttributesFromContext, getSession } from "../contextAttributes";
@@ -121,6 +121,7 @@ import {
       // Image hiding is independent of error-detail hiding. Error values still
       // cross the media/cap/PII admission and detached export boundaries.
       this.config = resolved;
+      if (resolved.piiRedaction) rememberPiiRedactionOnTracer();
       // ADDED LOG
       // diag.debug(
       //   `FITracer CONSTRUCTOR: Received tracer type: ${tracer?.constructor?.name}. TraceConfig provided: ${!!traceConfig}`

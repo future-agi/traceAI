@@ -507,7 +507,8 @@ stronger controls. Event attributes, including recorded exception events,
 receive the value passes and then the same key-based content rules as span
 attributes (`maskAttributes`). Calls that bypass `FITracer` / `FISpan` are
 outside this wrapper's coverage. PII is disabled by default; enabling it also
-processes string-array values. The cap does not make a claim that every possible
+processes string-array values and session, user and conversation identifiers: an
+email address used as `user.id` is exported as `<EMAIL_ADDRESS>`. The cap does not make a claim that every possible
 PII pattern, exporter or provider path is covered.
 
 ## Export privacy and application identity

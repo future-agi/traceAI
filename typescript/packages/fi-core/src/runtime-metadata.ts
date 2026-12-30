@@ -61,3 +61,11 @@ export function startingFITracer<T>(start: () => T): T {
   try { return start(); } finally { fiTracerStarts--; }
 }
 export const inFITracerStart = () => fiTracerStarts > 0;
+
+// PII redaction can be set on one FI tracer instead of on register(). Context
+// attributes stamped onto spans of other tracers then get it too. The mark is
+// shared by the CJS and ESM copies: an instrumentation can load the other one.
+const PII_REDACTION_ON_TRACER = Symbol.for("traceai.fi.pii-redaction-on-tracer.v1");
+const marks = globalThis as typeof globalThis & { [PII_REDACTION_ON_TRACER]?: true };
+export function rememberPiiRedactionOnTracer(): void { marks[PII_REDACTION_ON_TRACER] = true; }
+export const hasPiiRedactionOnTracer = () => marks[PII_REDACTION_ON_TRACER] === true;

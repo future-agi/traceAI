@@ -6,7 +6,7 @@ import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace
 import { rememberAutoSpanSink } from "./auto-span-delivery";
 import { rememberContextGroupingAttributes } from "./export-privacy";
 import { observeBeforeHost } from "./trace/trace-config/agentIdentity";
-import { inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
+import { hasPiiRedactionOnTracer, inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
 import { runtimeAttributesEnabled } from "./trace/runtimeAttributesEnabled";
 import { getAttributesFromContext } from "./trace/contextAttributes";
 import { maskAttributes } from "./trace/trace-config/maskingRules";
@@ -73,7 +73,7 @@ export class SpanProcessorRegistry implements SpanProcessor {
         const contextAttributes = getAttributesFromContext(parentContext);
         if (Object.keys(contextAttributes).length > 0) {
           const masked = maskAttributes({
-            config: this.traceConfig,
+            config: hasPiiRedactionOnTracer() ? { ...this.traceConfig, piiRedaction: true } : this.traceConfig,
             attributes: contextAttributes,
           });
           const stamped: Record<string, unknown> = {};

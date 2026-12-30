@@ -157,24 +157,26 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     }, ROOT_CONTEXT);
   });
 
-  it("applies privacy before native creation and does not bind a changed session", () => {
+  it.each([
+    ["person@example.com", "<EMAIL_ADDRESS>"],
+    [["ghp", "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"].join("_"), "<API_KEY>"],
+  ])("applies privacy before native creation and does not bind a changed session (%#)", (id, mark) => {
     const { tracer, startSpan } = fixture({ hideInputs: true, piiRedaction: true });
-    const syntheticSecret = ["ghp", "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"].join("_");
     const ctx = setAttributes(
-      setUser(setSession(ROOT_CONTEXT, { sessionId: syntheticSecret }), { userId: syntheticSecret }),
+      setUser(setSession(ROOT_CONTEXT, { sessionId: id }), { userId: id }),
       { "input.value": "private fixture input" },
     );
     const span = tracer.startSpan("private", {}, ctx);
     expect(startSpan).toHaveBeenCalledWith("private", {
       attributes: {
-        "session.id": "<API_KEY>",
-        "gen_ai.conversation.id": "<API_KEY>",
-        "user.id": "<API_KEY>",
+        "session.id": mark,
+        "gen_ai.conversation.id": mark,
+        "user.id": mark,
         "input.value": REDACTED_VALUE,
       },
     }, ctx);
-    expect(isSessionIdentity(span.spanContext(), syntheticSecret)).toBe(false);
-    expect(isSessionIdentity(span.spanContext(), "<API_KEY>")).toBe(false);
+    expect(isSessionIdentity(span.spanContext(), id)).toBe(false);
+    expect(isSessionIdentity(span.spanContext(), mark)).toBe(false);
     span.end();
   });
 });

@@ -139,20 +139,8 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   },
 ];
 
-// Correlation identifier keys exempt from PII-only redaction (matches Python
-// pii_redaction.key_carries_free_text). Credential/secret redaction still applies.
-const PII_STRUCTURED_PREFIXES = [
-  "session.id",
-  "user.id",
-  "gen_ai.conversation.id",
-  "conversation.id",
-] as const;
-
-export function keyCarriesFreeText(key: string): boolean {
-  return !PII_STRUCTURED_PREFIXES.some(
-    (prefix) => key === prefix || key.startsWith(`${prefix}.`),
-  );
-}
+// The scan runs for every attribute key. Python leaves session, user and conversation
+// identifiers out of it (pii_redaction.key_carries_free_text).
 
 function luhnOk(digits: string): boolean {
   let total = 0;
