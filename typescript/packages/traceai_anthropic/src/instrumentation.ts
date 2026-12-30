@@ -17,7 +17,7 @@ import {
 } from "@opentelemetry/api";
 import { SemanticConventions, FISpanKind, LLMProvider, MimeType } from "@traceai/fi-semantic-conventions";
 import { isTracingSuppressed } from "@opentelemetry/core";
-import { FITracer, generateTraceConfig, safelyJSONStringify, TraceConfigOptions, withoutMcpServerDetails } from "@traceai/fi-core";
+import { FITracer, generateTraceConfig, safelyJSONStringify, TraceConfigOptions, withoutMcpCredentials } from "@traceai/fi-core";
 import { VERSION } from "./version";
 import {
     getAnthropicInputMessagesAttributes,
@@ -568,7 +568,7 @@ export class AnthropicInstrumentation extends InstrumentationBase{
           const params = args[0] as Anthropic.MessageCreateParams;
           // Read before the call: a hosted client rewrites the shared request body (model, stream) while building the request.
           const streaming = params.stream === true;
-          const recorded = withoutMcpServerDetails(params);
+          const recorded = withoutMcpCredentials(params);
           const { messages: _messages, system: _system, tools: _tools, ...invocationParameters } = recorded;
 
           const provider = providerOf(this);

@@ -1,6 +1,7 @@
 import { Attributes, Context, Span, SpanKind, SpanStatusCode, Tracer, context, diag, trace, INVALID_SPAN_CONTEXT } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 import { getAttributesFromContext } from "@traceai/fi-core";
+import { toolDefinitions } from "./tools";
 
 // Structural types deliberately avoid a runtime dependency on a particular AI SDK major.
 type Event = Record<string, any>;
@@ -77,7 +78,8 @@ function attributes(event: Event, call?: Call): Attributes {
     }
     if (Array.isArray(event.messages)) attrs["gen_ai.input.messages"] = json(event.messages);
     if (Array.isArray(event.tools)) event.tools.slice(0, 128).forEach((tool: unknown, i: number) => {
-      attrs[`gen_ai.tool.definitions.${i}.tool.json_schema`] = json(tool);
+      const definition = json(tool);
+      if (definition) attrs[`gen_ai.tool.definitions.${i}.tool.json_schema`] = toolDefinitions(definition);
     });
   }
   if (outputs) {

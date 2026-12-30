@@ -27,14 +27,14 @@ describe("MCP servers of a request", () => {
     await provider.shutdown();
   });
 
-  it("are recorded with their name and origin only, and sent as given", async () => {
+  it("are recorded without the values that can be a credential, and sent as given", async () => {
     const params = {
       model: "m",
       max_tokens: 8,
       messages: [{ role: "user" as const, content: "hi" }],
-      mcp_servers: [{ type: "url", name: "crm", url: "https://mcp.example.com/made-up-path", authorization_token: "made-up-token", headers: { "X-Team": "made-up-header" } }],
+      mcp_servers: [{ type: "url", name: "crm", url: "https://mcp.example.com/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp", authorization_token: "made-up-token", headers: { "X-Team": "made-up-header" } }],
       tools: [
-        { type: "mcp", server_label: "docs", server_url: "https://docs.example.com/made-up-path" },
+        { type: "mcp", server_label: "docs", server_url: "https://docs.example.com/api/v2/github?team=made-up" },
         { name: "lookup", input_schema: { type: "object" as const } },
       ],
     };
@@ -44,8 +44,8 @@ describe("MCP servers of a request", () => {
     expect(received).toEqual([params]);
     expect(JSON.stringify(received[0])).toBe(before);
     const { attributes } = memory.getFinishedSpans()[0];
-    const mcp_servers = [{ type: "url", name: "crm", url: "https://mcp.example.com" }];
-    const tools = [{ type: "mcp", server_label: "docs", server_url: "https://docs.example.com" }, params.tools[1]];
+    const mcp_servers = [{ type: "url", name: "crm", url: "https://mcp.example.com/s/<redacted>/mcp", authorization_token: "<redacted>", headers: { "X-Team": "<redacted>" } }];
+    const tools = [{ type: "mcp", server_label: "docs", server_url: "https://docs.example.com/api/v2/github?team=<redacted>" }, params.tools[1]];
     expect(JSON.parse(attributes[SemanticConventions.LLM_INVOCATION_PARAMETERS] as string)).toEqual({ model: "m", max_tokens: 8, mcp_servers });
     expect(JSON.parse(attributes[SemanticConventions.LLM_TOOLS] as string)).toEqual(tools);
     expect(JSON.parse(attributes[SemanticConventions.RAW_INPUT] as string)).toEqual({ ...params, mcp_servers, tools });

@@ -18,4 +18,4 @@ export { rememberProviderResponse } from "./privacy-runtime";
 export * from "./spanTransform";
 export { semanticContentSide, hideSemanticContent, rememberGenkitAliases } from "./genkit-content-policy";
 export * from "./sampling";
-export { withoutMcpServerDetails } from "./mcpServers";
+export { withoutMcpCredentials } from "./mcp-credentials";

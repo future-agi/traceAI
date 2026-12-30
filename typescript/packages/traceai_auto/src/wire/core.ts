@@ -3,6 +3,7 @@ import protocols from "./wire-protocols.json";
 import { decodeBytes, latin1, fromLatin1 } from "./bytes";
 import { Arrival, jsonFrames, streamFrames, streamingMilestones } from "./stream-timing";
 import { credentialSecrets, discoverSecrets, MAX_DISCOVERY_BODY_BYTES, scrubAttribute, scrubText } from "./privacy-runtime";
+import { withoutMcpCredentials } from "./mcp-credentials";
 
 // This catalog is intentionally shared, not a second hand-maintained endpoint list.
 interface Endpoint {
@@ -297,32 +298,6 @@ function requestParser(format: string, b: any, p: Parsed): boolean {
   }
 }
 const CONTENT_KEYS = new Set(["messages", "input", "prompt", "contents", "system", "systemInstruction", "system_instruction", "tools", "documents", "text", "file", "transcript", "instructions", "chat_history", "message", "preamble", "texts", "inputs", "query", "content", "requests", "audio_url", "url", "file_url", "image_url"]);
-/**
- * The same rule as withoutMcpServerDetails() in fi-core, which this file cannot import because it also runs on
- * edge runtimes: a copy for the span, in which remote MCP servers keep their type, name and origin, but not
- * headers, authorization and the rest of the address. A body without MCP servers is returned as it is.
- */
-function withoutMcpServerDetails(body: any): any {
-  if (!object(body)) return body;
-  const isMcpTool = (tool: any) => object(tool) && tool.type === "mcp";
-  const tools = list(body.tools), servers = list(body.mcp_servers);
-  if (!servers.length && !tools.some(isMcpTool)) return body;
-  const origin = (address: unknown) => {
-    try { const url = new URL(String(address)); if (url.protocol === "https:" || url.protocol === "http:") return url.origin; } catch { /* Not an address. */ }
-    return "[REDACTED]";
-  };
-  const serverFields = (server: any) => {
-    if (!object(server)) return server;
-    const { headers: _headers, authorization: _authorization, authorization_token: _token, ...fields } = server;
-    for (const name of ["server_url", "url"]) if (name in fields) fields[name] = origin(fields[name]);
-    return fields;
-  };
-  return {
-    ...body,
-    ...(tools.length ? { tools: tools.map(tool => isMcpTool(tool) ? serverFields(tool) : tool) } : {}),
-    ...(servers.length ? { mcp_servers: servers.map(serverFields) } : {}),
-  };
-}
 export function checkRequest(m: Match, req: RequestData): Parsed | undefined {
   const p = parsed(), format = m.endpoint.format;
   if (req.unavailable || req.truncated) {
@@ -368,7 +343,7 @@ export function checkRequest(m: Match, req: RequestData): Parsed | undefined {
     p.extra["gen_ai.audio.mime_type"] = header(req.headers, "content-type");
     put(p.extra, "traceai.audio.input_bytes", req.bodySize ?? req.body?.length);
   } else if (req.body !== undefined) {
-    const sent = json(req.body), b = withoutMcpServerDetails(sent);
+    const sent = json(req.body), b = withoutMcpCredentials(sent);
     if (b === undefined) { if (!req.truncated && !["deepgram.listen", "assemblyai.transcript"].includes(format)) return undefined; }
     else {
       if (!requestParser(format, b, p)) return undefined;

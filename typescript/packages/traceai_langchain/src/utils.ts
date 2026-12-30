@@ -26,7 +26,7 @@ import {
   TokenCountAttributes,
   ToolAttributes,
 } from "./types";
-import { withoutMcpServerDetails, withSafety } from "@traceai/fi-core";
+import { withoutMcpCredentials, withSafety } from "@traceai/fi-core";
 
 export const RETRIEVAL_DOCUMENTS =
   `${SemanticAttributePrefixes.retrieval}.${RetrievalAttributePostfixes.documents}` as const;
@@ -492,7 +492,7 @@ function formatLLMParams(
     return null;
   }
   const fiParams: LLMParameterAttributes = {};
-  const invocationParams = withoutMcpServerDetails(runExtra.invocation_params);
+  const invocationParams = withoutMcpCredentials(runExtra.invocation_params);
 
   fiParams[SemanticConventions.LLM_INVOCATION_PARAMETERS] =
     safelyJSONStringify(invocationParams) ?? undefined;

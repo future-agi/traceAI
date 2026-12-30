@@ -1,5 +1,6 @@
-import { Attributes, diag } from '@opentelemetry/api';
+import { Attributes, AttributeValue, diag } from '@opentelemetry/api';
 import { ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import { toolDefinitions } from './tools';
 import { addFIAttributesToSpan } from './utils';
 
 const SWITCH_ON = ['true', '1', 'yes', 'on'];
@@ -87,7 +88,9 @@ function maskAttributes(attributes: Attributes, config: PrivacyConfig): Attribut
     if ((config.hideOutputs || config.hideEmbeddingVectors) &&
       (inFamily(embeddingVectorKeys, key) ||
         /^embedding\.embeddings\.\d+\.embedding\.vector$/.test(key))) continue;
-    if (value !== undefined) masked[key] = value;
+    if (key === 'ai.prompt.tools' && typeof value === 'string') masked[key] = toolDefinitions(value);
+    else if (key === 'ai.prompt.tools' && Array.isArray(value)) masked[key] = value.map(tool => (typeof tool === 'string' ? toolDefinitions(tool) : tool)) as AttributeValue;
+    else if (value !== undefined) masked[key] = value;
   }
   return masked;
 }
