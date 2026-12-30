@@ -44,7 +44,7 @@ public class CollectorAddressTests : IDisposable
     [InlineData(null, null, null, "https://grpc.futureagi.com")]
     [InlineData(null, "https://api.futureagi.com", null, "https://grpc.futureagi.com")]
     [InlineData(null, "https://API.futureagi.com/", null, "https://grpc.futureagi.com")]
-    [InlineData(null, "https://eu.api.futureagi.com", null, null)]
+    [InlineData(null, "https://api-eu.futureagi.com", null, null)]
     [InlineData(null, "http://localhost:8000", null, null)]
     [InlineData("http://localhost:8100", null, null, null)]
     [InlineData("http://localhost:8100", "https://api.futureagi.com", null, null)]
@@ -100,10 +100,29 @@ public class CollectorAddressTests : IDisposable
         Assert.Contains("-> http://127.0.0.1:4317", output.ToString());
     }
 
-    private static FITracer Register(string? endpoint) => TraceAI.Register(options =>
+    [Theory]
+    [InlineData("collector:4318", null, null, true)]
+    [InlineData("not an address", "http://localhost:8000", null, true)]
+    [InlineData("ftp://collector", null, null, true)]
+    [InlineData(null, "collector:4318", null, false)]
+    [InlineData("http://localhost:8100", null, "collector:4318", false)]
+    public void ARefusedAddressFromTheTracesUrlIsNamedInTheMessage(string? traces, string? baseUrl, string? endpoint, bool named)
+    {
+        Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
+        Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
+
+        var refused = Assert.Throws<FiKeyRefusedException>(() => Register(endpoint, Transport.Http));
+
+        Assert.Equal("FI_TARGET_UNREADABLE", refused.Code);
+        Assert.Equal(named, refused.Message.StartsWith("FI_TRACES_URL: The endpoint is not an http or https URL", StringComparison.Ordinal));
+        Assert.Equal(named, refused.Message.Contains("FI_TRACES_URL"));
+        Assert.DoesNotContain(traces ?? baseUrl!, refused.Message);
+    }
+
+    private static FITracer Register(string? endpoint, Transport transport = Transport.Grpc) => TraceAI.Register(options =>
     {
         options.ProjectName = "collector-address";
-        options.Transport = Transport.Grpc;
+        options.Transport = transport;
         options.Endpoint = endpoint;
         options.ApiKey = "synthetic-fi-key-0001";
         options.SecretKey = "synthetic-fi-secret-0001";

@@ -20,7 +20,8 @@ starting the application. Keep credentials outside source control.
 Spans go to `https://api.futureagi.com`, or to the address in `FI_BASE_URL`. When the
 trace collector has a different address, as on self-hosted Docker installs, set
 `FI_TRACES_URL`, with or without the `/tracer/v1/traces` path: it is used in place of
-`FI_BASE_URL`. An `Endpoint` set in code comes first.
+`FI_BASE_URL`. An `Endpoint` set in code comes first. Write the address with `http://` or
+`https://`; `Register` stops with an error that names the variable when it cannot be read.
 
 With `Transport.Grpc`, spans go to the address in `FI_GRPC_URL`. Set it whenever
 `FI_BASE_URL` or `FI_TRACES_URL` names another host than the default one: without it no

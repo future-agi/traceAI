@@ -116,8 +116,17 @@ public static class TraceAI
         var target = options.Endpoint
             ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
         // Null when another host is named and its gRPC address is not: the spans then go nowhere, never to a host nobody named.
-        var decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
-            options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
+        FiKeyDecision? decision;
+        try
+        {
+            decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
+                options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
+        }
+        catch (FiKeyRefusedException refused) when (options.Endpoint == null && options.Transport != Transport.Grpc && Settings.GetTracesUrl() != null)
+        {
+            // The address came from this variable, so the message says where to change it.
+            throw new FiKeyRefusedException(refused.Code, "FI_TRACES_URL: " + refused.Message);
+        }
         if (decision == null) WarnNoGrpcAddress();
 
         // The exporter merges OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what it sends: refuse when they carry a Future AGI
