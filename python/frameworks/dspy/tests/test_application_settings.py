@@ -101,10 +101,15 @@ def test_callbacks_of_a_context(tracing):
     assert [span.name for span in exporter.get_finished_spans()] == ["Local.forward"]
 
 
-def test_callbacks_extended_by_the_application(tracing):
+def test_application_reads_and_extends_its_own_list(tracing):
     instrumentor, provider, exporter = tracing
+    first, second = BaseCallback(), BaseCallback()
+    dspy.configure(callbacks=[first])
     instrumentor.instrument(tracer_provider=provider)
-    dspy.configure(callbacks=dspy.settings.get("callbacks", []) + [BaseCallback()])
+    assert dspy.settings.get("callbacks") == dspy.settings.callbacks == [first]
+    dspy.settings.get("callbacks").append(second)
+    assert dspy.settings.callbacks == [first, second]
+    dspy.configure(callbacks=dspy.settings.get("callbacks") + [BaseCallback()])
     Local()(question="q")
     assert [span.name for span in exporter.get_finished_spans()] == ["Local.forward"]
 

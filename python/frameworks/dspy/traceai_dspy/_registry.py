@@ -4,6 +4,7 @@ The settings belong to the application: it can replace their callbacks at any ti
 only the thread or task that configured DSPy first may write to them.
 """
 
+import sys
 from typing import Any
 
 import dspy
@@ -20,10 +21,13 @@ def register(callback: Any) -> list[tuple[type, str, Any, Any, bool]]:
     original = settings_class.__dict__.get("get")
 
     def get(self: Any, key: str, default: Any = None) -> Any:
-        # Some 2.5 releases have no such method and find it with __getattr__.
+        # DSPy 2.5.17 to 2.5.35 have no such method and find it with __getattr__.
         read = original.__get__(self) if original else self.__getattr__("get")
         value = read(key, default)
-        if key != "callbacks" or not isinstance(value, list) or callback in value:
+        if key != "callbacks" or not isinstance(value, list):
+            return value
+        # The application reads its own list, without the callback in it.
+        if sys._getframe(1).f_globals is not vars(dspy_callback):
             return value
         return [callback, *value]
 
