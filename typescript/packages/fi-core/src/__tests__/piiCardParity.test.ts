@@ -40,24 +40,30 @@ it.each([
   expect(mask({ config: generateTraceConfig({ piiRedaction: true }), key, value })).toBe(expected);
 });
 
-// A card is a run of 13 to 19 decimal digits that passes the Luhn checksum.
-// Other long numbers are not cards.
+// A number of 13 to 19 decimal digits is hidden like a card, whatever its
+// checksum. Python hides checksum-valid numbers only.
 it.each([
-  ["request 4111111111111112 failed", "request 4111111111111112 failed"],
-  ["ref 4111 1111 1111 1112 end", "ref 4111 1111 1111 1112 end"],
-  ["1730572800000", "1730572800000"],
-  ["acct 124111111111111111 ok", "acct 124111111111111111 ok"],
+  ["request 4111111111111112 failed", "request <CREDIT_CARD> failed"],
+  ["ref 4111 1111 1111 1112 end", "ref <CREDIT_CARD> end"],
+  ["1234-5678-9012-3456", "<CREDIT_CARD>"],
+  ["1730572800000", "<CREDIT_CARD>"],
+  ["acct 124111111111111111 ok", "acct <CREDIT_CARD> ok"],
   ["request 4111111111111111 failed", "request <CREDIT_CARD> failed"],
-])("takes only checksum-valid candidates as cards: %s", (text, expected) => {
+  ["order 123456789 qty 20", "order 123456789 qty 20"],
+])("hides every number of card length: %s", (text, expected) => {
   expect(redactPiiInString(text)).toBe(expected);
 });
 
-// A phone number does not start right after a letter or a digit.
+// The last ten digits of a longer number are hidden as a phone number, for
+// example after a country code without a plus sign. Python needs a left edge.
 it.each([
-  ["25551234567", "25551234567"],
-  ["Phone5551234567", "Phone5551234567"],
+  ["25551234567", "2<PHONE_NUMBER>"],
+  ["919876543210", "9<PHONE_NUMBER>"],
+  ["+919876543210", "<PHONE_NUMBER>"],
+  ["Phone5551234567", "Phone<PHONE_NUMBER>"],
   ["Phone 5551234567", "Phone <PHONE_NUMBER>"],
-])("keeps the phone rule: %s", (text, expected) => {
+  ["+1 555 123 4567.212.555.0199", "<PHONE_NUMBER>.<PHONE_NUMBER>"],
+])("hides the end of a longer number as a phone number: %s", (text, expected) => {
   expect(redactPiiInString(text)).toBe(expected);
 });
 
