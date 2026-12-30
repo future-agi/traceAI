@@ -83,8 +83,8 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       return result.stdout;
     } catch (error) {
       const { code, stdout, stderr } = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
-      if (/retry when it finishes/.test(`${stdout}${stderr}`)) throw new Error('OPENCLAW_BUSY');
-      throw new Error(code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED');
+      throw Object.assign(new Error(code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED'),
+        { busy: /retry when it finishes/.test(`${stdout}${stderr}`) });
     }
   });
   async function plugin(id: string): Promise<any | undefined> {
@@ -93,7 +93,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       catch (error) {
         // OpenClaw locks its state for moments, also between two of our own calls,
         // and asks the other command to retry. That says nothing about the plugin.
-        if ((error as Error).message !== 'OPENCLAW_BUSY' || attempt === BUSY_ATTEMPTS) return undefined;
+        if (!(error as { busy?: boolean }).busy || attempt === BUSY_ATTEMPTS) return undefined;
         await delay(1000);
       }
     }

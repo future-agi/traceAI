@@ -140,6 +140,8 @@ console.log(JSON.stringify({plugin:{enabled:true,status:'loaded',trustedOfficial
     assert.equal((await adapter.install(context)).registered,true);
     await writeFile(join(home,'locked'),'');
     assert.equal((await adapter.inspect(context)).registered,false,'a lock that stays is not waited for without end');
+    await writeFile(join(bin,'openclaw'),'#!/bin/sh\necho "state is locked; retry when it finishes." >&2; exit 1\n',{mode:0o700});
+    await assert.rejects(adapter.detect(), { message: 'OPENCLAW_COMMAND_FAILED' });
   } finally { process.env.PATH = searchPath; }
 });
 test('host-directory override and symlink protection', async () => {
