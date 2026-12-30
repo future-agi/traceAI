@@ -141,7 +141,7 @@ def _agent_request_attributes(tracer: Tracer, request: dict[str, Any]) -> dict[s
         elif not isinstance(value, (bool, int, float, str)):
             try:
                 value = safe_json_dumps(_without_credentials(value))
-            except Exception:
+            except (TypeError, ValueError, RecursionError):
                 continue  # boto3 reports an argument of the wrong type to the caller
         attributes[name] = value
     return attributes

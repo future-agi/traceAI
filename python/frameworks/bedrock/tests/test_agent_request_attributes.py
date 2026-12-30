@@ -86,7 +86,9 @@ def test_a_refused_request_can_be_found_by_agent_and_session(invoke):
 @pytest.mark.parametrize("setting", ["hide_inputs", "hide_input_messages", "hide_input_text"])
 def test_settings_that_hide_input_keep_the_names(invoke, setting):
     attributes = dict(invoke({**NAMES, **SETTINGS, **CONTENT}, **{setting: True}).attributes)
-    attributes.pop(SpanAttributes.INPUT_VALUE)  # masked by the installed core, with its own tests
+    # The installed core decides about input.value: the oldest supported one knows hide_inputs only.
+    masked = TraceConfig(**{setting: True}).mask(SpanAttributes.INPUT_VALUE, CONTENT["inputText"])
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == masked
     assert "canary" not in str(attributes)
     assert {name: attributes[name] for name in CONTENT} == dict.fromkeys(CONTENT, "__REDACTED__")
     assert {name: attributes[name] for name in (*NAMES, *SETTINGS)} == {**NAMES, **SETTINGS}
