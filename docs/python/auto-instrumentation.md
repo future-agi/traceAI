@@ -293,5 +293,5 @@ auto.shutdown()   # stop the agent; it cannot be restarted in the same process
 - `FI_AUTO_INSTRUMENT` needs the installed wheel; with `pip install -e` or `poetry install`, use `fi-instrument`.
 - When the agent creates the provider, its resource carries the Future AGI project settings but no `service.name`, and `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` are not read into it. On a provider your app configured, your resource is kept as is.
 - An application provider without Future AGI keys is not enough to start the agent: it needs the keys, a `span_exporter=` or a `tracer_provider=` passed to `init()`.
-- With `transport=Transport.GRPC`, spans go to `FI_GRPC_URL`; `FI_BASE_URL` and `base_url` apply to HTTP export only.
+- With `transport=Transport.GRPC`, spans go to `FI_GRPC_URL`; `FI_BASE_URL` and `base_url` apply to HTTP export only. If they name a host other than `api.futureagi.com`, set `FI_GRPC_URL` as well: without it nothing is sent over gRPC, and a warning says so.
 - Integrations whose package converts spans in its own exporter wrapper, such as `strands`, are manual.

@@ -194,7 +194,7 @@ Then open **Observe → my-ai-app** in Future AGI to see the calls.
 - The agent loads at interpreter start, which adds the cost of importing the core package and OpenTelemetry to each traced process.
 - `FI_AUTO_INSTRUMENT` needs the installed wheel. With `pip install -e` or `poetry install`, use `fi-instrument`.
 - When the agent creates the provider, its resource carries the Future AGI project settings but no `service.name`, and `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` are not read into it.
-- With `transport=Transport.GRPC`, spans go to `FI_GRPC_URL`; `FI_BASE_URL` and `base_url` apply to HTTP export only.
+- With `transport=Transport.GRPC`, spans go to `FI_GRPC_URL`; `FI_BASE_URL` and `base_url` apply to HTTP export only. If they name a host other than `api.futureagi.com`, set `FI_GRPC_URL` as well: without it nothing is sent over gRPC, and a warning says so.
 - Integrations whose package converts spans in its own exporter wrapper, such as `strands`, are manual.
 
 ## More detail

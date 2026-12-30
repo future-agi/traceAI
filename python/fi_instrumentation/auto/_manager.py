@@ -932,8 +932,10 @@ def _exporter(settings: AutoConfig, kwargs: Mapping[str, Any]) -> Any:
         headers.update({"x-api-key": settings.api_key, "x-secret-key": settings.secret_key})
     transport = kwargs.get("transport", Transport.HTTP)
     if transport == Transport.GRPC:
-        exporter = GRPCSpanExporter(headers=headers, timeout=kwargs.get("timeout"))
-        _pin_grpc_headers(exporter, headers)
+        addresses = (settings.base_url, getattr(settings, "collector_base_url", None))
+        exporter = GRPCSpanExporter(headers=headers, timeout=kwargs.get("timeout"), _fi_addresses=addresses)
+        if not exporter._fi_off:
+            _pin_grpc_headers(exporter, headers)
         return exporter
     if transport != Transport.HTTP:
         raise ValueError(f"Invalid transport: {transport}")
