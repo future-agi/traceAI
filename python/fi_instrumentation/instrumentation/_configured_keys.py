@@ -7,10 +7,19 @@ The values stay in the memory of this process: they are never logged or exported
 """
 
 import os
-from typing import Tuple
+import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator, Optional, Pattern, Tuple
 
-# Shorter values are ignored: they are test values or could be ordinary words.
+# A local model server takes any value, so these variables also hold words, zeros, URLs and file
+# names. Replacing one of those would cut ordinary text all over a trace.
 MIN_KEY_LENGTH = 16
+MIN_DIFFERENT_CHARACTERS = 8
+_ADDRESS_OR_PATH = re.compile(r"[\w.+-]+://|~?/[\w.-]+/|\.{1,2}/|[A-Za-z]:[\\/]")
+# A key ends where no letter or digit touches it. An escape such as "\n" or "%20" in front is not part of a word.
+_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[bfnrt])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))"
+_END = r"(?![A-Za-z0-9])"
 KEY_VARIABLES = (
     "FI_API_KEY", "FI_SECRET_KEY",
     "AA_TOKEN", "AI_GATEWAY_API_KEY", "ALEPH_ALPHA_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
@@ -26,20 +35,46 @@ KEY_VARIABLES = (
 )
 
 _keys: Tuple[str, ...] = ()
+_pattern: Optional[Pattern[str]] = None
+
+
+_zero_code_start: ContextVar[bool] = ContextVar("fi_zero_code_start", default=False)
+
+
+@contextmanager
+def zero_code_start() -> Iterator[None]:
+    """For the ``register()`` call of zero-code start, which replaces these values itself, with ``<redacted>``."""
+    token = _zero_code_start.set(True)
+    try:
+        yield
+    finally:
+        _zero_code_start.reset(token)
+
+
+def _looks_like_a_key(value: str) -> bool:
+    return (
+        len(value) >= MIN_KEY_LENGTH
+        and len(set(value)) >= MIN_DIFFERENT_CHARACTERS
+        and re.search(r"[A-Za-z]", value) is not None
+        and re.search(r"[0-9]", value) is not None
+        and re.search(r"\s", value) is None
+        and _ADDRESS_OR_PATH.match(value) is None
+    )
 
 
 def remember_configured_keys() -> None:
     """Read the key variables; keys from an earlier call stay remembered."""
-    global _keys
+    global _keys, _pattern
+    if _zero_code_start.get():
+        return
     values = (os.environ.get(name, "").strip() for name in KEY_VARIABLES)
-    found = {value for value in values if len(value) >= MIN_KEY_LENGTH}
     # Longest first, so a key that contains another one is replaced whole.
-    _keys = tuple(sorted(found.union(_keys), key=len, reverse=True))
+    _keys = tuple(sorted({value for value in values if _looks_like_a_key(value)}.union(_keys), key=len, reverse=True))
+    _pattern = re.compile(f"{_START}(?:{'|'.join(map(re.escape, _keys))}){_END}") if _keys else None
 
 
 def replace_configured_keys(text: str) -> str:
     """Replace every remembered key in *text*."""
-    for key in _keys:
-        if key in text:
-            text = text.replace(key, "<API_KEY>")
-    return text
+    if _pattern is None or not any(key in text for key in _keys):
+        return text
+    return _pattern.sub("<API_KEY>", text)

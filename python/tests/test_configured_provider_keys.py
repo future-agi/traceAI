@@ -23,6 +23,7 @@ def no_keys(monkeypatch):
     for name in _configured_keys.KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(_configured_keys, "_keys", ())
+    monkeypatch.setattr(_configured_keys, "_pattern", None, raising=False)
 
 
 @pytest.fixture
@@ -96,3 +97,37 @@ def test_only_remembered_keys_of_enough_length_are_replaced(monkeypatch):
     monkeypatch.delenv("COHERE_API_KEY")
     _configured_keys.remember_configured_keys()
     assert redact_secrets_in_string(KEY) == "<API_KEY>"
+
+
+@pytest.mark.parametrize(
+    "value,text",
+    [
+        ("0" * 16, '{"order_id": "0000000000000000007", "trace": "00000000000000000000000000000007"}'),
+        ("A" * 16, "iVBORw0KGgo" + "A" * 80 + "gAAB"),
+        ("1234567890123456", "card 1234567890123456"),
+        ("abc1" * 5, "abc1" * 10),
+        ("your-api-key-here", 'MISTRAL_API_KEY="your-api-key-here"'),
+        ("sk-no-key-required", "start the server with sk-no-key-required"),
+        ("acme-internal-llm-gateway", "acme-internal-llm-gateway.example.com is up"),
+        ("http://localhost:11434", "GET http://localhost:11434/api/tags"),
+        ("/run/secrets/openai_api_key_2", "cannot read /run/secrets/openai_api_key_2"),
+        ("~/keys/openai-2026.txt", "cannot read ~/keys/openai-2026.txt"),
+        ("C:\\keys\\openai2026.txt", "cannot read C:\\keys\\openai2026.txt"),
+        ("set me 1 before use please", "set me 1 before use please"),
+    ],
+)
+def test_a_value_that_is_no_key_is_not_replaced(monkeypatch, value, text):
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    _configured_keys.remember_configured_keys()
+    assert redact_secrets_in_string(text) == text
+
+
+def test_a_key_is_replaced_only_where_it_stands_on_its_own(monkeypatch):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "/Zq7mPlain+Key/WithoutAShape91xAbCdEfGh3")
+    monkeypatch.setenv("VLLM_API_KEY", KEY)
+    _configured_keys.remember_configured_keys()
+    assert redact_secrets_in_string("/Zq7mPlain+Key/WithoutAShape91xAbCdEfGh3") == "<API_KEY>"
+    for around in ("({})", '"{}"', "key={}&x=1", "\\n{}\\n", "%20{}%20", "\\u201c{}\\u201d", "\\x1b{}.", "_{}_", "\u4e2d{}\u4e2d", "Bearer {}"):
+        assert KEY not in redact_secrets_in_string(around.format(KEY)), around
+    for word in (f"a{KEY}", f"{KEY}7"):
+        assert redact_secrets_in_string(word) == word

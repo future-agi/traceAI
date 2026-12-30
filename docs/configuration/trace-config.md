@@ -101,7 +101,7 @@ Error text can quote hidden content: provider error bodies echo prompts, and sta
 
 ### Provider keys in recorded text
 
-Python replaces API keys and tokens in span text with `<API_KEY>` when it recognises their format. `register()` also reads the usual key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `MISTRAL_API_KEY` or `HF_TOKEN`, and replaces their exact values in span text, whatever their format. Set the variables before you call `register()`. Values shorter than 16 characters are not replaced. `TraceConfig(secret_redaction=False)` or `FI_SECRET_REDACTION=false` turns both off.
+Python replaces API keys and tokens in span text with `<API_KEY>` when it recognises their format. `register()` also reads the usual key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `MISTRAL_API_KEY` or `HF_TOKEN`, and replaces their exact values in span text, whatever their format. Set the variables before you call `register()`. Only a value that looks like a key is replaced: at least 16 characters with letters and digits, and no URL, file path or placeholder such as `your-api-key-here`. `TraceConfig(secret_redaction=False)` or `FI_SECRET_REDACTION=false` turns both off, unless PII redaction is on.
 
 ## Configuration Precedence
 
