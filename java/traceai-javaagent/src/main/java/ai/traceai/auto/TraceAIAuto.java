@@ -119,7 +119,9 @@ public final class TraceAIAuto {
             catch (ai.traceai.KeyTransport.Refused refused) {
                 initialized = false;
                 STATUS.put("wire", "disabled (key transport refused)");
-                warn("Keys are sent only to a permitted target; auto-instrumentation is off");
+                warn(refused.getMessage().contains(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING)
+                    ? "The collector address starts with http://, which " + ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING + " (or allow_insecure_http) switches off; auto-instrumentation is off"
+                    : "Keys are sent only to a permitted target; auto-instrumentation is off");
                 return;
             }
             OtlpJsonExporter exporter = new OtlpJsonExporter(config);
