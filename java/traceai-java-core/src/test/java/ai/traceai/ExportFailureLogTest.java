@@ -158,7 +158,7 @@ class ExportFailureLogTest {
         try {
             LogRecord record = exportOneSpan("http://" + address, API_KEY);
             assertThat(record.getLevel()).isEqualTo(Level.SEVERE);
-            assertThat(record.getMessage()).endsWith("Full error message: timeout, the request was still running when TraceAI was shut down. Collector:http://" + address);
+            assertThat(record.getMessage()).endsWith("Full error message: timeout, the request was still running when TraceAI was shut down. Collector: http://" + address);
         } finally { answer.countDown(); }
         Thread.sleep(1000);
         assertThat(records.stream().filter(record -> record.getMessage().startsWith("Failed to export spans."))).hasSize(1);
@@ -188,6 +188,14 @@ class ExportFailureLogTest {
         assertThat(record.getLevel()).isEqualTo(Level.SEVERE);
         assertThat(record.getMessage()).contains("The request could not be built", "the API key");
         assertThat(record.getThrown()).isNull();
+    }
+
+    @Test void aTimeoutIsNamedWithoutTheStepsBelowIt() {
+        ExportFailureLog failures = new ExportFailureLog(java.net.URI.create("https://collector.example/tracer/v1/traces"));
+        Exception timeout = new java.net.http.HttpTimeoutException("request timed out");
+        failures.notSent(timeout.initCause(new IOException("connection closed locally")));
+        assertThat(records.get(0).getMessage()).isEqualTo("Failed to export spans. The request could not be executed. Full error message: "
+            + "HttpTimeoutException: request timed out. Collector: https://collector.example");
     }
 
     @Test void aKnownSecretInTheErrorIsReplacedAndItsStackTraceLeftOut() {
