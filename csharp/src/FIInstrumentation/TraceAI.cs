@@ -109,8 +109,8 @@ public static class TraceAI
         // Build auth headers
         var headers = BuildHeaders(options);
 
-        // The destination of the keys is decided before anything is attached to a request: loopback may be plaintext, a Future AGI host is TLS
-        // only, another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 (or the option), and the client follows no redirect.
+        // The destination of the keys is decided before anything is attached to a request: a Future AGI host is TLS only, another host may be
+        // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and the client follows no redirect.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
             ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
@@ -181,7 +181,8 @@ public static class TraceAI
             // HTTP — use OTLP HTTP exporter
             builder.AddOtlpExporter(exporterOptions =>
             {
-                exporterOptions.Endpoint = new Uri(endpoint.TrimEnd('/') + "/tracer/v1/traces");
+                // The target with the traces path; the decision makes the http:// address of a Future AGI host https://.
+                exporterOptions.Endpoint = new Uri(decision.Endpoint);
                 exporterOptions.Protocol = OtlpExportProtocol.HttpProtobuf;
                 if (headers.Count > 0)
                     exporterOptions.Headers = string.Join(",", headers.Select(h => $"{h.Key}={h.Value}"));
@@ -283,7 +284,7 @@ public class RegisterOptions
     public Sampler? Sampler { get; set; }
     public bool Verbose { get; set; } = true;
     public bool EnableConsoleExporter { get; set; }
-    /// <summary>Allows the Future AGI keys to go in plaintext to a self-hosted collector that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same).
+    /// <summary>Says that a self-hosted collector with an http:// address is intended, which leaves out the warning (FI_ALLOW_INSECURE_HTTP=1 does the same).
     /// Loopback needs no setting and a Future AGI host is always TLS.</summary>
     public bool AllowInsecureHttp { get; set; }
 }
