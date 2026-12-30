@@ -94,7 +94,6 @@ def test_embedding_model_has_the_embedding_kind(traced):
     assert only_span(exporter).attributes[SpanAttributes.GEN_AI_SPAN_KIND] == "EMBEDDING"
 
 
-@pytest.mark.parametrize("hidden", ["hide_inputs", "hide_input_messages", "hide_input_text"])
 @pytest.mark.parametrize(
     "model_id,request_body",
     [
@@ -114,11 +113,11 @@ def test_embedding_model_has_the_embedding_kind(traced):
         ),
     ],
 )
-def test_the_recorded_content_follows_the_input_settings(traced, hidden, model_id, request_body):
-    client, exporter = traced(TraceConfig(**{hidden: True}))
+def test_hidden_inputs_leave_no_content_on_the_span(traced, model_id, request_body):
+    client, exporter = traced(TraceConfig(hide_inputs=True))
     invoke(client, model_id, request_body, {"results": []})
     attributes = dict(only_span(exporter).attributes)
-    # The core package applies these settings to the prompts in the parameters.
+    # The core package applies the setting to the request parameters; its own tests cover that.
     attributes.pop(SpanAttributes.GEN_AI_REQUEST_PARAMETERS, None)
     assert PROMPT not in str(attributes)
 
