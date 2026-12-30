@@ -149,24 +149,24 @@ export function isCredentialName(name: string, query: boolean | "environment" = 
   if (query === "environment") return true;
   return credentialName(name);
 }
-const ABSOLUTE_PATH = /^(?:[\\/]|[A-Za-z]:[\\/])/;
+const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
 /** A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query. */
 const PLAIN_VALUE = /^(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?:\/\/[^\s\/\\?#@]+\/?)$/i;
-/** A variable that names a file or folder, when it holds an absolute path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
+/** A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
 const PLACE_NAME = /(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$/i;
 /** Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret). */
 const ORDINARY_WORD = /(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])/gi;
 /** Whether the value of an environment variable is a secret. A vocabulary word (pwd, pass, pin, ...) counts only as the last
- * word of the name: DB_PASS and MYSQL_PWD hold a secret, PASS_DIR and SINGLE_PASS_MODE do not. PWD is also the name every
- * shell gives the current folder, so a *PWD variable with an absolute path is a folder, not a secret. */
+ * word of the name, and never for a path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the
+ * name every shell gives the current folder. */
 export function isSecretVariable(variable: string, value: string | undefined): boolean {
-  if (PLAIN_VALUE.test(value ?? "") || PLACE_NAME.test(variable) && ABSOLUTE_PATH.test(value ?? "")) return false;
+  if (PLAIN_VALUE.test(value ?? "") || PLACE_NAME.test(variable) && PATH_START.test(value ?? "")) return false;
   const name = variable.replace(ORDINARY_WORD, "");
   if (!isCredentialName(name, "environment")) return false;
   const folded = normalizePrivacyName(name);
   if (isPathOverBudget(name) || patterns.some(pattern => folded.includes(pattern))) return true;
   const last = name.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
-  return vocabulary(last) && !(/pwd$/i.test(last) && ABSOLUTE_PATH.test(value ?? ""));
+  return vocabulary(last) && !PATH_START.test(value ?? "");
 }
 /** Compatibility/test inventory, not a second recognition list. */
 export const CREDENTIAL_HEADERS: readonly string[] = Object.freeze([...catalog.credentials.seed_names]);

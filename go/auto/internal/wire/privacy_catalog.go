@@ -418,11 +418,11 @@ func CredentialAttributeKey(name string) bool {
 }
 
 var (
-	absolutePath = regexp.MustCompile(`^(?:[\\/]|[A-Za-z]:[\\/])`)
+	pathStart = regexp.MustCompile(`^(?:[\\/~.]|[A-Za-z]:[\\/])`)
 	// A setting, whatever its name: a switch, the kind of environment, this
 	// machine, or a web address without user, path and query.
 	plainValue = regexp.MustCompile(`(?i)^(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?://[^\s/\\?#@]+/?)$`)
-	// A variable that names a file or folder, when it holds an absolute path:
+	// A variable that names a file or folder, when it holds a path:
 	// SSH_AUTH_SOCK, SSL_KEY_FILE.
 	placeName = regexp.MustCompile(`(?i)(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$`)
 	// Ordinary words with a credential pattern in them; the rest of the name
@@ -432,11 +432,11 @@ var (
 
 // SecretVariable reports whether the value of an environment variable is a
 // secret. A vocabulary word (pwd, pass, pin, ...) counts only as the last word
-// of the name: DB_PASS and MYSQL_PWD hold a secret, PASS_DIR and
-// SINGLE_PASS_MODE do not. PWD is also the name every shell gives the current
-// folder, so a *PWD variable with an absolute path is a folder, not a secret.
+// of the name, and never for a path: DB_PASS and MYSQL_PWD hold a secret,
+// SINGLE_PASS_MODE does not, and PWD is the name every shell gives the current
+// folder.
 func SecretVariable(name, value string) bool {
-	if plainValue.MatchString(value) || placeName.MatchString(name) && absolutePath.MatchString(value) {
+	if plainValue.MatchString(value) || placeName.MatchString(name) && pathStart.MatchString(value) {
 		return false
 	}
 	name = ordinaryWord.ReplaceAllString(name, "$1$2")
@@ -448,12 +448,7 @@ func SecretVariable(name, value string) bool {
 		return true
 	}
 	words := strings.FieldsFunc(name, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.Is(unicode.Nd, c) })
-	if len(words) == 0 {
-		return false
-	}
-	last := words[len(words)-1]
-	folder := strings.HasSuffix(strings.ToLower(last), "pwd") && absolutePath.MatchString(value)
-	return vocabulary(last) && !folder
+	return len(words) > 0 && vocabulary(words[len(words)-1]) && !pathStart.MatchString(value)
 }
 
 // credentialName is CredentialAttributeKey inside an export: a name of more

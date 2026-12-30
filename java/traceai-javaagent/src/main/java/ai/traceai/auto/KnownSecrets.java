@@ -38,16 +38,16 @@ final class KnownSecrets {
         environment.forEach((name, value) -> { if (secretVariable(name, value)) register(value); });
         if (config != null) config.credentialValues.forEach(this::register);
     }
-    private static final Pattern ABSOLUTE_PATH = Pattern.compile("(?:[\\\\/]|[A-Za-z]:[\\\\/])");
+    private static final Pattern PATH_START = Pattern.compile("[\\\\/~.]|[A-Za-z]:[\\\\/]");
     /** A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query. */
     private static final Pattern PLAIN_VALUE = Pattern.compile("(?i)production|development|disabled|required|optional|undefined"
         + "|(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?|https?://[^\\s/\\\\?#@]+/?");
-    /** A variable that names a file or folder, when it holds an absolute path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
+    /** A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
     private static final Pattern PLACE_NAME = Pattern.compile("(?i)(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$");
     /** Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret). */
     private static final Pattern ORDINARY_WORD = Pattern.compile("(?i)(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])");
     static boolean secretVariable(String name, String value) {
-        if (PLAIN_VALUE.matcher(value).matches() || PLACE_NAME.matcher(name).find() && ABSOLUTE_PATH.matcher(value).lookingAt()) return false;
+        if (PLAIN_VALUE.matcher(value).matches() || PLACE_NAME.matcher(name).find() && PATH_START.matcher(value).lookingAt()) return false;
         return PrivacyCatalog.INSTANCE.credentialName(ORDINARY_WORD.matcher(name).replaceAll(""), true);
     }
     static void observe(Map<String, String> headers, String url) {

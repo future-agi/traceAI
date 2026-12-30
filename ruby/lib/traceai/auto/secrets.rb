@@ -6,10 +6,10 @@ module TraceAI
     class SecretRegistry
       CAPACITY = 1024
       ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i
-      ABSOLUTE_PATH = %r{\A(?:[\\/]|[A-Za-z]:[\\/])}
+      PATH_START = %r{\A(?:[\\/~.]|[A-Za-z]:[\\/])}
       # A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query.
       PLAIN_VALUE = %r{\A(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?://[^\s/\\?#@]+/?)\z}i
-      # A variable that names a file or folder, when it holds an absolute path: SSH_AUTH_SOCK, SSL_KEY_FILE.
+      # A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE.
       PLACE_NAME = /(?:_(?:sock|socket|file|dir|directory|folder)|\Agoogle_application_credentials)\z/i
       # Ordinary words with a credential word in them; the rest of the name decides (MONKEY_API_KEY is a secret).
       ORDINARY_WORD = /(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])/i
@@ -71,7 +71,7 @@ module TraceAI
       end
 
       def secret_variable?(name, value)
-        return false if PLAIN_VALUE.match?(value) || (PLACE_NAME.match?(name) && ABSOLUTE_PATH.match?(value))
+        return false if PLAIN_VALUE.match?(value) || (PLACE_NAME.match?(name) && PATH_START.match?(value))
 
         ENV_NAME.match?(name.gsub(ORDINARY_WORD, ''))
       end
