@@ -1,6 +1,7 @@
 """Destination-local projection of native spans; never start or mutate a span."""
 
 import logging
+import os
 from collections.abc import Mapping, Sequence
 
 from opentelemetry.sdk.resources import Resource
@@ -39,11 +40,29 @@ METADATA = frozenset(
         "llm.token_count.total",
     }
 )
-CONTENT = frozenset(
-    {"input.value", "output.value", "input.mime_type", "output.mime_type"}
-)
+INPUT = frozenset({"input.value", "input.mime_type"})
+OUTPUT = frozenset({"output.value", "output.mime_type"})
 # Free-form kwargs/error blobs and unknown fields stay private in both modes.
 MAX_CONTENT_CHARS = 65536
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _enabled(*names: str) -> bool:
+    return any(os.getenv(name, "").strip().lower() in _TRUE for name in names)
+
+
+def _content_keys(capture_content: bool) -> frozenset[str]:
+    """Content fields to export; the shared hide switches win over content capture."""
+    keys: frozenset[str] = frozenset()
+    if not capture_content:
+        return keys
+    if not _enabled("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES"):
+        keys |= INPUT
+    if not _enabled(
+        "FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"
+    ):
+        keys |= OUTPUT
+    return keys
 
 
 def _context(context):
@@ -55,7 +74,7 @@ def _context(context):
 
 
 def _attributes(
-    attributes: Mapping | None, capture_content: bool, capture_errors: bool
+    attributes: Mapping | None, content: frozenset[str], capture_errors: bool
 ) -> dict:
     result = {}
     for key, value in (attributes or {}).items():
@@ -65,10 +84,7 @@ def _attributes(
         if key in {"session.id", "user.id"} and value == "":
             continue
         if key in METADATA or (
-            (
-                (capture_content and key in CONTENT)
-                or (capture_errors and key == "error.message")
-            )
+            (key in content or (capture_errors and key == "error.message"))
             and isinstance(value, str)
             and len(value) <= MAX_CONTENT_CHARS
         ):
@@ -77,9 +93,9 @@ def _attributes(
 
 
 def _project(
-    span: ReadableSpan, capture_content: bool, capture_errors: bool
+    span: ReadableSpan, content: frozenset[str], capture_errors: bool
 ) -> ReadableSpan:
-    attrs = _attributes(span.attributes, capture_content, capture_errors)
+    attrs = _attributes(span.attributes, content, capture_errors)
     events = []
     for event in span.events:
         # Unknown event names can contain user content, not just their attributes.
@@ -141,15 +157,14 @@ class GrafiExporter(SpanExporter):
         capture_errors: bool = False,
     ):
         self._inner = inner
-        self._capture_content = capture_content
+        self._content = _content_keys(capture_content)
         self._capture_errors = capture_errors
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         # Projection failure is fail-closed: never fall back to the original batch.
         try:
             mapped = [
-                _project(span, self._capture_content, self._capture_errors)
-                for span in spans
+                _project(span, self._content, self._capture_errors) for span in spans
             ]
         except Exception:  # noqa: BLE001 - privacy boundary must fail closed
             # Do not log the exception or raw span: it can contain private content.

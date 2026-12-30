@@ -17,15 +17,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NoOpTracer
 
-from ._exporter import GrafiExporter
+from ._exporter import GrafiExporter, _enabled
 
 __version__ = "0.1.0"  # x-release-please-version
 __all__ = ["GrafiExporter", "Handle", "configure", "create_tracer_provider"]
-_TRUE = {"1", "true", "yes", "on"}
-
-
-def _enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in _TRUE
 
 
 def create_tracer_provider(
@@ -41,7 +36,8 @@ def create_tracer_provider(
 
     No global provider is registered. The caller must flush/shutdown this provider.
     FI_CAPTURE_CONTENT enables input/output only; capture_errors is a separate
-    explicit opt-in, with FI_HIDE_ERROR_DETAILS=true taking precedence.
+    explicit opt-in, with FI_HIDE_ERROR_DETAILS=true taking precedence. The
+    FI_HIDE_INPUT* and FI_HIDE_OUTPUT* switches take precedence over content capture.
     """
     project_name = project_name or os.getenv("FI_PROJECT_NAME") or "graphite-app"
     capture_content = (

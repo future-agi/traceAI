@@ -29,7 +29,7 @@ Do not call Graphite's `setup_tracing()` or add another provider instrumentor fo
 - `project_name` or `FI_PROJECT_NAME`: Observe project, default `graphite-app`.
 - `base_url` or `FI_BASE_URL`: Future AGI origin, default `https://api.futureagi.com`. The adapter appends `/tracer/v1/traces`. Non-loopback origins must use HTTPS.
 - `api_key` / `secret_key` or `FI_API_KEY` / `FI_SECRET_KEY`: both authentication headers are required.
-- `capture_content=True` or `FI_CAPTURE_CONTENT=1`: opt in to serialized input/output. Off by default.
+- `capture_content=True` or `FI_CAPTURE_CONTENT=1`: opt in to serialized input/output. Off by default. `FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT` and `FI_HIDE_INPUT_MESSAGES` leave out inputs, and `FI_HIDE_OUTPUTS`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` leave out outputs, even when capture is on.
 - `capture_errors=True`: separately opt in to exception messages and error status descriptions. Off by default; `FI_HIDE_ERROR_DETAILS=true` overrides this option. Content capture does not enable error text.
 - `services=ExecutionServices(...)`: retain your event store and error reporter. The supplied tracer must be the default `NoOpTracer`; an already-traced service bundle is rejected rather than overwritten.
 
