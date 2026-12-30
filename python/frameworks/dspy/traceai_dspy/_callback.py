@@ -23,6 +23,7 @@ from traceai_dspy import (
     _get_predict_span_name,
     _llm_input_messages,
     _llm_output_messages,
+    _record_error,
 )
 
 from traceai_dspy._privacy import (
@@ -131,9 +132,7 @@ class _DSPyCallback(BaseCallback):
             ):
                 exception = active_exception
             if exception is not None:
-                # FITracer applies hide_error_details to both events and status.
-                call.span.record_exception(exception)
-                call.span.set_status(StatusCode.ERROR)
+                _record_error(call.span, exception)
             else:
                 call.span.set_attributes(
                     capture_attributes(
