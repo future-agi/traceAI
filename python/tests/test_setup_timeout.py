@@ -106,7 +106,7 @@ def test_an_answer_within_the_limit_is_used(path, slow_server, monkeypatch):
 @pytest.mark.parametrize("path", ["", "/halfway"])
 def test_the_error_of_a_wait_that_ended_names_the_setting(path, slow_server, monkeypatch, capsys):
     monkeypatch.setenv("FI_SETUP_TIMEOUT", "0.2")
-    with pytest.raises(ValueError, match="Failed to check custom eval template: .*timed out.*FI_SETUP_TIMEOUT.*0.2"):
+    with pytest.raises(ValueError, match="Failed to check custom eval template: .*timed out.*limit is 0.2 seconds; set FI_SETUP_TIMEOUT"):
         SITES["eval-template"](slow_server + path)
     assert SITES["eval-exists"](slow_server + path) is False
     assert "FI_SETUP_TIMEOUT" in capsys.readouterr().err

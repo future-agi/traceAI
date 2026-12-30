@@ -2022,7 +2022,7 @@ def _setup_error_text(error: Exception) -> str:
     text = str(error)
     # Matched by text: requests reports an answer that stops halfway as a ConnectionError, not as a Timeout.
     if isinstance(error, requests.RequestException) and "timed out" in text:
-        text += f". Set {_SETUP_TIMEOUT_ENV} to a higher number of seconds to wait longer (now {_setup_timeout():g})."
+        text += f". The limit is {_setup_timeout():g} seconds; set {_SETUP_TIMEOUT_ENV} to a higher number to wait longer."
     return text
 
 
