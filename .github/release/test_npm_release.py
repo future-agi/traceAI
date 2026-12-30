@@ -111,7 +111,7 @@ class NpmTests(unittest.TestCase):
             npm_release.verify(Path('/fixture'), packages, Path('/dist'), Path(d))
             self.assertFalse((Path(d) / 'published').exists())
         self.assertEqual([c[-1] for c in commands if c[:2] == ['npm', 'install']], ['/dist/fresh.tgz'])
-        self.assertIn(['npm', 'audit', '--omit=dev', '--audit-level=moderate'], commands)
+        self.assertIn(['npm', 'audit', '--omit=dev', '--omit=peer', '--audit-level=moderate'], commands)
         self.assertEqual(sum(c[0] == 'node' for c in commands), 2, 'CJS require and ESM import of the fresh package')
 
     def test_validate_tarball_contents_rejects_tests_and_vectors(self):
