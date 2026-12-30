@@ -120,5 +120,9 @@ describe("bedrock converse stream", () => {
     const [span] = await run(text, readAll, { traceConfig: { hideInputs: true } });
     expect(JSON.stringify(span.attributes)).toContain("Hello");
     expect(JSON.stringify(span.attributes)).not.toContain(PROMPT);
+    // Not only because the inputs are hidden.
+    const [open] = await run(text, readAll);
+    expect(JSON.stringify(open.attributes)).toContain(PROMPT);
+    expect(JSON.stringify(open.attributes)).not.toMatch(/guardrail|inputAssessment/i);
   });
 });
