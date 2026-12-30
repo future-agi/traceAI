@@ -606,8 +606,19 @@ the span's `session.id` is exported as that `session.id` is.
 Spans that another library starts on a provider of this package get the session, user,
 metadata and tags of the active context only on the copy sent to Future AGI, where the
 library did not set them itself. Your own processors and exporters receive the span as
-the library made it. In your own `spanProcessors` list use `createSpanExporter()` for
-Future AGI: a plain OTLP exporter with the Future AGI address is one of your own.
+the library made it. This works with the default export, and in your own
+`spanProcessors` list with `createSpanExporter()` in a standard `SimpleSpanProcessor`
+or `BatchSpanProcessor`. A `spanTransform` sees the values and can change or remove them.
+
+Future AGI also receives these spans as the library made them, without the values, when:
+
+- the provider also has a processor of your own or of another tool, other than the two
+  standard ones, or an exporter of your own passes the spans on to `createSpanExporter()`.
+  Such code may mask or drop spans, and it does not see the values.
+- the exporter is a plain OTLP exporter with the Future AGI address, or a self-hosted
+  address is given only as `endpoint`. Set `FI_BASE_URL` to that address instead.
+
+Set the values on the span yourself in these cases, or start it with `FITracer`.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,

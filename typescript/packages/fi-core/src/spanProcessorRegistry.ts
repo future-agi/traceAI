@@ -4,7 +4,7 @@ import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Context } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { rememberAutoSpanSink } from "./auto-span-delivery";
-import { rememberContextValues } from "./export-privacy";
+import { carriesContextValues, rememberContextValues, rememberProcessorRoute } from "./context-values";
 import { observeBeforeHost } from "./trace/trace-config/agentIdentity";
 import { inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
 import { runtimeAttributesEnabled } from "./trace/runtimeAttributesEnabled";
@@ -17,12 +17,13 @@ import type { TraceConfig, TraceConfigOptions } from "./trace/trace-config/types
 // adapters can borrow the transport while shutdown still drains accepted work.
 export class DefaultSimpleSpanProcessor extends SimpleSpanProcessor {
   private enabled = true;
+  constructor(exporter: SpanExporter) { super(exporter); rememberProcessorRoute(this, exporter); }
   disable(): void { this.enabled = false; rememberAutoSpanSink(this); }
   onEnd(span: ReadableSpan): void { if (this.enabled) super.onEnd(span); }
 }
 export class DefaultBatchSpanProcessor extends BatchSpanProcessor {
   private enabled = true;
-  constructor(private readonly destination: SpanExporter) { super(destination); }
+  constructor(private readonly destination: SpanExporter) { super(destination); rememberProcessorRoute(this, destination); }
   disable(): void { this.enabled = false; rememberAutoSpanSink(this); }
   onEnd(span: ReadableSpan): void { if (this.enabled) super.onEnd(span); }
   async forceFlush(): Promise<void> {
@@ -46,6 +47,8 @@ export class SpanProcessorRegistry implements SpanProcessor {
     private readonly disableDefault?: () => void,
     private readonly beforeUserHooks = true,
     traceConfig?: TraceConfigOptions,
+    /** The provider's processors that run before this registry. */
+    private readonly before: readonly SpanProcessor[] = [],
   ) {
     this.processors = [...processors];
     this.traceConfig = generateTraceConfig(traceConfig);
@@ -62,6 +65,9 @@ export class SpanProcessorRegistry implements SpanProcessor {
     this.processors.push(processor);
   }
 
+  /** Asked at export time, so a processor added after the span started counts too. */
+  private readonly mayCarry = (exporter: object): boolean => carriesContextValues(exporter, [...this.before, ...this.processors]);
+
   onStart(span: Span, parentContext: Context): void {
     if (this.shutdownPromise) return;
     try {
@@ -77,7 +83,7 @@ export class SpanProcessorRegistry implements SpanProcessor {
             config: this.traceConfig,
             attributes: contextAttributes,
           });
-          rememberContextValues(span.spanContext(), masked);
+          rememberContextValues(span, masked, this.mayCarry);
         }
       }
     } catch { /* Context propagation must not affect application execution. */ }

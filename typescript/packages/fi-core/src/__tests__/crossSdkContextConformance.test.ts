@@ -6,6 +6,7 @@ import {
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { keptContextValues } from "../context-values";
 import { privacyFilter } from "../export-privacy";
 import { SpanProcessorRegistry } from "../spanProcessorRegistry";
 import {
@@ -95,7 +96,7 @@ describe("cross-SDK context and tag.tags conformance (OpenAI & Anthropic)", () =
     // Verify the privacy-scrubbed Future AGI copies preserve session.id
     // (never turned into "<redacted>") alongside gen_ai.conversation.id, user.id, tag.tags.
     for (const spanName of ["openai.chat.completions.create", "anthropic.messages.create"]) {
-      const exported = privacy.span(byName[spanName], [], {}, false, true);
+      const exported = privacy.span(byName[spanName], [], {}, false, keptContextValues(byName[spanName]));
       assertCanonicalAttributes(
         exported.attributes as Record<string, unknown>,
         expected,

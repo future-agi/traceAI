@@ -29,6 +29,7 @@ import {
 } from "@opentelemetry/sdk-trace-node";
 import { Resource, ResourceDetector, resourceFromAttributes, detectResources, defaultResource, envDetector, hostDetector, osDetector, processDetector } from "@opentelemetry/resources";
 import { privacyFilter, PrivacyOptions } from "./export-privacy";
+import { contextValuesFor, rememberExporterRoute } from "./context-values";
 import { isolateGrpcExporterHeaders, isolateHttpExporterHeaders } from "./otlp-header-isolation";
 import {
   DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
@@ -53,8 +54,6 @@ import { FutureAGIRuntimeAttributesSpanProcessor } from "./trace/runtimeAttribut
 const privacyDestinations = new WeakSet<SpanExporter>();
 /** @internal True only for constructors in this core copy, never based on user properties. */
 export function hasExportPrivacyBoundary(exporter: SpanExporter): boolean { return privacyDestinations.has(exporter); }
-/** The exporters that `decide()` found Future AGI bound. Only their copies carry the FI context values of other libraries' spans. */
-const futureAgiExporters = new WeakSet<SpanExporter>();
 interface ExportPrivacyOptions {
   traceConfig?: PrivacyOptions;
   /** Routing attributes are added only to this destination's detached snapshot. */
@@ -64,9 +63,8 @@ function exportPrivacy(options: ExportPrivacyOptions, headers: FIHeaders = {}, c
   const credentials = credentialSecrets(headers, configured);
   seedSecrets(process.env, credentials);
   const filter = privacyFilter(options.traceConfig, credentials);
-  return function (this: SpanExporter | void, spans: ReadableSpan[]) {
-    const toFutureAgi = this !== undefined && futureAgiExporters.has(this);
-    return spans.map(span => filter.span(span, [], options.resourceAttributes, false, toFutureAgi));
+  return function (this: SpanExporter, spans: ReadableSpan[]) {
+    return spans.map(span => filter.span(span, [], options.resourceAttributes, false, contextValuesFor(this, span)));
   };
 }
 /**
@@ -80,7 +78,7 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
   const guarded: SpanExporter = {
     export(spans, callback) {
       let copies: ReadableSpan[];
-      try { copies = sanitize(spans); }
+      try { copies = sanitize.call(guarded, spans); }
       catch { callback({ code: ExportResultCode.FAILED }); return; } // Never send raw on failure.
       exporter.export(copies, callback);
     },
@@ -88,6 +86,7 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
     shutdown: () => exporter.shutdown(),
   };
   privacyDestinations.add(guarded);
+  rememberExporterRoute(guarded, guarded.export, exporter);
   return guarded;
 }
 // The full process detector exports the command line (which can hold secrets passed as
@@ -188,7 +187,7 @@ class HTTPSpanExporter implements SpanExporter {
 
   constructor(options: HTTPSpanExporterOptions) {
     const { headers, fiBound } = decide({ target: options.endpoint, transport: "http", headers: options.headers, allowInsecureHttp: options.allowInsecureHttp });
-    if (fiBound) futureAgiExporters.add(this);
+    if (fiBound) rememberExporterRoute(this, HTTPSpanExporter.prototype.export);
     this.intended = intendedFrom({ headers });
     this.allowInsecureHttp = options.allowInsecureHttp;
     this.httpsProxy = options.httpsProxy;
@@ -372,7 +371,7 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     }
     if (fiBound) {
       isolateGrpcExporterHeaders(this, grpcConfig);
-      futureAgiExporters.add(this);
+      rememberExporterRoute(this, GRPCSpanExporter.prototype.export);
     }
     // Every send is judged on its final metadata, and a plaintext channel that carries keys, loopback included, is built with proxies off.
     guardOtlpGrpcExporter(this, intendedFrom(decision), allowInsecureHttp);
@@ -514,7 +513,7 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     super({ url, headers });
     if (fiBound) {
       isolateHttpExporterHeaders(this, { url, headers }, headers);
-      futureAgiExporters.add(this);
+      rememberExporterRoute(this, OTLPHTTPSpanExporter.prototype.export);
     }
     // Every send is judged on its final url and headers, after every merge the exporter performs.
     guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
@@ -688,6 +687,7 @@ class FITracerProvider extends BasicTracerProvider {
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
       config.traceConfig,
+      [runtimeProcessor, defaultProcessor].filter((processor): processor is SpanProcessor => processor !== undefined),
     );
     // Keep the actual SDK default at the top level for native adapters that borrow
     // its exporter, and for SDK-owned flush/shutdown of its accepted batch queue.

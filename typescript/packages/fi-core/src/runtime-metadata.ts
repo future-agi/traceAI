@@ -1,3 +1,6 @@
+import type { Attributes } from "@opentelemetry/api";
+import type { SpanExporter, SpanProcessor } from "@opentelemetry/sdk-trace-base";
+
 // Priority reserves a slot, not an exemption from export privacy. Only values
 // matching the SDK's bounded metadata shapes may receive admission evidence.
 const uuid = (v: unknown) => typeof v === "string" && v.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
@@ -32,6 +35,11 @@ export const validRuntimeValue = (key: string, value: unknown) => schema.get(key
 // to the CJS instance so an ESM exporter can check an FI-authored CJS value,
 // and vice versa. Never publish evidence on span attributes or process globals.
 export const admittedRuntime = new WeakMap<object, Map<string, unknown>>();
+
+// The state of context-values.ts, here because it needs the same single instance.
+export const contextValues = new WeakMap<object, { values: Attributes; mayCarry: (exporter: object) => boolean }>();
+export const exporterRoutes = new WeakMap<object, { send: SpanExporter["export"]; next?: SpanExporter }>();
+export const processorRoutes = new WeakMap<object, { next?: SpanProcessor | SpanExporter }>();
 
 // Constructor identity only. Membership grants no receipt or span provenance.
 export const runtimeProcessorInstances = new WeakSet<object>();
