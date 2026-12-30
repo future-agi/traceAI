@@ -733,6 +733,30 @@ test("generation context, tool-only output, tool names and usage semantics are v
   );
 });
 
+test("the next generation sees the text of a tool result, not the host's details", async (t) => {
+  const h = await harness(t);
+  await h.emit("before_agent_start", { prompt: "prompt" });
+  await h.emit("tool_execution_start", { toolName: "bash", toolCallId: "t" });
+  await h.emit("tool_execution_end", {
+    toolCallId: "t",
+    result: {
+      content: [
+        { type: "text", text: "TOOL_TEXT\nAPI_KEY=SYNTH_TOOL_SECRET" },
+        { type: "image", data: "SYNTH_IMAGE" },
+      ],
+      details: { exitCode: 0, trace: { assigns: [] } },
+    },
+  });
+  await h.emit("message_end", assistant("answer", 2000));
+  await h.emit("agent_end");
+  await h.emit("session_shutdown");
+  const generation = h.spans().find((s) => attrs(s)["fi.span.kind"] === "LLM");
+  const input = attrs(generation)["input.value"];
+  assert.match(input, /tool: TOOL_TEXT\n/);
+  assert.match(input, /\[image\]/);
+  assert.doesNotMatch(input, /omitted|exitCode|SYNTH_/);
+});
+
 test("hidden errors cannot reappear through subsequent reconstructed context", async (t) => {
   const h = await harness(t);
   process.env.FI_HIDE_ERROR_DETAILS = "true";
