@@ -2,6 +2,7 @@ package traceaieino
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -23,6 +24,26 @@ func kvs(list []attribute.KeyValue) map[string]string {
 }
 
 func strp(s string) *string { return &s }
+
+// Credential-shaped words in an error are replaced; ordinary words that
+// only look a little like one are kept.
+func TestErrorMessageHasNoCredentialShape(t *testing.T) {
+	const tail = "Synthetic0123456789Synthetic0123456789"
+	s := newScrubber()
+	for _, prefix := range []string{"sk-", "sk-proj-", "sk-ant-api03-", "sk_live_", "ghp_", "github_pat_", "xoxb-"} {
+		if got := s.message(errors.New("401: Incorrect API key provided: " + prefix + tail)); got != "401: Incorrect API key provided: <redacted>" {
+			t.Errorf("%s: %q", prefix, got)
+		}
+	}
+	if got := s.message(errors.New("header Bearer " + tail + " refused")); got != "header Bearer <redacted> refused" {
+		t.Errorf("bearer: %q", got)
+	}
+	for _, text := range []string{"model gpt-4o-mini not found", "a task-force-assembled-for-the-meeting", "bearer of bad news", "req_0123456789abcdef"} {
+		if got := s.message(errors.New(text)); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
 
 // Multimodal messages: text and image URLs are kept, inline images become
 // data: URLs that the TraceConfig redacts when long, audio/video/file bytes
