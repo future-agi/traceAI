@@ -305,6 +305,15 @@ class ContactFilteringSpanProcessor(SpanProcessor):
     ``fallback_to_trace_id``: a trace without a contact is kept or dropped by its trace ID, at
     the same rate. With ``False`` every span without a contact is dropped at any rate below
     1.0, except error spans when ``keep_errors`` is on.
+
+    A span without a contact of its own follows its parent as long as the parent has not ended.
+    When only the root span carries the contact, a span that starts after its parent ended, as
+    background work does, is kept or dropped by its trace ID, apart from its trace. Set the
+    contact with ``using_session`` around the root span to keep such a trace whole: the context
+    carries it to every span.
+
+    ``stamp_bucket``: a root span that gets its contact after it started carries the bucket of its
+    trace ID, while the filter decides by the contact.
     """
 
     def __init__(
