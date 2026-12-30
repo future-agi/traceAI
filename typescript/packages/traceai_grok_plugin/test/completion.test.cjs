@@ -63,10 +63,10 @@ async function fixture(t, terminal = true) {
     sessionUpdate: "turn_completed", prompt_id: "prompt", stop_reason: "end_turn",
     usage: { inputTokens: 80, outputTokens: 20 },
   }));
-  const hook = (budget = 12000) => {
+  const hook = (budget = 12000, flags = []) => {
     let stop;
     const run = new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(__dirname, "../dist/hook.js")], {
+    const child = spawn(process.execPath, [...flags, path.join(__dirname, "../dist/hook.js")], {
       cwd: home, env: { HOME: home, PATH: process.env.PATH },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -132,7 +132,7 @@ test("a finished turn leaves the next prompt of the same session alone", { timeo
   const { statePath, event } = await stoppedHook(f);
   await capture({ ...f.event("UserPromptSubmit"), promptId: "next", time: event.time + 1 }, f.config);
   await f.complete();
-  await finishTurn(statePath, event, f.config);
+  await finishTurn(statePath, event, f.config, { pid: 1, sending: false });
   assert.equal(f.spans.filter((s) => !s.parentSpanId).length, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).claimed, ["prompt"]);
 });
@@ -141,14 +141,41 @@ test("a turn that the stopped hook had claimed and not begun to send is still se
   const f = await fixture(t);
   await f.complete();
   const { statePath, event } = await stoppedHook(f);
-  await core.updateJson(statePath, (state) => ({ ...state, claimed: ["prompt"], preparing: { prompt: 4242 } }));
-  await finishTurn(statePath, event, f.config, 1);
-  assert.equal(f.spans.length, 0, "another hook still prepares it");
-  await finishTurn(statePath, event, f.config, 4242);
+  await core.updateJson(statePath, (state) => ({ ...state, claimed: ["prompt"], working: { prompt: 4242 } }));
+  await finishTurn(statePath, event, f.config, { pid: 1, sending: true });
+  assert.equal(f.spans.length, 0, "another hook still works on it");
+  await finishTurn(statePath, event, f.config, { pid: 4242, sending: false });
   assert.equal(f.spans.length, 2);
-  await finishTurn(statePath, event, f.config, 4242);
+  await finishTurn(statePath, event, f.config, { pid: 4242, sending: false });
   assert.equal(f.spans.length, 2);
-  assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).preparing, {});
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).working, {});
+});
+
+test("a hook that Grok stops while it prepares the export hands its claimed turn over", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  await f.complete();
+  const state = async () => {
+    const dir = path.join(f.config.paths.configDir, "grok-state");
+    const [scope] = await fs.readdir(dir);
+    const [name] = (await fs.readdir(path.join(dir, scope))).filter((n) => /^[a-f0-9]{32}\.json$/.test(n));
+    return JSON.parse(await fs.readFile(path.join(dir, scope, name), "utf8"));
+  };
+  // The hook stands still after its claim, before the first request.
+  const preload = path.join(f.home, "still.cjs");
+  await fs.writeFile(preload, `if (!process.argv.includes("--finish-turn")) {
+  const file = ${JSON.stringify(require.resolve("@traceai/agent-core"))}, core = require(file);
+  const createTurnTracer = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  require.cache[file].exports = { ...core, createTurnTracer };
+}
+`);
+  const hook = f.hook(15000, ["--require", preload]);
+  for (let i = 0; i < 100 && !(await state()).claimed.length; i++) await delay(50);
+  await delay(300);
+  assert.equal(f.spans.length, 0);
+  hook.stop();
+  assert.equal(await f.exported(), 2);
+  const { delivery } = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
+  assert.equal(delivery.dropped, 0);
 });
 
 test("a hook stopped while it sends is counted once and its turn is not sent again", { timeout: 30000 }, async (t) => {

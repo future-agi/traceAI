@@ -17,10 +17,11 @@ const HOOK_BUDGET_MS = 8000;
 const FINISH_BUDGET_MS = 60000;
 
 /** The hook exports the turn itself, because a container or job can end together with Grok.
- * Meanwhile a shell waits, which costs the hook almost no time. Its stdin closes without a
- * second line when Grok stops the hook; only then it starts Node to finish the turn.
- * Only paths, IDs and times cross stdin. */
-const WAIT = `IFS= read -r turn; read -r done || printf '%s' "$turn" | "$0" "$1" ${FINISH}`;
+ * Meanwhile a shell waits, which costs the hook almost no time. It reads the turn and then
+ * each step of the hook. When Grok stops the hook, its stdin closes and the last step is not
+ * "done"; only then it starts Node to finish the turn. Only paths, IDs and times cross stdin. */
+const WAIT = `step=; IFS= read -r turn; while read -r next; do step=$next; done
+[ "$step" = done ] || printf '%s' "$turn" | "$0" "$1" ${FINISH} "$step"`;
 const guard = (cwd: unknown): Guard => (statePath, event) => {
   const child = spawn("/bin/sh", ["-c", WAIT, process.execPath, __filename], {
     detached: true,
@@ -32,7 +33,10 @@ const guard = (cwd: unknown): Guard => (statePath, event) => {
     JSON.stringify({ statePath, event, cwd, pid: process.pid }) + "\n",
   );
   child.unref();
-  return () => child.stdin.end("done\n");
+  return (step) => {
+    child.stdin.write(step + "\n");
+    if (step === "done") child.stdin.end();
+  };
 };
 
 export async function main(): Promise<void> {
@@ -68,7 +72,10 @@ export async function main(): Promise<void> {
   if (event)
     await (
       finishing
-        ? finishTurn(value.statePath, event, config, value.pid)
+        ? finishTurn(value.statePath, event, config, {
+            pid: value.pid,
+            sending: process.argv[3] === "sending",
+          })
         : capture(event, config, guard(cwd))
     ).catch(async (error) => {
       const code =
