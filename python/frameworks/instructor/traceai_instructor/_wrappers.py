@@ -357,7 +357,7 @@ class _StreamProxy(ObjectProxy):
     def __init__(self, stream, items, request):
         super().__init__(stream)
         self._self_items, self._self_request = items, request
-        finalize(self, request.finish, closed=True).atexit = False
+        finalize(self, request.finish, closed=True)
 
     def __getattr__(self, name):
         value = getattr(self.__wrapped__, name)
@@ -458,7 +458,20 @@ class _RequestWrapper:
         with request.activate():
             try:
                 call_args, call_kwargs = request.arguments(args, kwargs, bound)
-                return request.result(wrapped(*call_args, **call_kwargs))
+                result = wrapped(*call_args, **call_kwargs)
+                if inspect.iscoroutine(result):
+                    # from_litellm(acompletion) of Instructor 1.0 returns the client for sync calls.
+                    return self._awaited(result, request)
+                return request.result(result)
+            except BaseException as error:
+                request.finish(error)
+                raise
+
+    @staticmethod
+    async def _awaited(coroutine, request):
+        with request.activate():
+            try:
+                return request.result(await coroutine, awaited=True)
             except BaseException as error:
                 request.finish(error)
                 raise

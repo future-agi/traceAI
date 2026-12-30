@@ -140,6 +140,34 @@ def test_error_of_the_provider_reaches_the_with_block(traces):  # noqa: F811
     assert span.status.status_code is trace.StatusCode.ERROR
 
 
+@pytest.mark.parametrize("kind", ["stream", "answer", "error"])
+def test_a_plain_client_with_an_async_function_is_traced_until_the_answer(traces, kind):  # noqa: F811
+    exporter, _, _ = traces
+
+    async def acomplete(**_):
+        await asyncio.sleep(0)
+        if kind == "error":
+            raise ConnectionError("lost")
+        return TwoWayStream(False) if kind == "stream" else {"name": "Ada"}
+
+    async def call():
+        waiting = client.chat.completions.create(**{**arguments(), "stream": kind == "stream"})
+        assert not exporter.get_finished_spans()
+        answer = await waiting
+        return [word async for word in answer] if kind == "stream" else answer
+
+    # Instructor 1.0 makes this client for from_litellm(litellm.acompletion).
+    client = instructor.Instructor(client=None, create=acomplete, mode=instructor.Mode.JSON)
+    if kind == "error":
+        with pytest.raises(ConnectionError):
+            asyncio.run(call())
+    else:
+        assert asyncio.run(call()) == (["Good ", "morning ", "Ada"] if kind == "stream" else {"name": "Ada"})
+    span, = exporter.get_finished_spans()
+    assert span.status.status_code is (trace.StatusCode.ERROR if kind == "error" else trace.StatusCode.OK)
+    assert span.attributes.get("instructor.stream.chunks") == (3 if kind == "stream" else None)
+
+
 class TwoWayStream:
     """LiteLLM returns one class for sync and async calls. It has no with block."""
 
