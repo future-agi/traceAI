@@ -92,6 +92,13 @@ const scm = {
   const {TagName} = require('release-please/build/src/util/tag-name.js');
   const {Version} = require('release-please/build/src/version.js');
   assert.equal(new TagName(Version.parse('0.1.0'), 'go/openai', '/', true).toString(), 'go/openai/v0.1.0');
+  // One dev -> main promotion can bring more commits than release-please reads by default (500).
+  const longHistory = {...scm, async *mergeCommitIterator(branch, {maxResults = Infinity} = {}) {
+    for (let i = 0; i < maxResults && i < 1400; i++) yield {sha: String(i).padStart(40, '0'), message: 'test: filler', files: ['README.md']};
+    if (maxResults > 1400) yield {sha: 'd'.repeat(40), message: 'fix: older change', files: ['go/openai/example.go']};
+  }};
+  const longPrs = await (await Manifest.fromManifest(longHistory, 'main')).buildPullRequests();
+  assert.equal(longPrs.length, 1, 'a change 1400 commits back still reaches the release PR');
   // A core dependency-only fix must release without touching any source file.
   // Conversely a sibling-only fix must never bump core or rewrite other SDKs.
   const scenarios = [];
