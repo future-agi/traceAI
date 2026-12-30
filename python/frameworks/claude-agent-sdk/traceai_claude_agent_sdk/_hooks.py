@@ -373,7 +373,7 @@ def create_post_tool_use_hook(
     config: TraceConfig | None = None,
     deferrals: Optional[ToolDeferrals] = None,
 ) -> Callable:
-    """Create a PostToolUse hook for completing tool traces.
+    """Create a hook for completing tool traces: PostToolUse and PostToolUseFailure.
 
     Args:
         tracer: OpenTelemetry tracer instance
@@ -396,7 +396,8 @@ def create_post_tool_use_hook(
         """Complete tool trace after execution.
 
         Args:
-            input_data: Contains tool_name, tool_input, tool_response
+            input_data: Contains tool_name, tool_input, and tool_response or, for a tool
+                that failed, error
             tool_use_id: Unique identifier for this tool invocation
             context: Hook context
 
@@ -409,6 +410,7 @@ def create_post_tool_use_hook(
 
         tool_name = str(input_data.get("tool_name", "unknown_tool"))
         tool_response = input_data.get("tool_response")
+        failure = input_data.get("error") if "tool_response" not in input_data else None
 
         try:
             # Get the span from PreToolUse
@@ -426,22 +428,27 @@ def create_post_tool_use_hook(
             keep_inline_media = os.environ.get(
                 "TRACEAI_CLAUDE_AGENT_KEEP_INLINE_TOOL_MEDIA", ""
             ).strip().lower() in ("1", "true", "yes")
-            serialized_output = (
-                safe_json_serialize(tool_response)
-                if keep_inline_media
-                else safe_json_serialize(media_safe(tool_response))
-            )
-            span.set_attribute(
-                ClaudeAgentAttributes.TOOL_OUTPUT,
-                serialized_output,
-            )
-            span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, serialized_output)
+            if failure is None:
+                serialized_output = (
+                    safe_json_serialize(tool_response)
+                    if keep_inline_media
+                    else safe_json_serialize(media_safe(tool_response))
+                )
+                span.set_attribute(
+                    ClaudeAgentAttributes.TOOL_OUTPUT,
+                    serialized_output,
+                )
+                span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, serialized_output)
             span.set_attribute(ClaudeAgentAttributes.TOOL_DURATION_MS, duration_ms)
 
             # Check for errors
             is_error = False
             error_message = None
-            if isinstance(tool_response, dict):
+            if failure is not None:
+                # A failed tool has no output; its text goes out only as error details.
+                is_error = True
+                error_message = str(failure)
+            elif isinstance(tool_response, dict):
                 is_error = tool_response.get("is_error", False)
                 if is_error:
                     error_message = tool_response.get("output", str(tool_response))
