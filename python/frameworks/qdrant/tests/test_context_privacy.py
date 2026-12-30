@@ -3,6 +3,7 @@
 import sys
 
 import pytest
+from opentelemetry import trace as trace_api
 from qdrant_client import QdrantClient, models
 
 from traceai_qdrant import QdrantInstrumentor
@@ -16,9 +17,10 @@ EMAIL, QUESTION = "person@example.com", "synthetic question text"
 SECRET = "sk-proj-" + "a1B2c3D4" * 6
 
 
-def upsert(provider, exporter, **kwargs):
+def upsert(provider, exporter, then=lambda: None, **kwargs):
     instrumentor = QdrantInstrumentor()
     instrumentor.instrument(tracer_provider=provider, **kwargs)
+    then()
     client = QdrantClient(":memory:")
     try:
         client.create_collection(
@@ -53,6 +55,22 @@ def test_hide_and_redaction_settings_apply(
         monkeypatch.setenv("FI_HIDE_INPUTS", "true")
         monkeypatch.setenv("FI_PII_REDACTION", "true")
     attributes = upsert(tracer_provider, in_memory_span_exporter, **kwargs)
+    assert attributes["session.id"] == "chat-42"
+    for private in (EMAIL, QUESTION):
+        assert private not in str(attributes)
+
+
+def test_settings_of_a_provider_that_comes_after_instrument(
+    tracer_provider, in_memory_span_exporter, monkeypatch
+):
+    """instrument(), then register(trace_config=..., set_global_tracer_provider=True)."""
+    monkeypatch.setattr(trace_api, "_TRACER_PROVIDER", None)
+
+    def register():
+        tracer_provider.trace_config = TraceConfig(hide_inputs=True, pii_redaction=True)
+        monkeypatch.setattr(trace_api, "_TRACER_PROVIDER", tracer_provider)
+
+    attributes = upsert(None, in_memory_span_exporter, then=register)
     assert attributes["session.id"] == "chat-42"
     for private in (EMAIL, QUESTION):
         assert private not in str(attributes)

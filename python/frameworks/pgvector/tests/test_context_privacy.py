@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import psycopg
 import psycopg2
 import pytest
+from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -62,11 +63,16 @@ def execute(request, monkeypatch):
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
 
-    def run(on_provider=None, **kwargs):
+    def run(on_provider=None, registered_later=False, **kwargs):
         if on_provider is not None:
             provider.trace_config = on_provider
         instrumentor = PgVectorInstrumentor()
-        instrumentor.instrument(tracer_provider=provider, **kwargs)
+        if registered_later:
+            monkeypatch.setattr(trace_api, "_TRACER_PROVIDER", None)
+            instrumentor.instrument(**kwargs)
+            monkeypatch.setattr(trace_api, "_TRACER_PROVIDER", provider)
+        else:
+            instrumentor.instrument(tracer_provider=provider, **kwargs)
         try:
             with using_attributes(
                 session_id="chat-42",
@@ -97,6 +103,15 @@ def test_hide_and_redaction_settings_apply(execute, monkeypatch, source):
         monkeypatch.setenv("FI_HIDE_INPUTS", "true")
         monkeypatch.setenv("FI_PII_REDACTION", "true")
     attributes = execute(**kwargs)
+    assert attributes["session.id"] == "chat-42"
+    for private in (EMAIL, QUESTION):
+        assert private not in str(attributes)
+
+
+def test_settings_of_a_provider_that_comes_after_instrument(execute):
+    """instrument(), then register(trace_config=..., set_global_tracer_provider=True)."""
+    settings = TraceConfig(hide_inputs=True, pii_redaction=True)
+    attributes = execute(on_provider=settings, registered_later=True)
     assert attributes["session.id"] == "chat-42"
     for private in (EMAIL, QUESTION):
         assert private not in str(attributes)

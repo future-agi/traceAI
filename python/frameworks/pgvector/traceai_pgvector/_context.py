@@ -4,22 +4,43 @@ import logging
 import sys
 from typing import Any, Dict
 
+from opentelemetry import trace as trace_api
+
 logger = logging.getLogger(__name__)
 
 
-def resolve_config(config: Any, tracer_provider: Any) -> Any:
+class _Settings:
     """The settings to apply: the argument, else ``register(trace_config=...)``, else ``FI_*``.
 
-    None on Python 3.9, which the core package does not support.
+    The provider is asked when a value is masked, so ``register()`` may come after ``instrument()``.
     """
+
+    def __init__(self, config: Any, tracer_provider: Any) -> None:
+        from fi_instrumentation import TraceConfig
+
+        self._kind = TraceConfig
+        self._given = config if isinstance(config, TraceConfig) else None
+        self._provider = tracer_provider
+        self._environment = TraceConfig()
+
+    def mask(self, key: str, value: Any) -> Any:
+        return self._current().mask(key, value)
+
+    def _current(self) -> Any:
+        if self._given is not None:
+            return self._given
+        provider = self._provider
+        if provider is None or isinstance(provider, trace_api.ProxyTracerProvider):
+            provider = trace_api.get_tracer_provider()
+        config = getattr(provider, "trace_config", None)
+        return config if isinstance(config, self._kind) else self._environment
+
+
+def resolve_config(config: Any, tracer_provider: Any) -> Any:
+    """What masks the context attributes; None on Python 3.9, which the core package does not support."""
     if sys.version_info < (3, 10):
         return None
-    from fi_instrumentation import TraceConfig
-
-    for candidate in (config, getattr(tracer_provider, "trace_config", None)):
-        if isinstance(candidate, TraceConfig):
-            return candidate
-    return TraceConfig()
+    return _Settings(config, tracer_provider)
 
 
 def context_attributes(config: Any) -> Dict[str, Any]:

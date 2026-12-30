@@ -108,8 +108,8 @@ This example expects the `vector` extension to be enabled in your database.
 - Recognized distance operators add `db.vector.operator` and `db.vector.distance_type`: `<->` (L2), `<=>` (cosine), `<#>` (inner product), `<+>` (L1), `<~>` (Hamming), and `<%>` (Jaccard).
 - Recognized `ORDER BY` searches add `db.vector.query.type`. A literal numeric `LIMIT` adds `db.vector.query.top_k`; parameterized limits are not inferred from parameter values.
 - Query text, parameter values, embeddings, table names, database connection details, and exception messages/stack traces are not captured. Failures set ERROR status and still raise the original exception to your application.
-- Every span of an instrumented connection has the `VECTOR_DB` span kind, ordinary SQL included.
-- On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` and `instrument(config=TraceConfig(...))` apply to these values.
+- Every span of an instrumented connection has the attribute `gen_ai.span.kind` with the value `VECTOR_DB`, ordinary SQL included.
+- On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values. `register()` may come before or after `instrument()`.
 
 Vector metadata is best-effort structural detection, not schema inspection. An INSERT without a distance operator has a normal PostgreSQL span, not a fabricated vector count. Quoted literals and comments do not count as vector operations.
 

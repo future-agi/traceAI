@@ -4,6 +4,7 @@ import sys
 from datetime import timedelta
 
 import pytest
+from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.pymongo import PymongoInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -22,14 +23,19 @@ SECRET = "sk-proj-" + "a1B2c3D4" * 6
 CONNECTION = ("localhost", 27017)
 
 
-def find(on_provider=None, **kwargs):
+def find(on_provider=None, registered_later=None, **kwargs):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     if on_provider is not None:
         provider.trace_config = on_provider
     instrumentor = MongoDBInstrumentor()
-    instrumentor.instrument(tracer_provider=provider, **kwargs)
+    if registered_later is not None:
+        registered_later.setattr(trace_api, "_TRACER_PROVIDER", None)
+        instrumentor.instrument(**kwargs)
+        registered_later.setattr(trace_api, "_TRACER_PROVIDER", provider)
+    else:
+        instrumentor.instrument(tracer_provider=provider, **kwargs)
     try:
         listener = PymongoInstrumentor()._commandtracer_instance
         with using_attributes(
@@ -66,6 +72,15 @@ def test_hide_and_redaction_settings_apply(monkeypatch, source):
         monkeypatch.setenv("FI_HIDE_INPUTS", "true")
         monkeypatch.setenv("FI_PII_REDACTION", "true")
     attributes = find(**kwargs)
+    assert attributes["session.id"] == "chat-42"
+    for private in (EMAIL, QUESTION):
+        assert private not in str(attributes)
+
+
+def test_settings_of_a_provider_that_comes_after_instrument(monkeypatch):
+    """instrument(), then register(trace_config=..., set_global_tracer_provider=True)."""
+    settings = TraceConfig(hide_inputs=True, pii_redaction=True)
+    attributes = find(on_provider=settings, registered_later=monkeypatch)
     assert attributes["session.id"] == "chat-42"
     for private in (EMAIL, QUESTION):
         assert private not in str(attributes)
