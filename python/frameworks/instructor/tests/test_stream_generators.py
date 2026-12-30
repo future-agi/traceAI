@@ -153,6 +153,27 @@ def test_async_stream_dropped_at_the_end_of_the_loop_is_no_error(traces):  # noq
     assert span.status.status_code is trace.StatusCode.UNSET
 
 
+@pytest.mark.asyncio
+async def test_async_stream_that_the_event_loop_is_closing_already_is_no_error(traces):  # noqa: F811
+    exporter, provider, _ = traces
+
+    async def slow_to_close():
+        try:
+            yield 1
+        finally:
+            await asyncio.sleep(0.01)
+
+    source = slow_to_close()
+    stream = request(provider).result(source)
+    await stream.__anext__()
+    # A loop that ends closes the generator of the SDK and ours at the same time.
+    closed = await asyncio.gather(source.aclose(), stream.aclose(), return_exceptions=True)
+    assert closed[0] is None and isinstance(closed[1], RuntimeError)
+    span = one(exporter)
+    assert span.attributes["instructor.stream.closed_early"] is True
+    assert span.status.status_code is trace.StatusCode.UNSET
+
+
 @pytest.mark.parametrize("read", [False, True])
 def test_async_stream_made_outside_an_event_loop(traces, read):  # noqa: F811
     exporter, provider, _ = traces

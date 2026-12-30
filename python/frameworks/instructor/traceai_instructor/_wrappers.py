@@ -59,7 +59,7 @@ def _content(span, key, mime_key, value):
 class _Request:
     def __init__(self, tracer, name, kwargs, hooks_class, config):
         self.tracer = tracer
-        self.span =tracer.start_span(name, attributes={
+        self.span = tracer.start_span(name, attributes={
             SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.CHAIN.value,
             "fi.usage.contribution": "none",
         })
@@ -300,7 +300,9 @@ class _AsyncStream:
                 if close is not None:
                     await close()
             except BaseException as error:
-                self._request.finish(error)
+                # An event loop that ends closes all its generators at once, also the one that is closed here.
+                if not (isinstance(error, RuntimeError) and "generator is already running" in str(error)):
+                    self._request.finish(error)
                 raise
             finally:
                 self._request.finish(closed=True)
