@@ -44,17 +44,19 @@ export function wrapQueryFunction<Q extends QueryFunctionLike>(
   const wrapped = function tracedQuery(this: unknown, params: QueryParamsLike) {
     const startTimeMs = clockMs();
     const parentContext = otelContext.active();
+    // eslint-disable-next-line prefer-rest-params
+    const args = [...(arguments as unknown as [QueryParamsLike])] as [QueryParamsLike];
     let sessionStart: SessionStart | undefined;
     try {
       // Before the SDK call, which starts Claude Code: it reads and extends the transcript.
-      sessionStart = new SessionStart(params?.options);
+      sessionStart = new SessionStart(params?.options, params?.prompt);
+      if (args.length > 0) args[0] = sessionStart.observed(params);
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: ${error}`);
     }
     // The SDK call itself is never wrapped in try/catch: a synchronous throw
     // from query() reaches the caller unchanged.
-    // eslint-disable-next-line prefer-rest-params
-    const original = query.apply(this, arguments as unknown as [QueryParamsLike]);
+    const original = query.apply(this, args);
 
     let queryTracer: QueryTracer | undefined;
     try {

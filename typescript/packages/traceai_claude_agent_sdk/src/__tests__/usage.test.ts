@@ -54,6 +54,8 @@ function usageKeys(span: ReadableSpan): string[] {
   return Object.keys(span.attributes).filter((key) => USAGE_KEYS.test(key));
 }
 
+type FakeQuery = ReturnType<typeof makeFakeQuery>["query"];
+
 interface Totals {
   cost: number;
   input: number;
@@ -313,7 +315,7 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
 
   it.each([
     ["a damaged transcript", (id: string) => (appendFileSync(transcript(id), '{"type":"cost-state", "tot\n'), { resume: id })],
-    ["a session store", (id: string) => ({ resume: id, sessionStore: {} })],
+    ["a session store that was not asked", (id: string) => ({ resume: id, sessionStore: {} })],
     ["another config folder", (id: string) => ({ resume: id, env: { CLAUDE_CONFIG_DIR: join(configDir, "other") } })],
     ["an id that is a path", (id: string) => ({ resume: `../${id}` })],
     ["--resume in extraArgs with an unknown id", () => ({ extraArgs: { resume: "elsewhere" } })],
@@ -521,12 +523,194 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(true);
   });
 
-  it("a query that stops before the model answered, or after its result, is not marked", async () => {
+  it("a query that stops while the answer is streamed is marked", async () => {
     const id = newSessionId();
-    for (const messages of [sessionQuery(id, BOTH).slice(0, 1), sessionQuery(id, BOTH)]) {
-      const { conversation } = await runQuery(messages);
-      expect(conversation.attributes["claude_agent.usage.unknown"]).toBeUndefined();
+    const event = (type: string) =>
+      ({ type: "stream_event", event: { type }, parent_tool_use_id: null, session_id: id }) as unknown as SDKMessage;
+    // After a result, so that only the event tells that the model is at work again.
+    for (const [type, expected] of [["message_start", true], ["ping", undefined]] as const) {
+      const { conversation } = await runQuery([...sessionQuery(id, BOTH), event(type)]);
+      expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(expected);
     }
+  });
+
+  it("an answer whose result adds nothing keeps the mark, also when a later turn is counted", async () => {
+    const id = newSessionId();
+    const first = sessionQuery(id, { cost: 0.0003, input: 30, output: 10 });
+    const later = sessionQuery(id, { cost: 0.0005, input: 50, output: 18 });
+    const { conversation } = await runQuery([...first, ...first, ...later]);
+    expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(true);
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(50);
+    expect((await runQuery([...first, ...later])).conversation.attributes["claude_agent.usage.unknown"]).toBeUndefined();
+  });
+
+  it("a query is marked when it stops before the model answered, not when it stops after its result", async () => {
+    const id = newSessionId();
+    for (const [messages, expected] of [
+      [[], true],
+      [sessionQuery(id, BOTH).slice(0, 1), true],
+      [sessionQuery(id, BOTH), undefined],
+      // Streaming input: the CLI took another prompt.
+      [[...sessionQuery(id, BOTH), init({ session_id: id })], true],
+    ] as const) {
+      const { conversation } = await runQuery(messages as SDKMessage[], {}, true);
+      expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(expected);
+    }
+  });
+
+  it("a query that fails before its first message is not marked", async () => {
+    const { provider, exporter } = memoryProvider();
+    // eslint-disable-next-line require-yield
+    const query = async function* () {
+      throw new Error("no Claude Code");
+    };
+    const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
+    await expect(drain(traced({ prompt: PROMPT }))).rejects.toThrow();
+    const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+    expect(conversation.attributes["claude_agent.usage.unknown"]).toBeUndefined();
+  });
+});
+
+describe("a stopped query is counted with the next one of its session in the same process", () => {
+  const ONE: Totals = { cost: TURN_COST_USD, input: 20, output: 8 };
+  const times = (n: number): Totals => ({ cost: n * ONE.cost, input: n * ONE.input, output: n * ONE.output });
+
+  /** What a run leaves in the transcript: its prompt and, unless it was cut off, its totals. */
+  function writeRun(id: string, promptId: string, text: string, totals: Totals, at = Date.now()): void {
+    const run = { type: "user", promptId, timestamp: new Date(at).toISOString() };
+    const entry = { ...run, message: { role: "user", content: [{ type: "text", text }] } };
+    const result = { ...run, message: { role: "user", content: [{ type: "tool_result" }] } };
+    appendFileSync(transcript(id), `${JSON.stringify(entry)}\n${JSON.stringify(result)}\n`);
+    writeState(id, totals);
+  }
+
+  /** A query that the application stops; `run` is what Claude Code does until then. */
+  async function stoppedQuery(id: string, options: { resume?: string }, run: () => void = () => undefined) {
+    const { provider, exporter } = memoryProvider();
+    const query = async function* () {
+      yield init({ session_id: id });
+      run();
+    };
+    const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
+    await drain(traced({ prompt: PROMPT, options }));
+    const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+    expect(usageKeys(conversation)).toEqual(["claude_agent.usage.unknown"]);
+  }
+
+  /** A chat with one counted message and `stopped` stopped ones; what is counted for the message after them. */
+  async function chatWith(stopped: number, between: (id: string) => void, resume = true): Promise<ReadableSpan> {
+    const id = newSessionId();
+    if (resume) {
+      await runQuery(sessionQuery(id, ONE));
+    }
+    for (let n = 1; n <= stopped; n += 1) {
+      await stoppedQuery(id, resume || n > 1 ? { resume: id } : {}, () =>
+        writeRun(id, `p${n}`, PROMPT, times((resume ? 1 : 0) + n)),
+      );
+    }
+    between(id);
+    const total = times((resume ? 1 : 0) + stopped + 1);
+    return (await runQuery(sessionQuery(id, total), { resume: id })).conversation;
+  }
+
+  it.each([
+    ["one stopped query", 1, true, 40],
+    ["two in a row", 2, true, 60],
+    ["the first query of a session", 1, false, 40],
+  ])("%s", async (_name, stopped, resume, input) => {
+    const conversation = await chatWith(stopped, () => undefined, resume);
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(input);
+    expect(conversation.attributes["claude_agent.usage.unknown"]).toBeUndefined();
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
+
+  it("not when another run was added to the session, which its own process counts", async () => {
+    const conversation = await chatWith(1, (id) => writeRun(id, "other", "asked elsewhere", times(2)));
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it.each([
+    ["another run", "asked elsewhere"],
+    ["the same prompt, asked again in another process,", PROMPT],
+  ])("not when only %s left something", async (_name, text) => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    await stoppedQuery(id, { resume: id });
+    writeRun(id, "other", text, times(2), Date.now() + 1000);
+    const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it("only once, also when the session is forked", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    await stoppedQuery(id, { resume: id }, () => writeRun(id, "p1", PROMPT, times(2)));
+    const fork = await runQuery(sessionQuery(newSessionId(), times(3)), { resume: id, forkSession: true });
+    const next = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(fork.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+    expect(next.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+});
+
+describe("sessions in a session store", () => {
+  const TURN = { cost: TURN_COST_USD, input: 20, output: 8 };
+
+  /** The methods need their object, as those of a class with private fields do. */
+  class Store {
+    #entries: unknown[] = [];
+    loads = 0;
+    async append(_key: unknown, entries: unknown[]) {
+      this.#entries.push(...entries);
+    }
+    async load(key: { sessionId: string; subpath?: string }) {
+      this.loads += 1;
+      return key.subpath === undefined ? [...this.#entries] : null;
+    }
+  }
+
+  /** A query that loads the session as the SDK does, and appends what the CLI wrote. */
+  async function ask(store: Store, id: string, turns: number, resume: boolean, stop = false) {
+    const total = { cost: turns * TURN.cost, input: turns * TURN.input, output: turns * TURN.output };
+    const messages = stop ? [init({ session_id: id })] : sessionQuery(id, total);
+    const { provider, exporter } = memoryProvider();
+    const seen: Record<string, unknown>[] = [];
+    const query = async function* (params: { options: { sessionStore: Store; resume?: string } }) {
+      seen.push(params.options as never);
+      const { sessionStore, resume: from } = params.options;
+      if (from) {
+        await sessionStore.load({ sessionId: from, subpath: "subagents/a" });
+        await sessionStore.load({ sessionId: from });
+      }
+      yield* messages;
+      const last = sessionQuery(id, total)[2] as { total_cost_usd: number; modelUsage: unknown };
+      const timestamp = new Date().toISOString();
+      await sessionStore.append({}, [
+        { type: "user", promptId: `p${turns}`, timestamp, message: { content: [{ type: "text", text: PROMPT }] } },
+        { type: "cost-state", totalCostUSD: last.total_cost_usd, modelUsage: last.modelUsage },
+      ]);
+    };
+    const options = { sessionStore: store, ...(resume ? { resume: id } : {}) };
+    const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
+    await drain(traced({ prompt: PROMPT, options: options as never }));
+    expect(options.sessionStore).toBe(store);
+    return one(exporter.getFinishedSpans(), "claude_agent.conversation").attributes;
+  }
+
+  it("counts each query from what the SDK loaded, without loading again", async () => {
+    const [store, id] = [new Store(), newSessionId()];
+    for (let turns = 1; turns <= 3; turns += 1) {
+      const attributes = await ask(store, id, turns, turns > 1);
+      expect(attributes["gen_ai.usage.input_tokens"]).toBe(20);
+      expect(attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+    }
+    expect(store.loads).toBe(4);
+  });
+
+  it("counts a stopped query with the next one", async () => {
+    const [store, id] = [new Store(), newSessionId()];
+    await ask(store, id, 1, false);
+    expect((await ask(store, id, 2, true, true))["claude_agent.usage.unknown"]).toBe(true);
+    expect((await ask(store, id, 3, true))["gen_ai.usage.input_tokens"]).toBe(40);
   });
 });
 

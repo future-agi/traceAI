@@ -265,8 +265,13 @@ export class QueryTracer {
   private usageSessionId?: string;
   /** Some spend before this query's first result is not in the promoted keys. */
   private usageBaselineUnknown = false;
+  private messageSeen = false;
+  /** No result came for the last prompt yet. */
+  private promptOpen = true;
   /** The model answered since the last result with totals, so its spend was not reported. */
   private usageNotReported = false;
+  /** A result came that had nothing for an answer before it. */
+  private usageMissing = false;
   /** New spend counted in this query (sum of deltas), written to the promoted keys. */
   private readonly usageCounted: UsageTotals = {};
 
@@ -298,7 +303,7 @@ export class QueryTracer {
       // A plain resume continues the same session id.
       this.sessionId = this.options.resume;
     }
-    this.sessionStart = args.sessionStart ?? new SessionStart(this.options);
+    this.sessionStart = args.sessionStart ?? new SessionStart(this.options, this.params.prompt);
   }
 
   get isFinished(): boolean {
@@ -332,6 +337,7 @@ export class QueryTracer {
       return;
     }
     try {
+      this.messageSeen = true;
       const type = (message as { type?: unknown }).type;
       this.trackIdleAfterResult(type, message as { parent_tool_use_id?: unknown; subtype?: unknown; state?: unknown });
       if (type === "assistant") {
@@ -342,6 +348,10 @@ export class QueryTracer {
         this.onResult(message as ResultMessageLike);
       } else if (type === "system") {
         this.onSystem(message as SystemMessageLike);
+      } else if (type === "stream_event") {
+        // The model has begun to answer; the whole answer follows as an assistant message.
+        const event = (message as { event?: { type?: unknown } }).event;
+        if (event?.type === "message_start") this.usageNotReported = true;
       }
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: failed to record message: ${error}`);
@@ -366,9 +376,12 @@ export class QueryTracer {
       outcome = { kind: "returned" };
     }
     try {
-      if (this.usageNotReported) {
+      // A query that failed before its first message did not get to the model.
+      const stopped = this.promptOpen && (this.messageSeen || outcome.kind !== "error");
+      if (stopped || this.usageNotReported || this.usageMissing) {
         this.conversation.setAttribute(T.USAGE_UNKNOWN, true);
       }
+      if (!this.resultSeen) this.sessionStart.leaveUnfinished(this.sessionId);
       const signal = this.options?.abortController?.signal;
       const cancelled =
         outcome.kind === "aborted" ||
@@ -557,6 +570,7 @@ export class QueryTracer {
   private onResult(message: ResultMessageLike): void {
     const conversation = this.conversation!;
     this.resultSeen = true;
+    this.promptOpen = false;
 
     const main = this.scopes.get(null)?.currentTurn;
     if (main && !main.ended) {
@@ -611,6 +625,7 @@ export class QueryTracer {
     const conversation = this.conversation!;
     switch (message.subtype) {
       case "init": {
+        this.promptOpen = true; // Claude Code took the next prompt.
         if (typeof message.session_id === "string" && message.session_id) {
           this.setSessionId(message.session_id);
         }
@@ -1000,7 +1015,12 @@ export class QueryTracer {
    * before. When those are not known, nothing is promoted.
    */
   private recordUsage(message: ResultMessageLike): void {
-    const cumulative = cumulativeUsage(message);
+    this.countUsage(message, cumulativeUsage(message));
+    // This result has nothing for an answer before it, and a later one is for later answers.
+    if (this.usageNotReported) this.usageMissing = true;
+  }
+
+  private countUsage(message: ResultMessageLike, cumulative: UsageTotals | undefined): void {
     if (!cumulative) {
       // Zero without an error is a total too: `/clear` started another session.
       if (message.total_cost_usd === 0 && message.is_error !== true) {
@@ -1009,7 +1029,6 @@ export class QueryTracer {
       }
       return;
     }
-    this.usageNotReported = false;
     const conversation = this.conversation!;
 
     const turn = turnUsage(message);
@@ -1020,9 +1039,11 @@ export class QueryTracer {
         const base = before[f];
         if (value === undefined || base === undefined) continue;
         this.usageCounted[f] = (this.usageCounted[f] ?? 0) + (value - base);
+        if (value !== base) this.usageNotReported = false;
       }
     } else {
       this.usageBaselineUnknown = true;
+      this.usageNotReported = false;
     }
     // Also after an unknown start these totals are the exact baseline of a later
     // result in the same query (streaming input).

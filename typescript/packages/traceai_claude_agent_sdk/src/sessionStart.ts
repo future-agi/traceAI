@@ -1,17 +1,19 @@
 /**
  * The totals a resumed session starts from, read where Claude Code reads them.
  *
- * At the end of a run Claude Code adds a `cost-state` line with the session's
+ * At the end of a run Claude Code adds a `cost-state` entry with the session's
  * running totals to the transcript, and a run that resumes the session goes on
  * from the last one. So the transcript has the exact start in every process,
  * also when another process ran the session before. The Python package does the
- * same (`_session_start.py`).
+ * same (`_session_start.py`). With `options.sessionStore` the entries are those
+ * that the SDK loads from the store.
  */
+import { createHash } from "crypto";
 import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, join } from "path";
 import { diag } from "@opentelemetry/api";
-import { OptionsLike, ResultMessageLike } from "./types";
+import { OptionsLike, QueryParamsLike, ResultMessageLike } from "./types";
 
 /**
  * Running totals of a session: `total_cost_usd` and `modelUsage` summed over
@@ -35,10 +37,57 @@ export const NOTHING_USED: Readonly<UsageTotals> = {
   cacheCreationTokens: 0,
 };
 
-const MARK = '"cost-state"';
 const SESSION_ID = /^[0-9A-Za-z-]+$/;
 /** How much of the end of a transcript is read, until it holds totals. */
 const READ_BYTES = [1 << 20, 1 << 23, 1 << 26];
+const MAX_UNFINISHED = 1000;
+
+/** The parts of a transcript entry that are read. */
+interface Entry {
+  type?: unknown;
+  totalCostUSD?: number;
+  modelUsage?: ResultMessageLike["modelUsage"];
+  promptId?: unknown;
+  isMeta?: unknown;
+  timestamp?: unknown;
+  message?: { content?: unknown };
+}
+
+/** What an entry says: the session's totals at the end of a run, or the prompt a run began with. */
+interface Fact {
+  state?: UsageTotals;
+  prompt?: { id: string; digest: string; at: number };
+}
+
+/** The prompt of a query that ended without a result, and when that query ran. */
+interface Asked {
+  digest: string;
+  start: number;
+  end: number;
+}
+
+/** A transcript up to the moment the query was made. Positions are bytes of a file or entries of a store. */
+interface Transcript {
+  size: number;
+  /** The last totals before `end`: zero when there are none, null when they are not known. */
+  totalsBefore(end: number): UsageTotals | null;
+  facts(from: number, to: number): Fact[];
+}
+
+/** Queries of one session, one after the other, that ended without a result. Nobody counted what they used. */
+interface Unfinished {
+  /** Where the transcript ended before the first of them. */
+  from: number;
+  prompts: Asked[];
+}
+
+const unfinished = new Map<string, Unfinished>();
+
+function takeUnfinished(sessionId: string): Unfinished | undefined {
+  const found = unfinished.get(sessionId);
+  unfinished.delete(sessionId);
+  return found;
+}
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -70,6 +119,42 @@ export function cumulativeUsage(
   return USAGE_FIELDS.some((f) => totals[f]) ? totals : undefined;
 }
 
+const digest = (text: string) => createHash("sha256").update(text.trim()).digest("base64");
+
+const differ = (a: UsageTotals, b: UsageTotals) => USAGE_FIELDS.some((f) => (a[f] ?? 0) !== (b[f] ?? 0));
+
+/** An error by its name only: its message can quote the transcript. */
+const nameOf = (error: unknown) => (error instanceof Error ? error.name : typeof error);
+
+function factOf(entry: Entry | null | undefined): Fact {
+  if (entry?.type === "cost-state") {
+    return { state: cumulativeUsage({ total_cost_usd: entry.totalCostUSD, modelUsage: entry.modelUsage }) ?? {} };
+  }
+  if (entry?.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true) {
+    const content = entry.message?.content;
+    const text = Array.isArray(content) ? (content[0] as { text?: unknown } | undefined)?.text : content;
+    const at = Date.parse(String(entry.timestamp));
+    return { prompt: { id: entry.promptId, digest: digest(typeof text === "string" ? text : ""), at } };
+  }
+  return {};
+}
+
+/** Whether `facts` are what queries with these prompts left, and no other run of the session. */
+function areLeftBy(prompts: readonly Asked[], facts: readonly Fact[]): boolean {
+  // The entries of one run have the same prompt id; the first one has the prompt.
+  const found = new Map<string, NonNullable<Fact["prompt"]>>();
+  for (const { prompt } of facts) if (prompt && !found.has(prompt.id)) found.set(prompt.id, prompt);
+  // A query that was stopped at once left nothing, so there can be fewer. The
+  // time tells it from the same prompt that another process ran after it.
+  let next = 0;
+  for (const { digest: text, at } of found.values()) {
+    const place = prompts.findIndex((p, i) => i >= next && p.digest === text && p.start <= at && at <= p.end);
+    if (place === -1) return false;
+    next = place + 1;
+  }
+  return facts.filter(({ state }) => state).length <= found.size;
+}
+
 /** `~/.claude/projects` as the subprocess sees it: `options.env` replaces its environment. */
 function projectsDir(options: OptionsLike): string {
   const env = options.env ?? process.env;
@@ -97,59 +182,132 @@ function readRange(path: string, from: number, to: number): string {
   }
 }
 
-function costStates(text: string): UsageTotals[] {
-  const states: UsageTotals[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.includes(MARK)) continue;
-    const entry = JSON.parse(line) as { type?: unknown; totalCostUSD?: number; modelUsage?: ResultMessageLike["modelUsage"] };
-    if (entry.type === "cost-state") {
-      states.push(cumulativeUsage({ total_cost_usd: entry.totalCostUSD, modelUsage: entry.modelUsage }) ?? {});
+function factsIn(text: string, mark: string): Fact[] {
+  return text
+    .split("\n")
+    .filter((line) => line.includes(mark))
+    .map((line) => factOf(JSON.parse(line) as Entry));
+}
+
+const statesIn = (text: string) => factsIn(text, '"cost-state"').flatMap(({ state }) => (state ? [state] : []));
+
+class TranscriptFile implements Transcript {
+  constructor(
+    readonly path: string,
+    readonly size = statSync(path).size,
+  ) {}
+
+  totalsBefore(end: number): UsageTotals | null {
+    for (const length of READ_BYTES) {
+      const cut = Math.max(0, end - length);
+      const text = readRange(this.path, cut, end);
+      // A cut can be within a line.
+      const states = statesIn(cut > 0 ? text.slice(text.indexOf("\n") + 1) : text);
+      if (states.length > 0) return { ...NOTHING_USED, ...states[states.length - 1] };
+      if (cut === 0) return { ...NOTHING_USED };
     }
+    return null;
   }
-  return states;
+
+  facts(from: number, to: number): Fact[] {
+    if (to < from || to - from > READ_BYTES[READ_BYTES.length - 1]) throw new RangeError("transcript");
+    const text = readRange(this.path, from, to);
+    return text.split("\n").flatMap((line) => [...factsIn(line, '"cost-state"'), ...factsIn(line, '"promptId"')]);
+  }
+
+  /** The totals that were added since; undefined when it is another file now. */
+  statesSince(): UsageTotals[] | undefined {
+    const length = statSync(this.path).size;
+    return length < this.size ? undefined : statesIn(readRange(this.path, this.size, length));
+  }
 }
 
-/** The last totals in the first `size` bytes: zero when there are none, null when that much was not read. */
-function lastState(path: string, size: number): UsageTotals | null {
-  for (const length of READ_BYTES) {
-    const cut = Math.max(0, size - length);
-    const text = readRange(path, cut, size);
-    // A cut can be within a line.
-    const states = costStates(cut > 0 ? text.slice(text.indexOf("\n") + 1) : text);
-    if (states.length > 0) return { ...NOTHING_USED, ...states[states.length - 1] };
-    if (cut === 0) return { ...NOTHING_USED };
-  }
-  return null;
-}
+class StoredTranscript implements Transcript {
+  readonly size: number;
+  private readonly known: Fact[];
 
-const differ = (a: UsageTotals, b: UsageTotals) => USAGE_FIELDS.some((f) => (a[f] ?? 0) !== (b[f] ?? 0));
+  constructor(entries: readonly unknown[]) {
+    this.size = entries.length;
+    this.known = entries.map((entry) => factOf(entry as Entry));
+  }
+
+  totalsBefore(end: number): UsageTotals {
+    const states = this.known.slice(0, end).flatMap(({ state }) => (state ? [state] : []));
+    return { ...NOTHING_USED, ...states[states.length - 1] };
+  }
+
+  facts(from: number, to: number): Fact[] {
+    return this.known.slice(from, to);
+  }
+}
 
 /** Made right before `query()` starts Claude Code, so that it can tell what was written before. */
 export class SessionStart {
   /** The query goes on with an earlier session. */
   readonly resumed: boolean;
   private readonly resume?: string;
+  private readonly fork: boolean;
+  /** The digest of the prompt, when it is a text. */
+  private readonly prompt?: string;
   private projects = "";
-  /** The size of each transcript that can be the one to go on from; undefined when not known. */
-  private readonly sizes?: ReadonlyMap<string, number>;
+  /** The transcripts that can be the one to go on from; undefined when not known. */
+  private readonly files?: readonly TranscriptFile[];
+  /** With a session store: what the SDK loaded from it, by session id. */
+  private readonly loaded?: Map<string, StoredTranscript>;
+  private before?: Unfinished;
+  private readonly start = Date.now();
 
-  constructor(options: OptionsLike = {}) {
+  constructor(options: OptionsLike = {}, prompt?: unknown) {
     const extra = (options.extraArgs ?? {}) as Record<string, unknown>;
     const resume = options.resume || extra.resume;
-    const fork = options.forkSession === true || "fork-session" in extra;
+    this.prompt = typeof prompt === "string" ? digest(prompt) : undefined;
+    this.fork = options.forkSession === true || "fork-session" in extra;
     this.resume = typeof resume === "string" && resume ? resume : undefined;
     this.resumed = this.resume !== undefined || options.continue === true || "continue" in extra;
     if (!this.resumed) return;
+    if (this.resume !== undefined) this.before = takeUnfinished(this.resume);
+    if (options.sessionStore) {
+      this.loaded = new Map();
+      return;
+    }
     try {
-      this.sizes = this.transcripts(options, fork);
+      this.files = this.transcripts(options);
     } catch (error) {
-      diag.debug(`@traceai/claude-agent-sdk: the transcripts were not read: ${error}`);
+      diag.debug(`@traceai/claude-agent-sdk: the transcripts were not read: ${nameOf(error)}`);
     }
   }
 
-  private transcripts(options: OptionsLike, fork: boolean): Map<string, number> | undefined {
-    // Claude Code then reads a copy of the session from the store.
-    if (options.sessionStore) return undefined;
+  /**
+   * What to call the SDK's `query()` with: the same, but this sees what the SDK
+   * loads from the application's session store. The store is not asked again.
+   */
+  observed(params: QueryParamsLike): QueryParamsLike {
+    const { loaded } = this;
+    const store = params.options?.sessionStore;
+    if (!loaded || !store || typeof store !== "object") return params;
+    const sessionStore = new Proxy(store, {
+      get(target, name) {
+        const value = Reflect.get(target, name, target);
+        if (typeof value !== "function") return value;
+        if (name !== "load") return value.bind(target);
+        return async (...args: unknown[]) => {
+          const entries = await value.apply(target, args);
+          const key = args[0] as { sessionId?: unknown; subpath?: unknown } | undefined;
+          try {
+            if (Array.isArray(entries) && key?.subpath === undefined) {
+              loaded.set(String(key?.sessionId), new StoredTranscript(entries));
+            }
+          } catch (error) {
+            diag.debug(`@traceai/claude-agent-sdk: the stored session was not read: ${nameOf(error)}`);
+          }
+          return entries;
+        };
+      },
+    });
+    return { ...params, options: { ...params.options, sessionStore } };
+  }
+
+  private transcripts(options: OptionsLike): TranscriptFile[] | undefined {
     this.projects = projectsDir(options);
     const folder = join(this.projects, projectName(options));
     let found: string[];
@@ -160,12 +318,12 @@ export class SessionStart {
       if (found.length !== 1) return undefined;
     } else {
       // The parent of a fork of "the most recent session" is not known.
-      if (fork) return undefined;
+      if (this.fork) return undefined;
       found = readdirSync(folder)
         .filter((name) => name.endsWith(".jsonl"))
         .map((name) => join(folder, name));
     }
-    return new Map(found.map((path) => [path, statSync(path).size]));
+    return found.map((path) => new TranscriptFile(path));
   }
 
   /** The transcripts of a session in the folders of all working directories. */
@@ -175,29 +333,64 @@ export class SessionStart {
       .filter((path) => existsSync(path));
   }
 
-  /** The session's totals before the query whose first result has `now`; null when not known. */
-  totals(sessionId: string | undefined, now: UsageTotals): UsageTotals | null {
-    if (!this.sizes) return null;
+  /** The transcript this query went on from: null when there was none, undefined when that is not known. */
+  private transcript(sessionId: string | undefined): Transcript | null | undefined {
+    if (this.loaded) return this.loaded.get(this.resume ?? (this.fork ? "" : String(sessionId)));
+    if (!this.files) return undefined;
+    if (this.resume !== undefined) return this.files[0];
+    return this.files.find(({ path }) => basename(path) === `${sessionId}.jsonl`) ?? null;
+  }
+
+  /** The unfinished queries before this one, when nothing but them was added to the transcript since. */
+  private unfinishedBefore(transcript: Transcript): Unfinished | undefined {
+    const { before } = this;
     try {
-      const [path, size] =
-        this.resume !== undefined
-          ? [...this.sizes][0]
-          : [...this.sizes].find(([name]) => basename(name) === `${sessionId}.jsonl`) ?? [undefined, 0];
-      if (path === undefined) {
+      return before && areLeftBy(before.prompts, transcript.facts(before.from, transcript.size)) ? before : undefined;
+    } catch (error) {
+      diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
+      return undefined;
+    }
+  }
+
+  /** The totals to count this query from, whose first result has `now`; null when not known. */
+  totals(sessionId: string | undefined, now: UsageTotals): UsageTotals | null {
+    try {
+      const transcript = this.transcript(sessionId);
+      if (transcript === undefined) return null;
+      if (transcript === null) {
         // There was no session to continue here. One from another folder has totals.
-        const others = this.elsewhere(String(sessionId)).map((other) => lastState(other, statSync(other).size));
-        return others.every((state) => state && (!differ(state, NOTHING_USED) || !differ(state, now)))
+        const others = this.elsewhere(String(sessionId)).map((path) => new TranscriptFile(path));
+        const states = others.map((other) => other.totalsBefore(other.size));
+        return states.every((state) => state && (!differ(state, NOTHING_USED) || !differ(state, now)))
           ? { ...NOTHING_USED }
           : null;
       }
-      const length = statSync(path).size;
-      if (length < size) return null; // It is another file now.
-      // Another run of the session ended meanwhile; which totals this one started from is open.
-      if (costStates(readRange(path, size, length)).some((state) => differ(state, now))) return null;
-      return lastState(path, size);
+      if (transcript instanceof TranscriptFile) {
+        // Another run of the session ended meanwhile; which totals this one started from is open.
+        const since = transcript.statesSince();
+        if (!since || since.some((state) => differ(state, now))) return null;
+      }
+      if (this.resume === undefined && sessionId) this.before = takeUnfinished(sessionId);
+      // What a stopped query used is counted with the query after it.
+      return transcript.totalsBefore(this.unfinishedBefore(transcript)?.from ?? transcript.size);
     } catch (error) {
-      diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${error}`);
+      diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
       return null;
     }
+  }
+
+  /** The query ended without any result. The next query of the session in this process counts from here. */
+  leaveUnfinished(sessionId: string | undefined): void {
+    // The transcript of a fork begins with a copy; more than one prompt cannot be told from other runs.
+    if (!sessionId || !this.prompt || this.fork) return;
+    if (this.resume !== undefined && this.resume !== sessionId) return;
+    const transcript = this.resumed ? this.transcript(sessionId) : null;
+    if (transcript === undefined) return;
+    const before = transcript && this.unfinishedBefore(transcript);
+    unfinished.set(sessionId, {
+      from: before ? before.from : (transcript?.size ?? 0),
+      prompts: [...(before ? before.prompts : []), { digest: this.prompt, start: this.start, end: Date.now() }],
+    });
+    if (unfinished.size > MAX_UNFINISHED) unfinished.delete(unfinished.keys().next().value as string);
   }
 }
