@@ -365,6 +365,9 @@ class TextRule:
             if text.startswith(":", colon) and self.words.is_published_name(text[start + 1:end - 1]):
                 value = _skip_json_blanks(text, colon + 1)
                 end = _member_value_end(text, value)
+                if text[value:value + 1] in ("{", "["):
+                    # An unbalanced round bracket in it must not end the value early.
+                    end = max(end, member_end(text, value, groups=False))
                 out.append((value, end, text[start] + MARK + text[start]))
             quote = _ANY_QUOTE.search(text, end)
         return out
@@ -617,10 +620,7 @@ def _member_value_end(text: str, start: int) -> int:
         return start
     if first in "\"'":
         return quoted_end(text, start) or len(text)
-    if first in "{[":
-        # An unbalanced round bracket must not end the value early.
-        return max(member_end(text, start), member_end(text, start, groups=False))
-    if first == "(":
+    if first in "{[(":
         return member_end(text, start)
     end = _BARE_MEMBER_END.search(text, start)
     return end.start() if end else len(text)
