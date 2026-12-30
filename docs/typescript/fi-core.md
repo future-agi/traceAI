@@ -107,6 +107,7 @@ const provider = register({
 ```typescript
 const provider = register({
     projectName: "my_app",
+    projectType: ProjectType.OBSERVE,
     endpoint: "https://custom-collector.com/v1/traces",
     headers: {
         "x-api-key": "custom-key",

@@ -166,13 +166,14 @@ only when exposed by the SDK; the instrumentor does not infer names from hosts.
 
 ```python
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_pinecone import PineconeInstrumentor
 from traceai_openai import OpenAIInstrumentor
 import pinecone
 import openai
 
 # Register tracer
-trace_provider = register(project_name="rag-pipeline")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="rag-pipeline")
 
 # Instrument both Pinecone and OpenAI
 PineconeInstrumentor().instrument(tracer_provider=trace_provider)

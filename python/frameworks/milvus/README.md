@@ -27,10 +27,11 @@ Configure instrumentation once, before calling the client:
 import os
 
 from fi_instrumentation import TraceConfig, register
+from fi_instrumentation.fi_types import ProjectType
 from pymilvus import MilvusClient
 from traceai_milvus import MilvusInstrumentor
 
-trace_provider = register(project_name="my-rag-app")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-rag-app")
 instrumentor = MilvusInstrumentor()
 instrumentor.instrument(
     tracer_provider=trace_provider,
