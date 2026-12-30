@@ -185,7 +185,8 @@ jobs:
           corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" pnpm
           export PATH="$RUNNER_TEMP/corepack-bin:$PATH"
           echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
-          filters=()
+          # Two cases of the agents suite load the built Augment plugin.
+          filters=(--filter '@traceai/augment-plugin...')
           for plugin in $PLUGINS; do filters+=(--filter "@traceai/$plugin..."); done
           pnpm "${filters[@]}" install --frozen-lockfile --ignore-scripts
           pnpm "${filters[@]}" --workspace-concurrency=1 run build
