@@ -13,6 +13,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class FITracerToolCallMessageTest {
@@ -83,7 +84,11 @@ class FITracerToolCallMessageTest {
         }
     }
 
-    private static List<JsonObject> messages(List<Map<String, ?>> messages) {
+    private static List<JsonObject> messages(List<? extends Map<String, ?>> messages) {
+        return messages(messages, true);
+    }
+
+    private static List<JsonObject> messages(List<? extends Map<String, ?>> messages, boolean toolCallsCut) {
         otel.clearSpans();
         FITracer tracer = new FITracer(otel.getOpenTelemetry().getTracer("t"), TraceConfig.builder().build());
         var span = tracer.startSpan("model", FISpanKind.LLM);
@@ -92,7 +97,7 @@ class FITracerToolCallMessageTest {
         var attributes = otel.getSpans().get(0).getAttributes();
         String json = attributes.get(AttributeKey.stringKey("gen_ai.input.messages"));
         assertThat(json.length()).isLessThanOrEqualTo(32000);
-        assertThat(attributes.get(AttributeKey.booleanKey("traceai.messages.tool_calls_truncated"))).isTrue();
+        assertThat(attributes.get(AttributeKey.booleanKey("traceai.messages.tool_calls_truncated"))).isEqualTo(toolCallsCut ? true : null);
         List<JsonObject> result = new ArrayList<>();
         JsonParser.parseString(json).getAsJsonArray().forEach(message -> result.add(message.getAsJsonObject()));
         return result;
@@ -115,13 +120,79 @@ class FITracerToolCallMessageTest {
         assertThat(function.get("arguments").getAsString()).startsWith("xxx").endsWith("...[truncated]");
     }
 
-    @Test
-    void aMessageKeepsItsTextWhenItsToolCallsCannotFit() {
-        List<Map<String, Object>> calls = Collections.nCopies(200, FITracer.toolCall("call", "write_file", "x".repeat(5000)));
+    @ParameterizedTest
+    @CsvSource({"200,true", "2000,false"})
+    void aMessageKeepsItsTextWhenItsToolCallsCannotFit(int count, boolean namesFit) {
+        List<Map<String, Object>> calls = Collections.nCopies(count, FITracer.toolCall("call", "write_file", "x".repeat(5000)));
         List<JsonObject> recorded = messages(List.of(FITracer.toolCallMessage("assistant", "many files", calls),
             FITracer.message("user", "newest question")));
         assertThat(recorded).extracting(message -> message.get("content").getAsString())
             .containsExactly("many files", "newest question");
-        assertThat(recorded.get(0).has("tool_calls")).isFalse();
+        assertThat(recorded.get(0).has("tool_calls")).isEqualTo(namesFit);
+        if (namesFit) {
+            assertThat(recorded.get(0).getAsJsonArray("tool_calls")).hasSize(count).allSatisfy(call ->
+                assertThat(call.toString()).isEqualTo("{\"id\":\"call\",\"type\":\"function\",\"function\":{\"name\":\"write_file\"}}"));
+        }
+    }
+
+    /** An agent's history: a question, finished tool turns, and the newest question. */
+    private static List<Map<String, ?>> agentRun(int turns, int argumentSize, int resultSize) {
+        List<Map<String, ?>> history = new ArrayList<>();
+        history.add(FITracer.message("system", "be short"));
+        history.add(FITracer.message("user", "first question"));
+        for (int i = 0; i < turns; i++) {
+            history.add(FITracer.toolCallMessage("assistant", null,
+                List.of(FITracer.toolCall("call-" + i, "write_file", "x".repeat(argumentSize)))));
+            history.add(FITracer.message("tool", "result " + i + " " + "r".repeat(resultSize)));
+        }
+        history.add(FITracer.message("user", "newest question"));
+        return history;
+    }
+
+    private static String arguments(JsonObject message) {
+        var function = message.getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function");
+        return function.has("arguments") ? function.get("arguments").getAsString() : null;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"32,900", "40,3000", "100,200", "200,60", "300,5"})
+    void toolCallsOfALongRunNeverCostAMessage(int turns, int argumentSize) {
+        List<Map<String, ?>> history = agentRun(turns, argumentSize, 0);
+        List<JsonObject> recorded = messages(history);
+        assertThat(recorded).hasSameSizeAs(history);
+        for (int i = 0; i < history.size(); i++) {
+            assertThat(recorded.get(i).get("role").getAsString()).isEqualTo(history.get(i).get("role"));
+            assertThat(recorded.get(i).has("content") ? recorded.get(i).get("content").getAsString() : null)
+                .isEqualTo(history.get(i).get("content"));
+        }
+        // The oldest calls lose their details first.
+        List<JsonObject> assistants = recorded.stream().filter(message -> message.get("role").getAsString().equals("assistant")).toList();
+        List<Integer> detail = assistants.stream().map(message -> !message.has("tool_calls") ? 0
+            : arguments(message) == null ? 1 : arguments(message).endsWith("...[truncated]") ? 2 : 3).toList();
+        assertThat(detail).isSorted();
+        assertThat(detail.get(detail.size() - 1)).isPositive();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,100,40000", "3,100,15000", "3,20000,15000", "10,300,1000000"})
+    void longResultsAreCutSoThatLaterMessagesAreKept(int turns, int argumentSize, int resultSize) {
+        List<Map<String, ?>> history = agentRun(turns, argumentSize, resultSize);
+        List<JsonObject> recorded = messages(history, argumentSize > 1000);
+        assertThat(recorded).hasSameSizeAs(history);
+        assertThat(recorded.get(recorded.size() - 1).get("content").getAsString()).isEqualTo("newest question");
+        assertThat(recorded.get(1).get("content").getAsString()).isEqualTo("first question");
+        for (int i = 0; i < turns; i++) {
+            assertThat(arguments(recorded.get(2 + 2 * i))).startsWith("xxx");
+            String result = recorded.get(3 + 2 * i).get("content").getAsString();
+            assertThat(result).startsWith("result " + i + " rrr").endsWith("...[truncated]").hasSizeGreaterThan(20000 / turns);
+        }
+    }
+
+    @Test
+    void manyShortMessagesKeepTheFirstOnesAsBefore() {
+        List<Map<String, ?>> history = agentRun(1000, 5, 0);
+        List<JsonObject> recorded = messages(history);
+        assertThat(recorded).hasSizeBetween(700, 1500);
+        assertThat(recorded.get(1).get("content").getAsString()).isEqualTo("first question");
     }
 }

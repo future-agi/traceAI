@@ -35,6 +35,8 @@ public class FITracer {
     /** Set when tool calls in the recorded messages were cut to leave room for the other messages. */
     private static final String TOOL_CALLS_TRUNCATED = "traceai.messages.tool_calls_truncated";
     private static final int SHORT_TOOL_TEXT = 1000;
+    /** Message texts are not cut below this length to make room for later messages. */
+    private static final int SHORTEST_TEXT = 200;
     private static final Set<String> READABLE_IN_A_CALL = Set.of("id", "type", "index", "name");
     private static final Set<String> DETAILS_OF_A_CALL = Set.of("function", "custom");
 
@@ -442,7 +444,12 @@ public class FITracer {
             return message;
         }
         Map<String, Object> changed = new LinkedHashMap<>(message);
-        changed.put("tool_calls", change.apply(gson.toJsonTree(calls)));
+        JsonElement result = change.apply(gson.toJsonTree(calls));
+        if (result == null) {
+            changed.remove("tool_calls");
+        } else {
+            changed.put("tool_calls", result);
+        }
         return changed;
     }
 
@@ -606,51 +613,189 @@ public class FITracer {
         return ai.traceai.privacy.KnownSecrets.cap(value, ATTRIBUTE_LIMIT); // OpenTelemetry attribute value limit
     }
 
-    /** The messages with their tool calls as they may be recorded: masked by the hide settings, cut when too large. */
-    private List<Map<String, ?>> withBoundedToolCalls(Span span, List<? extends Map<String, ?>> messages) {
-        List<Map<String, ?>> result = new ArrayList<>(messages);
-        if (messages.stream().noneMatch(message -> message != null && message.get("tool_calls") != null)) {
+    /**
+     * The messages as JSON within the attribute limit; the hide settings mask their tool calls. Tool calls never cost a message
+     * its place: they get the room that the texts leave. When the texts alone are too large, long ones are cut to one length, so
+     * that the later messages are kept. Counts serialized characters, never cuts JSON, and never mutates callers.
+     */
+    private String boundedMessagesJson(Span span, List<? extends Map<String, ?>> messages) {
+        List<Map<String, ?>> recorded = new ArrayList<>(messages);
+        if (hidesAnyContent()) {
+            recorded.replaceAll(message -> withToolCalls(message, FITracer::maskedToolCalls));
+        }
+        String whole = wholeJson(recorded);
+        if (whole != null) {
+            return whole;
+        }
+        List<Map<String, ?>> texts = new ArrayList<>(recorded);
+        texts.replaceAll(message -> withToolCalls(message, calls -> null));
+        List<JsonElement> calls = new ArrayList<>();
+        long shortCalls = 0;
+        for (Map<String, ?> message : recorded) {
+            JsonElement tree = message == null || message.get("tool_calls") == null ? null : gson.toJsonTree(message.get("tool_calls"));
+            calls.add(tree);
+            shortCalls += tree == null ? 0 : callsSize(shortened(tree));
+        }
+        TextSizes sizes = new TextSizes(texts);
+        int length = Integer.MAX_VALUE;
+        if (sizes.total(length) > ATTRIBUTE_LIMIT) {
+            // The texts are cut in any case, so the tool calls may have a part of the room.
+            length = sizes.longestThatFits((int) (ATTRIBUTE_LIMIT - Math.min(ATTRIBUTE_LIMIT / 4, shortCalls)));
+            if (length < 0) {
+                length = sizes.longestThatFits(ATTRIBUTE_LIMIT);
+            }
+        }
+        if (length < 0) {
+            if (shortCalls > 0) {
+                span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+            }
+            return firstMessagesJson(texts);
+        }
+        if (fitToolCalls(calls, ATTRIBUTE_LIMIT - sizes.total(length))) {
+            span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+        }
+        List<Map<String, ?>> fitting = new ArrayList<>();
+        for (int i = 0; i < recorded.size(); i++) {
+            JsonElement kept = calls.get(i);
+            Map<String, ?> message = withToolCalls(recorded.get(i), ignored -> kept);
+            if (message != null && message.get("content") instanceof String content && content.length() > length) {
+                Map<String, Object> cut = new LinkedHashMap<>(message);
+                cut.put("content", cutText(content, length));
+                message = cut;
+            }
+            fitting.add(message);
+        }
+        return gson.toJson(fitting);
+    }
+
+    /** The JSON of all messages as they are, or null when it is over the limit. */
+    private String wholeJson(List<Map<String, ?>> messages) {
+        StringBuilder json = new StringBuilder("[");
+        for (Map<String, ?> message : messages) {
+            if (message != null && message.get("content") instanceof String content && content.length() > ATTRIBUTE_LIMIT) {
+                return null;
+            }
+            json.append(json.length() > 1 ? "," : "").append(gson.toJson(message));
+            if (json.length() >= ATTRIBUTE_LIMIT) {
+                return null;
+            }
+        }
+        return json.append(']').toString();
+    }
+
+    /** The room that "tool_calls" takes in a message. */
+    private int callsSize(JsonElement calls) {
+        return gson.toJson(calls).length() + ",\"tool_calls\":".length();
+    }
+
+    /**
+     * Cuts the tool calls until they fit: first their long texts, then all but id and name, then the calls themselves. Each step
+     * begins with the oldest message and ends as soon as the rest fits.
+     * @return true when something was cut
+     */
+    private boolean fitToolCalls(List<JsonElement> calls, long room) {
+        int[] sizes = new int[calls.size()];
+        long total = 0;
+        for (int i = 0; i < sizes.length; i++) {
+            sizes[i] = calls.get(i) == null ? 0 : callsSize(calls.get(i));
+            total += sizes[i];
+        }
+        boolean cut = false;
+        for (UnaryOperator<JsonElement> step : List.<UnaryOperator<JsonElement>>of(FITracer::shortened, FITracer::namesOnly, dropped -> null)) {
+            for (int i = 0; i < sizes.length && total > room; i++) {
+                if (calls.get(i) == null) {
+                    continue;
+                }
+                JsonElement smaller = step.apply(calls.get(i));
+                int size = smaller == null ? 0 : callsSize(smaller);
+                if (size < sizes[i]) {
+                    total += size - sizes[i];
+                    calls.set(i, smaller);
+                    sizes[i] = size;
+                    cut = true;
+                }
+            }
+        }
+        return cut;
+    }
+
+    /** The calls with their id, type and name only. */
+    private static JsonElement namesOnly(JsonElement value) {
+        if (value.isJsonArray()) {
+            JsonArray result = new JsonArray();
+            value.getAsJsonArray().forEach(call -> result.add(namesOnly(call)));
             return result;
         }
-        if (hidesAnyContent()) {
-            result.replaceAll(message -> withToolCalls(message, FITracer::maskedToolCalls));
+        if (!value.isJsonObject()) {
+            return new JsonPrimitive(TRUNCATION_MARKER);
         }
-        long size = 1;
-        for (Map<String, ?> message : result) {
-            size += gson.toJson(message).length() + 1;
-        }
-        if (size > ATTRIBUTE_LIMIT) {
-            result.replaceAll(message -> withToolCalls(message, FITracer::shortened));
-            span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+        JsonObject result = new JsonObject();
+        for (Map.Entry<String, JsonElement> field : value.getAsJsonObject().entrySet()) {
+            if (READABLE_IN_A_CALL.contains(field.getKey()) && !field.getValue().isJsonArray() && !field.getValue().isJsonObject()) {
+                result.add(field.getKey(), field.getValue());
+            } else if (DETAILS_OF_A_CALL.contains(field.getKey()) && field.getValue().isJsonObject()) {
+                result.add(field.getKey(), namesOnly(field.getValue()));
+            }
         }
         return result;
     }
 
-    /** Leaves the tool calls out of a message that would not fit even with an empty text. */
-    private Map<String, ?> withoutOversizedToolCalls(Map<String, ?> message, int budget) {
-        if (message == null || message.get("tool_calls") == null) {
-            return message;
-        }
-        Map<String, Object> envelope = new LinkedHashMap<>(message);
-        envelope.computeIfPresent("content", (key, content) -> TRUNCATION_MARKER);
-        if (gson.toJson(envelope).length() <= budget) {
-            return message;
-        }
-        Map<String, Object> text = new LinkedHashMap<>(message);
-        text.remove("tool_calls");
-        return text;
+    private static String cutText(String text, int length) {
+        return text.length() <= length + TRUNCATION_MARKER.length() ? text : prefix(text, length) + TRUNCATION_MARKER;
     }
 
-    /**
-     * Keeps a prefix of messages, shortening the last content to fit its JSON envelope.
-     * Counts serialized characters (including escaping), never cuts JSON, and never mutates callers.
-     */
-    private String boundedMessagesJson(Span span, List<? extends Map<String, ?>> messages) {
+    /** The JSON size of a list of messages when every text is cut to a given length. */
+    private final class TextSizes {
+        private final List<String> contents = new ArrayList<>();
+        private long rest = 1; // the brackets and commas, and everything but the texts
+
+        TextSizes(List<Map<String, ?>> messages) {
+            for (Map<String, ?> message : messages) {
+                if (message != null && message.get("content") instanceof String content) {
+                    Map<String, Object> envelope = new LinkedHashMap<>(message);
+                    envelope.put("content", "");
+                    rest += gson.toJson(envelope).length() - 1; // without the two quotes, with a comma
+                    contents.add(content);
+                } else {
+                    rest += gson.toJson(message).length() + 1;
+                }
+            }
+        }
+
+        long total(int length) {
+            long total = rest;
+            for (String content : contents) {
+                String cut = length > ATTRIBUTE_LIMIT ? content : cutText(content, length);
+                total += cut.length() > 2 * ATTRIBUTE_LIMIT ? cut.length() : gson.toJson(cut).length();
+            }
+            return total;
+        }
+
+        /** The longest text length with which the list fits, or -1 when texts of {@link #SHORTEST_TEXT} are too long. */
+        int longestThatFits(int limit) {
+            if (total(SHORTEST_TEXT) > limit) {
+                return -1;
+            }
+            int low = SHORTEST_TEXT;
+            int high = ATTRIBUTE_LIMIT;
+            while (low < high) {
+                int mid = low + (high - low + 1) / 2;
+                if (total(mid) <= limit) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            return low;
+        }
+    }
+
+    /** Keeps the first messages, shortening the last content to fit its JSON envelope. */
+    private String firstMessagesJson(List<? extends Map<String, ?>> messages) {
         StringBuilder json = new StringBuilder("[");
-        for (Map<String, ?> original : withBoundedToolCalls(span, messages)) {
+        for (Map<String, ?> message : messages) {
             int separator = json.length() > 1 ? 1 : 0;
             int budget = ATTRIBUTE_LIMIT - json.length() - separator - 1; // closing bracket
-            Map<String, ?> message = withoutOversizedToolCalls(original, budget);
             String encoded = gson.toJson(message);
             boolean truncated = encoded.length() > budget;
             if (truncated) {
