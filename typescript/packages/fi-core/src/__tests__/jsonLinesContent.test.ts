@@ -32,8 +32,9 @@ describe("JSON lines", () => {
     expect(scrubAttribute(result(lines(...rows)))).toBe(result(lines(...clean)));
   });
 
-  test("lose the value of a credential name written with escapes", () => {
-    expect(scrubAttribute(`${line({ id: 1 })}\n{"pass\\u0077ord":"${SECRET}","id":2}`)).toBe(`${line({ id: 1 })}\n{"pass\\u0077ord":"${P}","id":2}`);
+  test("keep the escapes that encoders write", () => {
+    const text = (value: string) => `{"body":"\\u003cb\\u003e \\u0026 \\u0928\\u092e","token":"${value}"}\n${line({ id: 2 })}`;
+    expect(scrubAttribute(text(SECRET))).toBe(text(P));
   });
 
   test("lose a credential value that is a list or an object, and the text after it", () => {
@@ -62,6 +63,9 @@ describe("JSON lines", () => {
   });
 
   test.each([
+    ["a credential name written with escapes", `${line({ id: 1 })}\n{"pass\\u0077ord":"${SECRET}","id":2}`],
+    ["a pair in a string whose name is written with escapes", `${line(rows[0])}\n{"body":"\\"pass\\u0077ord\\"=\\"a=x; b=${SECRET}\\""}`],
+    ["a name that is repeated in the first line", `{"password":"x","password":"${SECRET}"}\n${line({ id: 2 })}`],
     ["a line that is cut off", `${line(rows[0])}\n{"id":2,"password":"${SECRET}`],
     ["a line of plain text", `${line(rows[0])}\npassword ${SECRET}`],
     ["one object that is cut off", `{"id":2,"password":"${SECRET}`],

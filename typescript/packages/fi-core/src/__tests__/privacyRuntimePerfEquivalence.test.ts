@@ -724,8 +724,8 @@ function beforeEscapedSpellings(input: string): string {
 // The JSON lines reading is new with jsonLines.
 function beforeJsonLines(input: string): string {
   let out = replaceSection(input, "/** How often JSON lines are spelled out", "function walkValue(value: any,", "");
-  out = swapOnce(out, "any other such text, and JSON lines, take the text path.", "any other such text takes the text path.");
-  return swapOnce(out, "!jsonLines(value, secrets) && ", "");
+  out = swapOnce(out, " JSON lines pass, because the pair rule reads each name.\n  let lines: boolean | undefined;", "");
+  return swapOnce(out, " && !(lines ??= jsonLines(value, secrets))", "");
 }
 const baseRuntimeSource = restoreV4(beforeEscapedSpellings(beforeJsonLines(source)));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
