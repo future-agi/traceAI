@@ -310,7 +310,8 @@ def test_otlp_wire_output_and_privacy(instrumented, hidden, outcome):
         ]
         assert len(spans) == 1
         attrs = {attr.key: attr.value.string_value for attr in spans[0].attributes}
-        assert "inputText" not in attrs  # Raw kwargs must not bypass TraceConfig.
+        assert attrs["agentId"] == "synthetic-agent"
+        assert attrs["inputText"] == ("__REDACTED__" if hidden else "private prompt")
         if hidden:
             assert b"private prompt" not in payloads[0]
             assert b"private answer" not in payloads[0]
