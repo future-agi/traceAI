@@ -35,6 +35,7 @@ test("group-writable is shared when another account uses the group or it is not 
   for (const [group, passwd] of [
     [`dev:x:${PRIVATE_GROUP}:other`, ""],
     [`dev:x:${PRIVATE_GROUP}:dev,other`, ""],
+    [`dev:x:${PRIVATE_GROUP}:\nteam:x:${PRIVATE_GROUP}:other`, ""],
     [`dev:x:${PRIVATE_GROUP}:`, `other:x:7:${PRIVATE_GROUP}::/:/bin/sh`],
     ["staff:x:7:", ""],
   ]) {

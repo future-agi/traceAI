@@ -47,10 +47,11 @@ function isOwnPrivateGroup(gid: number): boolean {
         .split("\n")
         .map((line) => line.split(":"));
     const user = userInfo().username;
-    const members = rows("/etc/group").find((f) => f[2] === String(gid))?.[3];
-    // A group that is not listed here, such as one from LDAP, stays shared.
+    // Two lines can share one number. A group that is not listed here, such as one from LDAP, stays shared.
+    const groups = rows("/etc/group").filter((f) => f[2] === String(gid));
     return (
-      (members === "" || members === user) &&
+      groups.length > 0 &&
+      groups.every((f) => f[3] === "" || f[3] === user) &&
       !rows("/etc/passwd").some((f) => f[3] === String(gid) && f[0] !== user)
     );
   } catch {

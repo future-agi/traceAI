@@ -1,5 +1,4 @@
 """The bounded v1 JSON contract shared with @traceai/agent-core."""
-import grp
 import hashlib
 import json
 import os
@@ -187,19 +186,17 @@ def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     assert c['issues'] == ['PROJECT_CONFIG_IGNORED']
 
 
-def login(monkeypatch, uid, gid, members=(), others=(), listed=True):
-    """A login whose private group has these members and other accounts."""
-    def group(number):
-        if not listed:
-            raise KeyError(number)
-        return SimpleNamespace(gr_mem=list(members))
-
-    accounts = [SimpleNamespace(pw_name=name, pw_gid=gid) for name in ('dev', *others)]
+def login(monkeypatch, tmp_path, uid, gid, groups=None, others=()):
+    """A login with these lines in the group file and these other accounts with the same main group."""
+    lines = [f'dev:x:{gid}:'] if groups is None else groups
+    (tmp_path / 'group').write_text('\n'.join(['root:x:0:', *lines, '']))
+    (tmp_path / 'passwd').write_text(''.join(
+        f'{name}:x:{uid + i}:{gid}::/home/{name}:/bin/sh\n' for i, name in enumerate(('dev', *others))))
+    monkeypatch.setattr('traceai_hermes_agent._config.GROUPS', str(tmp_path / 'group'))
+    monkeypatch.setattr('traceai_hermes_agent._config.ACCOUNTS', str(tmp_path / 'passwd'))
     monkeypatch.setattr(os, 'getuid', lambda: uid)
     monkeypatch.setattr(os, 'getgid', lambda: gid)
-    monkeypatch.setattr(grp, 'getgrgid', group)
-    monkeypatch.setattr(pwd, 'getpwuid', lambda number: accounts[0])
-    monkeypatch.setattr(pwd, 'getpwall', lambda: accounts)
+    monkeypatch.setattr(pwd, 'getpwuid', lambda number: SimpleNamespace(pw_name='dev'))
 
 
 @pytest.mark.parametrize('uid,gid,mode,expected', [
@@ -210,20 +207,21 @@ def login(monkeypatch, uid, gid, members=(), others=(), listed=True):
     (0, 0, 0o775, True),
     (501, 20, 0o755, False),
 ])
-def test_group_writable_is_shared_unless_the_group_is_private(monkeypatch, uid, gid, mode, expected):
-    login(monkeypatch, uid, gid)
+def test_group_writable_is_shared_unless_the_group_is_private(monkeypatch, tmp_path, uid, gid, mode, expected):
+    login(monkeypatch, tmp_path, uid, gid)
     st = os.stat_result((mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
     assert shared_writable(st) is expected
 
 
-@pytest.mark.parametrize('members,others,listed', [
-    (['other'], [], True),
-    (['dev', 'other'], [], True),
-    ([], ['other'], True),
-    ([], [], False),
+@pytest.mark.parametrize('groups,others', [
+    (['dev:x:54321:other'], []),
+    (['dev:x:54321:dev,other'], []),
+    (['dev:x:54321:', 'team:x:54321:other'], []),
+    (None, ['other']),
+    ([], []),  # known only to a network directory
 ])
-def test_a_group_that_another_account_uses_is_shared(monkeypatch, members, others, listed):
-    login(monkeypatch, 54321, 54321, members, others, listed)
+def test_a_group_that_another_account_uses_is_shared(monkeypatch, tmp_path, groups, others):
+    login(monkeypatch, tmp_path, 54321, 54321, groups, others)
     st = os.stat_result((0o775, 0, 0, 1, 54321, 54321, 0, 0, 0, 0))
     assert shared_writable(st) is True
 
