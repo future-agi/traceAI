@@ -152,7 +152,7 @@ final class WirePrivacy {
         String trimmed = text.stripLeading();
         boolean structured = trimmed.startsWith("{") || trimmed.startsWith("[");
         // The credential rule is not run over the JSON of a structured string: its members and each of its strings go through it.
-        List<EscapedSpellings.Edit> rule = structured ? List.of() : CredentialRule.edits(text);
+        List<EscapedSpellings.Edit> rule = List.of();
         if (structured) {
             if (!boundedJson(text)) return "<redacted>";
             text = EscapedSpellings.apply(text, CredentialRule.members(text));
@@ -175,10 +175,13 @@ final class WirePrivacy {
             List<EscapedSpellings.Step> steps = new ArrayList<>(2);
             String cleaned = embedded(text, depth, steps);
             if (cleaned != null) cleaned = fields(cleaned, steps);
-            if (cleaned == null) { text = "<redacted>"; rule = List.of(); }
-            else if (!steps.isEmpty()) {
-                text = rule.isEmpty() ? cleaned : EscapedSpellings.join(cleaned, overSecrets(text, rule), steps);
-                rule = List.of();
+            if (cleaned == null) text = "<redacted>";
+            else {
+                rule = CredentialRule.edits(text);
+                if (!steps.isEmpty()) {
+                    text = rule.isEmpty() ? cleaned : EscapedSpellings.join(cleaned, overSecrets(text, rule), steps);
+                    rule = List.of();
+                }
             }
         }
         // A raw registry scan can return the marker on exhaustion. Do not mistake that fallback
