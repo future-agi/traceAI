@@ -64,12 +64,14 @@ SYSTEM_FORMS = {
 
 
 @pytest.mark.parametrize("form", sorted(SYSTEM_FORMS))
-def test_system_instruction_is_a_message_and_not_a_request_parameter(traced, form, caplog):
+def test_system_instruction_is_a_message_in_every_form(traced, form, caplog):
     exporter = traced(lambda: ANSWER)
     Models(None).generate_content(model="gemini-test", contents="hi", config=SYSTEM_FORMS[form])
     assert caplog.records == []
     attributes = only_span(exporter).attributes
-    assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {"temperature": 0.5}
+    parameters = json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS])
+    assert parameters["temperature"] == 0.5
+    assert SYSTEM in json.dumps(parameters)
     prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0."
     assert attributes[f"{prefix}message.role"] == "system"
     assert SYSTEM in [value for key, value in attributes.items() if key.startswith(prefix)]
@@ -77,10 +79,15 @@ def test_system_instruction_is_a_message_and_not_a_request_parameter(traced, for
 
 @pytest.mark.parametrize("hidden", ["hide_inputs", "hide_input_messages", "hide_input_text"])
 @pytest.mark.parametrize("form", sorted(SYSTEM_FORMS))
-def test_request_parameters_hold_no_system_instruction_with_input_settings(traced, hidden, form):
+def test_the_system_message_follows_the_input_settings(traced, hidden, form):
     exporter = traced(lambda: ANSWER, TraceConfig(**{hidden: True}))
     Models(None).generate_content(model="gemini-test", contents="hi", config=SYSTEM_FORMS[form])
-    assert SYSTEM not in only_span(exporter).attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]
+    messages = {
+        key: value
+        for key, value in only_span(exporter).attributes.items()
+        if key.startswith(SpanAttributes.GEN_AI_INPUT_MESSAGES)
+    }
+    assert SYSTEM not in str(messages)
 
 
 @pytest.mark.parametrize(

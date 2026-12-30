@@ -66,13 +66,10 @@ class _RequestAttributesExtractor:
             yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
 
         if config := request_parameters.get("config"):
-            # config can either be a TypedDict or a pydantic object so we need to handle both cases.
-            # The system instruction is recorded as a message, where the input hide settings apply.
+            # config can either be a TypedDict or a pydantic object so we need to handle both cases
             if isinstance(config, dict):
                 system_instruction = config.get("system_instruction") or config.get("systemInstruction")
-                config_json = safe_json_dumps(
-                    {k: v for k, v in config.items() if k not in ("system_instruction", "systemInstruction")}
-                )
+                config_json = safe_json_dumps(config)
             else:
                 system_instruction = getattr(config, "system_instruction", None)
                 config_json = self._serialize_config_safely(config)
@@ -114,7 +111,7 @@ class _RequestAttributesExtractor:
     def _get_attributes_from_system_instruction(self, instruction: Any) -> Iterator[Tuple[str, AttributeValue]]:
         """The content of the system message, for every form the SDK accepts.
 
-        An instruction whose text cannot be read is recorded as JSON: it is not in the request parameters.
+        An instruction whose text cannot be read is recorded as JSON.
         """
         content = instruction
         try:
@@ -142,7 +139,7 @@ class _RequestAttributesExtractor:
         """
         # Create a copy with serializable values - excluding tools which may contain a python
         # function object which will fail to serialize correctly later on
-        config_dict = config.model_dump(exclude_none=True, exclude={"tools", "system_instruction"})
+        config_dict = config.model_dump(exclude_none=True, exclude={"tools"})
 
         # Handle response_schema if it's a Pydantic model class
         if "response_schema" in config_dict:
