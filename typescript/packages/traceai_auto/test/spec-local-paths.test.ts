@@ -3,9 +3,10 @@ import { join, relative, resolve } from "node:path";
 
 // The shared spec folder and the catalog copies built from it ship publicly.
 // They must not name an absolute path on a developer machine: a macOS volume
-// or home directory such as "/Volumes/<name>" or "/Users/<name>".
+// or home directory such as "/Volumes/<name>" or "/Users/<name>". An example
+// path of Windows, with its drive letter, is not one of them.
 const root = resolve(__dirname, "../../../..");
-const LOCAL_PATH = /(?<![\w.-])\/(?:Volumes|Users)\/[\w.-]+/;
+const LOCAL_PATH = /(?<![\w.-]|\b[A-Za-z]:)\/(?:Volumes|Users)\/[\w.-]+/;
 
 function files(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
