@@ -22,6 +22,16 @@ class AdkAttributesTest {
         + "\"usageMetadata\":{\"candidatesTokenCount\":7,\"promptTokenCount\":11,\"totalTokenCount\":18,\"thoughtsTokenCount\":2,\"cachedContentTokenCount\":3},\"finishReason\":\"STOP\"}";
 
     @Test
+    void requestParametersAreTheGenerationSettingsWithoutTheHttpOptions() {
+        String request = REQUEST.replace("\"topP\":0.9,", "\"topP\":0.9,\"httpOptions\":{\"baseUrl\":\"https://model.example\","
+            + "\"headers\":{\"X-Team\":\"tok-1\"},\"extraBody\":{\"api_key\":\"tok-2\"}},");
+        Map<String, Object> attrs = AdkAttributes.llm(json(request), json(RESPONSE));
+        assertThat((String) attrs.get("gen_ai.request.parameters")).contains("\"topP\":0.9", "\"maxOutputTokens\":256").doesNotContain("httpOptions");
+        assertThat(attrs.toString()).doesNotContain("tok-1", "tok-2");
+        assertThat(attrs).isEqualTo(AdkAttributes.llm(json(REQUEST), json(RESPONSE)));
+    }
+
+    @Test
     void anLlmCallCarriesModelMessagesToolsAndUsage() {
         Map<String, Object> attrs = AdkAttributes.llm(json(REQUEST), json(RESPONSE));
         assertThat(attrs).containsEntry("gen_ai.span.kind", "LLM")

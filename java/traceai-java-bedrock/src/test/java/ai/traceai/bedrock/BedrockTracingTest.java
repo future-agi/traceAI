@@ -82,6 +82,22 @@ class BedrockTracingTest {
     }
 
     @Test
+    void rawInputHoldsTheRequestWithoutFieldsThatCanHoldCredentials() {
+        var client = new TracedBedrockRuntimeClient(stub(response()), tracer(false));
+        client.converse(request().toBuilder().additionalModelRequestFields(Document.fromMap(Map.of(
+            "api_key", Document.fromString("tok-1"), "top_k", Document.fromNumber(5)))).build());
+        String converse = value(otel.getSpans().get(0), SemanticConventions.RAW_INPUT);
+        assertThat(converse).contains("question", "lookup", "top_k").doesNotContain("tok-1");
+        otel.clearSpans();
+        new TracedBedrockRuntimeClient(stub(InvokeModelResponse.builder().body(SdkBytes.fromUtf8String("{}")).build()), tracer(false))
+            .invokeModel(InvokeModelRequest.builder().modelId("us.anthropic.claude-3-haiku-20240307-v1:0").body(SdkBytes.fromUtf8String(
+                "{\"max_tokens\":9,\"mcp_servers\":[{\"type\":\"url\",\"url\":\"https://mcp.example/sse?key=tok-2\",\"authorization_token\":\"tok-3\"}],"
+                    + "\"messages\":[{\"role\":\"user\",\"content\":\"question\"}]}")).build());
+        String invoke = value(otel.getSpans().get(0), SemanticConventions.RAW_INPUT);
+        assertThat(invoke).contains("question", "https://mcp.example/sse", "max_tokens").doesNotContain("tok-");
+    }
+
+    @Test
     void hiddenContentDoesNotLeakThroughToolsOrRawAttributes() {
         new TracedBedrockRuntimeClient(stub(response()), tracer(true)).converse(request());
         SpanData span = otel.getSpans().get(0);

@@ -244,6 +244,8 @@ Input, output and error-detail hiding each default to `false`. Both `TraceConfig
 
 For Bedrock, input hiding also suppresses tool definitions; output hiding suppresses streamed text and tool arguments, and prevents content accumulation by the stream adapter. Model IDs, finish reasons and usage/cache counters remain available. Error details use their separate flag.
 
+The raw request and response (`fi.raw_input`, `fi.raw_output`) hold the content of a call and its generation settings. Request fields that can hold credentials are left out, whatever the hide settings are: headers, query parameters and HTTP options, fields such as `api_key` or `authorization`, and the query of an MCP server's URL. Messages, tool parameters and tool arguments are recorded as they are.
+
 These controls govern the tracing helpers and the Cohere content fields described above, not arbitrary attributes or events written directly to an OpenTelemetry span by your application or another instrumentor. Do not attach sensitive content directly to spans.
 
 Spring Boot applications can configure the starter with:

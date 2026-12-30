@@ -142,7 +142,7 @@ public class FITracer {
      */
     public void setRawInput(Span span, Object value) {
         if (!hidesAnyContent() && value != null) {
-            setAttribute(span, SemanticConventions.RAW_INPUT, toJson(value)); // the message flags redact it too
+            setAttribute(span, SemanticConventions.RAW_INPUT, rawJson(value)); // the message flags redact it too
         }
     }
 
@@ -165,7 +165,7 @@ public class FITracer {
      */
     public void setRawOutput(Span span, Object value) {
         if (!hidesAnyContent() && value != null) {
-            setAttribute(span, SemanticConventions.RAW_OUTPUT, toJson(value)); // the message flags redact it too
+            setAttribute(span, SemanticConventions.RAW_OUTPUT, rawJson(value)); // the message flags redact it too
         }
     }
 
@@ -180,12 +180,17 @@ public class FITracer {
         }
     }
 
+    /** A raw request or response as JSON, without the fields that can hold credentials. */
+    private String rawJson(Object value) {
+        return ai.traceai.privacy.RequestFields.withoutCredentials(toJson(value));
+    }
+
     /**
      * Omits oversized raw payloads rather than cutting through their JSON structure.
      * The flag distinguishes a size-limited omission from absent or hidden content.
      */
     private void setBoundedRawJson(Span span, String key, String truncatedKey, Object value) {
-        String masked = config.maskAttribute(key, toJson(value));
+        String masked = config.maskAttribute(key, rawJson(value));
         if (masked == null) {
             return;
         }
