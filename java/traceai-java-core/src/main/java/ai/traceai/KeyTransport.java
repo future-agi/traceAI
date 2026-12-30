@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * host that would actually be connected, and refuses before any key header is attached.
  *
  * <ul>
+ *   <li>OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS belong to the application's own OpenTelemetry exporters:
+ *       they are neither read nor sent.</li>
  *   <li>Literal loopback ({@code localhost}, {@code 127.0.0.1}, {@code ::1}, exactly as written) may use plaintext.</li>
  *   <li>Future AGI hosts (the written host, one trailing dot ignored) are always sent to over https: an http address
  *       on the default port is used as https, one on another port is refused.</li>
@@ -31,8 +33,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
  *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
  *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback.</li>
- *   <li>OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS belong to the application's own OpenTelemetry exporters:
- *       they are neither read nor sent.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
