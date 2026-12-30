@@ -111,10 +111,13 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       EXISTING_OPENCLAW_EXPORTER: EXPORTER_CONFLICT,
       OPENCLAW_REGISTRATION_MODIFIED: 'OpenClaw diagnostics settings changed since setup. Review your current route and restore the owned registration before retrying; no settings were overwritten.',
       OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin in the 2026 version line; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_PLUGIN_INSTALL_FAILED: 'OpenClaw could not install its official diagnostics-otel plugin from ClawHub. Check the network, run openclaw plugins install clawhub:@openclaw/diagnostics-otel to see the cause, then run setup again.',
       OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION: 'The futureagi-openclaw plugin ID belongs to another package. Review it in OpenClaw; setup will not replace it.',
     },
     async detect() {
-      const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
+      const output = await call(['--version']).catch(() => undefined);
+      if (output === undefined) return { supported: false, reason: 'OPENCLAW_NOT_FOUND' };
+      const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(output)?.[1];
       return { supported: supportedHostVersion(version), version, reason: supportedHostVersion(version) ? undefined : 'OPENCLAW_VERSION_NOT_QUALIFIED' };
     },
     async install(context) {
@@ -128,7 +131,8 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       if (!official) {
         const hostVersion = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
         if (!supportedHostVersion(hostVersion)) throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
-        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`]);
+        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`])
+          .catch(() => { throw new Error('OPENCLAW_PLUGIN_INSTALL_FAILED'); });
       } else if (!supportedHostVersion(official.version) || !official.enabled || official.trustedOfficialInstall !== true)
         throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
       const lifecycle = await plugin(PLUGIN);

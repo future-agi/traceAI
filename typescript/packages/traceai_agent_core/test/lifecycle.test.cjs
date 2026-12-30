@@ -304,6 +304,31 @@ test("failed installation reports NOT REGISTERED, retry is idempotent, status ne
     "required",
   );
 });
+test("a rejected host names its reason and what to do, with or without adapter text", async (t) => {
+  const f = await fixture(t);
+  const rejected = (reason, setupErrors) =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        setupErrors,
+        detect: async () => ({ supported: false, reason }),
+      },
+    });
+  const missing = await rejected("PI_NOT_FOUND");
+  assert.equal(missing.code, "UNSUPPORTED_HOST_VERSION");
+  assert.equal(missing.diagnostics[0].code, "PI_NOT_FOUND");
+  assert.match(missing.diagnostics[0].action, /on PATH/);
+  const old = await rejected("PI_VERSION_UNSUPPORTED");
+  assert.match(old.diagnostics[0].action, /supported version/);
+  const known = await rejected("PI_NOT_FOUND", { PI_NOT_FOUND: "Install Pi." });
+  assert.deepEqual(known.diagnostics, [
+    { code: "PI_NOT_FOUND", action: "Install Pi." },
+  ]);
+  const raw = await rejected("spawn /home/person/bin/pi ENOENT");
+  assert.deepEqual(raw.diagnostics, []);
+});
 test("disable needs no credentials and fences stale tracer queues before export", async (t) => {
   const f = await fixture(t);
   await f.setup();

@@ -62,7 +62,7 @@ export async function detectGoose() {
     if (!["linux", "darwin"].includes(process.platform))
       return { supported: false, reason: "UNSUPPORTED_PLATFORM" };
     const { stdout } = await exec("goose", ["--version"], {
-      timeout: 3000,
+      timeout: 15000,
       maxBuffer: 4096,
     });
     const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
