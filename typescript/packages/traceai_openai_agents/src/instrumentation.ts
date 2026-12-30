@@ -82,14 +82,38 @@ interface SpanData {
  */
 export const SUPPORTED_AGENTS_VERSIONS = [">=0.4.0 <0.22.0"];
 
-/**
- * How long a trace stays open after a failure without any new span. Workflows that
- * catch an error may wait before they retry, so this is minutes, not moments.
- */
-const FAILED_TRACE_QUIET_MS = 5 * 60 * 1000;
+/** How long a trace without a trace end stays open once its workflow function has ended and no span is open. */
+const ENDED_WORKFLOW_WAIT_MS = 5 * 60 * 1000;
+const WORKFLOW_CHECK_MS = 30 * 1000;
 
-/** How many root spans ended after that wait stay available as parents. */
+/** Open root spans kept when the SDK does not say whether their workflow still runs. */
+const MAX_UNKNOWN_ROOTS = 1000;
+
+/** How many root spans ended without a trace end are remembered, in case the trace continues. */
 const MAX_ENDED_ROOTS = 1024;
+
+const UNFINISHED_WORKFLOW = "The workflow ended with an error";
+
+/**
+ * The SDK's own record of a running `withTrace` or `run` call: `active` is true until its function has
+ * returned or thrown, however long that takes. It is shared between copies of the SDK under a global symbol.
+ */
+interface WorkflowContext {
+  trace?: unknown;
+  active?: unknown;
+}
+
+function runningWorkflow(agentTrace: AgentTrace): WorkflowContext | undefined {
+  try {
+    const storage = (globalThis as unknown as Record<symbol, { getStore?(): WorkflowContext | undefined } | undefined>)[
+      Symbol.for("openai.agents.core.asyncLocalStorage")
+    ];
+    const context = storage?.getStore?.();
+    return context?.trace === agentTrace && context.active === true ? context : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface TracingProcessor {
   onTraceStart(trace: AgentTrace): Promise<void>;
@@ -140,10 +164,13 @@ export class FITracingProcessor implements TracingProcessor {
   private _recoveredTraces: Set<string> = new Set();
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private _openSpans: Map<string, number> = new Map();
-  /** Traces whose last open span failed; see `_scheduleFailedTraceEnd`. */
-  private _failedTraces: Map<string, { timer: NodeJS.Timeout; failedAt: Date }> = new Map();
-  /** Root spans ended without a trace end, kept (bounded) as parents if the trace continues. */
-  private _endedRoots: Map<string, Span> = new Map();
+  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext }> = new Map();
+  /** Open traces without an open span, the longest quiet one first; see `_endFinishedWorkflows`. */
+  private _quietTraces: Map<string, { lastEnd: Date; endedSince?: number }> = new Map();
+  private _workflowCheck?: NodeJS.Timeout;
+  private _warnedLimit = false;
+  /** Root spans ended without a trace end, kept (bounded) in case the trace continues. */
+  private _endedRoots: Map<string, { span: Span; trace: AgentTrace }> = new Map();
   private readonly _traceMetadataKeys: readonly string[];
   private _shutdown = false;
 
@@ -154,6 +181,11 @@ export class FITracingProcessor implements TracingProcessor {
 
   async onTraceStart(agentTrace: AgentTrace): Promise<void> {
     if (this._shutdown || this._rootSpans.has(agentTrace.traceId)) return;
+    this._startRootSpan(agentTrace);
+    this._noteQuiet(agentTrace.traceId, new Date());
+  }
+
+  private _startRootSpan(agentTrace: AgentTrace, parent?: Span): Span {
     // Do not serialize the trace object: it can also carry exporter credentials.
     const traceMetadata = agentTrace.metadata ?? {};
     const metadata = Object.fromEntries(this._traceMetadataKeys
@@ -166,47 +198,78 @@ export class FITracingProcessor implements TracingProcessor {
         ...(agentTrace.groupId != null ? { [SemanticConventions.SESSION_ID]: agentTrace.groupId } : {}),
         ...(Object.keys(metadata).length ? { [SemanticConventions.METADATA]: safeJsonStringify(metadata) } : {}),
       },
-    });
+    }, parent && trace.setSpan(context.active(), parent));
     this._rootSpans.set(agentTrace.traceId, span);
+    this._traces.set(agentTrace.traceId, { trace: agentTrace, workflow: runningWorkflow(agentTrace) });
+    return span;
   }
 
   async onTraceEnd(agentTrace: AgentTrace): Promise<void> {
     if (this._shutdown) return;
-    this._cancelFailedTraceEnd(agentTrace.traceId);
     this._endTrace(agentTrace.traceId);
     this._endedRoots.delete(agentTrace.traceId);
     this._openSpans.delete(agentTrace.traceId);
   }
 
-  /**
-   * The SDK reports no trace end when an error leaves the trace, so its root span
-   * would stay open. The processor cannot see whether the caller caught the error
-   * and goes on, so the root stays open too: a new span or a regular trace end
-   * cancels this. It ends, with the time of the failure, on shutdown or when the
-   * trace has been quiet for long enough.
-   */
-  private _scheduleFailedTraceEnd(traceId: string, failedAt: Date): void {
-    this._cancelFailedTraceEnd(traceId);
-    const timer = setTimeout(() => {
-      this._failedTraces.delete(traceId);
-      const rootSpan = this._rootSpans.get(traceId);
-      this._endTrace(traceId, failedAt);
-      if (!rootSpan) return;
-      this._endedRoots.set(traceId, rootSpan);
-      if (this._endedRoots.size > MAX_ENDED_ROOTS) {
-        this._endedRoots.delete(this._endedRoots.keys().next().value as string);
-      }
-    }, FAILED_TRACE_QUIET_MS);
-    // Waiting for a retry must not keep the application's process alive.
-    timer.unref?.();
-    this._failedTraces.set(traceId, { timer, failedAt });
+  /** The trace has no open span now. */
+  private _noteQuiet(traceId: string, lastEnd: Date): void {
+    if (!this._rootSpans.has(traceId)) return;
+    this._quietTraces.delete(traceId); // To the end of the order.
+    this._quietTraces.set(traceId, { lastEnd });
+    if (this._workflowCheck === undefined) {
+      this._workflowCheck = setInterval(() => this._endFinishedWorkflows(), WORKFLOW_CHECK_MS);
+      // The check must not keep the application's process alive.
+      this._workflowCheck.unref?.();
+    }
+    if (this._traces.get(traceId)?.workflow) return;
+    const unknown = [...this._quietTraces.keys()].filter(id => !this._traces.get(id)?.workflow);
+    if (unknown.length <= MAX_UNKNOWN_ROOTS) return;
+    if (!this._warnedLimit) {
+      this._warnedLimit = true;
+      console.warn(`[@traceai/openai-agents] More than ${MAX_UNKNOWN_ROOTS} agent traces are open without a trace end. The oldest ones are ended now.`);
+    }
+    this._endUnfinished(unknown[0]);
   }
 
-  private _cancelFailedTraceEnd(traceId: string): void {
-    const pending = this._failedTraces.get(traceId);
-    if (pending === undefined) return;
-    clearTimeout(pending.timer);
-    this._failedTraces.delete(traceId);
+  /**
+   * The SDK reports no trace end when an error leaves the workflow, so its root span would stay open.
+   * A caught error looks the same to a processor, but there the workflow function still runs, and its
+   * root is never ended here, however long it waits. Once the function has ended, the root ends with
+   * the time of its last step. The wait is for an application that uses the same trace again.
+   */
+  private _endFinishedWorkflows(): void {
+    const now = Date.now();
+    for (const [traceId, quiet] of this._quietTraces) {
+      if (this._traces.get(traceId)?.workflow?.active !== false) continue;
+      quiet.endedSince ??= now;
+      if (now - quiet.endedSince >= ENDED_WORKFLOW_WAIT_MS) this._endUnfinished(traceId);
+    }
+    if (this._quietTraces.size === 0) this._stopWorkflowCheck();
+  }
+
+  private _stopWorkflowCheck(): void {
+    clearInterval(this._workflowCheck);
+    this._workflowCheck = undefined;
+  }
+
+  private _endUnfinished(traceId: string): void {
+    const span = this._rootSpans.get(traceId);
+    const agentTrace = this._traces.get(traceId)?.trace;
+    this._endTrace(traceId, this._quietTraces.get(traceId)?.lastEnd ?? new Date());
+    if (!span || !agentTrace) return;
+    this._endedRoots.set(traceId, { span, trace: agentTrace });
+    if (this._endedRoots.size > MAX_ENDED_ROOTS) {
+      this._endedRoots.delete(this._endedRoots.keys().next().value as string);
+    }
+  }
+
+  /** The root for a new top-level span. A trace that goes on after its root ended gets another one below it. */
+  private _rootFor(traceId: string): Span | undefined {
+    const root = this._rootSpans.get(traceId);
+    const ended = this._endedRoots.get(traceId);
+    if (root || !ended) return root;
+    this._endedRoots.delete(traceId);
+    return this._startRootSpan(ended.trace, ended.span);
   }
 
   private _endTrace(traceId: string, endTime?: Date): void {
@@ -214,12 +277,19 @@ export class FITracingProcessor implements TracingProcessor {
     if (rootSpan) this._finishRootSpan(rootSpan, traceId, endTime);
 
     this._rootSpans.delete(traceId);
+    this._traces.delete(traceId);
+    this._quietTraces.delete(traceId);
     this._traceInputs.delete(traceId);
     this._traceOutputs.delete(traceId);
     this._traceErrors.delete(traceId);
     this._traceFallbackErrors.delete(traceId);
     this._recoveredTraces.delete(traceId);
     this._handoffs.delete(traceId);
+  }
+
+  /** The error of the trace's runs, or the one of a tool when no answer came after it. */
+  private _errorOf(traceId: string): string | undefined {
+    return this._traceErrors.get(traceId) ?? (this._traceOutputs.get(traceId) ? undefined : this._traceFallbackErrors.get(traceId));
   }
 
   private _finishRootSpan(rootSpan: Span, traceId: string, endTime?: Date): void {
@@ -248,11 +318,9 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    const traceError = this._traceErrors.get(traceId);
-    const fallbackError = this._traceFallbackErrors.get(traceId);
     // A workflow that went on after the error and ended regularly has succeeded.
-    const recovered = endTime === undefined && this._recoveredTraces.has(traceId);
-    const rootError = recovered ? undefined : traceError ?? (!output ? fallbackError : undefined);
+    const rootError = endTime !== undefined ? this._errorOf(traceId) ?? UNFINISHED_WORKFLOW
+      : this._recoveredTraces.has(traceId) ? undefined : this._errorOf(traceId);
     if (rootError !== undefined) {
       rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
     } else {
@@ -263,12 +331,12 @@ export class FITracingProcessor implements TracingProcessor {
 
   async onSpanStart(agentSpan: AgentSpan): Promise<void> {
     if (this._shutdown || !agentSpan.startedAt || this._otelSpans.has(agentSpan.spanId)) return;
-    this._cancelFailedTraceEnd(agentSpan.traceId);
+    this._quietTraces.delete(agentSpan.traceId);
     this._openSpans.set(agentSpan.traceId, (this._openSpans.get(agentSpan.traceId) ?? 0) + 1);
 
     const parentSpan = agentSpan.parentId
       ? this._otelSpans.get(agentSpan.parentId)
-      : this._rootSpans.get(agentSpan.traceId) ?? this._endedRoots.get(agentSpan.traceId);
+      : this._rootFor(agentSpan.traceId);
 
     const parentContext = parentSpan
       ? trace.setSpan(context.active(), parentSpan)
@@ -373,9 +441,7 @@ export class FITracingProcessor implements TracingProcessor {
       return;
     }
     this._openSpans.delete(agentSpan.traceId);
-    if (agentSpan.error) {
-      this._scheduleFailedTraceEnd(agentSpan.traceId, nativeTime(agentSpan.endedAt) ?? new Date());
-    }
+    this._noteQuiet(agentSpan.traceId, nativeTime(agentSpan.endedAt) ?? new Date());
   }
 
   private handleResponseSpan(span: Span, agentSpan: AgentSpan): void {
@@ -499,12 +565,14 @@ export class FITracingProcessor implements TracingProcessor {
     if (this._shutdown) return;
     // The SDK has no removeTraceProcessor API and may retain these callbacks.
     this._shutdown = true;
-    // A failed run whose root is still pending keeps its own error.
-    for (const [traceId, { timer, failedAt }] of this._failedTraces) {
-      clearTimeout(timer);
-      this._endTrace(traceId, failedAt);
+    this._stopWorkflowCheck();
+    // A failed run or workflow whose root is still open keeps its own error and time.
+    for (const [traceId, { lastEnd }] of this._quietTraces) {
+      const ended = this._traces.get(traceId)?.workflow?.active === false;
+      if (ended || this._errorOf(traceId) !== undefined) this._endTrace(traceId, lastEnd);
     }
-    this._failedTraces.clear();
+    this._quietTraces.clear();
+    this._traces.clear();
     this._endedRoots.clear();
     this._openSpans.clear();
     const endTime = new Date();
