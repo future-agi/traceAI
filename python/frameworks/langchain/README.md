@@ -56,6 +56,9 @@ from traceai_langchain import LangChainInstrumentor
 LangChainInstrumentor().instrument(tracer_provider=trace_provider)
 ```
 
+### One instrumentor per model call
+This package already records every model call LangChain makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Use `LangChainInstrumentor` for an application that calls its models through LangChain, and the provider's instrumentor for one that calls the provider directly.
+
 ### Create LangChain Components
 Set up your LangChain client with built-in observability:
 

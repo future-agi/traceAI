@@ -24,6 +24,10 @@ result = agent.run_sync('What is the capital of France?')
 print(result.output)
 ```
 
+## One instrumentor per model call
+
+This package already records every model call Pydantic AI makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Use `PydanticAIInstrumentor` for an application that calls its models through Pydantic AI, and the provider's instrumentor for one that calls the provider directly.
+
 ## Features
 
 - **Agent Run Tracing**: Automatic tracing for `run()`, `run_sync()`, and `run_stream()` methods

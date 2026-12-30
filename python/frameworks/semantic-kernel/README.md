@@ -58,6 +58,10 @@ trace_provider.force_flush()   # short scripts: the batch exporter sends in the 
 
 A runnable example with a mocked model (no model key) is in [`examples/basic_agent.py`](examples/basic_agent.py).
 
+## One instrumentor per model call
+
+This package already records every model call Semantic Kernel makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Use `SemanticKernelInstrumentor` for an application that calls its models through Semantic Kernel, and the provider's instrumentor for one that calls the provider directly.
+
 ## Ordering and other instrumentors
 
 - **Call `instrument()` after any `add_span_processor()` of your own on the provider `register()` returned.** `fi_instrumentation`'s `TracerProvider.add_span_processor` treats the processor chain `register()` set up as a replaceable default: its first call shuts down and empties the whole chain before adding yours (`fi_instrumentation/otel.py`, `TracerProvider.add_span_processor`; existing `fi_instrumentation` behaviour). That also removes this package's processor, while `instrument()` still reports instrumented and Semantic Kernel keeps emitting, so spans export without span kinds, session copy or `TraceConfig` hiding. If you must add a processor later, call `uninstrument()` and then `instrument()` again (covered by `test_later_add_span_processor_drops_ours_until_reinstrumented`).
