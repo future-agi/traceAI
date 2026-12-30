@@ -345,13 +345,14 @@ function observeStream(stream: StreamResponse, span: Span, hideOutput: boolean,
   // has Symbol.asyncIterator. Keep the original Stream/controller/helper methods.
   const publicFactory = stream[Symbol.asyncIterator].bind(stream);
   const factory = (stream.iterator ?? stream[Symbol.asyncIterator]).bind(stream);
-  const observed = (iterator: AsyncIterator<ChatCompletion>, capture: boolean): AsyncIterableIterator<ChatCompletion> => {
+  let factoryOpened = false;
+  const observed = (iterator: AsyncIterator<ChatCompletion>, captures: () => boolean): AsyncIterableIterator<ChatCompletion> => {
     const invoke = async (operation: () => Promise<IteratorResult<ChatCompletion>>, closing: boolean) => {
       pendingNext = true;
       try {
         const next = await context.with(execContext, operation);
         if (closing || next.done) complete(undefined, closing || stream.controller?.signal.aborted);
-        else if (capture) collect(next.value);
+        else if (captures()) collect(next.value);
         return next;
       } catch (error) {
         complete(error);
@@ -372,10 +373,14 @@ function observeStream(stream: StreamResponse, span: Span, hideOutput: boolean,
     };
   };
   if (typeof stream.iterator === "function") {
-    stream.iterator = () => observed(factory(), true);
+    stream.iterator = () => {
+      factoryOpened = true;
+      return observed(factory(), () => true);
+    };
     // Some SDK releases decorate the public iterator with a lazy normalizer.
     // Preserve it, but observe its return-before-next path as well. Chunks are
-    // collected only at the underlying factory, including tee/readable helpers.
-    stream[Symbol.asyncIterator] = () => observed(publicFactory(), false);
-  } else stream[Symbol.asyncIterator] = () => observed(factory(), true);
+    // collected at the underlying factory when the SDK opens it (tee/readable
+    // helpers, older normalizers) and here when the normalizer decodes directly.
+    stream[Symbol.asyncIterator] = () => observed(publicFactory(), () => !factoryOpened);
+  } else stream[Symbol.asyncIterator] = () => observed(factory(), () => true);
 }

@@ -708,17 +708,25 @@ function observeStream<T>(
   retainChunk: (chunk: T) => boolean = () => true,
 ): Stream<T> {
   // Modern SDK helpers (notably tee) call the iterator factory directly.
-  // OpenAI 4.0 instead implements only Symbol.asyncIterator.
+  // OpenAI 4.0 instead implements only Symbol.asyncIterator. Newer Chat resources
+  // also install Symbol.asyncIterator on the instance: some releases read the
+  // factory from there, later ones decode the response without calling it.
   const sdkStream = stream as unknown as { iterator?: () => AsyncIterator<T> };
-  const hasIteratorFactory = typeof sdkStream.iterator === "function";
-  const originalIterator = hasIteratorFactory
-    ? sdkStream.iterator!.bind(stream)
-    : stream[Symbol.asyncIterator].bind(stream);
+  const originalFactory = typeof sdkStream.iterator === "function"
+    ? sdkStream.iterator.bind(stream)
+    : undefined;
+  const originalPublicIterator =
+    !originalFactory || Object.prototype.hasOwnProperty.call(stream, Symbol.asyncIterator)
+      ? stream[Symbol.asyncIterator].bind(stream)
+      : undefined;
+  // Once the factory runs it records the chunks; the public iterator above it
+  // then only observes, so no chunk is recorded twice.
+  let factoryOpened = false;
   const signals = [stream.controller?.signal, requestSignal].filter(
     (signal): signal is AbortSignal => signal != null,
   );
   let ended = false;
-  let awaitingNext = false;
+  let awaitingNext = 0;
   let firstTokenRecorded = false;
   const finish = () => {
     if (ended) return;
@@ -726,35 +734,39 @@ function observeStream<T>(
     for (const signal of signals) signal.removeEventListener("abort", onAbort);
     span.end();
   };
-  const onAbort = () => {
+  // The SDK swallows AbortError and does not forward the request's reason to
+  // its own controller. Inspect the original signal before treating EOF as OK.
+  const findDeadline = () => signals.find(signal => signal.aborted && signal.reason?.name === "TimeoutError");
+  const finishAborted = () => {
     if (ended) return;
-    // The SDK swallows AbortError and does not forward the request's reason to
-    // its own controller. Inspect the original signal before treating EOF as OK.
-    const deadline = signals.find(signal => signal.aborted && signal.reason?.name === "TimeoutError");
+    const deadline = findDeadline();
     if (deadline) {
       span.recordException(deadline.reason);
       span.setStatus({ code: SpanStatusCode.ERROR, message: deadline.reason.message });
     }
-    // An SDK parser/transport error can abort its controller in finally before
-    // next() rejects. Let that rejection reach our catch before ending the span.
-    if (!deadline && awaitingNext) return;
     // Other aborts include the SDK's automatic cancellation on a consumer's
     // early return. End them as UNSET, not successful generations or failures.
     finish();
   };
+  const onAbort = () => {
+    // An SDK parser/transport error can abort its controller in finally before
+    // next() rejects. Let that rejection reach our catch before ending the span.
+    if (awaitingNext > 0 && !findDeadline()) return;
+    finishAborted();
+  };
   for (const signal of signals) signal.addEventListener("abort", onAbort, { once: true });
   if (signals.some(signal => signal.aborted)) onAbort();
-  const observedIterator = async function* () {
+  const observe = async function* (open: () => AsyncIterator<T>, records: () => boolean) {
     const chunks: T[] = [];
     try {
       const source = {
         [Symbol.asyncIterator]: () => {
-          const iterator = originalIterator();
+          const iterator = open();
           return {
             next: async () => {
-              awaitingNext = true;
+              awaitingNext++;
               try { return await iterator.next(); }
-              finally { awaitingNext = false; }
+              finally { awaitingNext--; }
             },
             return: iterator.return?.bind(iterator),
             throw: iterator.throw?.bind(iterator),
@@ -762,7 +774,7 @@ function observeStream<T>(
         },
       };
       for await (const chunk of source) {
-        if (!ended && !firstTokenRecorded) {
+        if (!ended && !firstTokenRecorded && records()) {
           // Timestamp before classification/aggregation and before yielding to the
           // consumer. Responses retention keeps only terminal events, so timing
           // must run before retainChunk. The request clock includes provider wait.
@@ -777,10 +789,12 @@ function observeStream<T>(
             }
           } catch { /* Timing observation must not change SDK delivery. */ }
         }
-        if (!ended && retainChunk(chunk)) chunks.push(chunk);
+        if (!ended && records() && retainChunk(chunk)) chunks.push(chunk);
         yield chunk;
       }
-      if (signals.some(signal => signal.aborted)) onAbort();
+      // This iterator has settled. A public iterator above it can still be waiting
+      // for it, so do not apply the pending-read rule for abort events here.
+      if (signals.some(signal => signal.aborted)) finishAborted();
       if (!ended) await onComplete(chunks);
     } catch (error) {
       if (!ended) {
@@ -793,8 +807,15 @@ function observeStream<T>(
       finish();
     }
   };
-  if (hasIteratorFactory) sdkStream.iterator = observedIterator;
-  else stream[Symbol.asyncIterator] = observedIterator;
+  if (originalFactory) {
+    sdkStream.iterator = () => {
+      factoryOpened = true;
+      return observe(originalFactory, () => true);
+    };
+  }
+  if (originalPublicIterator) {
+    stream[Symbol.asyncIterator] = () => observe(originalPublicIterator, () => !factoryOpened);
+  }
   return stream;
 }
 
