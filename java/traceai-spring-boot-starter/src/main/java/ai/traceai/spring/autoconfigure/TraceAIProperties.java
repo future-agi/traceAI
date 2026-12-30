@@ -32,8 +32,8 @@ public class TraceAIProperties {
     private String baseUrl;
 
     /**
-     * Allow plaintext http:// export to a host that is neither literal loopback nor a Future AGI host. The explicit form of
-     * FI_ALLOW_INSECURE_HTTP=1: it never applies to a Future AGI host, and a plaintext send is never proxied.
+     * Says that plaintext http:// export to a self-hosted collector is intended. The explicit form of
+     * FI_ALLOW_INSECURE_HTTP=1: it leaves out the warning. Future AGI hosts are always sent to over https.
      */
     private boolean allowInsecureHttp = false;
 

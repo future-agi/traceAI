@@ -17,8 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * How the starter surfaces a refused key transport. The opt-in property is the explicit form of FI_ALLOW_INSECURE_HTTP=1 (other
- * hosts only, never a Future AGI host, never proxied). The failure-mode property only chooses how a refusal shows: throw while
+ * How the starter surfaces a refused key transport, here an address with user info. A plaintext collector works. The failure-mode property only chooses how a refusal shows: throw while
  * the context starts, or log one value-free warning and disable export; it never lets a refused send through.
  */
 class TransportRefusalTest {
@@ -42,32 +41,36 @@ class TransportRefusalTest {
         return runner.withPropertyValues(all);
     }
 
+    private String refusedTarget() { return target().replace("http://", "http://user@"); }
+
     @Test void aRefusedTargetFailsTheContextByDefaultWithAValueFreeMessage() {
-        configured(target()).run(context -> {
+        configured(refusedTarget()).run(context -> {
             assertThat(context).hasFailed();
             String message = String.valueOf(context.getStartupFailure());
-            assertThat(message).contains("FI_ALLOW_INSECURE_HTTP").doesNotContain("synthetic-api-key").doesNotContain("synthetic-secret-key").doesNotContain("127.0.0.2");
+            assertThat(message).contains("Key-carrying export refused").doesNotContain("synthetic-api-key").doesNotContain("synthetic-secret-key").doesNotContain("127.0.0.2");
         });
         assertThat(hits).hasValue(0);
     }
 
-    @Test void theOptInPropertyAllowsPlaintextToAnotherHostAndExports() {
-        configured(target(), "traceai.allow-insecure-http=true").run(context -> {
-            assertThat(context).hasNotFailed();
-            context.getBean(FITracer.class).startSpan("probe", ai.traceai.FISpanKind.CHAIN).end();
-            TraceAI.shutdown();
-        });
-        assertThat(hits).hasValue(1);
+    @Test void aPlaintextCollectorStartsAndExportsWithAndWithoutTheProperty() {
+        for (String[] more : new String[][] {{}, {"traceai.allow-insecure-http=true"}}) {
+            configured(target(), more).run(context -> {
+                assertThat(context).hasNotFailed();
+                context.getBean(FITracer.class).startSpan("probe", ai.traceai.FISpanKind.CHAIN).end();
+                TraceAI.shutdown();
+            });
+        }
+        assertThat(hits).hasValue(2);
     }
 
-    @Test void theOptInPropertyNeverAppliesToAFutureAgiHost() {
-        configured("http://api.futureagi.com", "traceai.allow-insecure-http=true").run(context -> assertThat(context).hasFailed());
-        configured("http://api.futureagi.com", "traceai.allow-insecure-http=true", "traceai.fail-on-refused-transport=false").run(context -> assertThat(context).hasNotFailed());
+    @Test void thePropertyDoesNotAllowPlaintextToAFutureAgiHost() {
+        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true").run(context -> assertThat(context).hasFailed());
+        configured("http://api.futureagi.com:8080", "traceai.allow-insecure-http=true", "traceai.fail-on-refused-transport=false").run(context -> assertThat(context).hasNotFailed());
         assertThat(hits).hasValue(0);
     }
 
     @Test void theFailureModePropertyOnlyChoosesHowARefusalShowsAndExportsNothing() {
-        configured(target(), "traceai.fail-on-refused-transport=false").run(context -> {
+        configured(refusedTarget(), "traceai.fail-on-refused-transport=false").run(context -> {
             assertThat(context).hasNotFailed();
             context.getBean(FITracer.class).startSpan("probe", ai.traceai.FISpanKind.CHAIN).end();
             TraceAI.shutdown();

@@ -170,7 +170,7 @@ TraceAI.init(TraceConfig.builder()
     .build());
 ```
 
-Unset connection fields fall back to the `FI_*` environment variables. The SDK appends `/tracer/v1/traces` to `FI_BASE_URL` for OTLP/HTTP export. Export requires both `FI_API_KEY` and `FI_SECRET_KEY`. Future AGI hosts use `https://`; plaintext `http://` is accepted for literal `localhost`, `127.0.0.1` and `::1`, and for other hosts only when `FI_ALLOW_INSECURE_HTTP=1`. Export requests do not follow redirects, and a plaintext send does not use a proxy. Console export can include request and response content; enable it only when that is appropriate.
+Unset connection fields fall back to the `FI_*` environment variables. The SDK appends `/tracer/v1/traces` to `FI_BASE_URL` for OTLP/HTTP export. Export requires both `FI_API_KEY` and `FI_SECRET_KEY`. Use `https://` for your collector whenever it supports it: over `http://` your keys and traces travel without encryption. An `http://` address works, with one warning per process for any host other than literal `localhost`, `127.0.0.1` and `::1`; a later version may refuse it. `FI_ALLOW_INSECURE_HTTP=1` hides the warning and `FI_ALLOW_INSECURE_HTTP=0` refuses `http://`. Future AGI hosts are always sent to over `https://`. Export requests do not follow redirects, and they use the proxy of the JVM (`http.proxyHost`, `https.proxyHost`) except to loopback. Console export can include request and response content; enable it only when that is appropriate.
 
 ### Provider ownership and shutdown
 
@@ -264,7 +264,7 @@ traceai:
   fail-on-refused-transport: true # false: log one value-free warning and disable export instead of failing the startup
 ```
 
-`allow-insecure-http` lets plaintext `http://` go to a host that is neither literal loopback nor a Future AGI host; it never applies to a Future AGI host and a plaintext send is never proxied. When the target, or `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, may not receive the keys, the starter fails the application context with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason). With `fail-on-refused-transport: false` the context starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either.
+`allow-insecure-http: true` says that a plaintext `http://` collector is intended and hides the warning about it. When the target, or `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, may not receive the keys, the starter fails the application context with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason). With `fail-on-refused-transport: false` the context starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either.
 
 When neither `(traceai.base-url` + `traceai.api-key)` nor `traceai.enable-console-exporter` is configured and an application `OpenTelemetry` or `TracerProvider` bean is present (such as Spring Boot's native tracing), `TraceAIAutoConfiguration` borrows that pipeline via `TraceAI.init(config, applicationSdk)` without creating or owning a second exporter or shutting down the application's SDK on context close.
 

@@ -102,7 +102,8 @@ public final class AutoConfig {
         result.putIfAbsent("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "false");
         result.put("FI_CONFIG_FILE", path);
         AutoConfig built = new AutoConfig(result, credentialValues);
-        built.insecureOptIn = "1".equals(environment.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING)) || explicitOptIn(explicit.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING));
+        String insecure = result.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING);
+        built.insecureHttp = insecure == null ? "" : insecure.equals("true") ? "1" : insecure;
         Map<String, String> headerVariables = new LinkedHashMap<>();
         for (String name : List.of("OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS")) if (environment.get(name) != null) headerVariables.put(name, environment.get(name));
         built.ambient = Map.copyOf(headerVariables);
@@ -229,14 +230,12 @@ public final class AutoConfig {
         return line;
     }
     String get(String key) { return values.get(key); }
-    /** The explicit option: a boolean true (as the text "true") or the text "1"; the environment variable is exactly "1". */
-    private static boolean explicitOptIn(String value) { return "1".equals(value) || "true".equals(value); }
-    /** The opt-in for plaintext to another host: FI_ALLOW_INSECURE_HTTP=1 in the environment or the explicit option, never a file. */
-    private boolean insecureOptIn;
+    /** The resolved FI_ALLOW_INSECURE_HTTP or allow_insecure_http: 1 (or true) leaves out the warning for plaintext http, 0 (or false) refuses it. */
+    private String insecureHttp = "";
     /** The ambient OTLP header variables, as the process environment had them. */
     private Map<String, String> ambient = Map.of();
-    /** The settings KeyTransport reads the opt-in from. */
-    Map<String, String> insecureSettings() { return insecureOptIn ? Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, "1") : Map.of(); }
+    /** The settings KeyTransport reads FI_ALLOW_INSECURE_HTTP from. */
+    Map<String, String> insecureSettings() { return Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, insecureHttp); }
     /**
      * Refuses a target, or ambient OTLP headers, that may not receive the keys. Run once at startup and again before each send.
      * The message names no value.
