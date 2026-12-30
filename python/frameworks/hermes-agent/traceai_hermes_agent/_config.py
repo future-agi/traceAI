@@ -46,7 +46,9 @@ def read_json(path: Path, private: bool = True) -> dict:
 
 
 def boolean(value: Any, default: bool = False) -> bool:
-    if value is None:
+    if isinstance(value, str):
+        value = value.strip().lower()
+    if value is None or value == "":
         return default
     if isinstance(value, bool):
         return value

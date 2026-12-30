@@ -63,6 +63,14 @@ def test_environment_privacy_and_exact_endpoint(shared):
     assert not c["capture_content"] and c["hide_errors"] and c["endpoint"].endswith("/custom")
 
 
+@pytest.mark.parametrize("value,hidden", [("True", True), (" ON ", True), ("False", False), ("", False)])
+def test_switches_ignore_case_spaces_and_empty_values(shared, value, hidden):
+    env, _, host, _ = shared
+    env["FI_HIDE_INPUTS"] = value
+    c = resolve(env.get, host=host)
+    assert c["enabled"] and c["hide_inputs"] is hidden
+
+
 def test_project_cannot_exfiltrate_or_raise_capture(shared):
     env, _, host, root = shared
     write(host / "futureagi.json", dict(schemaVersion=1, profile="p", enabled=True, captureContent=False, projectName="coding-agents"))
