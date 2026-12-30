@@ -7,6 +7,7 @@ import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from functools import partial
 from typing import Any, Callable, Optional
 from weakref import finalize
 
@@ -15,7 +16,7 @@ from opentelemetry import context as context_api
 from opentelemetry import trace
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from pydantic import BaseModel
-from wrapt import FunctionWrapper
+from wrapt import FunctionWrapper, ObjectProxy
 
 # Only suppress our nested entry points, never provider instrumentation.
 _ACTIVE = ContextVar("traceai_instructor_request", default=False)
@@ -151,12 +152,15 @@ class _Request:
 
     def result(self, value):
         # An SDK generator stays a generator: applications test for the type.
+        # A stream object of the provider keeps its type, attributes and context manager.
+        if inspect.isasyncgen(value):
+            return _async_generator(_AsyncStream(value, self), self)
+        if inspect.isgenerator(value):
+            return _generator(_Stream(value, self))
         if isinstance(value, AsyncIterator):
-            stream = _AsyncStream(value, self)
-            return _async_generator(stream, self) if inspect.isasyncgen(value) else stream
+            return _AsyncProviderStream(value, _AsyncStream(value, self), self)
         if isinstance(value, Iterator):
-            stream = _Stream(value, self)
-            return _generator(stream) if inspect.isgenerator(value) else stream
+            return _ProviderStream(value, _Stream(value, self), self)
         # create_with_completion returns (parsed_model, raw_sdk_response).
         output = value[0] if self.with_completion and isinstance(value, tuple) and len(value) == 2 else value
         if self.capture_output:
@@ -332,6 +336,72 @@ async def _async_items(stream, start):
         return
     finally:
         await stream.aclose()
+
+
+class _StreamProxy(ObjectProxy):
+    """A stream object of the provider SDK. Its span ends with the last item, an error,
+    close(), the end of a with block, or when Python cleans up a dropped stream."""
+
+    def __init__(self, stream, items, request):
+        super().__init__(stream)
+        self._self_items, self._self_request = items, request
+        finalize(self, request.finish, closed=True).atexit = False
+
+    def __getattr__(self, name):
+        value = getattr(self.__wrapped__, name)
+        return partial(self._self_leave, value) if name in ("close", "aclose") else value
+
+    def _self_leave(self, method, *args):
+        with self._self_request.activate():
+            try:
+                result = method(*args)
+            except BaseException as error:
+                self._self_request.finish(error)
+                raise
+        if inspect.isawaitable(result):
+            return self._self_leave_async(result)
+        self._self_request.finish(closed=True)
+        return result
+
+    async def _self_leave_async(self, leaving):
+        with self._self_request.activate():
+            try:
+                return await leaving
+            except BaseException as error:
+                self._self_request.finish(error)
+                raise
+            finally:
+                self._self_request.finish(closed=True)
+
+
+class _ProviderStream(_StreamProxy):
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._self_items)
+
+    def __enter__(self):
+        entered = self.__wrapped__.__enter__()
+        return self if entered is self.__wrapped__ else entered
+
+    def __exit__(self, *error):
+        return self._self_leave(self.__wrapped__.__exit__, *error)
+
+
+class _AsyncProviderStream(_StreamProxy):
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._self_items.__anext__()
+
+    async def __aenter__(self):
+        entered = await self.__wrapped__.__aenter__()
+        return self if entered is self.__wrapped__ else entered
+
+    async def __aexit__(self, *error):
+        return await self._self_leave(self.__wrapped__.__aexit__, *error)
 
 
 class _RequestWrapper:
