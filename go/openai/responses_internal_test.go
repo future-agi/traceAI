@@ -60,7 +60,7 @@ func TestChatStreamErrorContractPreserved(t *testing.T) {
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	defer tp.Shutdown(context.Background())
 	_, span := tp.Tracer("test").Start(context.Background(), "chat")
-	body := newStreamBody(context.Background(), io.NopCloser(strings.NewReader("data: {\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}\n\ndata: [DONE]\n\n")), span, TraceConfig{}, opChat)
+	body := newStreamBody(context.Background(), io.NopCloser(strings.NewReader("data: {\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}\n\ndata: [DONE]\n\n")), span, TraceConfig{}, opChat, nil)
 	_, _ = io.ReadAll(body)
 	_ = body.Close()
 	if len(rec.Ended()) != 1 {
