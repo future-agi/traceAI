@@ -29,7 +29,7 @@ const SCOPE = "gcp.vertex.agent";
 // Explicit allowlist: newly introduced native content fields must not silently
 // bypass the default privacy policy. Non-ADK instrumentation is left alone.
 const METADATA = new Set([
-  "gen_ai.operation.name", "gen_ai.agent.name", "gen_ai.system",
+  "gen_ai.operation.name", "gen_ai.agent.name", "gen_ai.system", "gen_ai.provider.name",
   "gen_ai.request.model", "gen_ai.request.top_p", "gen_ai.request.max_tokens",
   "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
   "gen_ai.response.finish_reasons", "gen_ai.tool.name", "gen_ai.tool.type",
@@ -65,6 +65,21 @@ function modalityTokens(details: unknown, modality: "AUDIO" | "IMAGE"): number |
   return total;
 }
 
+/**
+ * ADK 2.5+ replaced its request JSON with one JSON attribute per part of the
+ * request. Join them unparsed: nativeContent() parses the result, and hides it
+ * when any part is malformed. Tool definitions alone are not captured content.
+ */
+function messageRequest(source: Attributes): string | undefined {
+  if (source["gen_ai.input.messages"] === undefined) return undefined;
+  const fields = [
+    ["messages", source["gen_ai.input.messages"]],
+    ["system_instructions", source["gen_ai.system_instructions"]],
+    ["tool_definitions", source["gen_ai.tool.definitions"]],
+  ].filter(([, value]) => typeof value === "string" && value !== "[]");
+  return `{${fields.map(([name, value]) => `"${name}":${value}`).join(",")}}`;
+}
+
 /** Translate only native ADK spans; never create or reparent spans. */
 function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: TraceConfig): ReadableSpan {
   if (span.instrumentationScope.name !== SCOPE) return span;
@@ -88,6 +103,14 @@ function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: 
     const thoughts = count(usage?.thoughtsTokenCount);
     const total = count(usage?.totalTokenCount);
     const cached = count(usage?.cachedContentTokenCount);
+    // ADK 2.5+ has no response JSON. Its own counters already include tool
+    // prompts and thinking tokens, and report these two subsets separately.
+    if (response === undefined) {
+      const reasoning = count(source["gen_ai.usage.reasoning.output_tokens"]);
+      const cacheRead = count(source["gen_ai.usage.cache_read.input_tokens"]);
+      if (reasoning !== undefined) attributes["gen_ai.usage.output_tokens.reasoning"] = reasoning;
+      if (cacheRead !== undefined) attributes["gen_ai.usage.cache_read_tokens"] = cacheRead;
+    }
     // Media has distinct pricing. Extract only reported modality counts before
     // content redaction; they are subsets of input/output, not additional tokens.
     const inputAudio = modalityTokens(usage?.promptTokensDetails, "AUDIO");
@@ -125,8 +148,12 @@ function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: 
     }
   }
   if (options.captureContent) {
-    const input = kind === "TOOL" ? source["gcp.vertex.agent.tool_call_args"] : source["gcp.vertex.agent.llm_request"];
-    const output = kind === "TOOL" ? source["gcp.vertex.agent.tool_response"] : source["gcp.vertex.agent.llm_response"];
+    const input = kind === "TOOL"
+      ? source["gcp.vertex.agent.tool_call_args"] ?? source["gen_ai.tool.call.arguments"]
+      : source["gcp.vertex.agent.llm_request"] ?? messageRequest(source);
+    const output = kind === "TOOL"
+      ? source["gcp.vertex.agent.tool_response"] ?? source["gen_ai.tool.call.result"]
+      : source["gcp.vertex.agent.llm_response"] ?? source["gen_ai.output.messages"];
     const safeInput = nativeContent(input, true, config);
     const safeOutput = nativeContent(output, false, config);
     if (safeInput !== undefined) {
