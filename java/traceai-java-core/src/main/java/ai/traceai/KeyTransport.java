@@ -10,7 +10,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,6 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
  *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
  *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback.</li>
+ *   <li>OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS belong to the application's own OpenTelemetry exporters:
+ *       they are neither read nor sent.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
@@ -295,61 +296,6 @@ public final class KeyTransport {
     /** A 3xx answer to a key-carrying request is a refusal; nothing is sent to the redirect target. */
     public static void checkStatus(int status) {
         if (status >= 300 && status < 400) throw new Refused("the collector answered with a redirect");
-    }
-
-    /**
-     * Refuses a configuration whose ambient OTLP headers (OTEL_EXPORTER_OTLP_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS in
-     * {@code env}) name a Future AGI key header (X-Api-Key, X-Secret-Key: any case, trimmed, percent-decoded, in any comma-separated
-     * pair) or carry a Future AGI key value ({@code fiValues}, as written or percent-decoded). Another vendor's values and other
-     * credential variables are not judged. A variable that cannot be parsed fails closed only when {@code fiValues} is not empty.
-     * The message names no value.
-     */
-    public static void checkAmbientHeaders(Map<String, String> env, Collection<String> fiValues) {
-        if (env == null) return;
-        List<String> keys = new java.util.ArrayList<>();
-        if (fiValues != null) for (String value : fiValues) if (value != null && value.trim().length() >= 8) { keys.add(value); keys.add(value.trim()); }
-        boolean configured = fiValues != null && !fiValues.isEmpty();
-        for (String variable : new String[] {"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"}) {
-            String raw = env.get(variable);
-            if (raw == null || raw.isBlank()) continue;
-            boolean malformed = false;
-            for (String pair : raw.split(",", -1)) {
-                String trimmed = pair.trim();
-                int equals = trimmed.indexOf('=');
-                String name = equals < 0 ? "" : trimmed.substring(0, equals).trim();
-                String decoded = decode(name);
-                if (equals < 0 || name.isEmpty() || decoded == null) { malformed = true; continue; }
-                String lower = decoded.trim().toLowerCase(Locale.ROOT);
-                if (lower.equals("x-api-key") || lower.equals("x-secret-key") || name.toLowerCase(Locale.ROOT).equals("x-api-key") || name.toLowerCase(Locale.ROOT).equals("x-secret-key"))
-                    throw new Refused("ambient OTLP headers name a Future AGI key header");
-                if (decode(trimmed.substring(equals + 1).trim()) == null) malformed = true;
-            }
-            String whole = decodeLenient(raw);
-            for (String key : keys) {
-                if (raw.contains(key) || whole.contains(key)) throw new Refused("ambient OTLP headers carry a Future AGI key");
-            }
-            if (malformed && configured) throw new Refused("ambient OTLP headers cannot be read while Future AGI keys are configured");
-        }
-    }
-
-    /** Percent-decodes (UTF-8); null when an escape is malformed. */
-    private static String decode(String text) {
-        try { return java.net.URLDecoder.decode(text.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8); }
-        catch (IllegalArgumentException malformed) { return null; }
-    }
-
-    /** Percent-decodes what can be decoded and keeps a malformed escape as written. */
-    private static String decodeLenient(String text) {
-        String decoded = decode(text);
-        if (decoded != null) return decoded;
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '%' && i + 2 < text.length() + 0 && Character.digit(text.charAt(i + 1), 16) >= 0 && Character.digit(text.charAt(i + 2), 16) >= 0) {
-                out.append((char) Integer.parseInt(text.substring(i + 1, i + 3), 16)); i += 2;
-            } else out.append(c);
-        }
-        return out.toString();
     }
 
     /** Test hook: allows the one-per-process warning to be observed again. */

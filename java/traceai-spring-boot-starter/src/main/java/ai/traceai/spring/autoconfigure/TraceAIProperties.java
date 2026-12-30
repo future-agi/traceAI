@@ -38,7 +38,7 @@ public class TraceAIProperties {
     private boolean allowInsecureHttp = false;
 
     /**
-     * What a refused key transport (a target or ambient OTLP headers that may not receive the keys) does while the context starts:
+     * What a refused key transport (a target that may not receive the keys) does while the context starts:
      * true (the default) fails the startup with a value-free error, false logs one value-free warning and disables export. Either way
      * nothing is sent to a refused target.
      */
