@@ -22,7 +22,8 @@ on:
       - 'typescript/packages/traceai_pi_coding_agent/**'
       - 'typescript/packages/traceai_pi_plugin/**'
       - 'typescript/packages/traceai_vscode_extension/**'
-      # The plugins job also tests these; the agents CLI does not import them.
+      # The plugins job also tests or builds these; the agents CLI does not import them.
+      - 'typescript/packages/traceai_augment_plugin/**'
       - 'typescript/packages/traceai_devin_cascade/**'
       - 'typescript/packages/traceai_gemini_cli/**'
       - 'typescript/packages/traceai_kiro_plugin/**'
@@ -54,7 +55,8 @@ on:
       - 'typescript/packages/traceai_pi_coding_agent/**'
       - 'typescript/packages/traceai_pi_plugin/**'
       - 'typescript/packages/traceai_vscode_extension/**'
-      # The plugins job also tests these; the agents CLI does not import them.
+      # The plugins job also tests or builds these; the agents CLI does not import them.
+      - 'typescript/packages/traceai_augment_plugin/**'
       - 'typescript/packages/traceai_devin_cascade/**'
       - 'typescript/packages/traceai_gemini_cli/**'
       - 'typescript/packages/traceai_kiro_plugin/**'
