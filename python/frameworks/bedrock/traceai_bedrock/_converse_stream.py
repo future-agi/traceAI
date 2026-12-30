@@ -176,6 +176,10 @@ def _set_message_attributes(span: Span, prefix: str, message: dict[str, Any]) ->
 
     for key, value in _get_attributes_from_message_param(message):
         span.set_attribute(f"{prefix}.{key}", value)
+    _set_tool_call_attributes(span, prefix, message)
+
+
+def _set_tool_call_attributes(span: Span, prefix: str, message: dict[str, Any]) -> None:
     tool_index = 0
     for block in message.get("content", []):
         if not isinstance(block, dict) or not isinstance(tool := block.get("toolUse"), dict):

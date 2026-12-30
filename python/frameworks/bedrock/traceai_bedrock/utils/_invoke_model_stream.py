@@ -17,6 +17,7 @@ from fi_instrumentation.fi_types import (
 )
 from traceai_bedrock._proxy import _no_err
 from traceai_bedrock.utils import _EventStream, _finish
+from traceai_bedrock.utils._extract_invoke_model_attributes import split_request_body
 
 _AnyT = TypeVar("_AnyT")
 
@@ -55,10 +56,11 @@ class _InvokeModelStreamCallback:
         if isinstance(model := request.get("modelId"), str):
             self._attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] = model
         if (body := request.get("body")) is not None:
-            serialized = safe_json_dumps(body)
-            self._attributes[SpanAttributes.INPUT_VALUE] = serialized
+            self._attributes[SpanAttributes.INPUT_VALUE] = safe_json_dumps(body)
             self._attributes[SpanAttributes.INPUT_MIME_TYPE] = FiMimeTypeValues.JSON.value
-            self._attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS] = serialized
+            if isinstance(body, dict):
+                _, parameters = split_request_body(body)
+                self._attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS] = safe_json_dumps(parameters)
 
     def __call__(self, obj: _AnyT) -> _AnyT:
         if self._finished:

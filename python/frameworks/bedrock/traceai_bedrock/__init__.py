@@ -39,7 +39,7 @@ from fi_instrumentation import (
     get_attributes_from_context,
     safe_json_dumps,
 )
-from traceai_bedrock._converse_stream import _ConverseStream
+from traceai_bedrock._converse_stream import _ConverseStream, _set_tool_call_attributes
 from traceai_bedrock._rag_wrappers import (
     _retrieve_and_generate_wrapper,
     _retrieve_wrapper,
@@ -215,33 +215,39 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
 
                 # Set input attributes only when the request can be captured.
                 if isinstance(request_body, dict):
-                    if is_claude_message_api:
-                        anthropic_attributes.set_input_attributes(span, request_body, model_id)
-                    else:
-                        _extract_invoke_model_attributes.set_input_attributes(span, request_body)
+                    try:
+                        if is_claude_message_api:
+                            anthropic_attributes.set_input_attributes(span, request_body, model_id)
+                        else:
+                            _extract_invoke_model_attributes.set_input_attributes(span, request_body)
+                            if "embed" in model_id:
+                                span.set_attribute(
+                                    SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.EMBEDDING.value
+                                )
+                    except Exception as error:
+                        logger.warning("Could not record the InvokeModel request (%s)", type(error).__name__)
 
-                # Execute the model invocation with proper error handling
-                try:
-                    response = wrapped_client._unwrapped_invoke_model(*args, **kwargs)
-                except Exception as e:
-                    span.set_status(Status(StatusCode.ERROR))
-                    span.end()
-                    raise e
+                # The span records an exception that leaves this block and sets its status.
+                response = wrapped_client._unwrapped_invoke_model(*args, **kwargs)
 
                 # Process the streaming response body
                 response["body"] = BufferedStreamingBody(
                     response["body"]._raw_stream, response["body"]._content_length
                 )
-                response_body = json.loads(response.get("body").read())
+                raw_response_body = response["body"].read()
                 response["body"].reset()
 
-                # Set response attributes based on model type
-                if is_claude_message_api:
-                    anthropic_attributes.set_response_attributes(span, response_body)
-                else:
-                    _extract_invoke_model_attributes.set_response_attributes(
-                        span, kwargs, response_body, response
-                    )
+                # The call succeeded: an unexpected body must not turn it into an error.
+                try:
+                    response_body = json.loads(raw_response_body)
+                    if is_claude_message_api:
+                        anthropic_attributes.set_response_attributes(span, response_body)
+                    else:
+                        _extract_invoke_model_attributes.set_response_attributes(
+                            span, kwargs, response_body, response
+                        )
+                except Exception as error:
+                    logger.warning("Could not record the InvokeModel response (%s)", type(error).__name__)
                 span.set_attributes(dict(get_attributes_from_context()))
                 span.set_status(Status(StatusCode.OK))
                 return response  # type: ignore
@@ -249,6 +255,26 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
         return instrumented_response
 
     return _invocation_wrapper
+
+
+def _set_converse_input_attributes(span: trace_api.Span, request: Dict[str, Any]) -> None:
+    messages = []
+    if system_prompts := request.get("system"):
+        text = " ".join(prompt.get("text", "") for prompt in system_prompts)
+        messages.append({"role": "system", "content": [{"text": text}]})
+    messages.extend(request.get("messages", []))
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            # Only dictionaries supported for now
+            continue
+        prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{idx}"
+        for key, value in _get_attributes_from_message_param(msg):
+            _set_span_attribute(span, f"{prefix}.{key}", value)
+        _set_tool_call_attributes(span, prefix, msg)
+    if messages and isinstance(messages[-1], dict):
+        content = messages[-1].get("content") or []
+        prompt = "\n".join(block.get("text", "") for block in content).strip("\n")
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
 
 
 def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Callable[..., Any]]:
@@ -277,62 +303,29 @@ def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Ca
                         span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, invocation_parameters
                     )
 
-                aggregated_messages = []
-                if system_prompts := kwargs.get("system"):
-                    aggregated_messages.append(
-                        {
-                            "role": "system",
-                            "content": [
-                                {
-                                    "text": " ".join(
-                                        prompt.get("text", "") for prompt in system_prompts
-                                    )
-                                }
-                            ],
-                        }
-                    )
-
-                aggregated_messages.extend(kwargs.get("messages", []))
-                for idx, msg in enumerate(aggregated_messages):
-                    if not isinstance(msg, dict):
-                        # Only dictionaries supported for now
-                        continue
-                    for key, value in _get_attributes_from_message_param(msg):
-                        _set_span_attribute(
-                            span,
-                            f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{idx}.{key}",
-                            value,
-                        )
-                last_message = aggregated_messages[-1]
-                if isinstance(last_message, dict) and (
-                    request_msg_content := last_message.get("content")
-                ):
-                    request_msg_prompt = "\n".join(
-                        content_input.get("text", "")  # type: ignore
-                        for content_input in request_msg_content
-                    ).strip("\n")
-                    _set_span_attribute(span, SpanAttributes.INPUT_VALUE, request_msg_prompt)
-
                 try:
-                    response = wrapped_client._unwrapped_converse(*args, **kwargs)
-                except Exception as e:
-                    span.record_exception(e)
-                    raise e
+                    _set_converse_input_attributes(span, kwargs)
+                except Exception as error:
+                    # Invalid requests must still reach botocore's own validation.
+                    logger.warning("Could not record the Converse request (%s)", type(error).__name__)
+
+                # The span records an exception that leaves this block and sets its status.
+                response = wrapped_client._unwrapped_converse(*args, **kwargs)
 
                 if (
                     (response_message := response.get("output", {}).get("message"))
                     and (response_role := response_message.get("role"))
                     and (response_content := response_message.get("content", []))
                 ):
-                    # Currently only supports text-based data
                     response_text = "\n".join(
-                        content_input.get("text", "") for content_input in response_content
+                        text for content_input in response_content if (text := content_input.get("text"))
                     )
                     _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, response_text)
 
                     span_prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0"
                     _set_span_attribute(span, f"{span_prefix}.message.role", response_role)
                     _set_span_attribute(span, f"{span_prefix}.message.content", response_text)
+                    _set_tool_call_attributes(span, span_prefix, response_message)
 
                 if usage := response.get("usage"):
                     if input_token_count := usage.get("inputTokens"):
