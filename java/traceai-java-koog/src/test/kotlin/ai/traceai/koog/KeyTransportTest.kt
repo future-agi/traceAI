@@ -33,6 +33,19 @@ class KeyTransportTest {
     }
 
     @Test
+    fun `a host name with an underscore works and a user name is left out`() {
+        for ((address, endpoint) in listOf(
+            "http://otel_collector:4318" to "http://otel_collector:4318/tracer/v1/traces",
+            "http://name:password@collector:4318/base/" to "http://collector:4318/base/tracer/v1/traces",
+            "https://token@collector.example.com" to "https://collector.example.com/tracer/v1/traces",
+        )) {
+            val config = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to address, *keys))
+            assertEquals(endpoint, config.tracesEndpoint)
+            assertFalse(config.toString().contains("password") || config.toString().contains("token"))
+        }
+    }
+
+    @Test
     fun `loopback may use plaintext and Future AGI hosts always need https`() {
         for (url in listOf("http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000", "https://collector.example.com")) {
             FutureAgiTelemetry.Config(url, "k", "s", "p")
@@ -69,7 +82,8 @@ class KeyTransportTest {
     @Test
     fun `a successful export reaches only the approved collector`() {
         RecordingOtlpReceiver().use { receiver ->
-            val exporter = FutureAgiTelemetry.otlpExporter(FutureAgiTelemetry.Config(receiver.baseUrl, "k1234567", "s1234567", "p"))
+            val address = receiver.baseUrl.replace("http://", "http://john.doe:pass@")
+            val exporter = FutureAgiTelemetry.otlpExporter(FutureAgiTelemetry.Config(address, "k1234567", "s1234567", "p"))
             try {
                 assertTrue(exporter.export(listOf(span())).join(10, TimeUnit.SECONDS).isSuccess)
                 assertTrue(exporter.flush().join(10, TimeUnit.SECONDS).isSuccess)
@@ -82,6 +96,7 @@ class KeyTransportTest {
             assertEquals("k1234567", request.headers["x-api-key"])
             assertEquals("s1234567", request.headers["x-secret-key"])
             assertEquals("application/x-protobuf", request.headers["content-type"])
+            for (absent in listOf("upgrade", "http2-settings", "authorization")) assertFalse(absent in request.headers, absent)
         }
     }
 

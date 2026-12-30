@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** What the agent's exporter sends, and what it never sends, for each key-transport rule. */
 class KeyTransportAgentTest {
     final List<HttpServer> servers = new CopyOnWriteArrayList<>();
-    final List<String> keys = new CopyOnWriteArrayList<>();
+    final List<String> keys = new CopyOnWriteArrayList<>(), headers = new CopyOnWriteArrayList<>();
     String oldHost, oldPort, oldNonProxy;
     PrintStream originalErr; ByteArrayOutputStream err;
 
@@ -44,6 +44,7 @@ class KeyTransportAgentTest {
                 hits.incrementAndGet();
                 String key = exchange.getRequestHeaders().getFirst("X-Api-Key");
                 if (key != null) keys.add(key);
+                headers.add(exchange.getProtocol() + " " + exchange.getRequestHeaders().keySet().toString().toLowerCase(Locale.ROOT));
                 exchange.getRequestBody().readAllBytes();
                 if (location != null) exchange.getResponseHeaders().set("Location", location);
                 exchange.sendResponseHeaders(status, -1);
@@ -103,6 +104,16 @@ class KeyTransportAgentTest {
         assertTrue(exporter.export(spans()).isSuccess());
         assertEquals(2, hits.get());
         assertEquals(1, err.toString().lines().filter(line -> line.contains("without encryption")).count());
+    }
+
+    @Test void plaintextOffersNoProtocolUpgradeAndSendsNoUserInformation() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        for (String user : List.of("", "john.doe:pass@", "token@")) {
+            assertTrue(exporter(url(server("127.0.0.2", 200, null, hits)).replace("http://", "http://" + user), Map.of(), Map.of()).export(spans()).isSuccess(), user);
+            String seen = headers.get(headers.size() - 1);
+            assertTrue(seen.startsWith("HTTP/1.1") && !seen.contains("upgrade") && !seen.contains("http2-settings") && !seen.contains("authorization"), seen);
+        }
+        assertEquals(3, hits.get());
     }
 
     @Test void plaintextUsesTheProxyOfTheJvmExceptToLoopback() throws Exception {
