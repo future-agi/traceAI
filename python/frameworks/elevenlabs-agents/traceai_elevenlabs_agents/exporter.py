@@ -14,7 +14,7 @@ import urllib.request
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from ._http import open_url
+from ._http import describe_status, open_url
 
 
 class ExportError(Exception):
@@ -54,7 +54,8 @@ class OTLPJsonExporter:
                 raw = response.read()
                 status = response.status
         except urllib.error.HTTPError as error:
-            raise ExportError("collector returned HTTP {0}".format(error.code), error.code) from None
+            detail = describe_status(error.code, "FI_BASE_URL")
+            raise ExportError("collector returned {0}".format(detail), error.code) from None
         except (urllib.error.URLError, OSError) as error:
             reason = getattr(error, "reason", error)
             raise ExportError("collector unreachable ({0})".format(type(reason).__name__)) from None

@@ -18,7 +18,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NoOpTracer
 
 from ._exporter import GrafiExporter
-from ._session import SameHostSession
+from ._session import same_host_exporter
 
 __version__ = "0.1.0"  # x-release-please-version
 __all__ = ["GrafiExporter", "Handle", "configure", "create_tracer_provider"]
@@ -75,12 +75,12 @@ def create_tracer_provider(
     secret_key = secret_key or os.getenv("FI_SECRET_KEY")
     if not api_key or not secret_key:
         raise ValueError("Set both FI_API_KEY and FI_SECRET_KEY")
-    exporter = OTLPSpanExporter(
+    exporter = same_host_exporter(
+        OTLPSpanExporter,
         endpoint=base_url + "/tracer/v1/traces",
         headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key},
         compression=Compression.NoCompression,
         timeout=10,
-        session=SameHostSession(),
     )
     # Do not run environment/host/process resource detection.
     provider = TracerProvider(

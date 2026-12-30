@@ -77,7 +77,8 @@ class _ExportSession(requests.Session):
             response.close()
             raise requests.exceptions.RequestException(
                 "The trace endpoint answered with a redirect "
-                f"(HTTP {response.status_code}); it is not followed."
+                f"(HTTP {response.status_code}) that is not followed; "
+                "set the final URL as the endpoint."
             )
         return response
 

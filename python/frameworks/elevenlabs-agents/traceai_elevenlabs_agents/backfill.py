@@ -18,7 +18,7 @@ import urllib.request
 from typing import Any, Dict, Tuple
 from urllib.parse import quote, urlencode
 
-from ._http import open_url
+from ._http import describe_status, open_url
 from .forwarder import Forwarder
 
 GET_PATH = "/v1/convai/conversations/{conversation_id}"
@@ -36,10 +36,11 @@ def fetch_conversation(conversation_id: str, api_key: str, base_url: str, timeou
     )
     request = urllib.request.Request(url, headers={"xi-api-key": api_key, "Accept": "application/json"})
     try:
-        with open_url(request, timeout=timeout) as response:
+        with open_url(request, timeout=timeout, same_host_redirects=True) as response:
             body = response.read()
     except urllib.error.HTTPError as error:
-        raise BackfillError("ElevenLabs returned HTTP {0}".format(error.code)) from None
+        detail = describe_status(error.code, "FI_ELEVENLABS_API_BASE_URL")
+        raise BackfillError("ElevenLabs returned {0}".format(detail)) from None
     except (urllib.error.URLError, OSError) as error:
         raise BackfillError("ElevenLabs unreachable ({0})".format(type(getattr(error, "reason", error)).__name__)) from None
     try:

@@ -16,6 +16,7 @@ dependencies = [
   "temporalio[opentelemetry]>=1.34,<1.39",
   "opentelemetry-sdk>=1.39,<2",
   "opentelemetry-exporter-otlp-proto-http>=1.39,<2",
+  "requests>=2.7,<3",
   "typing-extensions>=4.5,<5",
 ]
 
