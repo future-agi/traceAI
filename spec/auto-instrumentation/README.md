@@ -542,7 +542,7 @@ initialization. Every exported string replaces registered values longest first. 
 register extra credentials through the core API, never per-trace credential inheritance.
 Name-based redaction itself has no eight-character minimum.
 In the name of an environment variable a vocabulary word (`pwd`, `pass`, `pin`, ...) counts only
-as the last word, and a `*PWD` variable that holds an absolute path is a folder, not a secret.
+as the last word, and never when the value is a path: `PWD` holds a folder, not a secret.
 `environment-variables.json` lists the cases the agents test.
 
 ### Escaped spellings (`credentials.source_ownership.escaped_spellings`)

@@ -103,7 +103,7 @@ _URL_START = re.compile(r"(?:https?://|[/?])", re.I)
 _SCHEME = re.compile(r"https?://", re.I)
 _PARTS = re.compile(r"[.\[\]]+")
 _URL_SAFE = str.maketrans("-_", "+/")
-_ABSOLUTE_PATH = re.compile(r"[\\/]|[A-Za-z]:[\\/]")
+_PATH_START = re.compile(r"[\\/~.]|[A-Za-z]:[\\/]")
 # For JSON-like text that does not parse.
 _SPACE = re.compile(r"[ \t\r\n]*")
 _STRUCTURE = re.compile(r"[\"'{}\[\]]")
@@ -1439,9 +1439,9 @@ class _Catalog:
     def secret_variable(self, name: str, value: str) -> bool:
         """Whether the value of an environment variable is a secret.
 
-        A vocabulary word (``pwd``, ``pass``, ``pin``, ...) counts only as the last word of the name: ``DB_PASS`` and
-        ``MYSQL_PWD`` hold a secret, ``PASS_DIR`` and ``SINGLE_PASS_MODE`` do not. ``PWD`` is also the name every shell
-        gives the current folder, so a ``*PWD`` variable with an absolute path is a folder, not a secret.
+        A vocabulary word (``pwd``, ``pass``, ``pin``, ...) counts only as the last word of the name, and never for a
+        path: ``DB_PASS`` and ``MYSQL_PWD`` hold a secret, ``SINGLE_PASS_MODE`` does not, and ``PWD`` is the name every
+        shell gives the current folder.
         """
         if not self.credential_name(name):
             return False
@@ -1449,8 +1449,7 @@ class _Catalog:
         if any(pattern in folded for pattern in self.patterns):
             return True
         last = (re.findall(r"[^\W_]+", name) or [""])[-1]
-        folder = last.lower().endswith("pwd") and _ABSOLUTE_PATH.match(value) is not None
-        return self.vocabulary(last) and not folder
+        return self.vocabulary(last) and not _PATH_START.match(value)
 
     # Media -------------------------------------------------------------------------------------
 

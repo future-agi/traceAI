@@ -8,7 +8,7 @@
     {"name": "AWS_SECRET_ACCESS_KEY", "value": "/synthetic/base64/secret+value"},
     {"name": "KEYSTORE_PWD", "value": "/synthetic/keystore/value"},
     {"name": "DB_PASS", "value": "synthetic-db-pass", "vocabulary": true},
-    {"name": "SMTP_PASS", "value": "/synthetic-smtp-pass", "vocabulary": true},
+    {"name": "SMTP_PASS", "value": "synthetic-smtp-pass", "vocabulary": true},
     {"name": "MYSQL_PWD", "value": "synthetic-mysql-pwd", "vocabulary": true},
     {"name": "SIGNING_PASSPHRASE", "value": "synthetic passphrase", "vocabulary": true},
     {"name": "APP_PIN", "value": "81973264", "vocabulary": true}
@@ -20,7 +20,9 @@
     {"name": "OLDPWD", "value": "/home/me/my-app"},
     {"name": "INIT_CWD", "value": "/home/me/my-app"},
     {"name": "PROJECT_PWD", "value": "/home/me/my-project"},
+    {"name": "PROJECT_PWD", "value": "~/my-project"},
     {"name": "PASS_DIR", "value": "/srv/passwords"},
+    {"name": "GAME_PASS", "value": "./passes/season.txt"},
     {"name": "SINGLE_PASS_MODE", "value": "streaming"},
     {"name": "PIN_MEMORY_DEVICE", "value": "accelerator"},
     {"name": "HOME", "value": "/home/me"}
