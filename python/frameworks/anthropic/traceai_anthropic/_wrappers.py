@@ -984,7 +984,8 @@ def _get_output_messages(response: Any) -> Any:
 
 def _validate_invocation_parameter(parameter: Any) -> bool:
     """
-    Validates the invocation parameters.
+    Validates the invocation parameters. The system prompt is content, not a parameter:
+    it is recorded with the prompts, where the input hide settings apply.
     """
     valid_params = (
         "max_tokens",
@@ -993,7 +994,6 @@ def _validate_invocation_parameter(parameter: Any) -> bool:
         "metadata",
         "stop_sequences",
         "stream",
-        "system",
         "temperature",
         "tool_choice",
         "tools",
