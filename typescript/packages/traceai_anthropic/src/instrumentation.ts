@@ -77,6 +77,16 @@ function getExecContext(span: Span) {
   return execContext;
 }
 
+/** Builds span attributes. A request in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/anthropic: could not record part of a call", error);
+    return {};
+  }
+}
+
 /** The cloud-hosted Anthropic clients share the base SDK's Messages class. */
 const PROVIDER_BEDROCK = "aws.bedrock";
 const PROVIDER_VERTEX = "gcp.vertex_ai";
@@ -566,6 +576,8 @@ export class AnthropicInstrumentation extends InstrumentationBase{
             return originalCreate.apply(this, args);
           }
           const params = args[0] as Anthropic.MessageCreateParams;
+          // The SDK reports a missing request itself.
+          if (!params) return originalCreate.apply(this, args);
           // Read before the call: a hosted client rewrites the shared request body (model, stream) while building the request.
           const streaming = params.stream === true;
           const { messages: _messages, system: _system, tools: _tools, ...invocationParameters } = params;
@@ -579,7 +591,7 @@ export class AnthropicInstrumentation extends InstrumentationBase{
               [SemanticConventions.LLM_PROVIDER]: provider,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: safelyJSONStringify(invocationParameters) ?? "",
-              ...getAnthropicInputMessagesAttributes(params),
+              ...readAttributes(() => getAnthropicInputMessagesAttributes(params)),
               ...getAnthropicToolsAttributes(params),
               // The raw request is not recorded while any hide setting is on.
               ...(privacy.hidesAny ? {} : { [SemanticConventions.RAW_INPUT]: safelyJSONStringify(params) ?? "" }),

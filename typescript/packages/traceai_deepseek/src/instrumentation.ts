@@ -150,7 +150,7 @@ export class DeepSeekInstrumentation extends InstrumentationBase {
 
   private createChatCompletionWrapper(instrumentation: DeepSeekInstrumentation) {
     return (original: Create): Create => function (this: unknown, ...args: unknown[]) {
-      if (!instrumentation.isDeepSeekRequest(this) || isTracingSuppressed(context.active())) {
+      if (!args[0] || !instrumentation.isDeepSeekRequest(this) || isTracingSuppressed(context.active())) {
         return original.apply(this, args);
       }
       const body = args[0] as ChatCompletionRequest;
@@ -271,13 +271,13 @@ function outputAttributes(response: ChatCompletion, hideOutput: boolean): Attrib
   return {
     [S.GEN_AI_RESPONSE_MODEL]: response.model,
     [S.GEN_AI_RESPONSE_ID]: response.id,
-    [S.GEN_AI_RESPONSE_FINISH_REASONS]: json(response.choices.map(c => c.finish_reason).filter(Boolean)),
+    [S.GEN_AI_RESPONSE_FINISH_REASONS]: json(response.choices.map(c => c?.finish_reason).filter(Boolean)),
     ...usageAttributes(response),
     ...(!hideOutput ? {
       [S.OUTPUT_VALUE]: json(response),
       [S.OUTPUT_MIME_TYPE]: MimeType.JSON,
       [S.RAW_OUTPUT]: json(response),
-      [S.LLM_OUTPUT_MESSAGES]: json(response.choices.map(c => c.message)),
+      [S.LLM_OUTPUT_MESSAGES]: json(response.choices.map(c => c?.message)),
       "deepseek.reasoning_content": response.choices[0]?.message?.reasoning_content,
     } : {}),
   };

@@ -268,7 +268,7 @@ export class GroqInstrumentation extends InstrumentationBase {
 
 function getLLMInputMessagesAttributes(body: GroqChatCompletionCreateParams): Attributes {
   if (!Array.isArray(body.messages)) return {};
-  const serialized = body.messages.map(message => {
+  const serialized = body.messages.filter(Boolean).map(message => {
     const obj: Record<string, unknown> = { role: message.role };
     if (message.content) obj.content = message.content;
     if (message.tool_call_id) obj.tool_call_id = message.tool_call_id;

@@ -93,7 +93,8 @@ function usageAttributes(usage?: Usage): Attributes {
 }
 
 function completionAttributes(result: Completion): Attributes {
-  const choices = [...result.choices].sort((a, b) => a.index - b.index);
+  // An answer without choices is recorded as it came; it never fails the call.
+  const choices = (Array.isArray(result.choices) ? result.choices : []).filter(Boolean).sort((a, b) => a.index - b.index);
   return {
     [S.OUTPUT_VALUE]: safelyJSONStringify(result) ?? undefined,
     [S.OUTPUT_MIME_TYPE]: MimeType.JSON,
@@ -124,6 +125,7 @@ class Accumulator {
     this.model = chunk.model ?? this.model;
     this.usage = mergeUsage(this.usage, responseUsage(chunk));
     for (const choice of chunk.choices ?? []) {
+      if (!choice) continue;
       let acc = this.choices.get(choice.index);
       if (!acc) {
         acc = { message: { role: "assistant", content: "" }, tools: new Map() };
@@ -195,6 +197,11 @@ export function observeResponse<T>(
       return result;
     }
     const completion = result as Result;
+    // An empty or plain text body.
+    if (completion === null || typeof completion !== "object") {
+      end({ [S.OUTPUT_VALUE]: safelyJSONStringify(completion) ?? undefined });
+      return result;
+    }
     if (observed.has(completion)) return observed.get(completion)!;
     if (Symbol.asyncIterator in completion) {
       const stream = observeStream(completion, execContext, end) as T;

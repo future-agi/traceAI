@@ -271,6 +271,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
         }
       }
       for (const choice of chunk.choices ?? []) {
+        if (!choice) continue;
         const index = choice.index ?? 0;
         if (!choices.has(index) && choices.size >= 16) continue;
         const state = choices.get(index) ?? { index, message: { role: 'assistant', content: '' } };

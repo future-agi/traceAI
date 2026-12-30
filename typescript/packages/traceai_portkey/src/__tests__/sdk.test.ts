@@ -55,6 +55,15 @@ describe.each(sdks)('real portkey-ai %s', (_version, sdk) => {
     expect(JSON.stringify(span.attributes)).not.toContain('private-header-value');
   });
 
+  it('delivers a stream with an empty choice completely', async () => {
+    const part = (content: string) => ({ id: 'chat-synthetic', model: 'synthetic-model', choices: [{ index: 0, delta: { content } }] });
+    stream([part('hel'), { ...part(''), choices: [null] }, part('lo')]);
+    let received = 0;
+    for await (const _ of await client().chat.completions.create({ ...request, stream: true }) as any) received++;
+    expect(received).toBe(3);
+    expect(exporter.getFinishedSpans()[0].attributes[S.OUTPUT_VALUE]).toBe('hello');
+  });
+
   it('traces text completions and embeddings without exporting vectors', async () => {
     const c = client();
     respond({ ...reply, choices: [{ text: 'completed', finish_reason: 'stop' }] });
