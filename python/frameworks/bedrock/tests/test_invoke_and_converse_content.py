@@ -237,6 +237,65 @@ def test_a_long_claude_conversation_keeps_its_start_model_tokens_and_answer(trac
     assert only_span(exporter).dropped_attributes == 0
 
 
+@pytest.mark.parametrize("answer_calls", [7, 8, 10])
+@pytest.mark.parametrize("history_calls", [1, 3, 8])
+@pytest.mark.parametrize("api", ["converse", "converse_stream", "claude"])
+def test_an_answer_with_many_tool_calls_pushes_nothing_out(traced, monkeypatch, api, history_calls, answer_calls):
+    client, exporter = traced()
+    usage = {"inputTokens": 11, "outputTokens": 22, "totalTokens": 33}
+    names = [f"a{index}" for index in range(answer_calls)]
+    if api == "claude":
+        use = lambda call: {"type": "tool_use", "id": call, "name": "lookup", "input": {"city": "Oslo"}}  # noqa: E731
+        result = lambda call: {"type": "tool_result", "tool_use_id": call, "content": "sunny"}  # noqa: E731
+        body = json.dumps({
+            "role": "assistant", "content": [{"type": "text", "text": ANSWER}, *map(use, names)],
+            "usage": {"input_tokens": 11, "output_tokens": 22},
+        }).encode()
+    else:
+        use = lambda call: {"toolUse": {"toolUseId": call, "name": "lookup", "input": {"city": "Oslo"}}}  # noqa: E731
+        result = lambda call: {"toolResult": {"toolUseId": call, "content": [{"text": "sunny"}]}}  # noqa: E731
+        content = [{"text": ANSWER}, *map(use, names)]
+        response = {"output": {"message": {"role": "assistant", "content": content}}, "usage": usage}
+        events = [{"messageStart": {"role": "assistant"}}, {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": ANSWER}}}]
+        for index, call in enumerate(names, 1):
+            start = {"toolUse": {"toolUseId": call, "name": "lookup"}}
+            events.append({"contentBlockStart": {"contentBlockIndex": index, "start": start}})
+            events.append({"contentBlockDelta": {"contentBlockIndex": index, "delta": {"toolUse": {"input": "{}"}}}})
+        events += [{"messageStop": {"stopReason": "tool_use"}}, {"metadata": {"usage": usage}}]
+
+    def answer(operation, parameters):
+        if api == "claude":
+            return {"body": StreamingBody(io.BytesIO(body), len(body)), "ResponseMetadata": {}}
+        return {"stream": iter(events)} if api == "converse_stream" else response
+
+    monkeypatch.setattr(client, "_make_api_call", answer)
+    recorded_calls = set()
+    for turns in range(answer_calls % 3, 41, 3):
+        exporter.clear()
+        messages = long_conversation(use, result, turns, history_calls)
+        if api == "claude":
+            request = json.dumps({"messages": messages, "max_tokens": 7})
+            client.invoke_model(modelId="anthropic.claude-3-haiku-20240307-v1:0", body=request)
+            assert_request_is_identified(exporter, "claude-3-haiku-20240307-v1:0", provider="anthropic")
+            assert_answer_and_start_are_there(exporter, [PROMPT, "checking"])
+        else:
+            request = dict(modelId="m", messages=messages, system=[{"text": "synthetic system"}], inferenceConfig={"maxTokens": 7})
+            list((client.converse(**request) if api == "converse" else client.converse_stream(**request)["stream"]))
+            assert_request_is_identified(exporter, "m")
+            assert_answer_and_start_are_there(exporter, ["synthetic system", PROMPT])
+        span = only_span(exporter)
+        assert span.dropped_attributes == 0
+        calls = [key.rsplit(".tool_call.", 1) for key in span.attributes
+                 if key.startswith(SpanAttributes.GEN_AI_OUTPUT_MESSAGES) and ".tool_call." in key]
+        # A tool call is there whole or not at all.
+        assert all([name for name, _ in calls].count(name) == 3 for name, _ in calls)
+        recorded_calls.add(len(calls) // 3)
+    # A short conversation leaves room for all of them, a long one for the first few.
+    # The output value of a Claude answer is the whole response, with every call.
+    assert max(recorded_calls) == answer_calls or history_calls == 8
+    assert min(recorded_calls) >= (4 if api == "claude" else 5)
+
+
 def test_a_short_conversation_keeps_every_tool_call(traced):
     client, exporter = traced()
     messages = long_conversation(

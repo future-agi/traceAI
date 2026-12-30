@@ -33,7 +33,7 @@ from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     SpanAttributes,
 )
-from traceai_bedrock.utils._long_conversation import set_request_attributes
+from traceai_bedrock.utils._long_conversation import set_answer_attributes, set_request_attributes
 
 
 def _get_input_messages(content: Any) -> List[Message]:
@@ -310,7 +310,17 @@ def set_response_attributes(span: Span, response_body: Dict[str, Any]) -> None:
         span: The OpenTelemetry span to set attributes on
         response_body: The complete response body from the Anthropic model
     """
-    span.set_attributes(get_llm_output_attributes(response_body))
+    message_prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}."
+    summary: Dict[str, Any] = {}
+    messages: Dict[str, Dict[str, Any]] = {}
+    for key, value in get_llm_output_attributes(response_body).items():
+        if key.startswith(message_prefix):
+            # One message for each text or tool call of the answer.
+            messages.setdefault(key[len(message_prefix):].split(".", 1)[0], {})[key] = value
+        else:
+            summary[key] = value
+    span.set_attributes(summary)
+    set_answer_attributes(span, messages.values())
 
 
 # Token count attribute constants for convenience

@@ -39,7 +39,7 @@ from fi_instrumentation import (
     get_attributes_from_context,
     safe_json_dumps,
 )
-from traceai_bedrock._converse_stream import _ConverseStream, set_converse_request, tool_call_attributes
+from traceai_bedrock._converse_stream import _ConverseStream, set_converse_request, tool_calls
 from traceai_bedrock._rag_wrappers import (
     _retrieve_and_generate_wrapper,
     _retrieve_wrapper,
@@ -51,6 +51,7 @@ from traceai_bedrock._wrappers import (
 )
 from traceai_bedrock.package import _instruments
 from traceai_bedrock.utils import _extract_invoke_model_attributes
+from traceai_bedrock.utils._long_conversation import set_answer_attributes
 from traceai_bedrock.utils.anthropic import (
     _attributes as anthropic_attributes,
 )
@@ -286,8 +287,7 @@ def _set_converse_response_attributes(span: trace_api.Span, response: Dict[str, 
         prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.0"
         _set_span_attribute(span, f"{prefix}.message.role", role)
         _set_span_attribute(span, f"{prefix}.message.content", text)
-        for key, value in tool_call_attributes(prefix, message):
-            _set_span_attribute(span, key, value)
+        set_answer_attributes(span, tool_calls(prefix, message))
 
 
 def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Callable[..., Any]]:

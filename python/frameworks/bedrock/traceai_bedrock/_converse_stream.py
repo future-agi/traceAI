@@ -19,7 +19,7 @@ from fi_instrumentation.fi_types import (
     ToolCallAttributes,
 )
 from traceai_bedrock.utils import _EventStream, _use_span
-from traceai_bedrock.utils._long_conversation import set_request_attributes
+from traceai_bedrock.utils._long_conversation import set_answer_attributes, set_request_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -151,8 +151,9 @@ class _ConverseStreamCallback:
                 text = "\n".join(texts)
                 self._span.set_attribute(SpanAttributes.OUTPUT_VALUE, text)
                 self._span.set_attribute(f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}", text)
-            for key, value in message_attributes(prefix, message):
-                self._span.set_attribute(key, value)
+            content = content_attributes(prefix, message)
+            set_answer_attributes(self._span, ({key: value} for key, value in content))
+            set_answer_attributes(self._span, tool_calls(prefix, message))
         except Exception:
             logger.warning("Could not extract ConverseStream output attributes")
         try:
@@ -172,22 +173,29 @@ class _ConverseStreamCallback:
 
 
 def message_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    yield from content_attributes(prefix, message)
+    for tool_call in tool_calls(prefix, message):
+        yield from tool_call.items()
+
+
+def content_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     # Reuse the Converse text/image schema. Import lazily because __init__ installs
     # this wrapper before defining its existing message helpers.
     from traceai_bedrock import _get_attributes_from_message_param
 
     for key, value in _get_attributes_from_message_param(message):
         yield f"{prefix}.{key}", value
-    yield from tool_call_attributes(prefix, message)
 
 
-def tool_call_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+def tool_calls(prefix: str, message: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The attributes of each tool call of the message."""
     tool_index = 0
     for block in message.get("content", []):
         if not isinstance(block, dict) or not isinstance(tool := block.get("toolUse"), dict):
             continue
         tool_prefix = f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{tool_index}"
         tool_index += 1
+        attributes = {}
         for field, attribute in (
             ("toolUseId", ToolCallAttributes.TOOL_CALL_ID),
             ("name", ToolCallAttributes.TOOL_CALL_FUNCTION_NAME),
@@ -196,7 +204,8 @@ def tool_call_attributes(prefix: str, message: dict[str, Any]) -> Iterator[tuple
             if (value := tool.get(field)) is not None:
                 if field == "input" and not isinstance(value, str):
                     value = safe_json_dumps(value)
-                yield f"{tool_prefix}.{attribute}", value
+                attributes[f"{tool_prefix}.{attribute}"] = value
+        yield attributes
 
 
 def _set_request_attributes(span: Span, request: dict[str, Any]) -> None:
