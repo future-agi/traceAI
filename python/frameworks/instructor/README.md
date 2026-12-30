@@ -53,7 +53,7 @@ Open the **Instructor** project in Future AGI. Each extraction is a `CHAIN` span
 - Legacy `instructor.patch(client=...)` and `instructor.patch(create=...)`, including generated v2 callables. Instrument before constructing patched clients. Client construction does not emit spans or serialize SDK clients.
 - Cache hits still emit request spans without inventing provider usage. Provider spans and extraction usage describe the same tokens; do not sum both levels.
 - Where per-call hooks are supported, attempt and validation-error counts are recorded without registering listeners on shared clients. Existing application hooks keep running.
-- Lazy streams finish on exhaustion, error, or explicit `close()` / `aclose()`. Consume or close them before flushing. Their output is the last parsed item, with `instructor.stream.chunks` recording the item count; telemetry does not accumulate the stream.
+- Lazy streams are the Python generators that Instructor returns. Their spans finish on exhaustion, error, `close()` / `aclose()`, or when Python cleans up a dropped stream. Consume or close them before flushing. The span of a stream that was left early has `instructor.stream.closed_early`. Their output is the last parsed item, with `instructor.stream.chunks` recording the item count; telemetry does not accumulate the stream.
 
 The SDK's own return values and exceptions are preserved. Partial streaming needs Instructor 1.3.5 or later: earlier releases raise an error of their own with this package's required Pydantic version. An application's own hooks keep running in every release; Instructor 1.6.0 to 1.7.2 cannot combine hooks, so a call to a patched function with its own `hooks` has no attempt count there. Eager SDK results remain eager.
 
