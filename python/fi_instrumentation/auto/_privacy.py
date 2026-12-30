@@ -103,7 +103,18 @@ _URL_START = re.compile(r"(?:https?://|[/?])", re.I)
 _SCHEME = re.compile(r"https?://", re.I)
 _PARTS = re.compile(r"[.\[\]]+")
 _URL_SAFE = str.maketrans("-_", "+/")
+# Environment variables that hold no secret although their name has a credential word.
 _ABSOLUTE_PATH = re.compile(r"[\\/]|[A-Za-z]:[\\/]")
+# A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query.
+_PLAIN_VALUE = re.compile(
+    r"production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::[0-9]+)?"
+    r"|https?://[^\s/\\?#@]+/?", re.I)
+# A variable that names a file or folder, when it holds an absolute path: SSH_AUTH_SOCK, SSL_KEY_FILE.
+_PLACE_NAME = re.compile(
+    r"(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)\Z", re.I)
+# Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret).
+_ORDINARY_WORD = re.compile(
+    r"(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])", re.I)
 # For JSON-like text that does not parse.
 _SPACE = re.compile(r"[ \t\r\n]*")
 _STRUCTURE = re.compile(r"[\"'{}\[\]]")
@@ -1443,6 +1454,9 @@ class _Catalog:
         ``MYSQL_PWD`` hold a secret, ``PASS_DIR`` and ``SINGLE_PASS_MODE`` do not. ``PWD`` is also the name every shell
         gives the current folder, so a ``*PWD`` variable with an absolute path is a folder, not a secret.
         """
+        if _PLAIN_VALUE.fullmatch(value) or (_PLACE_NAME.search(name) and _ABSOLUTE_PATH.match(value)):
+            return False
+        name = _ORDINARY_WORD.sub("", name)
         if not self.credential_name(name):
             return False
         folded = self.normalize(name)

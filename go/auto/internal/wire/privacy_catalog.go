@@ -417,7 +417,18 @@ func CredentialAttributeKey(name string) bool {
 	return credentialNameRule(name)
 }
 
-var absolutePath = regexp.MustCompile(`^(?:[\\/]|[A-Za-z]:[\\/])`)
+var (
+	absolutePath = regexp.MustCompile(`^(?:[\\/]|[A-Za-z]:[\\/])`)
+	// A setting, whatever its name: a switch, the kind of environment, this
+	// machine, or a web address without user, path and query.
+	plainValue = regexp.MustCompile(`(?i)^(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?://[^\s/\\?#@]+/?)$`)
+	// A variable that names a file or folder, when it holds an absolute path:
+	// SSH_AUTH_SOCK, SSL_KEY_FILE.
+	placeName = regexp.MustCompile(`(?i)(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$`)
+	// Ordinary words with a credential pattern in them; the rest of the name
+	// decides (MONKEY_API_KEY is a secret).
+	ordinaryWord = regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)($|[^a-z0-9])`)
+)
 
 // SecretVariable reports whether the value of an environment variable is a
 // secret. A vocabulary word (pwd, pass, pin, ...) counts only as the last word
@@ -425,6 +436,10 @@ var absolutePath = regexp.MustCompile(`^(?:[\\/]|[A-Za-z]:[\\/])`)
 // SINGLE_PASS_MODE do not. PWD is also the name every shell gives the current
 // folder, so a *PWD variable with an absolute path is a folder, not a secret.
 func SecretVariable(name, value string) bool {
+	if plainValue.MatchString(value) || placeName.MatchString(name) && absolutePath.MatchString(value) {
+		return false
+	}
+	name = ordinaryWord.ReplaceAllString(name, "$1$2")
 	if !CredentialAttributeKey(name) {
 		return false
 	}

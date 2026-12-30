@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text.RegularExpressions;
 
 namespace TraceAI.AutoInstrumentation;
 
@@ -31,8 +32,7 @@ internal static class KnownSecrets
                 {
                     State[5]=true;
                     foreach(DictionaryEntry pair in Environment.GetEnvironmentVariables())
-                        if(pair.Key is string name && pair.Value is string value &&
-                            new[] { "KEY","TOKEN","SECRET","PASSWORD","PASSWD","CREDENTIAL","AUTH" }.Any(part=>name.Contains(part,StringComparison.OrdinalIgnoreCase)))
+                        if(pair.Key is string name && pair.Value is string value && SecretVariable(name,value))
                         {
                             // A value this long is not matched within budget. Skip it with a warning
                             // that names the variable, never its value, rather than hiding all content.
@@ -44,6 +44,19 @@ internal static class KnownSecrets
             }
         }
         catch { FailClosed(); }
+    }
+    private const RegexOptions IgnoreCase=RegexOptions.IgnoreCase|RegexOptions.CultureInvariant;
+    // Whether the value of an environment variable is a secret: its name has a credential word, and the value is not a setting.
+    internal static bool SecretVariable(string name,string value)
+    {
+        // A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query.
+        if(Regex.IsMatch(value,@"\A(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::[0-9]+)?|https?://[^\s/\\?#@]+/?)\z",IgnoreCase)) return false;
+        // A variable that names a file or folder, when it holds an absolute path: SSH_AUTH_SOCK, SSL_KEY_FILE.
+        if(Regex.IsMatch(name,@"(?:_(?:sock|socket|file|dir|directory|folder)|\Agoogle_application_credentials)\z",IgnoreCase)
+            && Regex.IsMatch(value,@"\A(?:[\\/]|[A-Za-z]:[\\/])")) return false;
+        // Ordinary words with a credential word in them; the rest of the name decides (MONKEY_API_KEY is a secret).
+        name=Regex.Replace(name,"(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])","",IgnoreCase);
+        return new[] { "KEY","TOKEN","SECRET","PASSWORD","PASSWD","CREDENTIAL","AUTH" }.Any(part=>name.Contains(part,StringComparison.OrdinalIgnoreCase));
     }
     internal static void Register(string? value)
     {

@@ -543,6 +543,9 @@ register extra credentials through the core API, never per-trace credential inhe
 Name-based redaction itself has no eight-character minimum.
 In the name of an environment variable a vocabulary word (`pwd`, `pass`, `pin`, ...) counts only
 as the last word, and a `*PWD` variable that holds an absolute path is a folder, not a secret.
+Neither is a variable that names a file or folder and holds an absolute path (`SSH_AUTH_SOCK`),
+one whose name has a pattern only inside an ordinary word (`KEYBOARD`, `GIT_AUTHOR_NAME`), or a
+value that is a setting, whatever the name (`production`, `localhost`, `https://shop.example.com`).
 `environment-variables.json` lists the cases the agents test.
 
 ### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
