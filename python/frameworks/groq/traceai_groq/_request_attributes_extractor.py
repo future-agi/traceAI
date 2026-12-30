@@ -80,6 +80,7 @@ class _RequestAttributesExtractor:
         request_parameters: Mapping[str, Any],
     ) -> Iterator[Tuple[str, AttributeValue]]:
         yield SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.LLM.value
+        yield SpanAttributes.GEN_AI_PROVIDER_NAME, "groq"
         inference_parameters = _get_inference_parameters(request_parameters)
         if model := inference_parameters.get("model"):
             yield SpanAttributes.GEN_AI_REQUEST_MODEL, model

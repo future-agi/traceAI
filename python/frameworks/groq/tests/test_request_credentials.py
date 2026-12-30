@@ -156,6 +156,7 @@ class RequestCredentialTests(unittest.TestCase):
         self.assertEqual(parameters, _expected_parameters(request["stream"]))
         self.assertEqual(json.loads(attributes[SpanAttributes.INPUT_VALUE]), request["messages"])
         self.assertEqual(attributes[SpanAttributes.GEN_AI_REQUEST_MODEL], "fake-model")
+        self.assertEqual(attributes[SpanAttributes.GEN_AI_PROVIDER_NAME], "groq")
         self.assertEqual(span.status.status_code, StatusCode.ERROR if error else StatusCode.OK)
         for event in span.events:
             self.assert_no_credentials(dict(event.attributes))
