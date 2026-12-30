@@ -17,6 +17,7 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
 from ._agent_wrapper import (
     _active_operation,
+    _infer_agent_name,
     _OperationUsage,
     _owns_iter,
     _record_output_value,
@@ -286,6 +287,9 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         @functools.wraps(original_method)
         @asynccontextmanager
         async def wrapper(self, *args, **kwargs):
+            # asynccontextmanager adds one frame between this one and the caller.
+            frame = getattr(inspect.currentframe(), "f_back", None)
+            kwargs = _infer_agent_name(self, kwargs, original_method, frame)
             attributes = _stream_attributes(self, args, kwargs)
             start_time = time.time()
 
@@ -336,6 +340,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         # Native factories above never become coroutines.
         @functools.wraps(original_method)
         async def coroutine_wrapper(self, *args, **kwargs):
+            kwargs = _infer_agent_name(self, kwargs, original_method, inspect.currentframe())
             attributes = _stream_attributes(self, args, kwargs)
             start_time = time.time()
             span = tracer.start_span(
