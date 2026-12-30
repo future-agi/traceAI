@@ -130,6 +130,10 @@ export interface OptionsLike {
   /** Resume the transcript only up to this message uuid (sdk.d.ts:2101). */
   resumeSessionAt?: string;
   sessionId?: string;
+  /** Sessions kept outside this machine; the CLI then resumes from a copy. */
+  sessionStore?: unknown;
+  /** Further CLI flags, without the leading `--`. */
+  extraArgs?: Record<string, string | null>;
   mcpServers?: Record<string, unknown>;
   /** The CLI's working directory; rewritten to `[cwd]` in exported content. */
   cwd?: string;

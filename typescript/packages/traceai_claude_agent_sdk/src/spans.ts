@@ -37,6 +37,7 @@ import {
   parseMcpToolName,
 } from "./attributes";
 import { ScrubContext, defaultScrubContext, scrubContent, scrubErrorText } from "./scrub";
+import { NOTHING_USED, SessionStart, USAGE_FIELDS, UsageTotals, cumulativeUsage } from "./sessionStart";
 import {
   AbortSignalLike,
   AssistantMessageLike,
@@ -139,65 +140,6 @@ interface ScopeState {
   currentTurn?: TurnState;
   turnCount: number;
   nextTurnStartMs?: number;
-}
-
-/**
- * Running totals a result message carries for its session: `total_cost_usd`
- * and `modelUsage` summed over models (sdk.d.ts:5679, 5687). A field is absent
- * when the result did not carry it.
- */
-export interface UsageTotals {
-  costUsd?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-}
-
-const USAGE_FIELDS = ["costUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"] as const;
-
-/**
- * Process-local map of session id -> the last running totals seen for it, so a
- * resumed, continued or forked session promotes only its new spend. Bounded
- * LRU: the oldest session is dropped past `capacity`.
- */
-export class SessionUsageStore {
-  private readonly entries = new Map<string, UsageTotals>();
-
-  constructor(private readonly capacity: number) {}
-
-  get size(): number {
-    return this.entries.size;
-  }
-
-  get(sessionId: string): UsageTotals | undefined {
-    const totals = this.entries.get(sessionId);
-    if (!totals) return undefined;
-    this.entries.delete(sessionId);
-    this.entries.set(sessionId, totals);
-    return { ...totals };
-  }
-
-  set(sessionId: string, totals: UsageTotals): void {
-    this.entries.delete(sessionId);
-    this.entries.set(sessionId, { ...totals });
-    while (this.entries.size > this.capacity) {
-      const oldest = this.entries.keys().next().value as string;
-      this.entries.delete(oldest);
-    }
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
-}
-
-const SESSION_USAGE_CAPACITY = 1000;
-const sharedSessionUsage = new SessionUsageStore(SESSION_USAGE_CAPACITY);
-
-/** The store every QueryTracer in this process shares. */
-export function sessionUsageStore(): SessionUsageStore {
-  return sharedSessionUsage;
 }
 
 /** Truncate like the Python package: keep `max` chars, ending in "...". */
@@ -315,13 +257,16 @@ export class QueryTracer {
   /** task_id -> tool_use_id from task_started; task_updated carries only task_id. */
   private readonly taskToolUseIds = new Map<string, string>();
 
-  /** How this query relates to an earlier session, for the usage baseline. */
-  private readonly usageMode: "new" | "resume" | "fork" | "continue" | "continue-fork";
-  private readonly resumeId?: string;
-  /** undefined: no counted result yet; null: baseline unknown for this query. */
-  private usagePrev?: UsageTotals | null;
+  /** What the session had used before this query, for the usage baseline. */
+  private readonly sessionStart: SessionStart;
+  /** The totals of the last result; undefined before the first one. */
+  private usagePrev?: UsageTotals;
+  /** The session the last result was for: `/clear` starts another one. */
+  private usageSessionId?: string;
   /** Some spend before this query's first result is not in the promoted keys. */
   private usageBaselineUnknown = false;
+  /** The model answered since the last result with totals, so its spend was not reported. */
+  private usageNotReported = false;
   /** New spend counted in this query (sum of deltas), written to the promoted keys. */
   private readonly usageCounted: UsageTotals = {};
 
@@ -331,6 +276,8 @@ export class QueryTracer {
     params: QueryParamsLike;
     parentContext: Context;
     startTimeMs?: number;
+    /** Made before the SDK's `query()` was called. */
+    sessionStart?: SessionStart;
   }) {
     this.tracer = args.tracer;
     this.policy = args.policy;
@@ -351,18 +298,7 @@ export class QueryTracer {
       // A plain resume continues the same session id.
       this.sessionId = this.options.resume;
     }
-    const resume = typeof this.options?.resume === "string" && this.options.resume ? this.options.resume : undefined;
-    const fork = this.options?.forkSession === true;
-    this.resumeId = resume;
-    this.usageMode = resume
-      ? fork
-        ? "fork"
-        : "resume"
-      : this.options?.continue === true
-        ? fork
-          ? "continue-fork"
-          : "continue"
-        : "new";
+    this.sessionStart = args.sessionStart ?? new SessionStart(this.options);
   }
 
   get isFinished(): boolean {
@@ -430,6 +366,9 @@ export class QueryTracer {
       outcome = { kind: "returned" };
     }
     try {
+      if (this.usageNotReported) {
+        this.conversation.setAttribute(T.USAGE_UNKNOWN, true);
+      }
       const signal = this.options?.abortController?.signal;
       const cancelled =
         outcome.kind === "aborted" ||
@@ -544,6 +483,8 @@ export class QueryTracer {
   // --------------------------------------------------------------------------
 
   private onAssistant(message: AssistantMessageLike): void {
+    // The CLI writes the synthetic message itself, for an API error.
+    if (message.message?.model !== SYNTHETIC_MODEL) this.usageNotReported = true;
     const scope: Scope = message.parent_tool_use_id ?? null;
     const scopeState = this.scope(scope);
     const messageId = message.message?.id;
@@ -630,7 +571,7 @@ export class QueryTracer {
     }
 
     this.idleAfterResult = true;
-    this.recordUsage(cumulativeUsage(message));
+    this.recordUsage(message);
     if (typeof message.duration_ms === "number") {
       conversation.setAttribute(A.DURATION_MS, message.duration_ms);
     }
@@ -1055,49 +996,38 @@ export class QueryTracer {
   /**
    * Record one result's running totals. The collector promotes gen_ai.usage.*
    * and gen_ai.cost.total on any span and Observe sums them per trace and per
-   * session, so the promoted keys carry only the spend new since the session's
-   * last known totals. Without a known baseline nothing is promoted.
+   * session, so the promoted keys carry only the spend new since the totals
+   * before. When those are not known, nothing is promoted.
    */
-  private recordUsage(cumulative: UsageTotals | undefined): void {
-    if (!cumulative) return;
-    const conversation = this.conversation!;
-    const store = sessionUsageStore();
-
-    const first = this.usagePrev === undefined;
-    if (first) {
-      this.usagePrev = this.resolveUsageBaseline();
-    }
-    let prev = this.usagePrev;
-    if (prev) {
-      const dropped = USAGE_FIELDS.some(
-        (f) => cumulative[f] !== undefined && prev![f] !== undefined && cumulative[f]! < prev![f]!,
-      );
-      if (dropped && first) {
-        // Below the saved baseline on the first result (the transcript no longer
-        // matches the saved totals): the earlier share is unknown.
-        prev = null;
-      } else {
-        // Within one query a drop is a /clear: the running total restarted at 0.
-        for (const f of USAGE_FIELDS) {
-          const value = cumulative[f];
-          const base = dropped ? 0 : prev[f];
-          if (value === undefined || base === undefined) continue;
-          this.usageCounted[f] = (this.usageCounted[f] ?? 0) + (value - base);
-        }
-        prev = { ...prev, ...definedUsage(cumulative) };
+  private recordUsage(message: ResultMessageLike): void {
+    const cumulative = cumulativeUsage(message);
+    if (!cumulative) {
+      // Zero without an error is a total too: `/clear` started another session.
+      if (message.total_cost_usd === 0 && message.is_error !== true) {
+        this.usagePrev = { ...NOTHING_USED };
+        this.usageSessionId = this.sessionId;
       }
-      this.usagePrev = prev;
+      return;
     }
-    if (prev === null) {
-      // No baseline for the spend up to this result, but its totals are an exact
-      // baseline for any later result in the same query (streaming input).
+    this.usageNotReported = false;
+    const conversation = this.conversation!;
+
+    const turn = turnUsage(message);
+    const before = this.usagePrev ? this.previousTotals(turn, cumulative) : this.startTotals(turn, cumulative);
+    if (before) {
+      for (const f of USAGE_FIELDS) {
+        const value = cumulative[f];
+        const base = before[f];
+        if (value === undefined || base === undefined) continue;
+        this.usageCounted[f] = (this.usageCounted[f] ?? 0) + (value - base);
+      }
+    } else {
       this.usageBaselineUnknown = true;
-      this.usagePrev = { ...definedUsage(cumulative) };
     }
-    if (this.sessionId) {
-      const stored = prev ?? { ...(store.get(this.sessionId) ?? {}), ...definedUsage(cumulative) };
-      store.set(this.sessionId, stored);
-    }
+    // Also after an unknown start these totals are the exact baseline of a later
+    // result in the same query (streaming input).
+    this.usagePrev = { ...(before ?? {}), ...definedUsage(cumulative) };
+    this.usageSessionId = this.sessionId;
 
     const setIf = (key: string, value: number | undefined) => {
       if (value !== undefined) conversation.setAttribute(key, value);
@@ -1108,7 +1038,7 @@ export class QueryTracer {
     setIf(T.CUMULATIVE_CACHE_READ_TOKENS, cumulative.cacheReadTokens);
     setIf(T.CUMULATIVE_CACHE_CREATION_TOKENS, cumulative.cacheCreationTokens);
     conversation.setAttribute(T.USAGE_BASELINE_UNKNOWN, this.usageBaselineUnknown);
-    if (prev === null) return;
+    if (!before) return;
 
     const counted = this.usageCounted;
     setIf(A.USAGE_INPUT_TOKENS, counted.inputTokens);
@@ -1122,26 +1052,29 @@ export class QueryTracer {
     setIf(T.GEN_AI_COST_TOTAL, counted.costUsd);
   }
 
-  /** The session totals this query starts from, or null when they are not known here. */
-  private resolveUsageBaseline(): UsageTotals | null {
-    const store = sessionUsageStore();
-    switch (this.usageMode) {
-      case "new":
-        return { costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
-      case "resume":
-      case "fork":
-        // resumeSessionAt rewinds to an earlier message: the saved totals are for
-        // a later point in the transcript, so the share already spent is unknown.
-        if (typeof this.options?.resumeSessionAt === "string" && this.options.resumeSessionAt) return null;
-        // A fork starts from the parent's saved totals under a new session id.
-        return (this.resumeId && store.get(this.resumeId)) || null;
-      case "continue":
-        return (this.sessionId && store.get(this.sessionId)) || null;
-      case "continue-fork":
-      default:
-        // The parent is "the most recent session in cwd": not identifiable here.
-        return null;
+  /** The totals of the result before this one in the same query, or null when they do not tell the start. */
+  private previousTotals(turn: UsageTotals, cumulative: UsageTotals): UsageTotals | null {
+    const previous = this.usagePrev!;
+    if (isBelow(cumulative, previous)) return { ...NOTHING_USED }; // They started again.
+    // The result of `/clear` has the first totals of another session: zero, or the
+    // total that goes on. Without it, model calls may follow either.
+    const other = this.usageSessionId !== undefined && this.usageSessionId !== this.sessionId;
+    const used = (totals: UsageTotals) => USAGE_FIELDS.some((f) => totals[f]);
+    return other && used(previous) && used(turn) ? null : previous;
+  }
+
+  /** The session's totals before this query, or null when they are not known. */
+  private startTotals(turn: UsageTotals, cumulative: UsageTotals): UsageTotals | null {
+    if (!this.sessionStart.resumed) return { ...NOTHING_USED };
+    const tokens = USAGE_FIELDS.filter((f) => f !== "costUsd");
+    // The totals hold this turn only, so they started from zero.
+    if (tokens.every((f) => cumulative[f] === turn[f])) return { ...NOTHING_USED };
+    const start = this.sessionStart.totals(this.sessionId, cumulative);
+    // The turn itself is part of what is new. If it does not fit, the start is another one.
+    if (start && USAGE_FIELDS.some((f) => cumulative[f] !== undefined && cumulative[f]! - start[f]! < (turn[f] ?? 0))) {
+      return null;
     }
+    return start;
   }
 
   /**
@@ -1245,8 +1178,18 @@ function safeContextAttributes(ctx: Context): Attributes {
   }
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+/** The tokens of the main loop in the result's own turn. */
+function turnUsage({ usage }: ResultMessageLike): UsageTotals {
+  return {
+    inputTokens: usage?.input_tokens ?? 0,
+    outputTokens: usage?.output_tokens ?? 0,
+    cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
+    cacheCreationTokens: usage?.cache_creation_input_tokens ?? 0,
+  };
+}
+
+function isBelow(totals: UsageTotals, known: UsageTotals): boolean {
+  return USAGE_FIELDS.some((f) => totals[f] !== undefined && known[f] !== undefined && totals[f]! < known[f]!);
 }
 
 function definedUsage(totals: UsageTotals): UsageTotals {
@@ -1255,42 +1198,6 @@ function definedUsage(totals: UsageTotals): UsageTotals {
     if (totals[f] !== undefined) out[f] = totals[f];
   }
   return out;
-}
-
-/**
- * Running totals from a result: cost from `total_cost_usd`, tokens from
- * `modelUsage` summed over models (sdk.d.ts:5679, 5687). `result.usage` is not
- * read: it is main-loop only and per turn (sdk.d.ts:5683). Returns undefined
- * when the result carries nothing, or only zeros (a crash/startup-error result).
- */
-function cumulativeUsage(message: ResultMessageLike): UsageTotals | undefined {
-  const totals: UsageTotals = {};
-  const cost = finiteNumber(message.total_cost_usd);
-  if (cost !== undefined) totals.costUsd = cost;
-  const models = message.modelUsage;
-  if (models && typeof models === "object") {
-    let seen = false;
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheCreation = 0;
-    for (const entry of Object.values(models)) {
-      if (!entry || typeof entry !== "object") continue;
-      seen = true;
-      input += finiteNumber(entry.inputTokens) ?? 0;
-      output += finiteNumber(entry.outputTokens) ?? 0;
-      cacheRead += finiteNumber(entry.cacheReadInputTokens) ?? 0;
-      cacheCreation += finiteNumber(entry.cacheCreationInputTokens) ?? 0;
-    }
-    if (seen) {
-      totals.inputTokens = input;
-      totals.outputTokens = output;
-      totals.cacheReadTokens = cacheRead;
-      totals.cacheCreationTokens = cacheCreation;
-    }
-  }
-  const values = USAGE_FIELDS.map((f) => totals[f]).filter((v): v is number => v !== undefined);
-  return values.some((v) => v !== 0) ? totals : undefined;
 }
 
 /** Python `_set_tool_specific_attributes`. Only called when inputs are visible; values go through `clean`. */

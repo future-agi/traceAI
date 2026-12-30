@@ -9,17 +9,20 @@
  * - tokens come from the latest result's `modelUsage` summed over models; cost
  *   from `total_cost_usd`. Both are running totals for the session (sdk.d.ts:5679,
  *   5687). `result.usage` is main-loop only and per turn (sdk.d.ts:5683).
- * - a resumed, continued or forked session starts from the totals its
- *   transcript saved, so the promoted value is cumulative minus the baseline
- *   this process last saw for that session (the parent session for a fork).
- * - with no known baseline (e.g. after a restart) nothing is promoted; the
- *   cumulative values go on claude_agent.cumulative.* and
- *   claude_agent.usage.baseline_unknown=true.
+ * - a resumed, continued or forked session starts from the totals of the last
+ *   `cost-state` line in its transcript (the parent's for a fork), so the
+ *   promoted value is cumulative minus those, in every process.
+ * - when they are not known (no transcript, or another run of the session at
+ *   the same time) nothing is promoted; the cumulative values go on
+ *   claude_agent.cumulative.* and claude_agent.usage.baseline_unknown=true.
  */
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { wrapQuery } from "../index";
-import { SessionUsageStore, sessionUsageStore } from "../spans";
+import { SessionStart } from "../sessionStart";
 import { makeFakeQuery } from "./fixtures/fakeQuery";
 import {
   MODEL,
@@ -77,9 +80,37 @@ function sessionQuery(sessionId: string, totals: Totals | null, extra: Partial<P
   ] as SDKMessage[];
 }
 
-async function runQuery(messages: SDKMessage[], options: Record<string, unknown> = {}) {
+let configDir: string;
+
+function transcript(sessionId: string, project = realpathSync(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-")): string {
+  const folder = join(configDir, "projects", project);
+  mkdirSync(folder, { recursive: true });
+  return join(folder, `${sessionId}.jsonl`);
+}
+
+/** What Claude Code adds to a session's transcript when a run ends. */
+function writeState(sessionId: string, totals: Totals, project?: string): void {
+  const said = { type: "user", message: { content: 'about "cost-state" lines' } };
+  const state = {
+    type: "cost-state",
+    sessionId,
+    totalCostUSD: totals.cost,
+    modelUsage: {
+      [MODEL]: modelUsage(totals.input, totals.output, totals.cost, totals.cacheRead ?? 0, totals.cacheCreation ?? 0),
+    },
+  };
+  appendFileSync(transcript(sessionId, project), `${JSON.stringify(said)}\n${JSON.stringify(state)}\n`);
+}
+
+/** One query. Like the CLI, it leaves the totals of its last result in the transcript, unless it is killed. */
+async function runQuery(messages: SDKMessage[], options: Record<string, unknown> = {}, killed = false) {
   const { provider, exporter } = memoryProvider();
   await drain(wrapQuery(makeFakeQuery(messages).query, { tracerProvider: provider })({ prompt: PROMPT, options }));
+  const last = messages[messages.length - 1];
+  if (!killed && last.type === "result" && Object.keys(last.modelUsage ?? {}).length > 0) {
+    const state = { type: "cost-state", totalCostUSD: last.total_cost_usd, modelUsage: last.modelUsage };
+    appendFileSync(transcript(last.session_id), `${JSON.stringify(state)}\n`);
+  }
   const spans = exporter.getFinishedSpans();
   return { spans, conversation: one(spans, "claude_agent.conversation") };
 }
@@ -90,7 +121,18 @@ function newSessionId(): string {
   return `aaaaaaaa-bbbb-4ccc-8ddd-${counter.toString(16).padStart(12, "0")}`;
 }
 
-beforeEach(() => sessionUsageStore().clear());
+const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+
+beforeEach(() => {
+  configDir = mkdtempSync(join(tmpdir(), "claude-config-"));
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+});
+
+afterEach(() => {
+  rmSync(configDir, { recursive: true, force: true });
+  if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+});
 
 describe("R2: tokens come from modelUsage, cost from total_cost_usd", () => {
   it("streaming input: the conversation carries the latest running totals, not the last turn's usage", async () => {
@@ -147,15 +189,19 @@ describe("R2: tokens come from modelUsage, cost from total_cost_usd", () => {
     }
   });
 
-  it("a result with no usage or cost leaves every usage and cost attribute out", async () => {
+  it.each([
+    ["no usage or cost", undefined, undefined],
+    ["zeros only, as after a crash", 0, {}],
+  ])("a result with %s writes no count or cost, and says that they are not known", async (_, cost, modelUsage) => {
     const journey = simpleToolJourney();
     const result = journey[journey.length - 1] as Record<string, unknown>;
     delete result.usage;
-    delete result.modelUsage;
-    delete result.total_cost_usd;
+    result.modelUsage = modelUsage;
+    result.total_cost_usd = cost;
     const { spans } = await runQuery(journey);
     for (const span of spans) {
-      expect([span.name, usageKeys(span)]).toEqual([span.name, []]);
+      const expected = span.name === "claude_agent.conversation" ? ["claude_agent.usage.unknown"] : [];
+      expect([span.name, usageKeys(span)]).toEqual([span.name, expected]);
     }
   });
 
@@ -227,8 +273,65 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     expect(q3.conversation.attributes["claude_agent.session.fork_from"]).toBe(parent);
     expect(q3.conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(TURN_COST_USD, 12);
     expectPromotedSumsTo([q1.conversation, q2.conversation, q3.conversation], ALL_THREE);
-    // The fork's own totals are now its baseline.
-    expect(sessionUsageStore().get(fork)?.costUsd).toBeCloseTo(3 * TURN_COST_USD, 12);
+  });
+
+  it("a session that another process went on with starts from that process's totals", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, FIRST));
+    writeState(id, { cost: 0.01, input: 1000, output: 400 }); // another worker
+    const { conversation } = await runQuery(sessionQuery(id, { cost: 0.011, input: 1100, output: 440 }), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(100);
+    expect(conversation.attributes["gen_ai.usage.output_tokens"]).toBe(40);
+    expect(conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(0.001, 12);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
+
+  it("a killed query is not part of the next one's start", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, FIRST));
+    const killed = await runQuery(sessionQuery(id, { cost: 0.001, input: 90, output: 30 }), { resume: id }, true);
+    expect(killed.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(70);
+    const next = await runQuery(sessionQuery(id, { cost: 0.0004, input: 50, output: 20 }), { resume: id });
+    expect(next.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(30);
+  });
+
+  it.each([
+    ["resume", (id: string) => ({ resume: id })],
+    ["continue", () => ({ continue: true })],
+  ])("%s: another run of the session that ends meanwhile makes the start unknown", async (_name, opts) => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, FIRST));
+    const { provider, exporter } = memoryProvider();
+    const fake = makeFakeQuery(sessionQuery(id, { cost: 0.001, input: 90, output: 30 })).query;
+    const stream = wrapQuery(fake, { tracerProvider: provider })({ prompt: PROMPT, options: opts(id) });
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    await drain(stream);
+    const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+    expect(promoted(conversation)).toEqual({});
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+  });
+
+  it.each([
+    ["a damaged transcript", (id: string) => (appendFileSync(transcript(id), '{"type":"cost-state", "tot\n'), { resume: id })],
+    ["a session store", (id: string) => ({ resume: id, sessionStore: {} })],
+    ["another config folder", (id: string) => ({ resume: id, env: { CLAUDE_CONFIG_DIR: join(configDir, "other") } })],
+    ["an id that is a path", (id: string) => ({ resume: `../${id}` })],
+    ["--resume in extraArgs with an unknown id", () => ({ extraArgs: { resume: "elsewhere" } })],
+  ])("%s: the start is not known", async (_name, opts) => {
+    const id = newSessionId();
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    const options = opts(id) as Record<string, unknown>;
+    const { conversation } = await runQuery(sessionQuery(id, { cost: 0.001, input: 90, output: 30 }), options, true);
+    expect(promoted(conversation)).toEqual({});
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+  });
+
+  it("a transcript in two projects is taken from the working directory", async () => {
+    const id = newSessionId();
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    writeState(id, { cost: 0.0006, input: 65, output: 21 }, "-another-project");
+    const { conversation } = await runQuery(sessionQuery(id, { cost: 0.001, input: 90, output: 30 }), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(30);
   });
 
   it.each([
@@ -237,7 +340,7 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     ["resume + forkSession", (id: string) => ({ resume: id, forkSession: true })],
     ["continue + forkSession", () => ({ continue: true, forkSession: true })],
   ])("%s with no known baseline: no promoted keys, cumulative on claude_agent.cumulative.*", async (_name, opts) => {
-    const id = newSessionId(); // never seen in this process, as after a restart
+    const id = newSessionId(); // no transcript on this machine
     const { conversation } = await runQuery(sessionQuery(id, BOTH), opts(id));
     expect(promoted(conversation)).toEqual({});
     expect(conversation.attributes["claude_agent.cost.total_usd"]).toBeUndefined();
@@ -247,14 +350,14 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     expect(conversation.attributes["claude_agent.cumulative.output_tokens"]).toBe(16);
     expect(conversation.attributes["claude_agent.cumulative.cache_read_tokens"]).toBe(0);
     expect(conversation.attributes["claude_agent.cumulative.cache_creation_tokens"]).toBe(0);
-    // The result still seeds the baseline for the next resume in this process.
+    // The run left its totals in the transcript, so the next one has a start.
     const next = await runQuery(sessionQuery(id, ALL_THREE), { resume: id });
     expect(next.conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(TURN_COST_USD, 12);
   });
 
-  it("a new session with Options.sessionId starts from zero even if the id is in the store", async () => {
+  it("a new session with Options.sessionId starts from zero even if the id has a transcript", async () => {
     const id = newSessionId();
-    sessionUsageStore().set(id, { costUsd: 1, inputTokens: 1000, outputTokens: 1000, cacheReadTokens: 0, cacheCreationTokens: 0 });
+    writeState(id, { cost: 1, input: 1000, output: 1000 });
     const { conversation } = await runQuery(sessionQuery(id, FIRST), { sessionId: id });
     expect(conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(TURN_COST_USD, 12);
     expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
@@ -263,13 +366,20 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
   it("a resume whose totals are below the baseline marks the baseline unknown", async () => {
     const id = newSessionId();
     await runQuery(sessionQuery(id, BOTH));
-    const { conversation } = await runQuery(sessionQuery(id, FIRST), { resume: id }); // e.g. resumeSessionAt an earlier message
+    const { conversation } = await runQuery(sessionQuery(id, { ...BOTH, input: 30, output: 12 }), { resume: id });
     expect(promoted(conversation)).toEqual({});
     expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
   });
 
+  it("totals that hold the turn itself only started from zero", async () => {
+    const id = newSessionId(); // no transcript on this machine
+    const { conversation } = await runQuery(sessionQuery(id, FIRST), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
+
   it("N3: an unknown baseline covers only the first result; later results in the query promote their delta", async () => {
-    const id = newSessionId(); // resumed, but this process never saw the session (e.g. after a restart)
+    const id = newSessionId(); // resumed, with no transcript on this machine
     const journey: SDKMessage[] = [
       init({ session_id: id }),
       assistant("msg_u1", [text("one")], null, { session_id: id }),
@@ -296,7 +406,7 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     ["resume", false],
     ["fork", true],
   ] as const)(
-    "N4: %s with resumeSessionAt has no known baseline (the saved totals are for a later message)",
+    "N4: %s with resumeSessionAt starts from the last totals too, as the CLI does",
     async (_mode, forkSession) => {
       const id = newSessionId();
       await runQuery(sessionQuery(id, { cost: 0.001, input: 100, output: 40 }));
@@ -306,9 +416,10 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
         resumeSessionAt: "msg-uuid-earlier",
         ...(forkSession ? { forkSession: true } : {}),
       });
-      expect(promoted(conversation)).toEqual({});
-      expect(conversation.attributes["claude_agent.cost.total_usd"]).toBeUndefined();
-      expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+      expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(50);
+      expect(conversation.attributes["gen_ai.usage.output_tokens"]).toBe(20);
+      expect(conversation.attributes["claude_agent.cost.total_usd"]).toBeCloseTo(0.0005, 12);
+      expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
     },
   );
 
@@ -326,6 +437,59 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
     expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
     expect(conversation.attributes["gen_ai.usage.output_tokens"]).toBe(14);
     expect(conversation.attributes["claude_agent.cumulative.cost_usd"]).toBeCloseTo(0.0001, 12);
+  });
+
+  it("a mid-query /clear whose result repeats the total: the total goes on, and is counted once", async () => {
+    const [id, cleared] = [newSessionId(), newSessionId()];
+    const { conversation } = await runQuery([
+      ...sessionQuery(id, { cost: 0.0003, input: 30, output: 10 }),
+      ...sessionQuery(cleared, { cost: 0.0003, input: 30, output: 10 }, { usage: turnUsage(0, 0) }),
+      ...sessionQuery(cleared, { cost: 0.0011, input: 110, output: 35 }),
+    ]);
+    expect(conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(0.0011, 12);
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(110);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
+
+  it("another session without the result of /clear: its start is not known", async () => {
+    const [id, cleared] = [newSessionId(), newSessionId()];
+    const { conversation } = await runQuery([
+      ...sessionQuery(id, { cost: 0.0003, input: 30, output: 10 }),
+      ...sessionQuery(cleared, { cost: 0.0011, input: 110, output: 35 }),
+    ]);
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(30);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+  });
+
+  it.each([{}, { forkSession: true }])("a /clear at the start of a resumed query (%j) starts from zero", async (extra) => {
+    const [id, cleared] = [newSessionId(), newSessionId()];
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    const { conversation } = await runQuery(
+      [
+        ...sessionQuery(cleared, null, { total_cost_usd: 0, modelUsage: {}, usage: turnUsage(0, 0) }),
+        ...sessionQuery(cleared, { cost: 0.0011, input: 110, output: 35 }),
+      ],
+      { resume: id, ...extra },
+    );
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(110);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
+
+  it("a mid-query /clear followed by more spend counts all of the second session", async () => {
+    const [id, cleared] = [newSessionId(), newSessionId()];
+    const journey: SDKMessage[] = [
+      init({ session_id: id }),
+      assistant("msg_d1", [text("one")], null, { session_id: id }),
+      resultSuccess("one", { session_id: id, total_cost_usd: 0.0003, modelUsage: { [MODEL]: modelUsage(30, 10, 0.0003) } }),
+      init({ session_id: cleared }),
+      resultSuccess("", { session_id: cleared, total_cost_usd: 0, modelUsage: {}, usage: turnUsage(0, 0) }),
+      assistant("msg_d2", [text("two")], null, { session_id: cleared }),
+      resultSuccess("two", { session_id: cleared, total_cost_usd: 0.0008, modelUsage: { [MODEL]: modelUsage(80, 25, 0.0008) } }),
+    ];
+    const { conversation } = await runQuery(journey);
+    expect(conversation.attributes["gen_ai.cost.total"]).toBeCloseTo(0.0011, 12);
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(110);
+    expect(conversation.attributes["gen_ai.usage.output_tokens"]).toBe(35);
   });
 
   it("a zeroed crash result neither counts nor resets the session baseline", async () => {
@@ -352,36 +516,57 @@ describe("R1: resumed, continued and forked sessions are counted once", () => {
   it("an aborted query with no result promotes nothing", async () => {
     const id = newSessionId();
     const { conversation } = await runQuery(sessionQuery(id, BOTH).slice(0, 2));
-    expect(usageKeys(conversation)).toEqual([]);
+    // The model answered, and its spend was never reported.
+    expect(usageKeys(conversation)).toEqual(["claude_agent.usage.unknown"]);
+    expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(true);
+  });
+
+  it("a query that stops before the model answered, or after its result, is not marked", async () => {
+    const id = newSessionId();
+    for (const messages of [sessionQuery(id, BOTH).slice(0, 1), sessionQuery(id, BOTH)]) {
+      const { conversation } = await runQuery(messages);
+      expect(conversation.attributes["claude_agent.usage.unknown"]).toBeUndefined();
+    }
   });
 });
 
-describe("SessionUsageStore", () => {
-  it("is a bounded LRU keyed by session id", () => {
-    const store = new SessionUsageStore(2);
-    store.set("a", { costUsd: 1 });
-    store.set("b", { costUsd: 2 });
-    expect(store.get("a")?.costUsd).toBe(1); // a is now the most recent
-    store.set("c", { costUsd: 3 });
-    expect(store.get("b")).toBeUndefined();
-    expect(store.get("a")?.costUsd).toBe(1);
-    expect(store.get("c")?.costUsd).toBe(3);
-    expect(store.size).toBe(2);
+describe("SessionStart", () => {
+  it("is not a resume without resume or continue, and reads nothing", () => {
+    expect(new SessionStart().resumed).toBe(false);
+    expect(new SessionStart({ sessionId: "a", forkSession: true }).resumed).toBe(false);
   });
 
-  it("the process-wide store keeps at most 1000 sessions", () => {
-    const store = sessionUsageStore();
-    for (let i = 0; i < 1005; i += 1) store.set(`s-${i}`, { costUsd: i });
-    expect(store.size).toBe(1000);
-    expect(store.get("s-0")).toBeUndefined();
-    expect(store.get("s-1004")?.costUsd).toBe(1004);
+  it("a session without a cost-state line starts from zero", () => {
+    const id = newSessionId();
+    appendFileSync(transcript(id), '{"type":"user"}\n');
+    expect(new SessionStart({ resume: id }).totals(id, {})?.inputTokens).toBe(0);
   });
 
-  it("stores a copy, so a later change to the caller's object does not move the baseline", () => {
-    const store = new SessionUsageStore(10);
-    const totals = { costUsd: 1 };
-    store.set("x", totals);
-    totals.costUsd = 99;
-    expect(store.get("x")?.costUsd).toBe(1);
+  it("continue with no session of this id before starts from zero", () => {
+    appendFileSync(transcript(newSessionId()), '{"type":"user"}\n');
+    expect(new SessionStart({ continue: true }).totals(newSessionId(), {})?.costUsd).toBe(0);
+  });
+
+  it("continue with a session from another folder that has totals: the start is not known", () => {
+    const id = newSessionId();
+    appendFileSync(transcript(newSessionId()), '{"type":"user"}\n');
+    writeState(id, { cost: 0.0005, input: 60, output: 20 }, "-another-project");
+    expect(new SessionStart({ continue: true }).totals(id, { costUsd: 0.001 })).toBeNull();
+  });
+
+  it("a transcript that was replaced: the start is not known", () => {
+    const id = newSessionId();
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    const start = new SessionStart({ resume: id });
+    truncateSync(transcript(id), 0);
+    expect(start.totals(id, { costUsd: 0.001 })).toBeNull();
+  });
+
+  it("reads a long transcript from its end", () => {
+    const id = newSessionId();
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    const line = `${JSON.stringify({ type: "user", message: "é".repeat(500_000) })}\n`;
+    appendFileSync(transcript(id), line.repeat(3));
+    expect(new SessionStart({ resume: id }).totals(id, {})?.inputTokens).toBe(60);
   });
 });

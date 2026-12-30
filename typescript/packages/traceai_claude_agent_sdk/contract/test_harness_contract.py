@@ -428,10 +428,9 @@ def test_real_sdk_continue_and_fork_count_cost_and_tokens_once(built_package: Pa
 
 
 @requires_real_sdk
-def test_real_sdk_resume_after_process_restart_marks_baseline_unknown(built_package: Path, tmp_path: Path) -> None:
-    """R1: a resume with no baseline in this process (restart) must not put promoted keys:
-    the result is cumulative and the earlier share is unknown. Cumulative values go on
-    claude_agent.cumulative.* and claude_agent.usage.baseline_unknown=true."""
+def test_real_sdk_resume_after_process_restart_counts_what_is_new(built_package: Path, tmp_path: Path) -> None:
+    """R1: a resume in another process starts from the totals the CLI wrote into the
+    transcript, so its promoted keys hold only what is new and the two runs add up."""
     workdir = tmp_path / "home"
     first_out, first_spans, _ = _run_real_sdk("restart", "th8235-real-sdk-restart", {"WORKDIR": str(workdir), "PHASE": "first"})
     session_id = _init_session(first_out["queries"][0])
@@ -447,9 +446,10 @@ def test_real_sdk_resume_after_process_restart_marks_baseline_unknown(built_pack
     c2 = _attrs(_one(second_spans, "claude_agent.conversation"))
     assert c1["gen_ai.cost.total"] == pytest.approx(r1["total_cost_usd"])  # a new session: baseline 0
     assert c1["claude_agent.usage.baseline_unknown"] is False
-    assert _promoted(c2) == {}, _promoted(c2)
-    assert "claude_agent.cost.total_usd" not in c2
-    assert c2["claude_agent.usage.baseline_unknown"] is True
+    assert c1["gen_ai.cost.total"] + c2["gen_ai.cost.total"] == pytest.approx(final["cost"])
+    assert c1["gen_ai.usage.input_tokens"] + c2["gen_ai.usage.input_tokens"] == final["input"]
+    assert c1["gen_ai.usage.output_tokens"] + c2["gen_ai.usage.output_tokens"] == final["output"]
+    assert c2["claude_agent.usage.baseline_unknown"] is False
     assert c2["claude_agent.cumulative.cost_usd"] == pytest.approx(final["cost"])
     assert (c2["claude_agent.cumulative.input_tokens"], c2["claude_agent.cumulative.output_tokens"]) == (
         final["input"], final["output"],

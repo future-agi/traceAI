@@ -11,6 +11,7 @@
  * idle right after a result), then forward.
  */
 import { Tracer, context as otelContext, diag } from "@opentelemetry/api";
+import { SessionStart } from "./sessionStart";
 import { ContentPolicy, QueryTracer, clockMs } from "./spans";
 import { QueryFunctionLike, QueryParamsLike } from "./types";
 
@@ -43,6 +44,13 @@ export function wrapQueryFunction<Q extends QueryFunctionLike>(
   const wrapped = function tracedQuery(this: unknown, params: QueryParamsLike) {
     const startTimeMs = clockMs();
     const parentContext = otelContext.active();
+    let sessionStart: SessionStart | undefined;
+    try {
+      // Before the SDK call, which starts Claude Code: it reads and extends the transcript.
+      sessionStart = new SessionStart(params?.options);
+    } catch (error) {
+      diag.debug(`@traceai/claude-agent-sdk: ${error}`);
+    }
     // The SDK call itself is never wrapped in try/catch: a synchronous throw
     // from query() reaches the caller unchanged.
     // eslint-disable-next-line prefer-rest-params
@@ -51,7 +59,7 @@ export function wrapQueryFunction<Q extends QueryFunctionLike>(
     let queryTracer: QueryTracer | undefined;
     try {
       const { tracer, policy } = getContext();
-      queryTracer = new QueryTracer({ tracer, policy, params, parentContext, startTimeMs });
+      queryTracer = new QueryTracer({ tracer, policy, params, parentContext, startTimeMs, sessionStart });
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: tracing disabled for this query: ${error}`);
     }
