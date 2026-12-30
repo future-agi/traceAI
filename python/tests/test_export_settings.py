@@ -180,6 +180,17 @@ def test_error_text_follows_its_setting(collector, settings, shown):
     assert (INPUT in str(span)) is shown
 
 
+@pytest.mark.parametrize("description, shown", [("ToolError", True), ("my.ToolError", True), (INPUT, False)])
+def test_a_status_that_only_names_the_error_stays(collector, description, shown):
+    provider = started(TraceConfig(hide_inputs=True))
+    span = provider.get_tracer("agent_framework").start_span("tool", attributes={"error.type": "my.ToolError"})
+    span.set_status(Status(StatusCode.ERROR, description))
+    span.end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert span.status.message == (description if shown else "")
+
+
 def test_the_image_setting_hides_messages_with_images_only(collector):
     provider = started(TraceConfig(hide_input_images=True))
     tracer = provider.get_tracer("some.library")

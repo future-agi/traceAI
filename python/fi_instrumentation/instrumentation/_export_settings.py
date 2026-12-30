@@ -12,7 +12,7 @@ import copy
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set
 
 from opentelemetry.attributes import BoundedAttributes
 from opentelemetry.sdk.trace import Event, ReadableSpan
@@ -239,9 +239,18 @@ class ContentSettings:
             span._links,
             [_with_attributes(link, self.attributes(scope, link.attributes or {})) for link in span.links],
         )
-        if self._errors and span.status.description is not None:
+        description = span.status.description
+        if self._errors and description is not None and description not in _error_types(span):
             result._status = Status(span.status.status_code)
         return result
+
+
+def _error_types(span: ReadableSpan) -> Set[str]:
+    """The names of the errors on ``span``; some libraries use one as the status description."""
+    names = {(span.attributes or {}).get("error.type")}
+    names.update((event.attributes or {}).get("exception.type") for event in span.events)
+    types = {name for name in names if isinstance(name, str)}
+    return types | {name.rpartition(".")[2] for name in types}
 
 
 def _like(original: Any, items: List[Any]) -> Any:
