@@ -28,22 +28,22 @@ public class CredentialTextTests
     public void ReplacesKeyForms(string prefix)
     {
         Assert.Equal("Incorrect API key provided: <redacted>. Check it.",
-            CredentialText.Replace($"Incorrect API key provided: {prefix}{Tail}. Check it.", []));
-        Assert.Equal("{\"key\":\"<redacted>\"}", CredentialText.Replace($"{{\"key\":\"{prefix}{Tail}\"}}", []));
-        Assert.Equal("line\\n<redacted>", CredentialText.Replace($"line\\n{prefix}{Tail}", []));
+            CredentialText.Replace($"Incorrect API key provided: {prefix}{Tail}. Check it.", null));
+        Assert.Equal("{\"key\":\"<redacted>\"}", CredentialText.Replace($"{{\"key\":\"{prefix}{Tail}\"}}", null));
+        Assert.Equal("line\\n<redacted>", CredentialText.Replace($"line\\n{prefix}{Tail}", null));
     }
 
     [Fact]
     public void ReplacesCloudKeysTokensAndPrivateKeys()
     {
-        Assert.Equal("key <redacted> bad", CredentialText.Replace("key AIza" + new string('A', 40) + " bad", []));
-        Assert.Equal("id <redacted>", CredentialText.Replace("id AKIA" + new string('A', 16), []));
-        Assert.Equal("Authorization: Bearer <redacted>", CredentialText.Replace("Authorization: Bearer " + Tail, []));
+        Assert.Equal("key <redacted> bad", CredentialText.Replace("key AIza" + new string('A', 40) + " bad", null));
+        Assert.Equal("id <redacted>", CredentialText.Replace("id AKIA" + new string('A', 16), null));
+        Assert.Equal("Authorization: Bearer <redacted>", CredentialText.Replace("Authorization: Bearer " + Tail, null));
         var token = "eyJ" + new string('a', 2_000) + "." + new string('b', 9_000) + "." + new string('c', 1_000);
-        Assert.Equal("token <redacted> expired", CredentialText.Replace($"token {token} expired", []));
-        Assert.Equal("Bearer <redacted> expired", CredentialText.Replace($"Bearer {token} expired", []));
+        Assert.Equal("token <redacted> expired", CredentialText.Replace($"token {token} expired", null));
+        Assert.Equal("Bearer <redacted> expired", CredentialText.Replace($"Bearer {token} expired", null));
         Assert.Equal("<redacted>",
-            CredentialText.Replace($"-----BEGIN PRIVATE KEY-----\n{Tail}\n-----END PRIVATE KEY-----", []));
+            CredentialText.Replace($"-----BEGIN PRIVATE KEY-----\n{Tail}\n-----END PRIVATE KEY-----", null));
     }
 
     [Theory]
@@ -57,7 +57,7 @@ public class CredentialTextTests
     [InlineData("sk-****abcd")]
     [InlineData("No module named sk-learn-contrib-extensions")]
     [InlineData("see eyJ.a.b")]
-    public void KeepsOrdinaryText(string? text) => Assert.Same(text, CredentialText.Replace(text, []));
+    public void KeepsOrdinaryText(string? text) => Assert.Same(text, CredentialText.Replace(text, null));
 
     [Theory]
     [InlineData("AZURE_OPENAI_API_KEY")]
@@ -86,6 +86,62 @@ public class CredentialTextTests
     }
 
     [Theory]
+    [InlineData("0000000000000000", "{\"order_id\": \"0000000000000000007\", \"trace\": \"00000000000000000000000000000007\"}")]
+    [InlineData("0000000000000000", "order 0000000000000000")]
+    [InlineData("AAAAAAAAAAAAAAAA", "iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAB")]
+    [InlineData("1234567890123456", "card 1234567890123456")]
+    [InlineData("abc1abc1abc1abc1abc1", "abc1abc1abc1abc1abc1")]
+    [InlineData("your-api-key-here", "MISTRAL_API_KEY=\"your-api-key-here\"")]
+    [InlineData("sk-no-key-required", "start the server with sk-no-key-required")]
+    [InlineData("acme-internal-llm-gateway", "acme-internal-llm-gateway.example.com is up")]
+    [InlineData("http://localhost:11434", "GET http://localhost:11434/api/tags")]
+    [InlineData("/run/secrets/openai_api_key_2", "cannot read /run/secrets/openai_api_key_2")]
+    [InlineData("~/keys/openai-2026.txt", "cannot read ~/keys/openai-2026.txt")]
+    [InlineData("../keys/openai-2026.txt", "cannot read ../keys/openai-2026.txt")]
+    [InlineData("C:\\keys\\openai2026.txt", "cannot read C:\\keys\\openai2026.txt")]
+    [InlineData("set me 1 before use please", "set me 1 before use please")]
+    public void AValueThatIsNoKeyIsNotReplaced(string value, string text)
+    {
+        var keys = CredentialText.KeysOf(name => name == "OPENAI_API_KEY" ? value : null);
+        Assert.Equal(text, CredentialText.Replace(text, keys));
+    }
+
+    [Theory]
+    [InlineData("({0})")]
+    [InlineData("\"{0}\"")]
+    [InlineData("key={0}&x=1")]
+    [InlineData("\\n{0}\\n")]
+    [InlineData("%20{0}%20")]
+    [InlineData("\\u201c{0}\\u201d")]
+    [InlineData("\\x1b{0}.")]
+    [InlineData("_{0}_")]
+    [InlineData("\u4e2d{0}\u4e2d")]
+    [InlineData("Bearer {0}")]
+    [InlineData("{0}")]
+    public void AKeyIsReplacedWhereItStandsOnItsOwn(string around)
+    {
+        const string aws = "/Zq7mPlain+Key/WithoutAShape91xAbCdEfGh3";
+        var keys = CredentialText.KeysOf(name => name switch
+        {
+            "OPENAI_API_KEY" => PlainKey,
+            "AWS_SECRET_ACCESS_KEY" => aws,
+            _ => null,
+        });
+        var expected = string.Format(around, "<redacted>");
+        Assert.Equal(expected, CredentialText.Replace(string.Format(around, PlainKey), keys));
+        Assert.Equal(expected, CredentialText.Replace(string.Format(around, aws), keys));
+    }
+
+    [Theory]
+    [InlineData("a" + PlainKey)]
+    [InlineData(PlainKey + "7")]
+    public void ALongerWordThatContainsAKeyIsNotReplaced(string word)
+    {
+        var keys = CredentialText.KeysOf(name => name == "OPENAI_API_KEY" ? PlainKey : null);
+        Assert.Equal(word, CredentialText.Replace(word, keys));
+    }
+
+    [Theory]
     [InlineData("sk-")]
     [InlineData("eyJ")]
     [InlineData("eyJ-")]
@@ -95,7 +151,7 @@ public class CredentialTextTests
     public async Task ReadsLongTextInBoundedTime(string part)
     {
         var text = string.Concat(Enumerable.Repeat(part, 200_000 / part.Length));
-        await Task.Run(() => CredentialText.Replace(text, [])).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Run(() => CredentialText.Replace(text, null)).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]

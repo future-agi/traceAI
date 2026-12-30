@@ -13,8 +13,17 @@ internal static class CredentialText
 {
     internal const string Replacement = "<redacted>";
 
-    // Shorter values are test values or could be ordinary words.
+    // A local model server takes any value, so the key variables also hold words, zeros, URLs and file names.
+    // Only a value that looks like a key is replaced.
     private const int MinKeyLength = 16;
+    private const int MinDifferentCharacters = 8;
+    private static readonly Regex AddressOrPath = new(
+        @"\A(?:[\w.+-]+://|~?/[\w.-]+/|\.{1,2}/|[A-Za-z]:[\\/])", RegexOptions.CultureInvariant);
+
+    // A key ends where no letter or digit touches it. An escape such as \n or %20 in front is not part of a word.
+    private const string KeyStart =
+        @"(?:(?<![A-Za-z0-9])|(?<=\\[bfnrt])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))";
+    private const string KeyEnd = "(?![A-Za-z0-9])";
 
     // The variables the Python SDK reads, and the other usual names of the Azure and Cohere keys.
     internal static readonly string[] KeyVariables =
@@ -34,7 +43,7 @@ internal static class CredentialText
     ];
 
     // Read once, kept in memory only: never logged, never exported.
-    private static readonly Lazy<string[]> ConfiguredKeys =
+    private static readonly Lazy<Regex?> ConfiguredKeys =
         new(() => KeysOf(Environment.GetEnvironmentVariable));
 
     private const string Start = @"(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))";
@@ -68,35 +77,49 @@ internal static class CredentialText
     /// <summary>The text with every credential replaced; the same instance when there is none.</summary>
     internal static string? Replace(string? text) => Replace(text, ConfiguredKeys.Value);
 
-    internal static string? Replace(string? text, string[] configuredKeys)
+    internal static string? Replace(string? text, Regex? configuredKeys)
     {
         if (string.IsNullOrEmpty(text)) return text;
 
-        foreach (var key in configuredKeys)
-            text = text.Replace(key, Replacement, StringComparison.Ordinal);
+        text = configuredKeys?.Replace(text, Replacement) ?? text;
         text = PrivateKey.Replace(text, Replacement);
         text = ReplaceTokens(text);
         text = Key.Replace(text, Replacement);
         return Bearer.Replace(text, "$1" + Replacement);
     }
 
-    /// <summary>The configured keys, longest first, so a key that contains another one is replaced whole.</summary>
-    internal static string[] KeysOf(Func<string, string?> environment)
+    /// <summary>
+    /// A pattern for the configured keys, longest first, so a key that contains another one is replaced whole;
+    /// null when there is none.
+    /// </summary>
+    internal static Regex? KeysOf(Func<string, string?> environment)
     {
         try
         {
-            return KeyVariables
+            var keys = KeyVariables
                 .Select(name => environment(name)?.Trim() ?? string.Empty)
-                .Where(value => value.Length >= MinKeyLength)
+                .Where(LooksLikeAKey)
                 .Distinct(StringComparer.Ordinal)
                 .OrderByDescending(value => value.Length)
+                .Select(Regex.Escape)
                 .ToArray();
+            return keys.Length == 0
+                ? null
+                : new Regex($"{KeyStart}(?:{string.Join('|', keys)}){KeyEnd}", RegexOptions.CultureInvariant);
         }
         catch (System.Security.SecurityException)
         {
-            return [];
+            return null;
         }
     }
+
+    private static bool LooksLikeAKey(string value) =>
+        value.Length >= MinKeyLength
+        && value.Distinct().Count() >= MinDifferentCharacters
+        && value.Any(char.IsAsciiLetter)
+        && value.Any(char.IsAsciiDigit)
+        && !value.Any(char.IsWhiteSpace)
+        && !AddressOrPath.IsMatch(value);
 
     // JSON web tokens: three parts of token characters with a dot between them. Every other start inside a
     // first part would end at the same place, so none of them is read again.
