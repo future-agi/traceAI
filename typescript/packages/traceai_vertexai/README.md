@@ -60,7 +60,7 @@ The adapter covers the stable and preview `GenerativeModel` and `ChatSession` AP
 
 Streaming spans finish when the SDK's existing `response` promise settles. You can consume `result.stream`, await `result.response`, or do both; the adapter does not consume your iterator or replace either object. Breaking out of iteration does not cancel the SDK's independent aggregation. Configure the SDK's request timeout when you need to limit request duration.
 
-`input.value` holds the request as your application passed it and `output.value` the text of the first candidate. The message lists `gen_ai.input.messages` and `gen_ai.output.messages` hold every turn, tool and candidate, and are bounded. Raw request/response bodies, media bytes, file URIs, and provider error messages or stacks are not exported. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
+`input.value` holds the request of the call as JSON, with media, file addresses and the resource names of retrieval tools replaced or left out, and `output.value` holds the text of the first candidate. Both are complete up to the text limit of `fi-core`. The message lists `gen_ai.input.messages` and `gen_ai.output.messages` hold every turn, tool and candidate, and are bounded. Raw response bodies, media bytes, file URIs, and provider error messages or stacks are not exported. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
 
 ```javascript
 const instrumentation = new VertexAIInstrumentation({
