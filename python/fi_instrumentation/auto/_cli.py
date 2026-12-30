@@ -28,11 +28,28 @@ _WINDOWS = os.name == "nt"
 COMMANDS = ("run", "doctor", "bootstrap", "init-config", "validate")
 NOT_TRACED_HINT = ("Libraries marked missing_instrumentor are not traced yet: this version traces a library only "
                    "through its traceAI package. Run `fi-instrument bootstrap --install`, then restart the app.")
-# What each destination needs, and where its address comes from, for messages.
+# What each destination needs, what to check when it refuses the keys, and where its address comes from.
 _DESTINATION_VARIABLES = {
-    "futureagi": ("FI_API_KEY and FI_SECRET_KEY", "FI_BASE_URL/FI_TRACES_URL"),
-    "omega": ("OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN", "OMEGA_OTLP_ENDPOINT"),
+    "futureagi": ("FI_API_KEY and FI_SECRET_KEY", "FI_API_KEY/FI_SECRET_KEY and FI_BASE_URL/FI_TRACES_URL", "FI_TRACES_URL / FI_BASE_URL"),
+    "omega": ("OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN", "OMEGA_OTLP_TOKEN and OMEGA_OTLP_ENDPOINT", "OMEGA_OTLP_ENDPOINT"),
 }
+
+
+def _destination(settings: AutoConfig) -> Tuple[str, dict]:
+    """The address and the headers of the selected destination, checked without a request.
+
+    Raises:
+        ConfigError: the address cannot be read or is not allowed, or a header cannot be sent.
+    """
+    endpoint = settings.export_endpoint()
+    if settings.destination != "omega":
+        return endpoint, {}
+    headers = validate_omega_settings(settings)[1]
+    try:
+        "".join(headers.values()).encode("latin-1")
+    except UnicodeEncodeError:
+        raise ConfigError("omega_token / OMEGA_OTLP_TOKEN has a character that a request header cannot carry") from None
+    return endpoint, headers
 
 
 _BARE_PYTHON_NAMES = frozenset({"python", "python.exe", "python3", "python3.exe"})
@@ -105,20 +122,16 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
     import requests
     from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, attach, detach, set_value
 
-    from fi_instrumentation.auto._omega import validate_omega_settings
     from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
 
-    omega = settings.destination == "omega"
-    credentials, addresses = _DESTINATION_VARIABLES[settings.destination]
+    needed, credentials, addresses = _DESTINATION_VARIABLES[settings.destination]
     if not settings.has_export_route:
-        return False, settings.export_off or f"{credentials} are not set"
-    if omega:
-        try:
-            endpoint, keys = validate_omega_settings(settings)
-        except ConfigError as error:
-            return False, str(error)
-    else:
-        endpoint = settings.export_endpoint()
+        return False, settings.export_off or f"{needed} are not set"
+    try:
+        endpoint, keys = _destination(settings)
+    except ConfigError as error:
+        return False, str(error)
+    if settings.destination != "omega":
         keys = (
             {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
             if _guard_future_agi_request(endpoint, named=True, base=settings.collector_base_url)
@@ -141,7 +154,7 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
     if code in (401, 403):
         from urllib.parse import urlparse as _urlparse
         _host = _urlparse(endpoint).netloc or endpoint
-        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check {credentials.replace(' and ', '/')} and {addresses}"
+        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check {credentials}"
     if code == 404 or code >= 500:
         return False, f"{endpoint} answered HTTP {code}; check {addresses}"
     if code >= 400:
@@ -270,12 +283,11 @@ def _validate(args: argparse.Namespace) -> int:
             print(f"Invalid: {settings.export_off}")
             return 1
         if not settings.has_export_route:
-            print("Configuration is valid; keys are not set.")
+            missing = "keys" if settings.destination == "futureagi" else _DESTINATION_VARIABLES[settings.destination][0]
+            print(f"Configuration is valid; {missing} are not set.")
             return 1
         try:
-            settings.export_endpoint()
-            if settings.destination == "omega":
-                validate_omega_settings(settings)
+            _destination(settings)
         except ConfigError as error:
             print(f"Invalid: {error}")
             return 1

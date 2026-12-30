@@ -112,15 +112,20 @@ class AutoConfig:
         """The URL the selected destination's exporter sends to.
 
         Raises:
-            ConfigError: the Omega endpoint is missing or not allowed.
+            ConfigError: the address cannot be read, or the Omega endpoint is missing or not allowed.
         """
-        if self.destination == "omega":
-            from fi_instrumentation.auto._omega import validate_omega_endpoint
-
-            return validate_omega_endpoint(self.omega_endpoint or "")
+        from fi_instrumentation.auto._omega import validate_omega_endpoint
         from fi_instrumentation.otel import _normalized_endpoint
 
-        return _normalized_endpoint(self.collector_base_url)[1]
+        try:
+            if self.destination == "omega":
+                return validate_omega_endpoint(self.omega_endpoint or "")
+            return _normalized_endpoint(self.collector_base_url)[1]
+        except ConfigError:
+            raise
+        except ValueError as error:
+            names = "omega_endpoint / OMEGA_OTLP_ENDPOINT" if self.destination == "omega" else "FI_BASE_URL/FI_TRACES_URL"
+            raise ConfigError(f"the address in {names} cannot be read: {error}") from None
 
     def is_selected(self, name: str, default: bool = True) -> bool:
         name = name.lower()
@@ -144,12 +149,14 @@ class AutoConfig:
                 value = value[:4] + "…" if len(value) > 8 else "…"
             elif key == "omega_endpoint" and value:
                 from urllib.parse import urlsplit, urlunsplit
-                parsed = urlsplit(str(value))
-                if parsed.scheme and parsed.hostname:
+                try:
+                    parsed = urlsplit(str(value))
+                    if not (parsed.scheme and parsed.hostname):
+                        raise ValueError("no scheme or host")
                     host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
                     netloc = f"{host}:{parsed.port}" if parsed.port else host
                     value = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-                else:
+                except ValueError:
                     value = "<invalid URL>"
             out[key] = {"value": value, "source": self.sources.get(key, "default")}
         for key in _privacy_keys(self.trace_config):

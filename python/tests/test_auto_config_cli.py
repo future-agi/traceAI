@@ -412,10 +412,54 @@ def test_cli_reports_an_unusable_omega_destination(omega, capsys, monkeypatch):
     for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
         assert _cli.main(arguments) == 1
         assert "refuses plaintext http://" in capsys.readouterr().out
+    monkeypatch.setenv("OMEGA_OTLP_ENDPOINT", "http://[broken")
+    for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
+        assert _cli.main(arguments) == 1
+        assert "the address in omega_endpoint / OMEGA_OTLP_ENDPOINT cannot be read" in capsys.readouterr().out
+    monkeypatch.setenv("OMEGA_OTLP_ENDPOINT", "https://omega.example.com:port")
+    for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
+        assert _cli.main(arguments) == 1
+        assert "omega_endpoint has an invalid port" in capsys.readouterr().out
+    monkeypatch.setenv("OMEGA_OTLP_ENDPOINT", omega.url)
+    monkeypatch.setenv("OMEGA_OTLP_TOKEN", "tok\u20acen")
+    for arguments in (["doctor"], ["validate"], ["validate", "--offline"]):
+        assert _cli.main(arguments) == 1
+        assert "has a character that a request header cannot carry" in capsys.readouterr().out
     monkeypatch.delenv("OMEGA_OTLP_TOKEN")
     assert _cli.main(["doctor"]) == 1
     assert "Set OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN" in capsys.readouterr().out
+    assert _cli.main(["validate", "--offline"]) == 1
+    assert "Configuration is valid; OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN are not set." in capsys.readouterr().out
     assert omega.requests == []
+
+
+@pytest.mark.parametrize("variable", ["FI_BASE_URL", "FI_TRACES_URL"])
+def test_validate_reports_an_address_that_cannot_be_read(tmp_path, monkeypatch, capsys, variable):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FI_API_KEY", "fi-api-PLACEHOLDER")
+    monkeypatch.setenv("FI_SECRET_KEY", "fi-secret-PLACEHOLDER")
+    monkeypatch.setenv(variable, "http://[broken")
+    for arguments in (["validate", "--offline"], ["validate"]):
+        assert _cli.main(arguments) == 1
+        assert capsys.readouterr().out.startswith("Invalid: the address in FI_BASE_URL/FI_TRACES_URL cannot be read")
+
+
+@pytest.mark.parametrize(
+    "code,advice",
+    [
+        (401, "rejected the keys (HTTP 401); check FI_API_KEY/FI_SECRET_KEY and FI_BASE_URL/FI_TRACES_URL"),
+        (404, "answered HTTP 404; check FI_TRACES_URL / FI_BASE_URL"),
+        (500, "answered HTTP 500; check FI_TRACES_URL / FI_BASE_URL"),
+    ],
+)
+def test_the_advice_for_a_refused_export_names_the_future_agi_variables(tmp_path, monkeypatch, capsys, code, advice):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("fi_instrumentation.otel._post_with_keys", lambda *a, **k: type("R", (), {"status_code": code})())
+    monkeypatch.setenv("FI_API_KEY", "fi-api-PLACEHOLDER")
+    monkeypatch.setenv("FI_SECRET_KEY", "fi-secret-PLACEHOLDER")
+    monkeypatch.setenv("FI_BASE_URL", "http://127.0.0.1:9")
+    assert _cli.main(["validate"]) == 1
+    assert advice in capsys.readouterr().out
 
 
 def test_cli_run_needs_a_program(capsys):
