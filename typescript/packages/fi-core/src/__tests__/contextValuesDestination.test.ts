@@ -3,12 +3,12 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as grpc from "@grpc/grpc-js";
 import { type Attributes, context } from "@opentelemetry/api";
-import { BatchSpanProcessor, InMemorySpanExporter, type ReadableSpan, SimpleSpanProcessor, type SpanExporter, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { BatchSpanProcessor, ConsoleSpanExporter, InMemorySpanExporter, type ReadableSpan, SimpleSpanProcessor, type SpanExporter, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { BatchSpanProcessor as FIBatchProcessor, createSpanExporter, FITracerProvider, FITracerProviderOptions, register, Transport, withExportPrivacy } from "../otel";
 import { ContactFilteringSpanProcessor, SampleBucketSpanProcessor } from "../sampling";
 import { ProjectType } from "../fi_types";
 import { setMetadata, setSession, setTags, setUser } from "../trace/contextAttributes";
-import { spanWithAttributes } from "../spanTransform";
+import { spanWithAttributes, TransformingSpanExporter } from "../spanTransform";
 
 const VALUES = {
   "session.id": "session-7",
@@ -119,7 +119,15 @@ test.each<[string, () => SpanProcessor[]]>([
   }],
   ["a processor that masks at the end", () => [marking({ onEnd: hideInPlace }), new SimpleSpanProcessor(createSpanExporter())]],
   ["a processor that is listed later", () => [new BatchSpanProcessor(createSpanExporter()), marking({ onEnd: hideInPlace })]],
-  ["a subclass of the SDK's processor", () => [new HidingProcessor(createSpanExporter())]],
+  ["an exporter to another tool that changes the shared span", () => {
+    const other: SpanExporter = { export: (spans, done) => { spans.forEach(hideInPlace); done({ code: 0 }); }, shutdown: async () => {} };
+    return [new SimpleSpanProcessor(other), new BatchSpanProcessor(createSpanExporter())];
+  }],
+  ["a transform for another tool", () => [
+    new SimpleSpanProcessor(new TransformingSpanExporter(new InMemorySpanExporter(), (span) => { hideInPlace(span); return span; })),
+    new SimpleSpanProcessor(createSpanExporter()),
+  ]],
+  ["a subclass of the SDK's processor",() => [new HidingProcessor(createSpanExporter())]],
   ["a replaced onEnd()", () => {
     const processor = new SimpleSpanProcessor(createSpanExporter()), end = processor.onEnd.bind(processor);
     return [Object.assign(processor, { onEnd: (span: ReadableSpan) => { if (!("user.id" in span.attributes)) end(span); } })];
@@ -174,10 +182,13 @@ test("other exporters of the application get the span as the library made it", a
   const other = await collector();
   const memory = new InMemorySpanExporter();
   const guarded = new InMemorySpanExporter();
+  const printed = jest.spyOn(console, "dir").mockImplementation(() => {});
   await application({
-    spanProcessors: [createSpanExporter(), createSpanExporter({ endpoint: other.url }), memory, withExportPrivacy(guarded)]
+    spanProcessors: [createSpanExporter(), createSpanExporter({ endpoint: other.url }), memory, new ConsoleSpanExporter(), withExportPrivacy(guarded)]
       .map((exporter) => new SimpleSpanProcessor(exporter)),
   });
+  expect(printed).toHaveBeenCalledWith(expect.objectContaining({ name: "plain", attributes: {} }), expect.anything());
+  printed.mockRestore();
   const asMade = { plain: {}, explicit: EXPLICIT };
   for (const exporter of [memory, guarded])
     expect(Object.fromEntries(exporter.getFinishedSpans().map((span) => [span.name, { ...span.attributes }]))).toEqual(asMade);

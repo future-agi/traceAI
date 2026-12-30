@@ -612,9 +612,10 @@ or `BatchSpanProcessor`. A `spanTransform` sees the values and can change or rem
 
 Future AGI also receives these spans as the library made them, without the values, when:
 
-- the provider also has a processor of your own or of another tool, other than the two
-  standard ones, or an exporter of your own passes the spans on to `createSpanExporter()`.
-  Such code may mask or drop spans, and it does not see the values.
+- the provider has another processor or exporter that is not a standard one: your own, a
+  subclass, or the class of another tool. Such code may mask or drop spans, and it does
+  not see the values. The two processors above, the OTLP, console and in-memory exporters
+  of OpenTelemetry and the ones of this package are standard.
 - the exporter is a plain OTLP exporter with the Future AGI address, or a self-hosted
   address is given only as `endpoint`. Set `FI_BASE_URL` to that address instead.
 

@@ -38,7 +38,16 @@ export const admittedRuntime = new WeakMap<object, Map<string, unknown>>();
 
 // The state of context-values.ts, here because it needs the same single instance.
 export const contextValues = new WeakMap<object, { values: Attributes; mayCarry: (exporter: object) => boolean }>();
-export const exporterRoutes = new WeakMap<object, { send: SpanExporter["export"]; next?: SpanExporter }>();
+export interface ExporterRoute {
+  /** The class's own `export`: a replaced one is code of the application. */
+  send: SpanExporter["export"];
+  /** Where the exporter passes its spans, else `futureAgi` says whether it sends them to Future AGI itself. */
+  next?: SpanExporter;
+  futureAgi?: boolean;
+  /** Whether it hands the span to a function of the application. */
+  transforms: boolean;
+}
+export const exporterRoutes = new WeakMap<object, ExporterRoute>();
 export const processorRoutes = new WeakMap<object, { next?: SpanProcessor | SpanExporter }>();
 
 // Constructor identity only. Membership grants no receipt or span provenance.

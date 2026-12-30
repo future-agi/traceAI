@@ -12,7 +12,7 @@ export class TransformingSpanExporter implements SpanExporter {
     private readonly exporter: SpanExporter,
     private readonly transform: SpanTransform,
   ) {
-    rememberExporterRoute(this, TransformingSpanExporter.prototype.export, exporter);
+    rememberExporterRoute(this, { send: TransformingSpanExporter.prototype.export, next: exporter, transforms: true });
   }
 
   /** The transform sees the context values that Future AGI gets, so it decides about them too. */
