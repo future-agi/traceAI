@@ -564,6 +564,12 @@ def _set_conversation_output(span: Span, message: Dict[str, Any]) -> None:
         span.set_attribute(ClaudeAgentAttributes.OUTPUT_VALUE, message["content"])
 
 
+def _mark_usage_not_reported(span: Span, run: RunUsage) -> None:
+    """Say that counts are missing when the conversation ends without the result that has them."""
+    if run.not_reported:
+        span.set_attribute(ClaudeAgentAttributes.USAGE_UNKNOWN, True)
+
+
 def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> None:
     """Set conversation result attributes. ``run`` counts what this conversation used."""
     run.add(msg)
@@ -606,12 +612,6 @@ def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> 
 
     is_error = getattr(msg, "is_error", False)
     span.set_attribute(ClaudeAgentAttributes.IS_ERROR, is_error)
-
-
-def _mark_usage_not_reported(span: Span, run: RunUsage) -> None:
-    """Say that counts are missing when the conversation ends without the result that has them."""
-    if run.not_reported:
-        span.set_attribute(ClaudeAgentAttributes.USAGE_UNKNOWN, True)
 
 
 def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
