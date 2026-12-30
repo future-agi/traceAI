@@ -26,7 +26,9 @@ const tracing = configure({ projectName: "google-adk-app" });
 // await tracing.shutdown();
 ```
 
-This installs one OpenTelemetry tracer provider and an async context manager. It sends **traces only** to `https://api.futureagi.com/tracer/v1/traces`, with Future AGI authentication and project resource attributes. For a self-hosted collector, pass `endpoint` as its full HTTPS traces URL. Localhost HTTP collectors are also supported.
+This installs one OpenTelemetry tracer provider and an async context manager. It sends **traces only** to `https://api.futureagi.com/tracer/v1/traces`, with Future AGI authentication and project resource attributes. For another region or a self-hosted deployment, set `FI_BASE_URL` to its base URL, or `FI_TRACES_URL` when the collector has its own address. `FI_COLLECTOR_ENDPOINT`, a full traces URL, is used when neither is set. Use HTTPS. Plain HTTP works for localhost and private hosts, such as a Docker service name or a `10.x` address, and for other hosts with `FI_ALLOW_INSECURE_HTTP=1`. When the address cannot be used, `configure()` prints a warning and exports nothing.
+
+You can also pass `endpoint` as the full traces URL; it wins over the environment, needs HTTPS except on localhost, and `configure()` throws when it is not valid.
 
 Do not also enable ADK's automatic OTLP exporters or install the legacy `GoogleADKInstrumentation` hooks. Two export paths can send duplicate spans or bypass this adapter's privacy settings. The adapter uses ADK's native spans; no OpenTelemetry module loader is needed for ESM applications.
 
