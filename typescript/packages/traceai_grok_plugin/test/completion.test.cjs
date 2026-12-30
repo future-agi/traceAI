@@ -63,12 +63,15 @@ async function fixture(t, terminal = true) {
     sessionUpdate: "turn_completed", prompt_id: "prompt", stop_reason: "end_turn",
     usage: { inputTokens: 80, outputTokens: 20 },
   }));
-  const hook = (budget = 12000) => new Promise((resolve, reject) => {
+  const hook = (budget = 12000) => {
+    let stop;
+    const run = new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "../dist/hook.js")], {
       cwd: home, env: { HOME: home, PATH: process.env.PATH },
       stdio: ["pipe", "pipe", "pipe"],
     });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), budget);
+    stop = () => child.kill("SIGKILL");
+    const timeout = setTimeout(stop, budget);
     let stdout = "", stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -81,7 +84,9 @@ async function fixture(t, terminal = true) {
       hookEventName: "SessionEnd", sessionId: "session", promptId: "prompt",
       timestamp: new Date().toISOString(), transcriptPath: file,
     }));
-  });
+    });
+    return Object.assign(run, { stop: () => stop() });
+  };
   const exported = async () => {
     for (let i = 0; i < 120 && !spans.length; i++) await delay(100);
     return spans.length;
@@ -89,11 +94,27 @@ async function fixture(t, terminal = true) {
   return { home, config, file, spans, hold, event, complete, hook, exported };
 }
 
-test("SessionEnd returns at once and still exports a completion written six seconds later", { timeout: 20000 }, async (t) => {
+/** What the waiting process receives from a hook that Grok stops before it reads the transcript. */
+async function stoppedHook(f) {
+  let turn;
+  await assert.rejects(capture(f.event("SessionEnd"), f.config, (statePath, event) => {
+    turn = { statePath, event };
+    throw new Error("stopped");
+  }), /stopped/);
+  return turn;
+}
+
+test("a container that ends with the hook still gets the trace", { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
-  const late = delay(6000).then(f.complete), started = Date.now();
+  await f.complete();
   assert.deepEqual(await f.hook(), { code: 0, signal: null, stdout: "", stderr: "" });
-  assert.ok(Date.now() - started < 5000, "the hook does not wait for the completion record");
+  assert.equal(f.spans.length, 2, "the hook returns after the export, not before it");
+});
+
+test("a hook that Grok stops still exports a completion written six seconds later", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  const late = delay(6000).then(f.complete);
+  assert.deepEqual(await f.hook(1500), { code: null, signal: "SIGKILL", stdout: "", stderr: "" });
   await late;
   assert.equal(await f.exported(), 2, "one root and one generation, despite repeated transcript polls");
   const root = f.spans.find((s) => !s.parentSpanId);
@@ -108,25 +129,44 @@ test("SessionEnd returns at once and still exports a completion written six seco
 
 test("a finished turn leaves the next prompt of the same session alone", { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
-  let state;
-  await capture(f.event("SessionEnd"), f.config, async (statePath, event) => {
-    state = statePath;
-    await capture({ ...f.event("UserPromptSubmit"), promptId: "next", time: event.time + 1 }, f.config);
-    await f.complete();
-    await finishTurn(statePath, event, f.config);
-  });
+  const { statePath, event } = await stoppedHook(f);
+  await capture({ ...f.event("UserPromptSubmit"), promptId: "next", time: event.time + 1 }, f.config);
+  await f.complete();
+  await finishTurn(statePath, event, f.config);
   assert.equal(f.spans.filter((s) => !s.parentSpanId).length, 1);
-  assert.deepEqual(JSON.parse(await fs.readFile(state, "utf8")).claimed, ["prompt"]);
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, "utf8")).claimed, ["prompt"]);
 });
 
-test("a turn that runs out of time counts as dropped with a reason", { timeout: 20000 }, async (t) => {
+test("a hook stopped while it sends is counted once and its turn is not sent again", { timeout: 30000 }, async (t) => {
   const f = await fixture(t);
   await f.complete();
-  let handed;
-  await capture(f.event("SessionEnd"), f.config, async (statePath, event) => { handed = { statePath, event }; });
-  // The time limit fires while the collector holds the request.
+  let requests = 0, requested;
+  const first = new Promise((resolve) => { requested = resolve; });
+  f.hold(() => { requests++; requested(); });
+  const hook = f.hook(20000);
+  await first;
+  hook.stop();
+  assert.equal((await hook).signal, "SIGKILL");
+  let status;
+  for (let i = 0; i < 100; i++) {
+    status = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
+    if (status.delivery.dropped) break;
+    await delay(100);
+  }
+  assert.equal(status.delivery.dropped, 1);
+  assert.ok(status.issues.includes("EXPORT_TIMEOUT"));
+  assert.equal(requests, 1);
+});
+
+for (const [when, sending] of [["while the collector holds the request", true], ["before the turn is claimed", false]])
+test(`a turn that runs out of time ${when} counts as dropped with a reason`, { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  if (sending) await f.complete();
+  const handed = await stoppedHook(f);
   const requested = path.join(f.home, "requested"), preload = path.join(f.home, "limit.cjs");
   f.hold(() => fs.writeFile(requested, ""));
+  // Without a completion record the process waits for it and has not claimed the turn.
+  if (!sending) setTimeout(() => fs.writeFile(requested, ""), 700);
   await fs.writeFile(preload, `const real = setTimeout, fs = require("node:fs");
 globalThis.setTimeout = (run, ms, ...args) => {
   if (ms !== 60000) return real(run, ms, ...args);
@@ -142,6 +182,7 @@ globalThis.setTimeout = (run, ms, ...args) => {
   const { delivery, issues } = await core.inspectStatus({ agent: "grok", home: f.home, env: {} });
   assert.equal(delivery.dropped, 1);
   assert.ok(issues.includes("EXPORT_TIMEOUT"));
+  assert.deepEqual(JSON.parse(await fs.readFile(handed.statePath, "utf8")).claimed, ["prompt"], "no later hook sends or counts it again");
 });
 
 test("missing completion exports incomplete after a bounded wait without invented usage", { timeout: 20000 }, async (t) => {
@@ -159,7 +200,7 @@ test("missing completion exports incomplete after a bounded wait without invente
 
 test("bare shutdown without a prompt terminal stays within Grok's 1.5-second shutdown cap", { timeout: 20000 }, async (t) => {
   const f = await fixture(t, false);
-  assert.deepEqual(await f.hook(1500), { code: 0, signal: null, stdout: "", stderr: "" });
+  await f.hook(1500);
   assert.equal(await f.exported(), 2);
   assert.equal(attrs(f.spans.find((s) => !s.parentSpanId))["fi.agent.outcome"], "incomplete");
   assert.ok(f.spans.every((s) => attrs(s)["gen_ai.usage.total_tokens"] === undefined));

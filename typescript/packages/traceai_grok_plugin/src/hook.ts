@@ -5,10 +5,10 @@ import { updateJson } from "@traceai/agent-core/files";
 import type { DeliveryState, ResolvedConfig } from "@traceai/agent-core";
 import { normalizeHook, record } from "./events.js";
 import {
+  abandonTurn,
   capture,
   finishTurn,
-  holdsUnsentTurn,
-  type HandOff,
+  type Guard,
 } from "./capture.js";
 
 const FINISH = "--finish-turn";
@@ -16,25 +16,29 @@ const HOOK_BUDGET_MS = 8000;
 // Nobody waits for this process, and a busy machine needs most of this to load the SDK.
 const FINISH_BUDGET_MS = 60000;
 
-/** One short-lived process per finished turn. Only paths, IDs and times cross stdin. */
-const handOff = (cwd: unknown): HandOff => (statePath, event) =>
-  new Promise((resolve) => {
-    const child = spawn(process.execPath, [__filename, FINISH], {
-      detached: true,
-      stdio: ["pipe", "ignore", "ignore"],
-    });
-    child.on("error", () => resolve());
-    child.stdin.on("error", () => resolve());
-    child.stdin.end(JSON.stringify({ statePath, event, cwd }), () => resolve());
-    child.unref();
+/** The hook exports the turn itself, because a container or job can end together with Grok.
+ * Meanwhile a shell waits, which costs the hook almost no time. Its stdin closes without a
+ * second line when Grok stops the hook; only then it starts Node to finish the turn.
+ * Only paths, IDs and times cross stdin. */
+const WAIT = `IFS= read -r turn; read -r done || printf '%s' "$turn" | "$0" "$1" ${FINISH}`;
+const guard = (cwd: unknown): Guard => (statePath, event) => {
+  const child = spawn("/bin/sh", ["-c", WAIT, process.execPath, __filename], {
+    detached: true,
+    stdio: ["pipe", "ignore", "ignore"],
   });
+  child.on("error", () => {});
+  child.stdin.on("error", () => {});
+  child.stdin.write(JSON.stringify({ statePath, event, cwd }) + "\n");
+  child.unref();
+  return () => child.stdin.end("done\n");
+};
 
 export async function main(): Promise<void> {
   const finishing = process.argv[2] === FINISH;
   let recordLoss = async (): Promise<void> => {};
   const deadline = setTimeout(
     () => {
-      setTimeout(() => process.exit(0), 2000);
+      setTimeout(() => process.exit(0), finishing ? 10000 : 2000);
       void recordLoss().finally(() => process.exit(0));
     },
     finishing ? FINISH_BUDGET_MS : HOOK_BUDGET_MS,
@@ -57,13 +61,13 @@ export async function main(): Promise<void> {
   });
   const event = finishing ? value.event : normalizeHook(value, config);
   recordLoss = async () => {
-    if (holdsUnsentTurn()) await recordDrop(config, "TIMEOUT");
+    if (await abandonTurn()) await recordDrop(config, "TIMEOUT");
   };
   if (event)
     await (
       finishing
         ? finishTurn(value.statePath, event, config)
-        : capture(event, config, handOff(cwd))
+        : capture(event, config, guard(cwd))
     ).catch(async (error) => {
       const code =
         error instanceof Error && /^[A-Z][A-Z0-9_]{0,80}$/.test(error.message)
