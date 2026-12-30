@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const http = require('node:http');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
 const { GoogleADKSpanExporter, configure } = require('../dist/src');
 const { trace } = require('@opentelemetry/api');
 const { BasicTracerProvider, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace-base');
@@ -132,6 +135,29 @@ test('non-ADK spans pass through unchanged and exporter lifecycle is forwarded',
   assert.equal(received, other);
   await exporter.forceFlush(); await exporter.shutdown();
   assert.equal(flushed, 1); assert.equal(stopped, 1);
+});
+
+test('the destination follows the environment unless an endpoint is passed', async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    received.push(`${req.headers.host}${req.url}`);
+    req.resume();
+    res.writeHead(200, {'content-type': 'application/json'}).end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const host = `127.0.0.1:${server.address().port}`;
+  // configure() installs global tracing once per process, so each case gets its own.
+  const send = (env, options = {}) => promisify(execFile)(process.execPath, ['-e', `
+    const provider = require(process.argv[1]).configure({projectName: 'app', apiKey: 'a', secretKey: 's', ...JSON.parse(process.argv[2])});
+    provider.getTracer('gcp.vertex.agent').startSpan('call_llm').end();
+    provider.shutdown();
+  `, require.resolve('../dist/src'), JSON.stringify(options)], {env: {PATH: process.env.PATH, ...env}});
+  try {
+    await send({FI_BASE_URL: `http://${host}`});
+    await send({FI_BASE_URL: 'http://127.0.0.1:9', FI_TRACES_URL: `http://${host}/`});
+    await send({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`});
+  } finally { await new Promise(resolve => server.close(resolve)); }
+  assert.deepEqual(received, [`${host}/tracer/v1/traces`, `${host}/tracer/v1/traces`, `${host}/custom`]);
 });
 
 test('configuration validates inputs and refuses to replace an existing provider', async () => {

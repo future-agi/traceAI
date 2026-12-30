@@ -5,7 +5,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchSpanProcessor, ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { generateTraceConfig, REDACTED_VALUE, TraceConfig } from "@traceai/fi-core";
+import { generateTraceConfig, REDACTED_VALUE, resolveTraceEndpoint, TraceConfig } from "@traceai/fi-core";
 import { nativeContent } from "./native-content";
 import { isPatched } from "./instrumentation";
 import { nativeTracingEnabled, enableNativeTracing } from "./native-state";
@@ -19,7 +19,11 @@ export interface GoogleADKNativeOptions {
 
 export interface GoogleADKConfigureOptions extends GoogleADKNativeOptions {
   projectName: string;
-  /** Full OTLP/HTTP traces URL, not a collector base URL. */
+  /**
+   * Full OTLP/HTTP traces URL, not a collector base URL. Without it, the
+   * destination follows the environment as `register()` in `@traceai/fi-core` does:
+   * `FI_TRACES_URL`, `FI_BASE_URL`, then https://api.futureagi.com.
+   */
   endpoint?: string;
   apiKey?: string;
   secretKey?: string;
@@ -193,7 +197,7 @@ export function configure(options: GoogleADKConfigureOptions): NodeTracerProvide
   const apiKey = options.apiKey ?? process.env.FI_API_KEY;
   const secretKey = options.secretKey ?? process.env.FI_SECRET_KEY;
   if (!apiKey || !secretKey) throw new Error("FI_API_KEY and FI_SECRET_KEY are required");
-  const url = new URL(options.endpoint ?? "https://api.futureagi.com/tracer/v1/traces");
+  const url = new URL(options.endpoint ?? resolveTraceEndpoint());
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
     throw new Error("Use HTTPS for remote trace export (HTTP is allowed only on localhost)");
   }
