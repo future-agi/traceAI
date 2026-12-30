@@ -500,25 +500,6 @@ export class TogetherInstrumentation extends InstrumentationBase {
   }
 }
 
-/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
-function readAttributes(read: () => Attributes): Attributes {
-  try {
-    return read();
-  } catch (error) {
-    diag.debug("@traceai/together: could not record part of a call", error);
-    return {};
-  }
-}
-
-/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
-function endWithUnknownAnswer(span: Span, answer: unknown): void {
-  span.setAttributes({
-    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
-    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-  });
-  span.end();
-}
-
 /**
  * Type guard for chat completion response
  */
@@ -655,6 +636,25 @@ function wrapCompletionStream(stream: TogetherStream<TogetherCompletion>, span: 
       ...getCompletionUsageAttributes(chunk),
     };
   });
+}
+
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/together: could not record part of a call", error);
+    return {};
+  }
+}
+
+/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
+function endWithUnknownAnswer(span: Span, answer: unknown): void {
+  span.setAttributes({
+    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
+    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+  });
+  span.end();
 }
 
 /**
