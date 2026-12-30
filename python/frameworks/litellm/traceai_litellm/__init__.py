@@ -57,6 +57,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.util.types import AttributeValue
+from traceai_litellm._recorded import is_recorded, recorded_request
 from traceai_litellm._responses import ResponseEvents, as_dict, response_messages
 from traceai_litellm.package import _instruments
 from traceai_litellm.version import __version__
@@ -869,7 +870,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     def _call(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
             return original(*args, **kwargs)
         request = self._request(name, args, kwargs)
         span = self._tracer.start_span(
@@ -894,7 +895,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _acall(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
             return await original(*args, **kwargs)
         request = self._request(name, args, kwargs)
         span = self._tracer.start_span(
@@ -993,17 +994,11 @@ def _observe(function, *args):
 @contextmanager
 def _provider_context(span):
     # Keep a span current only during provider work, never across a yielded chunk.
-    # Suppress nested LiteLLM/OpenAI instrumentation for the same request.
+    # Nested LiteLLM/OpenAI instrumentation passes over the same request.
     with trace_api.use_span(
         span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-    ):
-        token = context_api.attach(
-            context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, True)
-        )
-        try:
-            yield
-        finally:
-            context_api.detach(token)
+    ), recorded_request():
+        yield
 
 
 def _record_error(span, error):

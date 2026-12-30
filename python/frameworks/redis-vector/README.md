@@ -102,7 +102,7 @@ For async applications, use `AsyncSearchIndex` from `redisvl.index` or `Redis` f
 
 `redis vector_search` is the legacy span name for the lower-level RedisVL search method; it can also represent a non-vector search. `db.vector.results.count` counts returned documents, including zero. A raw `Result` also supplies `db.vector.results.total` for total matches. Unknown return shapes are preserved without guessing a count.
 
-This package does not instrument `hset`, pipelines, raw `execute_command` calls, or every RedisVL API. For general command tracing, use the maintained [OpenTelemetry Redis instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/redis/redis.html). If you enable it alongside traceAI, the supported `ft()` operations suppress duplicate command spans; other commands retain their own tracing. The command instrumentor has its own data-capture policy, independent of traceAI privacy settings.
+This package does not instrument `hset`, pipelines, raw `execute_command` calls, or every RedisVL API. For general command tracing, use the maintained [OpenTelemetry Redis instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/redis/redis.html). If you enable it alongside traceAI, its command spans stay, and those of the supported `ft()` operations are children of the traceAI span. The command instrumentor has its own data-capture policy, independent of traceAI privacy settings.
 
 Redis's [native OpenTelemetry integration](https://redis.readthedocs.io/en/stable/opentelemetry.html) exports metrics; it is not a replacement for the trace spans used here.
 

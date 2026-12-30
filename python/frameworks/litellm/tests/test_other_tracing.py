@@ -1,0 +1,152 @@
+"""A LiteLLM request has one model span, and all other tracing goes on inside it."""
+
+from contextvars import copy_context
+from functools import partial
+
+import litellm
+import pytest
+from openai import AsyncOpenAI, OpenAI
+from openai.resources.chat.completions import AsyncCompletions, Completions
+from opentelemetry import context, trace
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
+from test_lifecycle import MESSAGES, instrument, response  # noqa: F401 - fixture
+from wrapt import wrap_function_wrapper
+
+
+class ReleasedIntegration:
+    """Wraps the OpenAI client like the released integrations: it reads only the general switch."""
+
+    def __init__(self):
+        self.recorded = 0
+
+    def __call__(self, wrapped, instance, args, kwargs):
+        if not context.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            self.recorded += 1
+        return wrapped(*args, **kwargs)
+
+
+ReleasedIntegration.__module__ = "traceai_released"
+
+
+def web_request(provider):
+    """What a web client instrumentation does around a request."""
+    assert is_instrumentation_enabled()
+    with provider.get_tracer("web").start_as_current_span("POST"):
+        pass
+
+
+def assert_web_requests_inside(exporter, name, count=1):
+    *requests, model = exporter.get_finished_spans()
+    assert model.name == name
+    assert [span.name for span in requests] == ["POST"] * count
+    assert {span.parent.span_id for span in requests} == {model.context.span_id}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_web_request_spans_stay(instrument, streaming):  # noqa: F811
+    def completion(**kwargs):
+        web_request(provider)
+        return stream() if streaming else response()
+
+    def stream():
+        web_request(provider)
+        yield response()
+
+    with instrument(completion=completion) as (exporter, provider):
+        result = litellm.completion(model="m", messages=MESSAGES, stream=streaming)
+        if streaming:
+            for _ in result:
+                assert not trace.get_current_span().get_span_context().is_valid
+    assert_web_requests_inside(exporter, "completion", 2 if streaming else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_web_request_spans_stay_in_async_calls(instrument, streaming):  # noqa: F811
+    async def acompletion(**kwargs):
+        web_request(provider)
+        return stream() if streaming else response()
+
+    async def stream():
+        web_request(provider)
+        yield response()
+
+    with instrument(acompletion=acompletion) as (exporter, provider):
+        result = await litellm.acompletion(model="m", messages=MESSAGES, stream=streaming)
+        if streaming:
+            assert len([chunk async for chunk in result]) == 1
+    assert_web_requests_inside(exporter, "acompletion", 2 if streaming else 1)
+
+
+@pytest.mark.parametrize("openai_first", [False, True])
+@pytest.mark.parametrize("client, method", [(OpenAI, "request"), (Completions, "create")])
+def test_openai_integration_passes_over_the_request(
+    instrument, monkeypatch, openai_first, client, method  # noqa: F811
+):
+    monkeypatch.setattr(client, method, lambda self: response())
+    integration = ReleasedIntegration()
+
+    def completion(**kwargs):
+        return getattr(object.__new__(client), method)()
+
+    if openai_first:
+        wrap_function_wrapper(client, method, integration)
+    with instrument(completion=completion) as (exporter, _):
+        if not openai_first:
+            wrap_function_wrapper(client, method, integration)
+        for _ in range(2):
+            litellm.completion(model="m", messages=MESSAGES)
+        assert integration.recorded == 0
+        completion()
+        assert integration.recorded == 1
+    assert len(exporter.get_finished_spans()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client, method", [(AsyncOpenAI, "request"), (AsyncCompletions, "create")])
+async def test_async_openai_integration_passes_over_the_request(
+    instrument, monkeypatch, client, method  # noqa: F811
+):
+    async def answer(self):
+        return response()
+
+    monkeypatch.setattr(client, method, answer)
+    integration = ReleasedIntegration()
+    wrap_function_wrapper(client, method, integration)
+
+    async def acompletion(**kwargs):
+        return await getattr(object.__new__(client), method)()
+
+    with instrument(acompletion=acompletion) as (exporter, _):
+        await litellm.acompletion(model="m", messages=MESSAGES)
+        assert integration.recorded == 0
+        await acompletion()
+        assert integration.recorded == 1
+    assert len(exporter.get_finished_spans()) == 1
+
+
+def test_model_request_of_a_callback_is_recorded(instrument):  # noqa: F811
+    callbacks = []
+
+    def completion(**kwargs):
+        if kwargs["model"] == "m":
+            judge = partial(litellm.completion, model="judge", messages=MESSAGES)
+            callbacks.append(partial(copy_context().run, judge))
+        return response()
+
+    with instrument(completion=completion) as (exporter, _):
+        litellm.completion(model="m", messages=MESSAGES)
+        callbacks[0]()
+    models = [span.attributes["gen_ai.request.model"] for span in exporter.get_finished_spans()]
+    assert models == ["m", "judge"]
+
+
+def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811
+    with instrument(
+        completion=lambda **kwargs: response(),
+        responses=lambda **kwargs: litellm.completion(model="m", messages=MESSAGES),
+    ) as (exporter, _):
+        litellm.responses(model="m", input="hi")
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "responses"

@@ -58,7 +58,9 @@ from traceai_litellm import LiteLLMInstrumentor
 LiteLLMInstrumentor().instrument(tracer_provider=trace_provider)
 ```
 
-Use one tracing integration for each LiteLLM call. Do not also enable LiteLLM's native OpenTelemetry callback for calls traced by this instrumentor.
+Use one tracing integration for each LiteLLM call. Do not also enable LiteLLM's native OpenTelemetry callback for calls traced by this instrumentor. With `traceAI-openai` enabled too, a request that LiteLLM sends through the OpenAI client is recorded once, as the LiteLLM span.
+
+Other OpenTelemetry instrumentation goes on during the call: spans of web clients and of your callbacks are children of the LiteLLM span, and an instrumented web client sends the `traceparent` header to your gateway.
 
 ### Create Litellm Components
 Set up your Litellm client with built-in observability.
