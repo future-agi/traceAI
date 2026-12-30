@@ -274,6 +274,19 @@ def test_chat_tool_calls_are_recorded(spans, model, monkeypatch, stream):
     assert "output.value" not in a
 
 
+def test_streamed_calls_that_share_an_index_stay_apart():
+    from traceai_watsonx import _Output
+
+    output = _Output()
+    for call_id, name, arguments in (
+        ("call-1", "get_weather", '{"city":'), ("other-id", None, ' "Oslo"}'),
+        ("call-2", "get_weather", '{"city": "Paris"}'),
+    ):
+        output._tool_calls(0, [{"index": 0, "id": call_id, "function": {"name": name, "arguments": arguments}}])
+    (calls,) = output.tools[0].values()
+    assert [call["arguments"] for call in calls] == ['{"city": "Oslo"}', '{"city": "Paris"}']
+
+
 @pytest.mark.parametrize("flag", ["hide_outputs", "hide_output_messages", "hide_output_text"])
 def test_tool_arguments_follow_the_output_settings(api, monkeypatch, flag):
     _answer_with_a_tool_call(monkeypatch)

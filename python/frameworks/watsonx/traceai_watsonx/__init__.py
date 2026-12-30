@@ -132,7 +132,8 @@ class _Output:
         self.text: dict[int, list[str]] = {}
         self.role: dict[int, str] = {}
         self.finish: dict[int, str] = {}
-        self.tools: dict[int, dict[int, dict[str, str]]] = {}
+        # The tool calls per choice and index; streamed parts join the last one of an index.
+        self.tools: dict[int, dict[int, list[dict[str, str]]]] = {}
         self.model: Optional[str] = None
         self.id: Optional[str] = None
         self.tokens_in: Optional[int] = None
@@ -152,11 +153,16 @@ class _Output:
     def _tool_calls(self, index: int, calls: Any) -> None:
         for position, call in enumerate(calls if isinstance(calls, (list, tuple)) else ()):
             number = _number(_field(call, "index"))
-            slot = self.tools.setdefault(index, {}).setdefault(position if number is None else number, {"arguments": ""})
+            slots = self.tools.setdefault(index, {}).setdefault(position if number is None else number, [{"arguments": ""}])
             function = _field(call, "function")
-            for key, text in (("id", _field(call, "id")), ("name", _field(function, "name"))):
-                if isinstance(text, str) and text:
-                    slot[key] = text
+            found = {"id": _field(call, "id"), "name": _field(function, "name")}
+            found = {key: text for key, text in found.items() if isinstance(text, str) and text}
+            # A second call can reuse the index: it brings its own id and name. A part with
+            # only another id belongs to the same call.
+            if len(found) == 2 and slots[-1].get("id", found["id"]) != found["id"]:
+                slots.append({"arguments": ""})
+            slot = slots[-1]
+            slot.update(found)
             arguments = _field(function, "arguments")
             if isinstance(arguments, str):
                 slot["arguments"] = (slot["arguments"] + arguments)[:_LIMIT]
@@ -253,7 +259,8 @@ class _Output:
             span.set_attribute(f"{prefix}.role", self.role.get(index, "assistant"))
             if index in self.text:
                 span.set_attribute(f"{prefix}.content", "".join(self.text[index]))
-            for number, (_, slot) in enumerate(sorted(self.tools.get(index, {}).items())):
+            calls = [slot for _, slots in sorted(self.tools.get(index, {}).items()) for slot in slots]
+            for number, slot in enumerate(calls):
                 call = f"{prefix}.tool_calls.{number}.tool_call"
                 if "id" in slot:
                     span.set_attribute(f"{call}.id", slot["id"])

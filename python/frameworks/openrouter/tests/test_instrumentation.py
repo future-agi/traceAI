@@ -196,17 +196,20 @@ ARGUMENTS = '{"city": "Oslo"}'
 WEATHER = {"id": "call-1", "type": "function", "function": {"name": "get_weather", "arguments": ARGUMENTS}}
 
 
-def tool_chat():
+def tool_chat(content=None):
     body = chat_body()
     body["choices"][0].update(finish_reason="tool_calls",
-                              message={"role": "assistant", "content": None, "tool_calls": [WEATHER]})
+                              message={"role": "assistant", "content": content, "tool_calls": [WEATHER]})
     return httpx.Response(200, json=body)
 
 
-def tool_chat_stream():
+def tool_chat_stream(content=None):
     first = {**WEATHER, "index": 0, "function": {"name": "get_weather", "arguments": '{"city"'}}
-    deltas = [{"role": "assistant", "content": None, "tool_calls": [first]},
-              {"tool_calls": [{"index": 0, "function": {"arguments": ': "Oslo"}'}}]}]
+    return delta_stream([{"role": "assistant", "content": content, "tool_calls": [first]},
+                         {"tool_calls": [{"index": 0, "function": {"arguments": ': "Oslo"}'}}]}])
+
+
+def delta_stream(deltas):
     chunks = [{"id": "chat-1", "object": "chat.completion.chunk", "created": 1, "model": "vendor/served",
                "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
     return httpx.Response(200, headers={"content-type": "text/event-stream"},
@@ -222,6 +225,34 @@ def test_chat_tool_calls_are_recorded(spans, stream):
     a = attributes(spans)
     assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
     assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+    # A message without a role does not appear in the chat view of a trace.
+    assert a["gen_ai.output.messages.0.message.role"] == "assistant"
+    assert "gen_ai.output.messages.0.message.content" not in a
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_text_next_to_a_tool_call_is_part_of_the_message(spans, stream):
+    client = sdk(lambda req: tool_chat_stream("Let me look.") if stream else tool_chat("Let me look."))
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    a = attributes(spans)
+    assert a["gen_ai.output.messages.0.message.content"] == a["output.value"] == "Let me look."
+
+
+def test_streamed_calls_that_share_an_index_stay_apart(spans):
+    def call(call_id, name, arguments):
+        return {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                "function": {"name": name, "arguments": arguments}}]}
+
+    deltas = [call("call-1", "get_weather", '{"city":'), call("other-id", None, ' "Oslo"}'),
+              call("call-2", "get_weather", '{"city": "Paris"}')]
+    client = sdk(lambda req: delta_stream(deltas))
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=True)
+    assert len(list(result)) == 3
+    a = attributes(spans)
+    calls = "gen_ai.output.messages.0.message.tool_calls.{}.tool_call.function.arguments"
+    assert [a[calls.format(n)] for n in (0, 1)] == ['{"city": "Oslo"}', '{"city": "Paris"}']
 
 
 @pytest.mark.parametrize("stream", [False, True])

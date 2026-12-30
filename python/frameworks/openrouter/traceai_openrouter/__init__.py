@@ -79,17 +79,23 @@ class _ToolCalls:
     """The tool calls of a chat message, of streamed deltas or of a Responses output."""
 
     def __init__(self) -> None:
-        self._calls: dict[int, dict[str, str]] = {}
+        # The calls per index; streamed parts join the last one.
+        self._calls: dict[int, list[dict[str, str]]] = {}
 
     def add(self, calls: Any) -> None:
         for position, call in enumerate(calls if isinstance(calls, (list, tuple)) else ()):
             index = _field(call, "index")
-            slot = self._calls.setdefault(index if type(index) is int else position, {"arguments": ""})
+            slots = self._calls.setdefault(index if type(index) is int else position, [{"arguments": ""}])
             # Responses items carry the name and the arguments on the item itself.
             function = _field(call, "function") or call
-            for key, text in (("id", _field(call, "call_id") or _field(call, "id")), ("name", _field(function, "name"))):
-                if isinstance(text, str) and text:
-                    slot[key] = text
+            found = {"id": _field(call, "call_id") or _field(call, "id"), "name": _field(function, "name")}
+            found = {key: text for key, text in found.items() if isinstance(text, str) and text}
+            # A second call can reuse the index: it brings its own id and name. A part with
+            # only another id belongs to the same call.
+            if len(found) == 2 and slots[-1].get("id", found["id"]) != found["id"]:
+                slots.append({"arguments": ""})
+            slot = slots[-1]
+            slot.update(found)
             arguments = _field(function, "arguments")
             if isinstance(arguments, str):
                 slot["arguments"] = (slot["arguments"] + arguments)[:_LIMIT]
@@ -106,9 +112,16 @@ class _ToolCalls:
     def clear(self) -> None:
         self._calls.clear()
 
-    def apply(self, span: Any, content: bool) -> None:
-        for position, (_, slot) in enumerate(sorted(self._calls.items())):
-            prefix = f"{A.GEN_AI_OUTPUT_MESSAGES}.0.message.tool_calls.{position}.tool_call"
+    def apply(self, span: Any, content: bool, text: str = "") -> None:
+        """Record the calls as output message 0, together with the text of the same answer."""
+        slots = [slot for _, slots in sorted(self._calls.items()) for slot in slots]
+        message = f"{A.GEN_AI_OUTPUT_MESSAGES}.0.message"
+        if slots:
+            span.set_attribute(f"{message}.role", "assistant")
+            if content and text:
+                span.set_attribute(f"{message}.content", text)
+        for position, slot in enumerate(slots):
+            prefix = f"{message}.tool_calls.{position}.tool_call"
             if "id" in slot:
                 span.set_attribute(f"{prefix}.id", slot["id"])
             if "name" in slot:
@@ -136,11 +149,10 @@ def _result(span: Any, value: Any, content: bool) -> None:
         return
     tools = _ToolCalls()
     tools.observe(value)
-    tools.apply(span, content)
-    if content:
-        text = _text(value)
-        if text:
-            span.set_attribute(A.OUTPUT_VALUE, text)
+    text = _text(value) if content else ""
+    tools.apply(span, content, text)
+    if text:
+        span.set_attribute(A.OUTPUT_VALUE, text)
 
 
 def _input(span: Any, operation: str, kwargs: dict[str, Any], content: bool) -> None:
@@ -232,9 +244,10 @@ class _Stream:
             if not complete:
                 self._span.set_attribute("openrouter.stream.incomplete", True)
             if complete and not self._failed:
-                self._tools.apply(self._span, self._content)
+                text = "".join(self._pieces)
+                self._tools.apply(self._span, self._content, text)
                 if self._pieces:
-                    self._span.set_attribute(A.OUTPUT_VALUE, "".join(self._pieces))
+                    self._span.set_attribute(A.OUTPUT_VALUE, text)
             self._span.end()
 
     def __iter__(self):
