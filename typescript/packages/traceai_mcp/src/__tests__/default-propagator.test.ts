@@ -62,16 +62,22 @@ it("carries W3C trace context in MCP requests when the application has no propag
   expect(propagation.fields()).toEqual([]);
 });
 
-it("uses only the propagator that the application registered", async () => {
-  propagation.setGlobalPropagator({
-    fields: () => ["b3"],
-    inject: (_context, carrier) => {
-      carrier.b3 = "app";
-    },
-    extract: (active) => active,
-  });
-  expect(await exchange({ traceparent })).toEqual({
-    sent: { b3: "app" },
-    received: undefined,
-  });
-});
+it.each([
+  ["its own format", ["b3"], { b3: "app" }],
+  ["nothing", [], {}],
+])(
+  "uses only the propagator that the application registered, which sends %s",
+  async (_name, fields: string[], sent) => {
+    propagation.setGlobalPropagator({
+      fields: () => fields,
+      inject: (_context, carrier) => {
+        Object.assign(carrier, sent);
+      },
+      extract: (active) => active,
+    });
+    expect(await exchange({ traceparent })).toEqual({
+      sent,
+      received: undefined,
+    });
+  },
+);

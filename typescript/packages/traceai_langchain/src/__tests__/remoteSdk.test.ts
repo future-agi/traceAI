@@ -163,13 +163,20 @@ describe("remote LangGraph SDK client", () => {
     await provider.shutdown();
   });
 
-  it("uses only the propagator that the application registered", async () => {
+  it.each([
+    ["its own format", [["b3", "app"]]],
+    ["nothing", []],
+  ])("uses only the propagator that the application registered, which sends %s", async (_name, sent) => {
     const { provider } = setup();
-    propagation.setGlobalPropagator({ fields: () => ["b3"], inject: (_context, carrier, setter) => setter.set(carrier, "b3", "app"), extract: (active) => active });
+    propagation.setGlobalPropagator({
+      fields: () => sent.map(([name]) => name),
+      inject: (_context, carrier, setter) => sent.forEach(([name, value]) => setter.set(carrier, name, value)),
+      extract: (active) => active,
+    });
     const span = provider.getTracer("test").startSpan("parent");
     const init = await context.with(trace.setSpan(context.active(), span), () =>
       langGraphTraceRequestHook()(new URL("https://example.test/runs"), { headers: {} }));
-    expect([...new Headers(init.headers)]).toEqual([["b3", "app"]]);
+    expect([...new Headers(init.headers)]).toEqual(sent);
     span.end();
     await provider.shutdown();
   });

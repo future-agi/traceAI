@@ -123,10 +123,14 @@ function isRequest(value: unknown): value is Record<string, unknown> {
 }
 
 const w3c = new W3CTraceContextPropagator();
+// Where @opentelemetry/api 1.x keeps what an application registered. Its propagation
+// API does not tell a missing propagator from one that sends nothing on purpose.
+const OTEL_API = Symbol.for("opentelemetry.js.api.1");
 
 /** The application's propagator, or W3C trace context for MCP requests only when it registered none. */
 function mcpPropagator(): TextMapPropagator {
-  return propagation.fields().length ? propagation : w3c;
+  const registered = Reflect.get(globalThis, OTEL_API)?.propagation;
+  return registered ? propagation : w3c;
 }
 
 const MIN_PRUNE_AT = 64;

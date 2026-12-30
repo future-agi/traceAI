@@ -31,6 +31,9 @@ export interface RemoteLangGraphOptions {
 type RequestHook = (url: URL, init: RequestInit) => RequestInit | Promise<RequestInit>;
 
 const w3c = new W3CTraceContextPropagator();
+// Where @opentelemetry/api 1.x keeps what an application registered. Its propagation
+// API does not tell a missing propagator from one that sends nothing on purpose.
+const OTEL_API = Symbol.for("opentelemetry.js.api.1");
 
 /**
  * Compose with the SDK's official `ClientConfig.onRequest` hook (available in
@@ -44,7 +47,8 @@ export function langGraphTraceRequestHook(previous?: RequestHook): RequestHook {
   return async (url, init) => {
     const prepared = previous ? await previous(url, init) : init;
     const headers = new Headers(prepared.headers);
-    const propagator: TextMapPropagator<Headers> = propagation.fields().length ? propagation : w3c;
+    const registered = Reflect.get(globalThis, OTEL_API)?.propagation;
+    const propagator: TextMapPropagator<Headers> = registered ? propagation : w3c;
     propagator.inject(context.active(), headers, {
       set(carrier, key, value) { carrier.set(key, value); },
     });
