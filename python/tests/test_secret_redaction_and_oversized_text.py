@@ -155,14 +155,14 @@ def test_oversized_image_past_header_window_and_unscannable_warnings(caplog):
     assert redacted_img == "[image-redacted]"
     assert any("image payload" in rec.message for rec in caplog.records)
 
-    # 2) Unscannable oversized binary/control payload uses distinct '[oversized-value-redacted]' marker + warning.
+    # 2) Unscannable oversized binary/control payload gets the same marker, and a warning that names no image.
     caplog.clear()
     _reset_oversized_warnings_for_test()
     unscannable = "\x00\x01\x02binary-blob" + ("B" * 1_100_000)
     with caplog.at_level(logging.WARNING, logger="fi_instrumentation.instrumentation._image_cap"):
         redacted_bin = cap_base64_images(unscannable, 64, "__REDACTED__")
-    assert redacted_bin == _OVERSIZED_WHOLE == "[oversized-value-redacted]"
-    assert any("[oversized-value-redacted]" in rec.message for rec in caplog.records)
+    assert redacted_bin == _OVERSIZED_WHOLE == "[image-redacted]"
+    assert ["could not be safely scanned" in rec.message for rec in caplog.records] == [True]
 
     # 3) Plain oversized text gets the same marker and one warning with its size.
     caplog.clear()

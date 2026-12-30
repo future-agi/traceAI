@@ -13,7 +13,8 @@ type ScopeResult = Result<string> & { patches: Patch[]; exhausted?: boolean };
 // nesting is checked iteratively and bounded by SCAN_CAP, not the call stack.
 const FENCE_DEPTH = 16;
 const WHOLE_MARKER = "[image-redacted]";
-export const OVERSIZED_REDACTED_MARKER = "[oversized-value-redacted]";
+// The released marker for every value over the cap, also when it holds no image: users filter on this text.
+export const OVERSIZED_REDACTED_MARKER = "[image-redacted]";
 const SCAN_CAP = 1_048_576;
 const OVERSIZED_PREFIX_CHARS = 65_536;
 const HEADER_WINDOW = 1024;

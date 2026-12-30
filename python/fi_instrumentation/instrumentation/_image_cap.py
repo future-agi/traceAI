@@ -36,7 +36,8 @@ _OVERSIZED_PREFIX_CHARS = 65_536
 _BACKSTOP_HEADER_WINDOW = 1024
 _DECODE_PASSES = 3
 _WHOLE = "[image-redacted]"
-_OVERSIZED_WHOLE = "[oversized-value-redacted]"
+# The released marker for every value over the cap, also when it holds no image: users filter on this text.
+_OVERSIZED_WHOLE = "[image-redacted]"
 _MARK = "__REDACTED__"
 _ZERO_DATA = re.compile(r"data:", re.IGNORECASE | re.ASCII)
 _ZERO_IMAGE = re.compile(r"image/", re.IGNORECASE | re.ASCII)
@@ -1146,7 +1147,7 @@ def _handle_oversized_string(
     damaged: bool,
     verify_output: bool,
 ) -> Tuple[str, int]:
-    """Replace a value over the scan cap whole: one marker for images, one for other content."""
+    """Replace a value over the scan cap whole. The warning says whether it held an image."""
     total_bytes = len(text) if text.isascii() else len(text.encode("utf-8", errors="replace"))
     if image_key:
         _warn_oversized_image(total_bytes)

@@ -181,14 +181,15 @@ describe("default-on secret redaction and oversized values", () => {
       expect(capBase64Images(lateImage, 64)).toBe("[image-redacted]");
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("image payload"));
 
-      // 2) Unscannable oversized binary/control payload uses distinct '[oversized-value-redacted]' marker + console.warn.
+      // 2) Unscannable oversized binary/control payload gets the same marker, and a console.warn that names no image.
       warnSpy.mockClear();
       __resetOversizedWarningsForTest();
       const unscannable = "\x00\x01\x02binary-blob" + "B".repeat(1_100_000);
       expect(capBase64Images(unscannable, 64)).toBe(OVERSIZED_REDACTED_MARKER);
-      expect(OVERSIZED_REDACTED_MARKER).toBe("[oversized-value-redacted]");
+      expect(OVERSIZED_REDACTED_MARKER).toBe("[image-redacted]");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("[oversized-value-redacted]"),
+        expect.stringContaining("could not be safely scanned"),
       );
 
       // 3) Plain oversized text emits console.warn by default even without an OTel diag logger.

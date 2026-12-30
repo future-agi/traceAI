@@ -267,13 +267,13 @@ def test_ome1704_redacts_openrouter_bearer_github_slack_and_google_tokens():
     assert time.monotonic() - t0 < 0.5
 
 
-def test_value_over_the_scan_cap_is_replaced_whole_with_a_marker_for_its_kind():
+def test_value_over_the_scan_cap_is_replaced_whole():
     from fi_instrumentation.instrumentation._image_cap import cap_base64_images
 
     plain_2mb = ("Hello traceAI plain text line.\n" * 70_000)
     assert len(plain_2mb) > 2_000_000
 
-    assert cap_base64_images(plain_2mb, 1024, "__REDACTED__") == "[oversized-value-redacted]"
+    assert cap_base64_images(plain_2mb, 1024, "__REDACTED__") == "[image-redacted]"
 
     # End-to-end through FITracer span recording:
     exporter = InMemorySpanExporter()
@@ -283,9 +283,9 @@ def test_value_over_the_scan_cap_is_replaced_whole_with_a_marker_for_its_kind():
     with tracer.start_as_current_span("huge-text", fi_span_kind="chain") as span:
         span.set_input(plain_2mb)
     recorded = exporter.get_finished_spans()[-1].attributes["input.value"]
-    assert recorded == "[oversized-value-redacted]"
+    assert recorded == "[image-redacted]"
 
-    # Image payloads over 1 MiB keep the image marker.
+    # So are image payloads.
     huge_data_uri = "data:image/png;base64," + "QUJD" * 400_000
     assert cap_base64_images(huge_data_uri, 1024, "__REDACTED__") == "[image-redacted]"
 
