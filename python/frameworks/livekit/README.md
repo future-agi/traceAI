@@ -47,6 +47,10 @@ drops the Future AGI exporter. LiveKit installs its privacy filter once per prov
 ignored. To keep conversation content out of your traces, set `LIVEKIT_TELEMETRY_ALLOW_PII=false` before calling `enable_*`
 (livekit-agents 1.8 and later).
 
+The [Future AGI content settings](../../README.md#context-and-privacy) (`FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS` and the others, or
+`register(trace_config=...)`) apply to the spans sent to Future AGI only: LiveKit Cloud still receives what LiveKit's own setting allows.
+They need no change in LiveKit and work with every supported livekit-agents release.
+
 ### Conversation turns on the call root
 
 With livekit-agents 1.8.6, `enable_*` includes the primary session’s committed user and assistant turns in `fi.conversation.transcript` on the Future AGI copy of a parentless `job_entrypoint` or `agent_session`. These are LiveKit’s history entries, including interrupted replies, not a guarantee of what was audible. LiveKit PII opt-out, project or session redaction, or any FI input/output content hide flag omits the transcript.
