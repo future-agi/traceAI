@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class KeyTransportWireTest {
     private final List<HttpServer> servers = new CopyOnWriteArrayList<>();
     private final List<String> keysSeen = new CopyOnWriteArrayList<>();
+    private final List<String> headersSeen = new CopyOnWriteArrayList<>();
     private String oldProxyHost, oldProxyPort, oldNonProxy;
     private PrintStream originalErr;
     private ByteArrayOutputStream err;
@@ -47,6 +48,7 @@ class KeyTransportWireTest {
                 hits.incrementAndGet();
                 String key = exchange.getRequestHeaders().getFirst("X-Api-Key");
                 if (key != null) keysSeen.add(key);
+                headersSeen.add(exchange.getProtocol() + " " + exchange.getRequestHeaders().keySet());
                 exchange.getRequestBody().readAllBytes();
                 if (location != null) exchange.getResponseHeaders().set("Location", location);
                 exchange.sendResponseHeaders(status, -1);
@@ -85,6 +87,20 @@ class KeyTransportWireTest {
         exportOneSpan();
         assertThat(hits).hasValue(1);
         assertThat(err.toString().lines().filter(line -> line.contains("without encryption"))).hasSize(1);
+    }
+
+    @Test void plaintextOffersNoProtocolUpgradeAndSendsNoUserInformation() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        for (String user : new String[] {"", "john.doe:pass@"}) {
+            for (String address : new String[] {"127.0.0.1", "127.0.0.2"}) {
+                HttpServer target = server(address, 200, null, hits);
+                TraceAI.init(config(url(target).replace("http://", "http://" + user)).allowInsecureHttp(true).build());
+                exportOneSpan();
+                assertThat(headersSeen.get(headersSeen.size() - 1)).startsWith("HTTP/1.1").doesNotContainIgnoringCase("upgrade")
+                    .doesNotContainIgnoringCase("http2-settings").doesNotContainIgnoringCase("authorization");
+            }
+        }
+        assertThat(hits).hasValue(4);
     }
 
     @Test void plaintextUsesTheProxyOfTheJvmExceptToLoopback() throws Exception {

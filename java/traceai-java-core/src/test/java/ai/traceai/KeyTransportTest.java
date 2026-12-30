@@ -81,7 +81,8 @@ class KeyTransportTest {
         "http://localhost\\@evil.example/", "https://api.futureagi.com\\@evil.example/",
         "http://localhost%5C@evil.example/", "https://api.futureagi.com%5c@evil.example",
         "http://localhost:80@evil.example/", "https://api.futureagi.com@evil.example",
-        "https://evil.example@api.futureagi.com", "http://localhost@127.0.0.1",
+        "http://localhost@127.0.0.1", "http://127.0.0.1:x@evil.example", "http://API.FutureAGI.com.:p@evil.example",
+        "https://api%2Efutureagi.com@evil.example", "http://[::1]@evil.example",
         "http:///evil.example", "https:///api.futureagi.com", "http://", "https://:443",
         "http://localhost/\\@evil.example", "http://local host", "ftp://localhost", "localhost:4318", ""})
     void ambiguousOrDisagreeingTargetsAreRefused(String url) {
@@ -112,13 +113,23 @@ class KeyTransportTest {
         assertThat(KeyTransport.check("http://localhost:4318", true, Map.of("FI_ALLOW_INSECURE_HTTP", value), false).plaintext()).isTrue();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"user:pass", "john.doe:password", "token", "user:", ":pass", "", "a.b:80", "user:pass@x", "me@example.com:p%40ss", "me%40futureagi.com:x",
+        "user:p%zz", "j\u00f6rg:p\u00e4ss", "otel_user", "evil.example"})
+    void userInformationIsLeftOut(String user) {
+        assertThat(KeyTransport.check("http://" + user + "@collector.internal:4318/base", true, OPT_IN, false).endpoint("/t").toString())
+            .isEqualTo("http://collector.internal:4318/base/t");
+        assertThat(KeyTransport.check("http://" + user + "@otel_collector:4318", true, OPT_IN, false).endpoint("/t").toString()).isEqualTo("http://otel_collector:4318/t");
+        assertThat(KeyTransport.check("https://" + user + "@api.futureagi.com", true, NONE, false).endpoint("/t").toString()).isEqualTo("https://api.futureagi.com/t");
+        refused("http://" + user + "@collector.internal:4318", OPT_OUT, false);
+        refused("http://" + user + "@", OPT_IN, true);
+    }
+
     @Test void aPlainNameAndPasswordIsLeftOut() {
         assertThat(KeyTransport.check("http://user:p%40ss@collector.internal:4318/base?x=1", true, OPT_IN, false).endpoint("/t").toString())
             .isEqualTo("http://collector.internal:4318/base/t");
         assertThat(KeyTransport.check("https://user:pass@[fe80::1]:4318", true, NONE, false).endpoint("/t").toString()).isEqualTo("https://[fe80::1]:4318/t");
-        refused("http://user:pass@collector.internal:4318", OPT_OUT, false);
-        for (String url : new String[] {"http://user@collector.evil", "http://user:@collector.evil", "http://:pass@collector.evil", "http://a.b:80@collector.evil",
-            "http://user:pa%5Css@collector.evil", "http://user:pass@x@collector.evil", "http://user:pass\\@collector.evil", "http://user:pass@"})
+        for (String url : new String[] {"http://user:pa%5Css@collector.evil", "http://user:pass\\@collector.evil", "http://us er@collector.evil"})
             refused(url, OPT_IN, true);
     }
 
@@ -127,7 +138,6 @@ class KeyTransportTest {
         assertThat(KeyTransport.check("https://otel_collector", true, NONE, false).endpoint("/t").toString()).isEqualTo("https://otel_collector/t");
         refused("http://otel_collector:4318", OPT_OUT, false);
         refused("http://otel_collector%5c@evil.example", OPT_IN, true);
-        refused("http://otel_collector@evil.example", OPT_IN, true);
     }
 
     @Test void selfHostedTlsNeedsNoOptIn() {
