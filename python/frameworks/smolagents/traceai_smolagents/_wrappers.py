@@ -288,16 +288,36 @@ class _RunIterator:
 
 
 class _ModelUsage:
-    """Whether the model spans of one run have its tokens.
+    """The tokens on the model spans of one run, without those of the agents it calls.
 
-    An agent has one model. A model class of the application's own has no span; the
-    run is then the only place with the tokens.
+    A model class of the application's own has no span. The run is then the only place with
+    its tokens, also when a tool or a callback of the run asks a model that has one.
     """
 
     _KEY = context_api.create_key("traceai-smolagents-run-usage")
 
-    def __init__(self) -> None:
-        self.recorded = False
+    def __init__(self, model: Any = None) -> None:
+        self._model = model
+        self._calls: list[Tuple[bool, int]] = []
+        self._read_from_model = False
+
+    def add(self, model: Any, tokens: int, read_from_model: bool = False) -> None:
+        by_agent = model is not None and model is self._model
+        self._calls.append((by_agent, tokens))
+        if by_agent and read_from_model:
+            self._read_from_model = True
+
+    def covers(self, run_tokens: int) -> bool:
+        """Whether the model spans have all the tokens that the run span shows."""
+        by_agent = [tokens for own, tokens in self._calls if own]
+        # Early releases keep the counts of the last call on the model. An agent that shares
+        # its model with another one then adds up the other's, so its total says nothing.
+        if by_agent and self._read_from_model:
+            return True
+        if run_tokens <= 0:
+            return False
+        # The agent's own model, or a class around a model that has spans.
+        return sum(by_agent) >= run_tokens or sum(tokens for _, tokens in self._calls) == run_tokens
 
     def attach_to(self, context: context_api.Context) -> context_api.Context:
         return context_api.set_value(self._KEY, self, context)
@@ -379,11 +399,16 @@ class _RunWrapper:
                 agent.monitor.total_input_token_count
                 + agent.monitor.total_output_token_count,
             )
-            if model_usage.recorded:
+            if model_usage.covers(run_tokens() - tokens_before):
                 # The model spans have these tokens; a total counts them there.
                 span.set_attribute(SpanAttributes.FI_USAGE_CONTRIBUTION, "none")
 
-        model_usage = _ModelUsage()
+        def run_tokens():
+            return agent.monitor.total_input_token_count + agent.monitor.total_output_token_count
+
+        # A run with reset=False goes on counting where the last one stopped.
+        tokens_before = (_record(run_tokens) or 0) if arguments.get("reset") is False else 0
+        model_usage = _ModelUsage(getattr(agent, "model", None))
         token = context_api.attach(model_usage.attach_to(trace_api.set_span_in_context(span)))
         streaming = False
         try:
@@ -623,7 +648,8 @@ class _ModelWrapper:
                 span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
             if isinstance(input_tokens, int) and isinstance(output_tokens, int):
                 span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + output_tokens)
-                _ModelUsage.current().recorded = True
+                _ModelUsage.current().add(
+                    model, input_tokens + output_tokens, read_from_model=usage is None)
             if (model_id := getattr(model, "model_id", None)) is not None:
                 span.set_attribute(GEN_AI_REQUEST_MODEL, model_id)
             _record(span.set_attributes, _attributes(_llm_output_messages, output_message))
@@ -638,8 +664,9 @@ class _ModelWrapper:
 class _ModelStreamAccumulator:
     """Keep output fragments, not SDK response objects or transport handles."""
 
-    def __init__(self, hide_raw_output: bool = False) -> None:
+    def __init__(self, hide_raw_output: bool = False, model: Any = None) -> None:
         self._hide_raw_output = hide_raw_output
+        self._model = model
         self._content: list[str] = []
         self._tools: dict[int, dict[str, Any]] = {}
         self._input_tokens: Optional[int] = None
@@ -698,7 +725,7 @@ class _ModelStreamAccumulator:
             span.set_attribute(GEN_AI_USAGE_OUTPUT_TOKENS, self._output_tokens)
         if self._input_tokens is not None and self._output_tokens is not None:
             span.set_attribute(GEN_AI_USAGE_TOTAL_TOKENS, self._input_tokens + self._output_tokens)
-            self._run_usage.recorded = True
+            self._run_usage.add(self._model, self._input_tokens + self._output_tokens)
 
 
 class _ModelStreamWrapper:
@@ -734,7 +761,8 @@ class _ModelStreamWrapper:
         if (model_id := getattr(instance, "model_id", None)) is not None:
             attributes[GEN_AI_REQUEST_MODEL] = model_id
         accumulator = _ModelStreamAccumulator(
-            hide_raw_output=self._config.hide_output_messages or self._config.hide_output_text
+            hide_raw_output=self._config.hide_output_messages or self._config.hide_output_text,
+            model=instance,
         )
         return _trace_stream(
             self._tracer, f"{instance.__class__.__name__}.generate_stream", attributes,

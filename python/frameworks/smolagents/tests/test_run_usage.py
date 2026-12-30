@@ -86,11 +86,38 @@ def test_a_streamed_run(spans):
     assert tokens_counted(spans()) == 150
 
 
-def test_a_run_whose_model_has_no_span_keeps_its_tokens(spans):
-    class OwnModel(Model):
-        def generate(self, messages, **kwargs):
-            return ChatMessage(role="assistant", content=answer(messages), token_usage=TokenUsage(100, 50))
+class OwnModel(Model):
+    """A model class of the application, which has no span."""
 
+    def generate(self, messages, **kwargs):
+        return ChatMessage(role="assistant", content=answer(messages), token_usage=TokenUsage(700, 70))
+
+
+class ModelAroundAnother(Model):
+    def generate(self, messages, **kwargs):
+        return self.inner.generate(messages)
+
+
+def test_a_run_whose_model_has_no_span_keeps_its_tokens(spans):
     CodeAgent(tools=[], model=OwnModel(), verbosity_level=0).run("one")
     assert not [s for s in spans() if s.attributes["gen_ai.span.kind"] == "LLM"]
-    assert tokens_counted(spans()) == 150
+    assert tokens_counted(spans()) == 770
+
+
+@pytest.mark.parametrize("own_model", [True, False])
+def test_a_callback_that_asks_another_model(spans, own_model):
+    other = ProviderModel()
+    agent = CodeAgent(tools=[], model=OwnModel() if own_model else ProviderModel(), verbosity_level=0,
+                      step_callbacks=[lambda step, agent=None: other.generate([]) and None])
+    agent.run("one")
+    asked = [s for s in spans() if s.name.startswith("ProviderModel")]
+    assert tokens_counted(spans()) == 150 * len(asked) + (770 if own_model else 0)
+
+
+def test_a_model_class_around_one_with_spans(spans):
+    model = ModelAroundAnother()
+    model.inner = ProviderModel()
+    agent = CodeAgent(tools=[], model=model, verbosity_level=0)
+    agent.run("one")
+    agent.run("two", reset=False)
+    assert tokens_counted(spans()) == 300
