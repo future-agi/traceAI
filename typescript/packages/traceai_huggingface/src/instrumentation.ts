@@ -612,6 +612,8 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         let iterator: AsyncIterator<any> | undefined;
         let complete = false;
         let content = "";
+        // The span is written once, at the end: each write is checked for credentials.
+        const collected: Attributes = {};
         const chatMessages = new Map<number, { index: number; role: string; content: string; calls: Map<number, HFToolCall> }>();
         try {
           const stream = await context.with(active, () => original.apply(receiver, args));
@@ -630,9 +632,9 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
                   appendToolCalls(message.calls, choice.delta?.tool_calls);
                   chatMessages.set(index, message);
                 }
-                span.setAttributes(getUsageAttributes(chunk));
-                if (chunk.model) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_MODEL, chunk.model);
-                if (chunk.id) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_ID, chunk.id);
+                for (const [key, value] of Object.entries(getUsageAttributes(chunk))) if (value != null) collected[key] = value;
+                if (chunk.model) collected[SemanticConventions.GEN_AI_RESPONSE_MODEL] = chunk.model;
+                if (chunk.id) collected[SemanticConventions.GEN_AI_RESPONSE_ID] = chunk.id;
               } else {
                 content = chunk.generated_text ?? (content + (chunk.token?.text ?? chunk.choices?.[0]?.text ?? ""));
               }
@@ -654,7 +656,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
             throw error;
           } finally {
-            span.setAttributes(readAttributes(() => {
+            span.setAttributes({ ...collected, ...readAttributes(() => {
               const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index).map(({ calls, ...message }) => ({
                 ...message,
                 ...(calls.size ? { tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } : {}),
@@ -669,7 +671,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
                 [SemanticConventions.OUTPUT_MIME_TYPE]: asJson ? MimeType.JSON : MimeType.TEXT,
                 ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
               };
-            }));
+            }) });
             span.end();
           }
         }

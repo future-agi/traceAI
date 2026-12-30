@@ -565,8 +565,21 @@ function observeResponse<T>(promise: Promise<T>, span: Span, onResult: (result: 
   });
 }
 
+/** `add` keeps the text of a chunk and returns its other attributes; `output` returns the text attributes so far. */
+interface StreamReader<T> { add(chunk: T): Attributes; output(): Attributes }
+
 /** Decorate iteration in place so controller, tee() and toReadableStream() survive. */
-function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (chunk: T) => Attributes): TogetherStream<T> {
+function observeStream<T>(stream: TogetherStream<T>, span: Span, { add, output }: StreamReader<T>): TogetherStream<T> {
+  // The span is written once, at the end: each write is checked for credentials.
+  let collected: Attributes | undefined;
+  const collect = (attributes: Attributes) => {
+    collected ??= {};
+    for (const [key, value] of Object.entries(attributes)) if (value != null) collected[key] = value;
+  };
+  const write = () => {
+    if (collected) span.setAttributes({ ...collected, ...readAttributes(output) });
+    collected = undefined;
+  };
   const iterate = typeof stream.iterator === "function"
     ? stream.iterator.bind(stream)
     : stream[Symbol.asyncIterator].bind(stream);
@@ -574,15 +587,17 @@ function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (ch
     let failed = false;
     try {
       for await (const chunk of { [Symbol.asyncIterator]: iterate }) {
-        span.setAttributes(readAttributes(() => attributes(chunk)));
+        readAttributes(() => { collect(add(chunk)); return {}; });
         yield chunk;
       }
     } catch (error) {
       failed = true;
+      write();
       span.recordException(error as Error);
       span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
       throw error;
     } finally {
+      write();
       if (!failed) span.setStatus({ code: SpanStatusCode.OK });
       span.end();
     }
@@ -595,48 +610,55 @@ function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (ch
 function wrapChatStream(stream: TogetherStream<TogetherChatCompletion>, span: Span): TogetherStream<TogetherChatCompletion> {
   let content = "";
   const tools = new Map<number, TogetherToolCall>();
-  return observeStream(stream, span, (chunk) => {
-    const choice = chunk.choices?.[0];
-    content += choice?.delta?.content ?? "";
-    const toolCalls = choice?.delta?.tool_calls;
-    for (const delta of Array.isArray(toolCalls) ? toolCalls : []) {
-      if (!delta) continue;
-      const index = (delta as TogetherToolCall & { index?: number }).index ?? 0;
-      const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
-      if (delta.id) tool.id = delta.id;
-      tool.function.name += delta.function?.name ?? "";
-      tool.function.arguments += delta.function?.arguments ?? "";
-      tools.set(index, tool);
-    }
-    const message = { role: "assistant", content, ...(tools.size ? { tool_calls: [...tools.values()] } : {}) };
-    return {
-      [SemanticConventions.OUTPUT_VALUE]: content,
-      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-      [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify([message]) ?? "[]",
-      // Aggregate the result, rather than retaining every chunk in memory.
-      [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(message) ?? "",
-      [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
-      [SemanticConventions.GEN_AI_RESPONSE_MODEL]: chunk.model,
-      [SemanticConventions.GEN_AI_RESPONSE_ID]: chunk.id,
-      ...(choice?.finish_reason ? {
-        [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify([choice.finish_reason]),
-      } : {}),
-      ...getUsageAttributes(chunk),
-    };
+  return observeStream(stream, span, {
+    add(chunk) {
+      const choice = chunk.choices?.[0];
+      content += choice?.delta?.content ?? "";
+      const toolCalls = choice?.delta?.tool_calls;
+      for (const delta of Array.isArray(toolCalls) ? toolCalls : []) {
+        if (!delta) continue;
+        const index = (delta as TogetherToolCall & { index?: number }).index ?? 0;
+        const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+        if (delta.id) tool.id = delta.id;
+        tool.function.name += delta.function?.name ?? "";
+        tool.function.arguments += delta.function?.arguments ?? "";
+        tools.set(index, tool);
+      }
+      return {
+        [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
+        [SemanticConventions.GEN_AI_RESPONSE_MODEL]: chunk.model,
+        [SemanticConventions.GEN_AI_RESPONSE_ID]: chunk.id,
+        ...(choice?.finish_reason ? {
+          [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify([choice.finish_reason]),
+        } : {}),
+        ...getUsageAttributes(chunk),
+      };
+    },
+    output() {
+      const message = { role: "assistant", content, ...(tools.size ? { tool_calls: [...tools.values()] } : {}) };
+      return {
+        [SemanticConventions.OUTPUT_VALUE]: content,
+        [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
+        [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify([message]) ?? "[]",
+        // Aggregate the result, rather than retaining every chunk in memory.
+        [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(message) ?? "",
+      };
+    },
   });
 }
 
 function wrapCompletionStream(stream: TogetherStream<TogetherCompletion>, span: Span): TogetherStream<TogetherCompletion> {
   let content = "";
-  return observeStream(stream, span, (chunk) => {
-    content += chunk.choices?.[0]?.text ?? "";
-    return {
+  return observeStream(stream, span, {
+    add(chunk) {
+      content += chunk.choices?.[0]?.text ?? "";
+      return { [SemanticConventions.LLM_MODEL_NAME]: chunk.model, ...getCompletionUsageAttributes(chunk) };
+    },
+    output: () => ({
       [SemanticConventions.OUTPUT_VALUE]: content,
       [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
       [SemanticConventions.RAW_OUTPUT]: content,
-      [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
-      ...getCompletionUsageAttributes(chunk),
-    };
+    }),
   });
 }
 

@@ -1,5 +1,5 @@
 import { InstrumentationBase, InstrumentationNodeModuleDefinition } from '@opentelemetry/instrumentation';
-import { context, diag, trace, Context, Span, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { context, diag, trace, Attributes, AttributeValue, Context, Span, SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { isTracingSuppressed, suppressTracing } from '@opentelemetry/core';
 import { FITracer, generateTraceConfig, TraceConfigOptions, safelyJSONStringify } from '@traceai/fi-core';
 import { SemanticConventions as S, FISpanKind, MimeType } from '@traceai/fi-semantic-conventions';
@@ -180,7 +180,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
     }
   }
 
-  private response(span: Span, result: any, operation: Operation, output: boolean, hideErrorDetails: boolean): void {
+  private response(span: Pick<Span, 'setAttribute' | 'setAttributes'>, result: any, operation: Operation, output: boolean, hideErrorDetails: boolean): void {
     if (!result) return;
     if (result.model) span.setAttributes({ [S.LLM_MODEL_NAME]: result.model, [S.GEN_AI_RESPONSE_MODEL]: result.model });
     if (result.id) span.setAttribute(S.GEN_AI_RESPONSE_ID, result.id);
@@ -233,15 +233,24 @@ export class PortkeyInstrumentation extends InstrumentationBase {
     let responseFinished = false;
     let terminalResponse: any;
     let remaining = 65536;
+    // The span is written once, at the end: each write is checked for credentials.
+    const collected: Attributes = {};
+    const collect = {
+      setAttribute(key: string, value: AttributeValue) { if (value != null) collected[key] = value; return this as unknown as Span; },
+      setAttributes(attributes: Attributes) {
+        for (const [key, value] of Object.entries(attributes)) if (value != null) collected[key] = value;
+        return this as unknown as Span;
+      },
+    };
     const append = (previous: string = '', part: unknown = ''): string => {
       if (!output || typeof part !== 'string') return previous;
       const piece = part.slice(0, remaining);
       remaining -= piece.length;
-      if (piece.length < part.length) span.setAttribute('portkey.output_truncated', true);
+      if (piece.length < part.length) collect.setAttribute('portkey.output_truncated', true);
       return previous + piece;
     };
     const observe = (chunk: any) => {
-      instrumentation.response(span, chunk.response ?? { id: chunk.id, model: chunk.model, usage: chunk.usage }, operation, false, hideErrorDetails);
+      instrumentation.response(collect, chunk.response ?? { id: chunk.id, model: chunk.model, usage: chunk.usage }, operation, false, hideErrorDetails);
       // Native chat/completion streams yield data-only { error: ... } frames
       // without throwing. Record status, not free-form error details, and leave
       // the caller's chunks and iterator behavior unchanged.
@@ -254,7 +263,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
         responseFinished = Array.isArray(chunk.response?.output) && chunk.response.output.length > 0;
         if (output) {
           terminalResponse = chunk.response;
-          instrumentation.response(span, terminalResponse, operation, true, hideErrorDetails);
+          instrumentation.response(collect, terminalResponse, operation, true, hideErrorDetails);
         }
       }
       if (output && operation === 'responses' && Number.isInteger(chunk.output_index) && chunk.output_index >= 0 && chunk.output_index < 128) {
@@ -297,10 +306,11 @@ export class PortkeyInstrumentation extends InstrumentationBase {
     const end = () => {
       if (ended) return;
       ended = true;
-      if (choices.size) record(() => instrumentation.response(span, { choices: [...choices.values()].sort((a, b) => a.index - b.index) }, operation, output, hideErrorDetails));
+      if (choices.size) record(() => instrumentation.response(collect, { choices: [...choices.values()].sort((a, b) => a.index - b.index) }, operation, output, hideErrorDetails));
       // Preserve terminal status/error/usage alongside partial output; the same
       // response mapper applies error-detail masking without changing SDK events.
-      if (responseItems.size && !responseFinished) instrumentation.response(span, { ...terminalResponse, output: [...responseItems.entries()].sort(([a], [b]) => a - b).map(([, item]) => item) }, operation, output, hideErrorDetails);
+      if (responseItems.size && !responseFinished) record(() => instrumentation.response(collect, { ...terminalResponse, output: [...responseItems.entries()].sort(([a], [b]) => a - b).map(([, item]) => item) }, operation, output, hideErrorDetails));
+      span.setAttributes(collected);
       span.end();
     };
     return new Proxy(stream, {

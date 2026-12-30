@@ -472,18 +472,17 @@ function observeStream(
   >();
   const finishReasons = new Map<number, string>();
   const chunks: Completion[] = [];
+  // The span is written once, at the end: each write is checked for credentials.
+  const collected: Attributes = {};
   let finished = false;
   const end = (error?: unknown, complete = false) => {
     if (finished) return;
     finished = true;
     if (finishReasons.size) {
-      span.setAttribute(
-        S.GEN_AI_RESPONSE_FINISH_REASONS,
-        json(
-          Array.from(finishReasons)
-            .sort(([a], [b]) => a - b)
-            .map(([, reason]) => reason),
-        )!,
+      collected[S.GEN_AI_RESPONSE_FINISH_REASONS] = json(
+        Array.from(finishReasons)
+          .sort(([a], [b]) => a - b)
+          .map(([, reason]) => reason),
       );
     }
     if (!hideOutputs) {
@@ -504,7 +503,7 @@ function observeStream(
             : {}),
         }));
       const hasTools = messages.some((message) => message.tool_calls?.length);
-      span.setAttributes({
+      Object.assign(collected, {
         [S.OUTPUT_VALUE]: hasTools
           ? json(messages)
           : (choices.get(0)?.content ?? ""),
@@ -513,6 +512,7 @@ function observeStream(
         [S.RAW_OUTPUT]: json(chunks),
       });
     }
+    span.setAttributes(collected);
     stream.controller?.signal.removeEventListener("abort", aborted);
     finish(error, complete);
   };
@@ -536,7 +536,7 @@ function observeStream(
           return;
         }
         if (!finished && next.value && typeof next.value === "object") {
-          span.setAttributes(metadataAttributes(next.value));
+          Object.assign(collected, metadataAttributes(next.value));
           if (!hideOutputs) chunks.push(next.value);
           for (const choice of getChoices(next.value)) {
             if (choice.finish_reason != null)
