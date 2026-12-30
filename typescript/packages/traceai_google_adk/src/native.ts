@@ -231,7 +231,9 @@ function environmentExporter(headers: Record<string, string>): SpanExporter | un
     void createSpanExporter({ endpoint: url.href, headers }).shutdown();
     return new OTLPTraceExporter({ url: url.href, headers });
   } catch (error) {
-    console.warn(`[traceai:google-adk] No traces are exported: the address in ${variable} cannot be used. ${(error as Error).message}`);
+    // configure() has no allowInsecureHttp option, so fi-core's advice to pass it is left out.
+    const reason = (error as Error).message.replace(/ or pass allowInsecureHttp: true| pass allowInsecureHttp: true, or/, "");
+    console.warn(`[traceai:google-adk] No traces are exported: the address in ${variable} cannot be used. ${reason}`);
     return undefined;
   }
 }
@@ -246,7 +248,8 @@ export function configure(options: GoogleADKConfigureOptions): NodeTracerProvide
   const secretKey = options.secretKey ?? process.env.FI_SECRET_KEY;
   if (!apiKey || !secretKey) throw new Error("FI_API_KEY and FI_SECRET_KEY are required");
   const headers = { "x-api-key": apiKey, "x-secret-key": secretKey };
-  const exporter = options.endpoint !== undefined
+  // null and a blank text count as not given, for example from an unset variable.
+  const exporter = options.endpoint?.trim()
     ? explicitExporter(options.endpoint, headers)
     : environmentExporter(headers);
   const provider = new NodeTracerProvider({

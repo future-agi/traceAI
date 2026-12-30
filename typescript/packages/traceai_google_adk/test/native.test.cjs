@@ -169,6 +169,10 @@ test('the destination follows the environment unless an endpoint is passed', asy
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/behind/a/path/`})).received, [`${host}/behind/a/path/tracer/v1/traces`]);
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/tracer/v1/traces`})).received, [traces]);
     assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
+    // null and a blank endpoint count as not given.
+    for (const endpoint of [null, '', ' ']) {
+      assert.deepEqual((await delivered({FI_BASE_URL: `http://${host}`}, {endpoint})).received, [traces]);
+    }
     // Private hosts over HTTP, as register() accepts them.
     assert.deepEqual((await delivered({FI_BASE_URL: `http://collector:${port}`})).received, [`collector:${port}/tracer/v1/traces`]);
     // A blank line in a .env file is not an address.
@@ -178,7 +182,8 @@ test('the destination follows the environment unless an endpoint is passed', asy
     const refused = await delivered(publicHost);
     assert.deepEqual(refused.received, []);
     assert.match(refused.stderr, /No traces are exported: the address in FI_BASE_URL cannot be used/);
-    assert.doesNotMatch(refused.stderr, /example\.com/);
+    assert.match(refused.stderr, /set FI_ALLOW_INSECURE_HTTP=1\./);
+    assert.doesNotMatch(refused.stderr, /example\.com|allowInsecureHttp/);
     assert.deepEqual((await delivered({...publicHost, FI_ALLOW_INSECURE_HTTP: '1'})).received, [`collector.example.com:${port}/tracer/v1/traces`]);
     const invalid = await delivered({FI_TRACES_URL: 'collector'});
     assert.match(invalid.stderr, /the address in FI_TRACES_URL cannot be used/);
