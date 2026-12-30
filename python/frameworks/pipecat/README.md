@@ -19,7 +19,7 @@ export FI_SECRET_KEY="your-futureagi-secret-key"
 
 For self-hosted Future AGI, also set `FI_BASE_URL` to your collector origin.
 
-**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. Mapping preserves native attributes; it is not a content filter. Do not rely on `FI_HIDE_INPUTS` or `FI_HIDE_OUTPUTS` to remove native Pipecat content. Leave native tracing disabled if exporting that content is incompatible with your data policy.
+**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. They are exported unless a setting hides them. `MappedSpanExporter` and the helpers below follow `FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUTS`, `FI_HIDE_OUTPUT_TEXT`, `FI_HIDE_OUTPUT_MESSAGES` and `FI_HIDE_ERROR_DETAILS`: set them to `true` before you create the exporter, and hidden content is removed from the native attributes as well. They apply to the spans of this exporter only; any other exporter on the same provider receives the original spans.
 
 ## Configure one exporter
 
@@ -76,4 +76,4 @@ These compatibility helpers inspect OpenTelemetry processor internals. Prefer ex
 - **No spans:** enable native tracing in your pipeline and use one global provider. Mapping does not create spans itself.
 - **No matching exporter:** for compatibility helpers, call `register()` first with `set_global_tracer_provider=True` and choose the matching HTTP or gRPC helper.
 - **Last spans are missing:** let the runner finish, then flush and shut down the provider. Do not shut it down after each conversation in a shared process.
-- **Sensitive content appears:** disable native tracing if this data cannot leave your application. Attribute mapping alone does not redact it.
+- **Sensitive content appears:** set the `FI_HIDE_*` settings listed under content privacy before you create the exporter. If no such data may leave your application in any form, leave native tracing off.
