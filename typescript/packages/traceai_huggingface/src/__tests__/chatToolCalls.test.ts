@@ -14,7 +14,12 @@ const request = {
 };
 const delta = (value: object) => ({ choices: [{ index: 0, delta: value, finish_reason: null }] });
 
-async function run(method: "chatCompletion" | "chatCompletionStream", traceConfig: object) {
+const streamed = [
+  delta({ role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":' } }] }),
+  delta({ tool_calls: [{ index: 0, function: { arguments: '"Paris"}' } }] }),
+];
+
+async function run(method: "chatCompletion" | "chatCompletionStream", traceConfig: object, chunks: object[] = streamed) {
   const exporter = new InMemorySpanExporter();
   const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
   class HfInference {
@@ -22,8 +27,7 @@ async function run(method: "chatCompletion" | "chatCompletionStream", traceConfi
       return { id: "1", model: "fixture-model", created: 1, choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [call] } }] };
     }
     async *chatCompletionStream(_request: object): AsyncGenerator<any> {
-      yield delta({ role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":' } }] });
-      yield delta({ tool_calls: [{ index: 0, function: { arguments: '"Paris"}' } }] });
+      yield* chunks;
     }
   }
   const module = { HfInference };
@@ -40,6 +44,40 @@ async function run(method: "chatCompletion" | "chatCompletionStream", traceConfi
     await provider.shutdown();
   }
 }
+
+describe("streamed tool calls", () => {
+  const output = async (chunks: object[]) => {
+    const attributes = await run("chatCompletionStream", {}, chunks);
+    return { attributes, message: JSON.parse(String(attributes[SemanticConventions.LLM_OUTPUT_MESSAGES]))[0] };
+  };
+
+  it("accepts one object instead of a list, as older client types declare it", async () => {
+    const { message } = await output([
+      delta({ tool_calls: { index: 0, id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":' } } }),
+      delta({ tool_calls: { index: 0, function: { arguments: '"Paris"}' } } }),
+    ]);
+    expect(message.tool_calls).toEqual([call]);
+  });
+
+  it("joins fragments by the provider's index, whatever number it starts with", async () => {
+    const { message } = await output([
+      delta({ tool_calls: [{ index: 1, id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":' } }] }),
+      delta({ tool_calls: [{ index: 1, function: { arguments: '"Paris"}' } }] }),
+    ]);
+    expect(message.tool_calls).toEqual([call]);
+  });
+
+  it("records an answer that is only a tool call as the output", async () => {
+    const { attributes } = await output(streamed);
+    expect(attributes[SemanticConventions.OUTPUT_MIME_TYPE]).toBe("application/json");
+    expect(JSON.parse(String(attributes[SemanticConventions.OUTPUT_VALUE])).tool_calls).toEqual([call]);
+  });
+
+  it("does not disturb the stream when a chunk has another shape", async () => {
+    const { message } = await output([delta({ tool_calls: [null] }), { choices: 1 }, ...streamed]);
+    expect(message.tool_calls).toEqual([call]);
+  });
+});
 
 describe.each(["chatCompletion", "chatCompletionStream"] as const)("%s", method => {
   it("records tool calls and tool results in the messages", async () => {

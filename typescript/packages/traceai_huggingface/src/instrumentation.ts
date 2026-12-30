@@ -610,8 +610,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         let iterator: AsyncIterator<any> | undefined;
         let complete = false;
         let content = "";
-        type StreamedMessage = { index: number; role: string; content: string; tool_calls?: HFToolCall[] };
-        const chatMessages = new Map<number, StreamedMessage>();
+        const chatMessages = new Map<number, { index: number; role: string; content: string; calls: Map<number, HFToolCall> }>();
         try {
           const stream = await context.with(active, () => original.apply(receiver, args));
           iterator = stream[Symbol.asyncIterator]();
@@ -619,21 +618,23 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             const item = await context.with(active, () => iterator!.next());
             if (item.done) { complete = true; break; }
             const chunk = item.value;
-            if (chat) {
-              for (const choice of chunk.choices ?? []) {
-                const index = choice.index ?? 0;
-                const message: StreamedMessage = chatMessages.get(index) ?? { index, role: "assistant", content: "" };
-                if (choice.delta?.role) message.role = choice.delta.role;
-                message.content += choice.delta?.content ?? "";
-                appendToolCalls(message, choice.delta?.tool_calls);
-                chatMessages.set(index, message);
+            try {
+              if (chat) {
+                for (const choice of chunk.choices ?? []) {
+                  const index = choice.index ?? 0;
+                  const message = chatMessages.get(index) ?? { index, role: "assistant", content: "", calls: new Map<number, HFToolCall>() };
+                  if (choice.delta?.role) message.role = choice.delta.role;
+                  message.content += choice.delta?.content ?? "";
+                  appendToolCalls(message.calls, choice.delta?.tool_calls);
+                  chatMessages.set(index, message);
+                }
+                span.setAttributes(getUsageAttributes(chunk));
+                if (chunk.model) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_MODEL, chunk.model);
+                if (chunk.id) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_ID, chunk.id);
+              } else {
+                content = chunk.generated_text ?? (content + (chunk.token?.text ?? chunk.choices?.[0]?.text ?? ""));
               }
-              span.setAttributes(getUsageAttributes(chunk));
-              if (chunk.model) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_MODEL, chunk.model);
-              if (chunk.id) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_ID, chunk.id);
-            } else {
-              content = chunk.generated_text ?? (content + (chunk.token?.text ?? chunk.choices?.[0]?.text ?? ""));
-            }
+            } catch { /* Recording must not change what the client delivers. */ }
             yield chunk;
           }
           span.setStatus({ code: SpanStatusCode.OK });
@@ -651,12 +652,18 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
             throw error;
           } finally {
-            const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index);
+            const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index).map(({ calls, ...message }) => ({
+              ...message,
+              ...(calls.size ? { tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } : {}),
+            }));
+            // One plain text is the output itself. Several choices, or an answer that
+            // is only a tool call, need the messages.
+            const asJson = chat && (messages.length > 1 || (messages.length === 1 && !messages[0].content && "tool_calls" in messages[0]));
             span.setAttributes({
               [SemanticConventions.OUTPUT_VALUE]: chat
-                ? messages.length > 1 ? JSON.stringify(messages) : messages[0]?.content ?? ""
+                ? asJson ? JSON.stringify(messages.length > 1 ? messages : messages[0]) : messages[0]?.content ?? ""
                 : content,
-              [SemanticConventions.OUTPUT_MIME_TYPE]: chat && messages.length > 1 ? MimeType.JSON : MimeType.TEXT,
+              [SemanticConventions.OUTPUT_MIME_TYPE]: asJson ? MimeType.JSON : MimeType.TEXT,
               ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
             });
             span.end();
@@ -968,20 +975,26 @@ function safeInput(input: object): object {
   return rest;
 }
 
-/** Joins streamed tool-call fragments; providers send the arguments in pieces. */
+type HFToolCallFragment = Partial<HFToolCall> & { index?: number };
+
+/**
+ * Joins streamed tool-call fragments by the provider's index; providers send the
+ * arguments in pieces. Older client types declare one object instead of a list.
+ */
 function appendToolCalls(
-  message: { tool_calls?: HFToolCall[] },
-  fragments: Array<HFToolCall & { index?: number }> | undefined,
+  calls: Map<number, HFToolCall>,
+  fragments: HFToolCallFragment | HFToolCallFragment[] | null | undefined,
 ): void {
-  if (!Array.isArray(fragments)) return;
-  fragments.forEach((fragment, position) => {
-    const calls = (message.tool_calls ??= []);
-    const index = Math.min(fragment.index ?? position, calls.length);
-    const call = (calls[index] ??= { type: "function", function: { name: "", arguments: "" } });
+  const list = Array.isArray(fragments) ? fragments : [fragments];
+  list.forEach((fragment, position) => {
+    if (!fragment || typeof fragment !== "object") return;
+    const index = fragment.index ?? position;
+    const call = calls.get(index) ?? { type: "function", function: { name: "", arguments: "" } };
     if (fragment.id) call.id = fragment.id;
     if (fragment.type) call.type = fragment.type;
     call.function.name += fragment.function?.name ?? "";
     call.function.arguments += fragment.function?.arguments ?? "";
+    calls.set(index, call);
   });
 }
 
