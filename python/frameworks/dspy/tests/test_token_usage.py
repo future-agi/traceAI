@@ -39,9 +39,26 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(body)
-        if "FAIL" in json.dumps(body["messages"]):
+        if "FAIL" in json.dumps(body):
             return self.reply(400, "application/json", b'{"error": {"message": "refused"}}')
         text = "[[ ## answer ## ]]\nParis\n\n[[ ## completed ## ]]"
+        if "generateContent" in self.path:
+            # The thinking tokens are billed as output and listed on their own.
+            answer = {
+                "candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 10,
+                                  "thoughtsTokenCount": 50, "totalTokenCount": 160},
+            }
+            return self.reply(200, "application/json", json.dumps(answer).encode())
+        if "/messages" in self.path:
+            # The cached part of the input is listed on its own.
+            answer = {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "local",
+                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                "usage": {"input_tokens": 100, "output_tokens": 10,
+                          "cache_read_input_tokens": 6, "cache_creation_input_tokens": 3},
+            }
+            return self.reply(200, "application/json", json.dumps(answer).encode())
         head = {"id": "chatcmpl-1", "created": 1, "model": "local"}
         if not body.get("stream"):
             choices = [
@@ -127,6 +144,26 @@ def test_a_native_request_counts_once(server, spans, is_async):
 
 
 @native
+@pytest.mark.parametrize("model, expected", [
+    ("gemini/gemini-2.5-flash", {"input_tokens": 100, "output_tokens": 60, "total_tokens": 160}),
+    ("anthropic/claude-sonnet-4-5",
+     {"input_tokens": 109, "output_tokens": 10, "total_tokens": 119,
+      "cache_read_tokens": 6, "cache_write_tokens": 3}),
+])
+def test_the_counts_are_what_the_provider_bills(server, spans, model, expected):
+    base = f"http://127.0.0.1:{server.server_port}"
+    lm = dspy.LM(model, api_base=base, api_key="offline", cache=False, num_retries=0, engine="lm15")
+    lm("hello")
+    assert len(server.requests) == 1
+    assert {name: counts(spans(), name) for name in expected} == {
+        name: [count] for name, count in expected.items()}
+    # The same numbers DSPy shows for the call.
+    usage = lm.history[-1]["usage"]
+    assert (usage["prompt_tokens"], usage["completion_tokens"]) == (
+        expected["input_tokens"], expected["output_tokens"])
+
+
+@native
 def test_several_requests_of_one_call_are_added_up(server, spans):
     make_lm(server, engine="lm15")("hello", n=2, temperature=0.9)
     assert counts(spans()) == [100 * len(server.requests)]
@@ -175,6 +212,7 @@ def test_a_streamed_answer_counts_once(server, spans):
 
 
 def test_a_request_through_litellm_is_left_to_its_instrumentor(server, spans):
+    pytest.importorskip("litellm")
     lm = make_lm(server, **({"engine": "litellm"} if lm15_engine else {}))
     lm("hello")
     assert len(server.requests) == 1

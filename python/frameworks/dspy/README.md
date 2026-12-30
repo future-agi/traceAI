@@ -81,7 +81,7 @@ if __name__ == "__main__":
 DSPy sends a model request either itself or through LiteLLM, depending on the release, the model and the `engine` option of `dspy.LM`.
 
 - Requests DSPy sends itself (DSPy 3.4 and later): the token counts are on the `LM.__call__` span. An answer from DSPy's cache has none.
-- Requests through LiteLLM (every request before DSPy 3.4, and `engine="litellm"`): install `traceAI-litellm` and enable `LiteLLMInstrumentor` as well. It adds a span with the token counts under the `LM.__call__` span, which has none itself.
+- Requests through LiteLLM (every request before DSPy 3.4, and `engine="litellm"`): install `traceAI-litellm` and enable `LiteLLMInstrumentor` as well. It adds a span with the token counts under the `LM.__call__` span, which has none itself. Streamed calls through LiteLLM have no token counts before DSPy 3.5.
 
-You can enable both instrumentors in either case: each request's tokens are recorded once.
+You can enable both instrumentors in either case: no request's tokens are recorded twice.
 
