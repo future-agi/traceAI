@@ -297,7 +297,8 @@ public final class KeyTransport {
         /**
          * The second and last send of the same request in the time that is left, or null when there is none. The JDK client repeats only
          * GET and HEAD after a kept connection was closed; the HTTP client of the OpenTelemetry exporter repeats a POST too. As there, a
-         * request on a new connection, a timeout, a failure to connect and a started answer do not lead to a repeat.
+         * timeout, a failure to connect and a started answer do not lead to a repeat, and neither does the first request of a client. A
+         * later request on a new connection may be repeated once too: the client only knows that its last request was answered.
          */
         Send again(Throwable failure) {
             ANSWERED.remove(client);
