@@ -34,13 +34,12 @@ def shared_writable(st: os.stat_result) -> bool:
     if not uid or st.st_gid != uid or os.getgid() != uid:
         return True
     try:
+        user = pwd.getpwuid(uid).pw_name
         members = grp.getgrgid(uid).gr_mem
     except KeyError:
-        return False
-    try:
-        return bool(members) and members != [pwd.getpwuid(uid).pw_name]
-    except KeyError:
         return True
+    return members not in ([], [user]) or any(
+        other.pw_gid == uid and other.pw_name != user for other in pwd.getpwall())
 
 
 def read_json(path: Path, private: bool = True) -> dict:

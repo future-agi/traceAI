@@ -1,8 +1,11 @@
 """The bounded v1 JSON contract shared with @traceai/agent-core."""
+import grp
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from traceai_hermes_agent._config import resolve, permitted, read_json, shared_writable
@@ -182,6 +185,21 @@ def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     assert c['issues'] == ['PROJECT_CONFIG_IGNORED']
 
 
+def login(monkeypatch, uid, gid, members=(), others=(), listed=True):
+    """A login whose private group has these members and other accounts."""
+    def group(number):
+        if not listed:
+            raise KeyError(number)
+        return SimpleNamespace(gr_mem=list(members))
+
+    accounts = [SimpleNamespace(pw_name=name, pw_gid=gid) for name in ('dev', *others)]
+    monkeypatch.setattr(os, 'getuid', lambda: uid)
+    monkeypatch.setattr(os, 'getgid', lambda: gid)
+    monkeypatch.setattr(grp, 'getgrgid', group)
+    monkeypatch.setattr(pwd, 'getpwuid', lambda number: accounts[0])
+    monkeypatch.setattr(pwd, 'getpwall', lambda: accounts)
+
+
 @pytest.mark.parametrize('uid,gid,mode,expected', [
     (54321, 54321, 0o775, False),
     (54321, 54321, 0o777, True),
@@ -191,10 +209,21 @@ def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     (501, 20, 0o755, False),
 ])
 def test_group_writable_is_shared_unless_the_group_is_private(monkeypatch, uid, gid, mode, expected):
-    monkeypatch.setattr(os, 'getuid', lambda: uid)
-    monkeypatch.setattr(os, 'getgid', lambda: gid)
+    login(monkeypatch, uid, gid)
     st = os.stat_result((mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
     assert shared_writable(st) is expected
+
+
+@pytest.mark.parametrize('members,others,listed', [
+    (['other'], [], True),
+    (['dev', 'other'], [], True),
+    ([], ['other'], True),
+    ([], [], False),
+])
+def test_a_group_that_another_account_uses_is_shared(monkeypatch, members, others, listed):
+    login(monkeypatch, 54321, 54321, members, others, listed)
+    st = os.stat_result((0o775, 0, 0, 1, 54321, 54321, 0, 0, 0, 0))
+    assert shared_writable(st) is True
 
 
 def test_unwritten_project_fifo_returns_from_real_observer_promptly(shared):

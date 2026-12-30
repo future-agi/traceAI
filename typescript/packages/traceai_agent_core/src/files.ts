@@ -42,11 +42,17 @@ function isOwnPrivateGroup(gid: number): boolean {
   if (!gid || gid !== process.getuid?.() || gid !== process.getgid?.())
     return false;
   try {
-    const members = readFileSync("/etc/group", "utf8")
-      .split("\n")
-      .map((line) => line.split(":"))
-      .find((fields) => fields[2] === String(gid))?.[3];
-    return !members || members === userInfo().username;
+    const rows = (file: string): string[][] =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .map((line) => line.split(":"));
+    const user = userInfo().username;
+    const members = rows("/etc/group").find((f) => f[2] === String(gid))?.[3];
+    // A group that is not listed here, such as one from LDAP, stays shared.
+    return (
+      (members === "" || members === user) &&
+      !rows("/etc/passwd").some((f) => f[3] === String(gid) && f[0] !== user)
+    );
   } catch {
     return false;
   }
