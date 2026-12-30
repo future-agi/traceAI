@@ -90,7 +90,7 @@ npx @traceai/agents uninstall openclaw
 
 Status separates plugin registration, observed exports and credential acceptance; it does not infer Cloud rendering from a successful POST. A fresh installation reports activation unobserved until spans are exported. `disable` needs no credentials or network and fences already-running exporters, including queued work. Requests already accepted by a server cannot be recalled.
 
-After upgrading `@traceai/agents`, run `npx @traceai/agents update openclaw`. If the bundled lifecycle plugin version changed, update stages the new version and asks you to review OpenClaw's native uninstall/install prompts. Headless update prints the exact interactive commands and leaves the old installation untouched until you approve replacement. Rerun update after completing them.
+After upgrading `@traceai/agents`, run `npx @traceai/agents update openclaw`. If the bundled lifecycle plugin version changed, update stages the new version and asks you to review OpenClaw's native uninstall/install prompts. Headless update prints the exact interactive commands and leaves the old installation untouched until you approve replacement. Rerun update after completing them. Until then the launcher keeps working with the older plugin, and `status openclaw` names the available version.
 
 Uninstall restores only unchanged, owned diagnostics settings. Shared native plugins remain installed; without the explicit launcher they do not export through Future AGI. Modified settings are not overwritten.
 

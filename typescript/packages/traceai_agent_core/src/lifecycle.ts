@@ -54,6 +54,19 @@ export interface AdapterInspection {
   detail?: string;
   issues?: string[];
   duplicate?: boolean;
+  /** Version of our own plugin that the host has installed. */
+  pluginVersion?: string;
+}
+/** True for our own plugin of this release or of an older one that npm's caret range also accepts. */
+export function compatiblePlugin(installed: unknown, current: string): boolean {
+  if (installed === current) return true;
+  const pattern = /^(\d+)\.(\d+)\.(\d+)$/;
+  const [older, newer] = [String(installed), current].map((version) =>
+    pattern.exec(version)?.slice(1).map(Number),
+  );
+  if (!older || !newer || older[0] !== newer[0]) return false;
+  if (newer[0] === 0 && older[1] !== newer[1]) return false;
+  return (older[1] - newer[1] || older[2] - newer[2]) <= 0;
 }
 export interface AdapterContext {
   config: ResolvedConfig;
@@ -606,6 +619,8 @@ export interface AgentStatus {
   activation: string;
   trust: string;
   adapterVersion?: string;
+  /** Set while the host runs an older, still compatible version of our plugin. */
+  update?: string;
   hostVersion?: string;
   finisher?: FinisherStatus;
   productReadback: "unverified";
@@ -697,7 +712,13 @@ export async function inspectStatus(
     pendingTurns: inspection?.pendingTurns,
     diagnostics,
     trust: inspection?.trust ?? "unknown",
-    adapterVersion: saved?.version,
+    adapterVersion: inspection?.pluginVersion ?? saved?.version,
+    update:
+      registration === "REGISTERED" &&
+      inspection?.pluginVersion &&
+      inspection.pluginVersion !== options.adapter?.version
+        ? `Version ${options.adapter?.version} is available, run fi-agent update ${options.agent}`
+        : undefined,
     hostVersion: inspection?.hostVersion,
     finisher: inspection?.finisher,
     productReadback: "unverified",

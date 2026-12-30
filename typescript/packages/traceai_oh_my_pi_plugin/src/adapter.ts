@@ -6,6 +6,7 @@ import {
   readJson,
   updateJson,
   contentHash,
+  compatiblePlugin,
   type CoreAdapter,
   type AdapterContext,
   type AdapterInspection,
@@ -88,9 +89,10 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
       plugins.length === 1 &&
       legacy.length === 0 &&
       !disabled &&
-      p.version === VERSION &&
+      compatiblePlugin(p.version, VERSION) &&
       p.manifest?.extensions?.includes("./extension.mjs") === true,
     duplicate: plugins.length > 1 || legacy.length > 0,
+    pluginVersion: p?.version,
     hostVersion: (await command(c, ["--version"])).trim().replace(/^omp\//, ""),
     trust: "confirmed", // OMP 18.17.0 does not gate extension loading on project trust.
     detail: legacy.length
@@ -123,7 +125,8 @@ export const ohMyPiAdapter: CoreAdapter = {
   inspect,
   async install(c) {
     const before = await inspect(c);
-    if (before.registered || before.duplicate) return before;
+    if (before.registered && before.pluginVersion === VERSION) return before;
+    if (before.duplicate) return before;
     // Upgrade only an unchanged enabled registration we installed. A manual,
     // disabled, or edited plugin remains the user's decision, including on update.
     const current = await installed(c);
