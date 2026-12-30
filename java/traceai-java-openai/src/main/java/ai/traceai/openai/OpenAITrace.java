@@ -3,6 +3,8 @@ package ai.traceai.openai;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.KnownSecrets;
+import ai.traceai.privacy.RequestFields;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -56,12 +58,12 @@ final class OpenAITrace {
             attribute(json, "model", SemanticConventions.LLM_REQUEST_MODEL);
             if (json.has("messages")) {
                 if (!tracer.getConfig().isHideInputs() && !tracer.getConfig().isHideInputMessages()) {
-                    tracer.setRawInput(span, json.toString());
+                    tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
                     tracer.setInputMessages(span, messages(json.get("messages")));
                     tracer.setInputValue(span, json.get("messages").toString());
                 }
             } else if (!tracer.getConfig().isHideInputMessages()) {
-                tracer.setRawInput(span, json.toString());
+                tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
                 if (json.has("input")) tracer.setInputValue(span, json.get("input").toString());
             }
         });
@@ -139,9 +141,15 @@ final class OpenAITrace {
         } else if (value.isJsonObject()) {
             JsonObject object = value.getAsJsonObject();
             if ("mcp".equals(string(object, "type"))) {
-                object.remove("authorization");
-                // Header names are user-defined; removing the whole map also covers custom auth.
-                object.remove("headers");
+                if (object.has("authorization")) object.addProperty("authorization", KnownSecrets.PLACEHOLDER);
+                // Header names are user-defined, so every value is replaced; that also covers custom auth.
+                if (object.has("headers") && !object.get("headers").isJsonNull()) {
+                    JsonObject headers = new JsonObject();
+                    if (object.get("headers").isJsonObject()) {
+                        for (String header : object.getAsJsonObject("headers").keySet()) headers.addProperty(header, KnownSecrets.PLACEHOLDER);
+                    }
+                    object.add("headers", headers);
+                }
             }
             for (Map.Entry<String, JsonElement> field : object.entrySet()) redactCredentials(field.getValue());
         }
@@ -185,7 +193,7 @@ final class OpenAITrace {
         }
         if (!json.has("type") && !"chat.completion.chunk".equals(string(json, "object"))
                 && !tracer.getConfig().isHideOutputMessages()) {
-            tracer.setRawOutput(span, json.toString());
+            tracer.setRawOutput(span, RequestFields.withoutCredentials(json.toString())); // it can echo the request
         }
     }
 

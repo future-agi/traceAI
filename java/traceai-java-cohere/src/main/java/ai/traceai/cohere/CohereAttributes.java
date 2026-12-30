@@ -2,6 +2,7 @@ package ai.traceai.cohere;
 
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.RequestFields;
 import com.cohere.api.core.ObjectMappers;
 import com.cohere.api.resources.v2.types.V2ChatStreamResponse;
 import com.cohere.api.types.ApiMeta;
@@ -58,13 +59,13 @@ final class CohereAttributes {
         }
         tracer.setInputMessages(span, messages);
         tracer.setInputValue(span, json.has("messages") ? json.get("messages").toString() : json.path("message").asText());
-        tracer.setRawInput(span, json.toString());
+        tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
     }
 
     void rawInput(Object request) {
         if (tracer.getConfig().isHideInputs()) return;
         JsonNode json = inputJson(request);
-        if (json != null) tracer.setRawInput(span, json.toString());
+        if (json != null) tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
     }
 
     void rawOutput(Object response) {

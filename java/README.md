@@ -244,7 +244,7 @@ Input, output and error-detail hiding each default to `false`. Both `TraceConfig
 
 For Bedrock, input hiding also suppresses tool definitions; output hiding suppresses streamed text and tool arguments, and prevents content accumulation by the stream adapter. Model IDs, finish reasons and usage/cache counters remain available. Error details use their separate flag.
 
-The raw request and response (`fi.raw_input`, `fi.raw_output`) hold the content of a call and its generation settings. Request fields that can hold credentials are left out, whatever the hide settings are: headers, query parameters and HTTP options, fields such as `api_key` or `authorization`, and the query of an MCP server's URL. Messages, tool parameters and tool arguments are recorded as they are.
+In the raw request and response (`fi.raw_input`, `fi.raw_output`) of OpenAI Java 4.x, Bedrock and Cohere chat, request fields that can hold credentials keep their name and show `<redacted>`: each value of headers and query parameters, fields such as `api_key` or `authorization`, and in the URL of an MCP server the user info, the query values and a part of the path that looks like a key. The request parameters of Google ADK hold no HTTP options. Messages, tools, tool arguments and schemas are recorded as they are, and so is everything your application records with `FITracer` itself.
 
 These controls govern the tracing helpers and the Cohere content fields described above, not arbitrary attributes or events written directly to an OpenTelemetry span by your application or another instrumentor. Do not attach sensitive content directly to spans.
 
