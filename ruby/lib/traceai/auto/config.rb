@@ -42,6 +42,13 @@ module TraceAI
       rescue EncodingError
         value.b.force_encoding(Encoding::UTF_8).scrub
       end
+      # The base URL in FI_TRACES_URL, which names the trace collector when its
+      # address is not FI_BASE_URL, as on self-hosted Docker installs. It may hold
+      # the full address with the traces path. Nil when it is not set or blank.
+      def self.traces_url(value)
+        url = value.to_s.strip.sub(%r{/+\z}, '').delete_suffix('/tracer/v1/traces').sub(%r{/+\z}, '')
+        url unless url.empty?
+      end
       # announce: false leaves printing the warnings to the caller (the agent
       # prints each one once per process, however often it reads its config).
       def initialize(arguments = {}, env: ENV, cwd: Dir.pwd, announce: true)
@@ -53,6 +60,10 @@ module TraceAI
           name = Config.utf8(k)
           out[name.delete_prefix('FI_').downcase] = Config.utf8(v) if name.start_with?('FI_')
         end
+        # The agent only sends traces, so the collector's own address takes the
+        # place of the base URL. A base_url in code comes first.
+        traces_url = Config.traces_url(environment.delete('traces_url'))
+        environment['base_url'] = traces_url if traces_url
         explicit = arguments.to_h { |k, v| [Config.utf8(k.to_s), v] }
         # An explicitly supplied 1.0 must still override the OTel environment.
         # Snapshot the OTel inputs without loading the SDK or parsing settings
