@@ -113,6 +113,9 @@ public class PairRuleSharedSpecTests : InitIsolation
     [InlineData("password=hunter2", "password=" + R)]
     [InlineData("DB_PASS=swordfish\nPORT=5432", "DB_PASS=" + R + "\nPORT=5432")]
     [InlineData("password=\"correct horse battery staple\", port=1", "password=\"" + R + "\", port=1")]
+    // A value of two strings, the first one with its own quote inside.
+    [InlineData("db_password='it's9Kq2' + 'Zt7Lm4x', port=1", "db_password='" + R + "' + '" + R + "', port=1")]
+    [InlineData("password='it's9Kq2' and 'more words here'", "password='" + R + "' and 'more words here'")]
     [InlineData("Server=db;User Id=sa;Password=Sum;mer,1;Database=shop", "Server=db;User Id=sa;Password=" + R + ";Database=shop")]
     [InlineData("app:\n  password: swordfish\n  port: 80", "app:\n  password: " + R + "\n  port: 80")]
     [InlineData("run login --api-key q7Xk2LmP9vRt4WzB8nYc --verbose", "run login --api-key " + R + " --verbose")]

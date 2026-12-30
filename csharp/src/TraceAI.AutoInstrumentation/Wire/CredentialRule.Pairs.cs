@@ -528,7 +528,7 @@ internal static partial class CredentialRule
             // 'a'b, 'a''b'
             after=Math.Max(after,WordEnd(scan,text,after,page.LineEnd(after)));
             int stop=after; while(stop<text.Length&&!Space(text[stop])&&text[stop] is not (',' or ';' or ')' or ']' or '}')) stop++;
-            hit=[new(start,stop,Mark+quote)];
+            hit=[new(start,stop,Mark+quote)]; after=stop;
         }
         else hit=[new(start,end,Mark)];
         // "a" + "b"
