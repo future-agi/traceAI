@@ -54,6 +54,13 @@ except ImportError:
         traces = (os.getenv("FI_TRACES_URL") or "").strip()
         return traces or get_env_collector_endpoint()
 
+try:
+    from fi_instrumentation.instrumentation._configured_keys import remember_configured_keys
+except ImportError:
+    # An older fi_instrumentation.instrumentation beside this module, as above.
+    def remember_configured_keys() -> None:
+        return None
+
 from jsonschema import ValidationError
 from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -264,6 +271,7 @@ def register(
 
     # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
     _check_export_timeout(timeout)
+    remember_configured_keys()
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
