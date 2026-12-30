@@ -64,10 +64,10 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
                 // The send ends before its result completes: a callback of the result may call shutdown() and must not wait for this send.
                 boolean ok = false;
                 try {
-                    int status = send(body.toByteArray());
+                    KeyTransport.Answer answer = send(body.toByteArray());
                     // A redirect is refused like any other answer that is not a success.
-                    ok = status >= 200 && status < 300;
-                    if (!ok) failures.rejected(status);
+                    ok = answer.status() >= 200 && answer.status() < 300;
+                    if (!ok) failures.rejected(answer.status(), answer.body());
                 } catch (Throwable failure) {
                     failures.notSent(failure);
                 } finally { sends.end(); }
@@ -82,28 +82,28 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     }
 
     /**
-     * Posts a batch and gives the status of the last answer. A batch that did not get through is sent again as by the OpenTelemetry
+     * Posts a batch and gives the last answer. A batch that did not get through is sent again as by the OpenTelemetry
      * exporter since 1.41: {@link #TRIES} tries in all, with a growing pause, and nothing after {@link #TIMEOUT}.
      */
-    private int send(byte[] body) throws Throwable {
+    private KeyTransport.Answer send(byte[] body) throws Throwable {
         long end = System.nanoTime() + TIMEOUT.toNanos();
         // Ten seconds for an answer, as the HTTP client of that exporter waits, and time to upload a large batch on a slow line.
         long answerLimit = TimeUnit.SECONDS.toNanos(10 + body.length / 100_000);
         double pause = TimeUnit.SECONDS.toNanos(1);
         for (int attempt = 1; ; attempt++) {
-            int status = 0;
+            KeyTransport.Answer answer = null;
             Throwable failure = null;
             long limit = Math.max(TimeUnit.MILLISECONDS.toNanos(1), Math.min(answerLimit, end - System.nanoTime()));
             try {
-                status = KeyTransport.post(client, executor, endpoint, Duration.ofNanos(limit), headers, body).get();
+                answer = KeyTransport.ask(client, executor, endpoint, Duration.ofNanos(limit), headers, body).get();
             } catch (ExecutionException e) {
                 failure = e.getCause() instanceof UncheckedIOException unchecked ? unchecked.getCause() : e.getCause();
             }
-            boolean again = failure == null ? SEND_AGAIN.contains(status) : failure instanceof IOException && !(failure instanceof SSLException);
+            boolean again = failure == null ? SEND_AGAIN.contains(answer.status()) : failure instanceof IOException && !(failure instanceof SSLException);
             long wait = (long) (pause * ThreadLocalRandom.current().nextDouble(0.8, 1.2));
             if (!again || attempt == TRIES || wait >= end - System.nanoTime()) {
                 if (failure != null) throw failure;
-                return status;
+                return answer;
             }
             TimeUnit.NANOSECONDS.sleep(wait);
             pause = Math.min(pause * 1.5, TimeUnit.SECONDS.toNanos(5));
@@ -120,6 +120,14 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     @Override public CompletableResultCode flush() {
         if (sends.closed()) return CompletableResultCode.ofFailure();
         return sends.awaitIdle(waitLimit) ? CompletableResultCode.ofSuccess() : CompletableResultCode.ofFailure();
+    }
+
+    /**
+     * For TraceAI when it stops waiting: says in the log when a send is still in flight. A batch processor that waits for that send does
+     * not reach {@link #shutdown()} in time.
+     */
+    void logUnanswered() {
+        if (!sends.awaitIdle(Duration.ZERO)) failures.unanswered();
     }
 
     /** Refuses further exports, waits for a send in flight up to the wait limit (failure when one still runs), then releases the client. */
