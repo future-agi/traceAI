@@ -721,7 +721,13 @@ function beforeEscapedSpellings(input: string): string {
   out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
   return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
 }
-const baseRuntimeSource = restoreV4(beforeEscapedSpellings(source));
+// The JSON lines reading is new with jsonLines.
+function beforeJsonLines(input: string): string {
+  let out = replaceSection(input, "/** How often JSON lines are spelled out", "function walkValue(value: any,", "");
+  out = swapOnce(out, "any other such text, and JSON lines, take the text path.", "any other such text takes the text path.");
+  return swapOnce(out, "!jsonLines(value, secrets) && ", "");
+}
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(beforeJsonLines(source)));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");

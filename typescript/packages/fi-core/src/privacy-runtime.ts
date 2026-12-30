@@ -3234,6 +3234,27 @@ export function scrubValue(value: any, secrets: readonly string[] = [], path = "
 function pathBudgeted<T>(scrub: () => T): T | string {
   try { return scrub(); } catch (error) { if (error instanceof PrivacyPathBudget || error instanceof Error && error.message === UNION_BUDGET) return replacement; throw error; }
 }
+/** How often JSON lines are spelled out to look for a registered secret; a text with more layers of escapes keeps the strict rule. */
+const JSON_LINES_LAYERS = 8;
+/** Whether a text is JSON lines with no registered secret: several lines, and each one that is not blank is one whole JSON object or array.
+ * A registered secret, as written or behind JSON escapes, can cross the string it stands in, so such a text keeps the strict rule. So does
+ * every text where a registered secret holds JSON framing: the text can spell parts of it without holding it as given. */
+function jsonLines(value: string, secrets: readonly string[]): boolean {
+  if (secrets.some(secret => typeof secret === "string" && /["\\{}\[\]\r\n]/.test(secret))) return false;
+  const lines = value.split("\n").filter(line => line.trim() !== "");
+  if (lines.length < 2 || !lines.every(line => {
+    if (!/^[ \t]*[{\[]/.test(line)) return false;
+    try { JSON.parse(line); return true; } catch { return false; }
+  })) return false;
+  let text = value;
+  for (let layer = 0; layer < JSON_LINES_LAYERS; layer++) {
+    if (secretIn(text, secrets)) return false;
+    const plain = unspell(text);
+    if (plain === text) return true;
+    text = plain;
+  }
+  return false;
+}
 function walkValue(value: any, secrets: readonly string[], path: string, depth: number, inheritedAudio: boolean, budget: PrivacyBudget, hints: PrivacyHints, framed: boolean, inheritedMedia: boolean, incomplete: boolean, ambiguousBase64: boolean, policy?: ResponsePolicy, exemptToken = false, numbers?: JsonNumbers, numericLexeme?: string): any {
   // The name path budget first: a path of more than limits.max_depth components exports the whole value as the placeholder,
   // whatever the depth or node budget says.
@@ -3298,12 +3319,12 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
     if (wholeSecret(value, secrets)) return replacement;
     const clean = replaceMedia(value, path, hints, framed, inheritedMedia, inheritedAudio, incomplete, ambiguousBase64, numbers?.payloadRole); if (clean !== undefined) return clean;
     // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
-    // a credential name (version 6, round 3); any other such text takes the text path.
+    // a credential name (version 6, round 3); any other such text, and JSON lines, take the text path.
     const opening = jsonTextStart(value);
     if (value[opening] === "{" || value[opening] === "[") {
       let one = false;
       try { JSON.parse(value); one = true; } catch { /* not one JSON value */ }
-      if (!one && unreadableJSON(value, opening, secrets, depth, budget, context(path, hints, inheritedMedia, inheritedAudio), incomplete)) return replacement;
+      if (!one && !jsonLines(value, secrets) && unreadableJSON(value, opening, secrets, depth, budget, context(path, hints, inheritedMedia, inheritedAudio), incomplete)) return replacement;
     }
     // JSON tool arguments are independently framed. Share budgets across nested encodings.
     if (/^\s*[\[{"]/.test(value)) {
