@@ -164,6 +164,14 @@ class _PrivacySampler(Sampler):
         return self._delegate.get_description()
 
 
+def _agent_replaces_keys(tracer: Tracer) -> bool:
+    """Whether the zero-code agent sends the spans of ``tracer`` on and replaces the keys in them itself."""
+    # The API's tracer from before a provider was set holds the SDK's tracer.
+    sdk_tracer = getattr(tracer, "_tracer", tracer)
+    route = getattr(getattr(sdk_tracer, "span_processor", None), "_traceai_key_route", None)
+    return getattr(route, "enabled", False) is True
+
+
 class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
     def __init__(self, wrapped: Tracer, config: Optional[TraceConfig] = None) -> None:
         super().__init__(wrapped)
@@ -173,10 +181,15 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             "fi_active_sampler", default=None
         )
 
+    def _span_config(self) -> TraceConfig:
+        """The settings for a span that starts now."""
+        config = self._self_config
+        return config._without_key_step() if _agent_replaces_keys(self.__wrapped__) else config
+
     @property
     def sampler(self) -> Sampler:
         active = self._self_active_sampler.get()
-        return active if active is not None else _PrivacySampler(self.__wrapped__.sampler, self._self_config)
+        return active if active is not None else _PrivacySampler(self.__wrapped__.sampler, self._span_config())
 
     @property
     def id_generator(self) -> IdGenerator:
@@ -241,13 +254,14 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
 
         # A sampler runs inside start_span, so it must see the creation
         # attributes. Apply privacy policy before passing anything to OTel.
+        config = self._span_config()
         creation_attributes = dict(attributes or {})
         if fi_span_kind is not None:
             creation_attributes.update(get_span_kind_attributes(fi_span_kind))
         creation_attributes.update(dict(get_attributes_from_context()))
         masked_attributes = {}
         for key, value in creation_attributes.items():
-            masked = self._self_config.mask(key, value)
+            masked = config.mask(key, value)
             if masked is not None:
                 masked_attributes[key] = masked
 
@@ -257,7 +271,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             Link(link.context, {
                 key: masked
                 for key, value in (link.attributes or {}).items()
-                if (masked := self._self_config.mask(key, value)) is not None
+                if (masked := config.mask(key, value)) is not None
             } if link.attributes is not None else None)
             for link in links
         ]
@@ -265,7 +279,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         tracer = cast(Tracer, self.__wrapped__)
         delegate_sampler = getattr(tracer, "sampler", None)
         privacy_sampler = (
-            _PrivacySampler(delegate_sampler, self._self_config)
+            _PrivacySampler(delegate_sampler, config)
             if delegate_sampler is not None else None
         )
         token = self._self_active_sampler.set(privacy_sampler)
@@ -285,7 +299,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             self._self_active_sampler.reset(token)
         fi_span = FiSpan(
             otel_span,
-            config=self._self_config,
+            config=config,
             span_kind=masked_attributes.get(SpanAttributes.GEN_AI_SPAN_KIND),
         )
         # Remember only the kind actually selected by the sampler. Reapplying

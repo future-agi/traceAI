@@ -1,5 +1,6 @@
 import os
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, field, fields
 from types import TracebackType
 from typing import Any, Callable, Optional, Type, Union, get_args
@@ -574,6 +575,24 @@ class TraceConfig:
                 return redact_secrets_in_identifier(capped)
             return redact_secrets_in_value(capped)
         return capped
+
+    def _without_key_step(self) -> "TraceConfig":
+        """These settings without the replacement of keys: on a span that the zero-code agent sends
+        on, the agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``)."""
+        if not self.secret_redaction:
+            return self
+        settings = copy(self)
+        object.__setattr__(settings, "secret_redaction", False)
+        return settings
+
+    def _key_step_only(self) -> Optional["TraceConfig"]:
+        """These settings with keys as the only thing that ``redact_value`` replaces in a text, or None
+        when they are not replaced."""
+        if not self.secret_redaction:
+            return None
+        settings = copy(self)
+        object.__setattr__(settings, "pii_redaction", False)
+        return settings
 
     def _parse_value(
         self,
