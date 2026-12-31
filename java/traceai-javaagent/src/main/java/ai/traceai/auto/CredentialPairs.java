@@ -24,12 +24,16 @@ final class CredentialPairs {
         return redactCredentialPairs(PrivacyCatalog.INSTANCE.scrubCapturedShapes(secrets.scrub(text)));
     }
     /** The finished text of a captured method value for the attribute {@code key}, cleaned as the export cleans a text while the pair rule
-     *  runs there (JSON inside a string and JSON-escaped separators included), so that it is clean before the span holds it. */
+     *  runs there (JSON inside a string and JSON-escaped separators included), so that it is clean before the span holds it. A value that
+     *  is one JSON string is cleaned as the string it stands for, and written as JSON again. */
     static String cleanCaptured(String key, String text, AutoConfig config) {
         if (enabled) return text; // the export does it
+        Object string = text.startsWith("\"") && text.endsWith("\"") ? WireCore.parse(text) : null;
         CAPTURED.set(Boolean.TRUE);
-        try { return String.valueOf(ExportPrivacy.privacy(config).clean(key, text)); }
-        finally { CAPTURED.remove(); }
+        try {
+            Object clean = ExportPrivacy.privacy(config).clean(key, string instanceof String ? string : text);
+            return string instanceof String ? WireCore.dump(clean) : String.valueOf(clean);
+        } finally { CAPTURED.remove(); }
     }
     /** Set on a thread while it runs {@link #cleanCaptured}, which runs no application code. */
     private static final ThreadLocal<Boolean> CAPTURED = new ThreadLocal<>();

@@ -2,6 +2,7 @@ package ai.traceai.auto;
 
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -9,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * the case-insensitive shapes fold case over Unicode. And a JSON value followed by other text is no structured string: its pairs are
  * still replaced. Every input is checked on the free-text and framed export and on the annotation path.
  */
+@ExtendWith(PairRuleOn.class)
 class ValueShapeUnicodeTest {
     static final List<String> SHAPED = List.of(
         "x Bearer\u00a0TAILVTAILV y", "x Bearer\u2028TAILVTAILV y", "x Bearer\u001cTAILVTAILV y", "x Bearer\u0085TAILVTAILV y",

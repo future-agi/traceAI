@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * with and without it, and the two outputs are byte-equal except where the rule's output holds the placeholder.
  */
 class SharedPairRuleDifferentialTest {
-    @AfterEach void restore() { CredentialPairs.setEnabledForTests(true); }
+    @AfterEach void restore() { CredentialPairs.setEnabledForTests(false); }
 
     /**
      * A placeholder written inside the quote spelling of a quoted credential name: a double quote, an apostrophe, an escaped quote
@@ -291,7 +291,8 @@ class SharedPairRuleDifferentialTest {
         assertTrue(failures.isEmpty(), failures.size() + " differences outside a replaced pair\n" + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
     }
 
-    @Test void nothingInTheAgentSwitchesThePairRuleOff() throws Exception {
+    /** The rule is off for exported texts until a test turns it on: no code of the agent, no setting and no environment variable does. */
+    @Test void nothingInTheAgentSwitchesThePairRuleOn() throws Exception {
         Path main = Path.of("src", "main", "java");
         int visited = 0;
         boolean sawCredentialPairs = false;
@@ -317,7 +318,7 @@ class SharedPairRuleDifferentialTest {
                         int lineStart = source.lastIndexOf('\n', assignments.start()) + 1;
                         String line = source.substring(lineStart, source.indexOf('\n', assignments.start()));
                         if (assignments.start() > open && assignments.start() < close) insideSetter++;
-                        else if (line.matches("\\s*(?:private\\s+)?static\\s+volatile\\s+boolean\\s+enabled\\s*=\\s*true;.*")) declarations++;
+                        else if (line.matches("\\s*(?:private\\s+)?static\\s+volatile\\s+boolean\\s+enabled\\s*=\\s*false;.*")) declarations++;
                         else fail("enabled is written outside setEnabledForTests: " + line.trim());
                     }
                     assertEquals(1, declarations, "the field declaration");

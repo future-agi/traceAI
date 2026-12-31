@@ -16,12 +16,14 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The escaped-separator sweep ({@link CredentialPairs#sweep}) runs once on each final exported string, after every other step. The
  * texts are built from a backslash constant and plain text; no escape sequence for u003d is typed anywhere.
  */
+@ExtendWith(PairRuleOn.class)
 class PairRuleSweepExitTest {
     static final String BS = "\\", R = "<redacted>", EQ = BS + "u003d", COLON = BS + "u003a";
 
@@ -59,6 +61,14 @@ class PairRuleSweepExitTest {
         assertTrue(text.contains("password" + BS + EQ + R + "\""), text);
         assertTrue(WireCore.parse(text) instanceof Map, text);
         assertEquals(text, export(registry, "note", text, true));
+
+        // The same document without the pair rule: the secret is replaced across both members, and the document stays valid.
+        CredentialPairs.setEnabledForTests(false);
+        String plain = (String)export(registry, "note", value, true);
+        assertFalse(plain.contains("SEC12345") || plain.contains("RET67890"), plain);
+        assertTrue(plain.contains("\"x\": \"" + R + "\"}"), plain);
+        assertTrue(WireCore.parse(plain) instanceof Map, plain);
+        assertEquals(plain, export(registry, "note", plain, true));
     }
 
     /** A value that starts with or runs into a placeholder is replaced, the placeholder with it; a value never

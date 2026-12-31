@@ -234,6 +234,7 @@ class KnownSecretRegistryTest {
     /** Known secrets are applied one at a time, longest first (one length in a fixed order), before the pair rule, which reads the
      *  text that pass wrote; the overlap union then writes each run of overlapping occurrences as one placeholder, after the pair rule.
      *  Each expectation is the shared reference's export of the text with the two secrets registered, in either order. */
+    @org.junit.jupiter.api.extension.ExtendWith(PairRuleOn.class)
     @Test void overlappingSecretsNextToACredentialNameAreAppliedOneAtATimeBeforeThePairRule() {
         String[][] cases = {
             {"abcTAILV", "TAILVpas", "log abcTAILVpassword=v1 then", "log <redacted>sword=v1 then", "log <redacted>sword=v1 then"},
