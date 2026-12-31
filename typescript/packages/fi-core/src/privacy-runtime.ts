@@ -4408,7 +4408,7 @@ function showsWithin(a: string, b: string): boolean {
 }
 /** What a read that writes JSON again can move or spell anew: quotes, backslashes, blanks and escapes. An omission marker holds a blank
  * and is kept as it is. A run of backslashes is one match, with or without an escape behind it, so a long run is read once. */
-const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])?|["\s]/g;
+const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])?|["\s]+/g;
 /** What stands for one match of RESPELLED in the bare text: the marker, the character of a \u escape, or nothing. */
 const respelled = (found: string, hex?: string): string => found[0] === "<" ? found : hex ? String.fromCharCode(parseInt(hex, 16)).replace(/["\\\s]/, "") : "";
 /** `text` without what RESPELLED finds, so a text and the same text written again as JSON (with or without blanks) read the same. */
