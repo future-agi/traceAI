@@ -28,6 +28,8 @@ class GoogleAdkE2ETest {
     final List<String> geminiRequests = new CopyOnWriteArrayList<>();
     /** The Gemini stub answers every request with HTTP 400. */
     volatile boolean refuse;
+    /** How many of the next requests the Gemini stub answers with HTTP 503; google-genai sends such a call again. */
+    final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
     /** A directory added to the child's class path, or null. */
     Path extraClasspath;
     HttpServer server;
@@ -50,9 +52,11 @@ class GoogleAdkE2ETest {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             geminiCalls.incrementAndGet(); geminiBodies.add(request);
             geminiRequests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " key=" + exchange.getRequestHeaders().getFirst("x-goog-api-key"));
-            if (refuse) {
-                byte[] body = "{\"error\":{\"code\":400,\"message\":\"SEED-REFUSED-TEXT\",\"status\":\"INVALID_ARGUMENT\"}}".getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().add("Content-Type", "application/json"); exchange.sendResponseHeaders(400, body.length);
+            boolean unavailable = busy.getAndUpdate(left -> Math.max(0, left - 1)) > 0;
+            if (refuse || unavailable) {
+                byte[] body = (unavailable ? "{\"error\":{\"code\":503,\"message\":\"SEED-BUSY-TEXT\",\"status\":\"UNAVAILABLE\"}}"
+                    : "{\"error\":{\"code\":400,\"message\":\"SEED-REFUSED-TEXT\",\"status\":\"INVALID_ARGUMENT\"}}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json"); exchange.sendResponseHeaders(unavailable ? 503 : 400, body.length);
                 try (var out = exchange.getResponseBody()) { out.write(body); }
                 return;
             }
@@ -495,6 +499,19 @@ class GoogleAdkE2ETest {
         assertTrue(geminiRequests.get(0).contains("key=test-secret-key"), "control: the client sent the key: " + geminiRequests);
         assertFalse(spans.toString().contains("test-secret-key"), spans.toString());
         for (String bytes : exported) assertFalse(bytes.contains("test-secret-key"), bytes);
+    }
+
+    /** The Gemini client repeats a call that the provider was too busy for: it stays one model call, with its tokens once. */
+    @Test void aModelCallThatTheGeminiClientRepeatsIsOneSpan() throws Exception {
+        busy.set(2);
+        runGemini("plain", PROMPT, Map.of());
+        assertEquals(4, geminiCalls.get(), "two calls, the first one sent three times: " + geminiRequests);
+        assertEquals(List.of(), byLayer("wire"), "no try is traced a second time: " + spans);
+        assertEquals(5, spans.size(), spans.toString());
+        assertEquals(2, named("call_llm").size(), spans.toString());
+        assertEquals(22, spans.stream().map(GoogleAdkE2ETest::attributes).filter(a -> a.containsKey("gen_ai.usage.input_tokens"))
+            .mapToInt(a -> Integer.parseInt(String.valueOf(a.get("gen_ai.usage.input_tokens")))).sum(), spans.toString());
+        for (Map<String, Object> span : spans) assertEquals(only("invocation").get("traceId"), span.get("traceId"));
     }
 
     /** ADK reports no content for a call that the provider refuses: its span has the request and the status code all the same. */

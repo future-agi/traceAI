@@ -30,6 +30,8 @@ class AgentE2ETest {
     volatile byte[] payload;
     volatile String type = "application/json", encoding;
     volatile int status = 200;
+    /** The first request is answered with HTTP 503. */
+    volatile boolean busyOnce;
     /** When set, the child JVM runs on these OkHttp, Okio and Kotlin jars instead of the build's OkHttp 3 and Okio 1. */
     volatile List<Path> okHttpRuntime;
     static final String BASIC = "{\"id\":\"mock-id\",\"model\":\"test-model\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Hello world\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}";
@@ -46,6 +48,7 @@ class AgentE2ETest {
         com.sun.net.httpserver.HttpHandler application = exchange -> {
             sentRequest = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8); uploads.incrementAndGet();
             exchange.getRequestHeaders().forEach((name, values) -> receivedHeaders.put(name.toLowerCase(Locale.ROOT), values.get(0)));
+            if (busyOnce && uploads.get() == 1) { exchange.sendResponseHeaders(503, -1); exchange.close(); return; }
             if (redirect && exchange.getRequestURI().getQuery() == null) { exchange.getResponseHeaders().add("Location", "/v1/chat/completions?redirected=1"); exchange.sendResponseHeaders(307, -1); exchange.close(); return; }
             if (authenticate && exchange.getRequestHeaders().getFirst("Authorization") == null) { exchange.getResponseHeaders().add("WWW-Authenticate", "Basic realm=test"); exchange.sendResponseHeaders(401, -1); exchange.close(); return; }
             if (echoRetryCredentials) {
@@ -583,6 +586,17 @@ class AgentE2ETest {
     void okHttp4And5ChatCallIsTracedAndTheResponseIsUnchanged(String folder, String okhttp, String okio, String kotlin) throws Exception {
         // run() compares the request the server received and the response body the application read.
         assertTracedWithoutAgentWarning(runOnOkHttp("okhttp_version", folder, okhttp, okio, kotlin));
+    }
+    /** The application's client repeats a call that the server was too busy for: each try is a span with its own start and end. */
+    @ParameterizedTest @ValueSource(strings = {"okhttp_version_again", "okhttp_version_again_async"})
+    void eachTryOfACallThatTheClientRepeatsHasItsOwnTimes(String scenario) throws Exception {
+        busyOnce = true;
+        run("okhttp", scenario, Map.of(), true);
+        assertEquals(2, uploads.get()); assertEquals(2, spans.size(), spans.toString());
+        List<Map<String, Object>> tries = spans.stream().sorted(Comparator.comparingLong(span -> Long.parseLong(String.valueOf(span.get("startTimeUnixNano"))))).toList();
+        assertEquals("503", String.valueOf(attributes(tries.get(0)).get("http.response.status_code")), spans.toString());
+        assertWireSpan(tries.get(1));
+        assertTrue(Long.parseLong(String.valueOf(tries.get(1).get("startTimeUnixNano"))) > Long.parseLong(String.valueOf(tries.get(0).get("endTimeUnixNano"))), "the second try starts after the first has ended: " + tries);
     }
     @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({OKHTTP_4, OKHTTP_5})
     void okHttp4And5StreamingIsByteForByteUnchanged(String folder, String okhttp, String okio, String kotlin) throws Exception {
