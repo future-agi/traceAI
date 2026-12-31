@@ -46,6 +46,16 @@ public final class AnnotatedApp {
                 try { service.laterFails().get(10, TimeUnit.SECONDS); System.out.println("NO_EXCEPTION"); }
                 catch (java.util.concurrent.ExecutionException expected) { System.out.println("CAUGHT=" + expected.getCause().getMessage()); }
             }
+            case "async_last_callback" -> {
+                // The program waits for its own callback, not for the future. Callbacks run in the reverse order of their registration, so this
+                // one runs before the agent's, and the agent's has not started when the program ends.
+                var answered = new java.util.concurrent.CountDownLatch(1);
+                service.later("q").whenComplete((value, error) -> {
+                    System.out.println("RESULT=" + value); answered.countDown();
+                    try { Thread.sleep(Long.parseLong(args[1])); } catch (InterruptedException ignored) { }
+                });
+                if (!answered.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("no answer");
+            }
             case "mono" -> System.out.println("RESULT=" + service.mono("m").block(java.time.Duration.ofSeconds(10)));
             case "flux" -> System.out.println("RESULT=" + service.flux(3).collectList().block(java.time.Duration.ofSeconds(10)));
             case "credential_text" -> System.out.println("RESULT=" + service.audit(new Account(), new KeyHolder(), new Csv(), new Wrapped(), new Quoted()) + service.audit(new BasicHolder(), new CharsHolder(), new ParenHolder(), new QuoteHolder(), new FlagHolder()));

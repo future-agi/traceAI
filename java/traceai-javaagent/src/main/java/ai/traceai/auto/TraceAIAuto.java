@@ -55,6 +55,17 @@ public final class TraceAIAuto {
         synchronized boolean acceptingResults() { return !closing; }
         synchronized boolean startFinalizing() { if (closing) return false; finalizing++; return true; }
         synchronized void endFinalizing() { finalizing--; notifyAll(); }
+        /** The futures that annotated methods returned, with the number of spans that wait for each. Weak: a future that never completes stays the application's to drop. */
+        private final Map<java.util.concurrent.CompletableFuture<?>, Integer> unsettled = new WeakHashMap<>();
+        /** How long a close waits for the callbacks of futures that are complete; the application's own callbacks may run before the agent's. */
+        private static final long SETTLE_MILLIS = 500;
+        synchronized void awaitSettled(java.util.concurrent.CompletableFuture<?> future) { unsettled.merge(future, 1, Integer::sum); }
+        synchronized void settled(java.util.concurrent.CompletableFuture<?> future) { unsettled.computeIfPresent(future, (key, spans) -> spans == 1 ? null : spans - 1); notifyAll(); }
+        /** A future wakes the thread that waits for it before it runs its callbacks, so a program can end between the two. */
+        private void settle() throws InterruptedException {
+            long end = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(SETTLE_MILLIS);
+            while (unsettled.keySet().stream().anyMatch(java.util.concurrent.CompletableFuture::isDone) && System.nanoTime() < end) this.wait(10);
+        }
         synchronized void close(java.time.Duration timeout, boolean wait) {
             if (closeRequested) return;
             closeRequested = true;
@@ -62,7 +73,7 @@ public final class TraceAIAuto {
                 try {
                     // Drain already-observed completions, not unconsumed/in-flight bodies.
                     // The caller's deadline is enforced by Lifecycle; this worker is a daemon.
-                    synchronized (this) { while (finalizing > 0) this.wait(); closing = true; }
+                    synchronized (this) { settle(); while (finalizing > 0) this.wait(); closing = true; }
                     var result = provider.shutdown();
                     result.whenComplete(() -> { if (result.isSuccess()) termination.succeed(); else termination.fail(); });
                     return result;
