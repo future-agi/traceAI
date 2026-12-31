@@ -86,6 +86,21 @@ const INPUT_CONTENT_PREFIXES: readonly string[] = [
   "tool.parameters",
   "tool.description",
 ];
+/**
+ * The user's text in calls that have no chat messages: hidden with every input setting that hides
+ * text, as input.value is (Python: `_INPUT_TEXT_PREFIXES`).
+ */
+const INPUT_TEXT_PREFIXES: readonly string[] = [
+  "gen_ai.prompts",
+  "gen_ai.system_instructions",
+  "gen_ai.retrieval.query",
+  "gen_ai.reranker.query",
+  "gen_ai.reranker.input_documents",
+  "reranker.query",
+  "reranker.input_documents",
+  "gen_ai.image.prompt",
+  "gen_ai.image.negative_prompt",
+];
 const OUTPUT_CONTENT_PREFIXES: readonly string[] = [
   "gen_ai.tool.call.result",
   "gen_ai.image.revised_prompt",
@@ -163,6 +178,11 @@ const maskingRules: MaskingRule[] = [
   },
   {
     condition: ({ config, key }) => config.hideInputs && hasContentPrefix(key, INPUT_CONTENT_PREFIXES),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
+    condition: ({ config, key }) =>
+      (config.hideInputText || config.hideInputMessages) && hasContentPrefix(key, INPUT_TEXT_PREFIXES),
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
