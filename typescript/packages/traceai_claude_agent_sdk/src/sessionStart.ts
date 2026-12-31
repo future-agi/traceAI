@@ -241,6 +241,25 @@ class StoredTranscript implements Transcript {
   }
 }
 
+/**
+ * An object that looks like `of`, with values from `read`. The proxy is not
+ * around `of` itself: there a frozen property could not have another value, and
+ * a method would lose the private fields of its object.
+ */
+function standIn<T extends object>(of: T, read: (name: string | symbol) => unknown): T {
+  return new Proxy({} as T, {
+    get: (_target, name) => read(name),
+    set: (_target, name, value) => Reflect.set(of, name, value),
+    has: (_target, name) => Reflect.has(of, name),
+    ownKeys: () => Reflect.ownKeys(of),
+    getPrototypeOf: () => Reflect.getPrototypeOf(of),
+    getOwnPropertyDescriptor(_target, name) {
+      const own = Reflect.getOwnPropertyDescriptor(of, name);
+      return own && { value: read(name), enumerable: own.enumerable, writable: true, configurable: true };
+    },
+  });
+}
+
 /** Made right before `query()` starts Claude Code, so that it can tell what was written before. */
 export class SessionStart {
   /** The query goes on with an earlier session. */
@@ -252,8 +271,8 @@ export class SessionStart {
   private projects = "";
   /** The transcripts that can be the one to go on from; undefined when not known. */
   private readonly files?: readonly TranscriptFile[];
-  /** With a session store: what the SDK loaded from it, by session id. */
-  private readonly loaded?: Map<string, StoredTranscript>;
+  /** With a session store: what the SDK loaded from it, by session id; null when the store had nothing. */
+  private readonly loaded?: Map<string, StoredTranscript | null>;
   private before?: Unfinished;
   private readonly start = Date.now();
 
@@ -266,10 +285,7 @@ export class SessionStart {
     this.resumed = this.resume !== undefined || options.continue === true || "continue" in extra;
     if (!this.resumed) return;
     if (this.resume !== undefined) this.before = takeUnfinished(this.resume);
-    if (options.sessionStore) {
-      this.loaded = new Map();
-      return;
-    }
+    if (options.sessionStore) this.loaded = new Map();
     try {
       this.files = this.transcripts(options);
     } catch (error) {
@@ -285,26 +301,27 @@ export class SessionStart {
     const { loaded } = this;
     const store = params.options?.sessionStore;
     if (!loaded || !store || typeof store !== "object") return params;
-    const sessionStore = new Proxy(store, {
-      get(target, name) {
-        const value = Reflect.get(target, name, target);
-        if (typeof value !== "function") return value;
-        if (name !== "load") return value.bind(target);
-        return async (...args: unknown[]) => {
-          const entries = await value.apply(target, args);
-          const key = args[0] as { sessionId?: unknown; subpath?: unknown } | undefined;
-          try {
-            if (Array.isArray(entries) && key?.subpath === undefined) {
-              loaded.set(String(key?.sessionId), new StoredTranscript(entries));
-            }
-          } catch (error) {
-            diag.debug(`@traceai/claude-agent-sdk: the stored session was not read: ${nameOf(error)}`);
+    const sessionStore = standIn(store, (name) => {
+      const value = Reflect.get(store, name);
+      if (typeof value !== "function" || name === "constructor") return value;
+      if (name !== "load") return value.bind(store);
+      return async (...args: unknown[]) => {
+        const entries = await value.apply(store, args);
+        const key = args[0] as { sessionId?: unknown; subpath?: unknown } | undefined;
+        try {
+          if (key?.subpath === undefined) {
+            const some = Array.isArray(entries) && entries.length > 0;
+            loaded.set(String(key?.sessionId), some ? new StoredTranscript(entries) : null);
           }
-          return entries;
-        };
-      },
+        } catch (error) {
+          diag.debug(`@traceai/claude-agent-sdk: the stored session was not read: ${nameOf(error)}`);
+        }
+        return entries;
+      };
     });
-    return { ...params, options: { ...params.options, sessionStore } };
+    const given = params.options!;
+    const options = standIn(given, (name) => (name === "sessionStore" ? sessionStore : Reflect.get(given, name)));
+    return standIn(params, (name) => (name === "options" ? options : Reflect.get(params, name)));
   }
 
   private transcripts(options: OptionsLike): TranscriptFile[] | undefined {
@@ -335,7 +352,9 @@ export class SessionStart {
 
   /** The transcript this query went on from: null when there was none, undefined when that is not known. */
   private transcript(sessionId: string | undefined): Transcript | null | undefined {
-    if (this.loaded) return this.loaded.get(this.resume ?? (this.fork ? "" : String(sessionId)));
+    const stored = this.loaded?.get(this.resume ?? (this.fork ? "" : String(sessionId)));
+    // When the store has nothing, Claude Code goes on with the transcript on this machine.
+    if (this.loaded && stored !== null) return stored;
     if (!this.files) return undefined;
     if (this.resume !== undefined) return this.files[0];
     return this.files.find(({ path }) => basename(path) === `${sessionId}.jsonl`) ?? null;

@@ -2,8 +2,10 @@
  * Wrap the SDK's exported `query()` function.
  *
  * The wrapper calls the original `query()` with the same params object (same
- * reference, never copied or modified) and returns a proxy around the `Query`
- * it got back. The proxy yields the same message objects the SDK yielded and
+ * reference) and returns a proxy around the `Query` it got back. Only a resumed
+ * query with a session store gets a stand-in for its params, so that the wrapper
+ * sees what the SDK loads (`SessionStart.observed`); the application's objects
+ * are never modified. The proxy yields the same message objects the SDK yielded and
  * forwards every control method (`interrupt()`, `setModel()`, ...) to the
  * original. `next`, `return`, `throw` and `Symbol.asyncIterator` are
  * intercepted to drive the span model in `spans.ts`; `close()` and

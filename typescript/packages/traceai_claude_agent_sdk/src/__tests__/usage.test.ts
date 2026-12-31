@@ -658,25 +658,39 @@ describe("sessions in a session store", () => {
   /** The methods need their object, as those of a class with private fields do. */
   class Store {
     #entries: unknown[] = [];
-    loads = 0;
+    #loads = 0;
+    get loads() {
+      return this.#loads;
+    }
     async append(_key: unknown, entries: unknown[]) {
       this.#entries.push(...entries);
     }
     async load(key: { sessionId: string; subpath?: string }) {
-      this.loads += 1;
+      this.#loads += 1;
       return key.subpath === undefined ? [...this.#entries] : null;
     }
   }
 
   /** A query that loads the session as the SDK does, and appends what the CLI wrote. */
-  async function ask(store: Store, id: string, turns: number, resume: boolean, stop = false) {
+  async function ask(
+    store: Pick<Store, "append" | "load">,
+    id: string,
+    turns: number,
+    resume: boolean,
+    stop = false,
+    optionsOf = (options: object) => options,
+  ) {
     const total = { cost: turns * TURN.cost, input: turns * TURN.input, output: turns * TURN.output };
     const messages = stop ? [init({ session_id: id })] : sessionQuery(id, total);
     const { provider, exporter } = memoryProvider();
     const seen: Record<string, unknown>[] = [];
-    const query = async function* (params: { options: { sessionStore: Store; resume?: string } }) {
+    const query = async function* (params: { options: { sessionStore: Store; resume?: string; model?: string } }) {
       seen.push(params.options as never);
-      const { sessionStore, resume: from } = params.options;
+      const { sessionStore, resume: from, model } = params.options;
+      expect(model).toBe("sonnet");
+      // The SDK looks whether the store has an optional method.
+      expect("listSessions" in sessionStore).toBe(false);
+      expect((sessionStore as { listSessions?: unknown }).listSessions).toBeUndefined();
       if (from) {
         await sessionStore.load({ sessionId: from, subpath: "subagents/a" });
         await sessionStore.load({ sessionId: from });
@@ -689,12 +703,80 @@ describe("sessions in a session store", () => {
         { type: "cost-state", totalCostUSD: last.total_cost_usd, modelUsage: last.modelUsage },
       ]);
     };
-    const options = { sessionStore: store, ...(resume ? { resume: id } : {}) };
+    const options = optionsOf({ sessionStore: store, model: "sonnet", ...(resume ? { resume: id } : {}) });
     const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
     await drain(traced({ prompt: PROMPT, options: options as never }));
-    expect(options.sessionStore).toBe(store);
+    expect((options as { sessionStore: unknown }).sessionStore).toBe(store);
+    expect(Object.keys(seen[0])).toEqual(Object.keys(options));
     return one(exporter.getFinishedSpans(), "claude_agent.conversation").attributes;
   }
+
+  function deepFreeze<T extends object>(value: T): T {
+    for (const inner of Object.values(value)) if (inner && typeof inner === "object") deepFreeze(inner);
+    return Object.freeze(value);
+  }
+
+  /** The same store in the forms that an application can give it. */
+  const FORMS: Record<string, (store: Store) => Pick<Store, "append" | "load">> = {
+    "a frozen object": (store) => Object.freeze({ append: store.append.bind(store), load: store.load.bind(store) }),
+    "a frozen object of a class": (store) => Object.freeze(store),
+    "an object that freezes itself": (store) =>
+      new (class {
+        append = store.append.bind(store);
+        load = store.load.bind(store);
+        constructor() {
+          Object.freeze(this);
+        }
+      })(),
+    "an object with getters": (store) => ({
+      get append() {
+        return store.append.bind(store);
+      },
+      get load() {
+        return store.load.bind(store);
+      },
+    }),
+    "an object with hidden methods": (store) =>
+      Object.defineProperties({} as Store, {
+        append: { value: store.append.bind(store) },
+        load: { value: store.load.bind(store) },
+      }),
+    "an object that inherits its methods": (store) =>
+      Object.create(Object.freeze({ append: store.append.bind(store), load: store.load.bind(store) })),
+  };
+
+  it.each(Object.keys(FORMS))("%s works as it does without tracing", async (form) => {
+    const [store, id] = [FORMS[form](new Store()), newSessionId()];
+    for (let turns = 1; turns <= 3; turns += 1) {
+      expect((await ask(store, id, turns, turns > 1))["gen_ai.usage.input_tokens"]).toBe(20);
+    }
+  });
+
+  class Configured {
+    #model = "sonnet";
+    get model() {
+      return this.#model;
+    }
+  }
+
+  it.each<[string, (options: { model?: string }) => object]>([
+    ["frozen with all that is in them", deepFreeze],
+    ["with inherited values", ({ model, ...rest }) => Object.assign(Object.create({ model }), rest)],
+    ["of a class with getters", ({ model: _model, ...rest }) => Object.assign(new Configured(), rest)],
+  ])("options %s reach the SDK", async (_name, optionsOf) => {
+    const inner = new Store();
+    const [store, id] = [{ append: inner.append.bind(inner), load: inner.load.bind(inner) }, newSessionId()];
+    for (let turns = 1; turns <= 2; turns += 1) {
+      expect((await ask(store, id, turns, turns > 1, false, optionsOf))["gen_ai.usage.input_tokens"]).toBe(20);
+    }
+  });
+
+  it("a store that has nothing: the start is in the transcript on this machine, as for Claude Code", async () => {
+    const id = newSessionId();
+    writeState(id, { cost: 0.0005, input: 60, output: 20 });
+    const store = { append: async () => undefined, load: async () => null } as never;
+    expect((await ask(store, id, 4, true))["gen_ai.usage.input_tokens"]).toBe(20);
+  });
 
   it("counts each query from what the SDK loaded, without loading again", async () => {
     const [store, id] = [new Store(), newSessionId()];
