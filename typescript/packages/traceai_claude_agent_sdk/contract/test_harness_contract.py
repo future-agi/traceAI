@@ -392,9 +392,9 @@ def test_real_sdk_resume_counts_cost_and_tokens_once(built_package: Path) -> Non
     _assert_promoted_sum_equals(conversations, final)
     c1, c2 = (_attrs(c) for c in conversations)
     assert c1["gen_ai.cost.total"] == pytest.approx(r1["total_cost_usd"])
-    assert (c2["session.id"], c2["claude_agent.session.is_new"], c2["claude_agent.session.is_resumed"]) == (
-        session_id, False, True,
-    )
+    # usage.test.ts checks claude_agent.session.is_new and is_resumed: fi-core hides a value
+    # whose attribute name reads like a session when it is exported.
+    assert (c2["session.id"], c2["claude_agent.is_resumed"]) == (session_id, True)
     assert c2["claude_agent.cumulative.cost_usd"] == pytest.approx(final["cost"])
     assert (c2["claude_agent.cumulative.input_tokens"], c2["claude_agent.cumulative.output_tokens"]) == (
         final["input"], final["output"],
@@ -420,10 +420,8 @@ def test_real_sdk_continue_and_fork_count_cost_and_tokens_once(built_package: Pa
     assert len(conversations) == 3
     _assert_promoted_sum_equals(conversations, final)
     _, c_continue, c_fork = (_attrs(c) for c in conversations)
-    assert (c_continue["claude_agent.session.is_new"], c_continue["claude_agent.session.is_resumed"]) == (False, True)
     assert c_continue["claude_agent.is_resumed"] is True
     assert (c_fork["session.id"], c_fork["claude_agent.session.fork_from"]) == (fork_id, parent)
-    assert c_fork["claude_agent.session.is_new"] is True
     _assert_only_conversations_carry_usage(spans)
 
 
@@ -437,7 +435,7 @@ def test_real_sdk_resume_after_process_restart_marks_baseline_unknown(built_pack
     session_id = _init_session(first_out["queries"][0])
     second_out, second_spans, _ = _run_real_sdk(
         "restart", "th8235-real-sdk-restart",
-        {"WORKDIR": str(workdir), "PHASE": "second", "RESUME_SESSION_ID": session_id},
+        {"WORKDIR": str(workdir), "PHASE": "second", "RESUME": session_id},
     )
     (r1,), (r2,) = _results(first_out["queries"][0]), _results(second_out["queries"][0])
     final = _cumulative(r2)
@@ -454,7 +452,7 @@ def test_real_sdk_resume_after_process_restart_marks_baseline_unknown(built_pack
     assert (c2["claude_agent.cumulative.input_tokens"], c2["claude_agent.cumulative.output_tokens"]) == (
         final["input"], final["output"],
     )
-    assert c2["session.id"] == session_id and c2["claude_agent.session.is_new"] is False
+    assert c2["session.id"] == session_id and c2["claude_agent.is_resumed"] is True
     _assert_only_conversations_carry_usage(first_spans + second_spans)
 
 
