@@ -73,7 +73,7 @@ public class TracedOpenAIClient {
                     }
                 }
                 JsonElement json = LegacyOpenAITrace.wireJson(span, messages);
-                if (json != null) OpenAITrace.outputMessages(tracer, span, OpenAITrace.messages(json));
+                if (json != null) LegacyOpenAITrace.outputMessages(tracer, span, OpenAITrace.messages(json));
             }
 
             // Token usage — usage() returns Optional<CompletionUsage>

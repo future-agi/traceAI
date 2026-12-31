@@ -147,12 +147,7 @@ class VertexAIOtlpWireTest {
                     var rawInput = JsonParser.parseString(attrs.get(SemanticConventions.RAW_INPUT).getStringValue()).getAsJsonArray();
                     assertThat(rawInput.get(0).getAsJsonObject().get("role").getAsString()).isEqualTo("user");
                 }
-                assertThat(attrs.get("gen_ai.response.finish_reasons").hasArrayValue()).isTrue();
-                assertThat(attrs.get("gen_ai.response.finish_reasons").getArrayValue().getValuesList())
-                    .singleElement().satisfies(reason -> {
-                        assertThat(reason.hasStringValue()).isTrue();
-                        assertThat(reason.getStringValue()).isEqualTo("STOP");
-                    });
+                assertThat(attrs.get("gen_ai.response.finish_reasons").getStringValue()).isEqualTo("STOP");
                 assertThat(attrs.get("gen_ai.usage.total_tokens").getIntValue()).isEqualTo(5);
             });
             assertThat(spans.get(0).getStatus().getCodeValue()).isEqualTo(1);

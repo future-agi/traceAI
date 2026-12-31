@@ -13,6 +13,7 @@ import io.opentelemetry.api.trace.Span;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Body-only telemetry for the legacy facade. Never serialize SDK request containers. */
@@ -87,6 +88,14 @@ final class LegacyOpenAITrace {
         } catch (JsonProcessingException | RuntimeException ignored) {
             // Never fall back to params.toString(), nor log a payload-bearing serialization error.
             span.setAttribute("traceai.capture.skipped", true);
+        }
+    }
+
+    static void outputMessages(FITracer tracer, Span span, List<Map<String, Object>> messages) {
+        if (tracer.getConfig().isHideOutputMessages()) {
+            tracer.setOutputValue(span, ""); // writes the mark that content is hidden
+        } else {
+            OpenAITrace.outputMessages(tracer, span, messages);
         }
     }
 

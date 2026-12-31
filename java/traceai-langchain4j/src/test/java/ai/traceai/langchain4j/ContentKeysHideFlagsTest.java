@@ -101,6 +101,12 @@ class ContentKeysHideFlagsTest {
     }
 
     @Test
+    void aHiddenChatAnswerLeavesAMark() {
+        chat(TraceConfig.builder().hideOutputMessages(true).build());
+        assertThat(everything()).contains("output.value=__REDACTED__");
+    }
+
+    @Test
     void chatToolCallArgumentsAreHiddenByEveryFlag() {
         List<TraceConfig> all = new java.util.ArrayList<>(hideInputSide());
         all.addAll(hideOutputSide());

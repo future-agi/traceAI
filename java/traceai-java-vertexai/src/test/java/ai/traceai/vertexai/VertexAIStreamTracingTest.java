@@ -3,6 +3,7 @@ package ai.traceai.vertexai;
 import ai.traceai.ContentKeys;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.TraceAI;
 import ai.traceai.TraceConfig;
 import com.google.cloud.vertexai.api.Candidate;
 import com.google.cloud.vertexai.api.Content;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.Iterator;
 import java.util.List;
 
@@ -112,8 +114,7 @@ class VertexAIStreamTracingTest {
         assertThat(attr(span, SemanticConventions.INPUT_VALUE)).isEqualTo("Say hello");
         assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hello");
         assertThat(attr(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).contains("Hello");
-        assertThat(span.getAttributes().get(AttributeKey.stringArrayKey("gen_ai.response.finish_reasons")))
-            .containsExactly("STOP");
+        assertThat(attr(span, "gen_ai.response.finish_reasons")).isEqualTo("STOP");
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT)).isEqualTo(3L);
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_COMPLETION)).isEqualTo(2L);
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_TOTAL)).isEqualTo(5L);
@@ -179,6 +180,48 @@ class VertexAIStreamTracingTest {
         assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
         assertThat(span.getAttributes().get(AttributeKey.booleanKey("fi.stream.incomplete"))).isTrue();
         assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hel");
+    }
+
+    @Test
+    void aLoopThatIsLeftEarlyEndsItsSpanWhenTheStreamIsNoLongerUsed() throws Exception {
+        service.streamChunks = List.of(chunk("Hel"), lastChunk("lo"));
+        long left = readOnlyTheFirstChunk();
+        for (int i = 0; i < 100 && exporter.getFinishedSpanItems().isEmpty(); i++) {
+            System.gc();
+            Thread.sleep(50);
+        }
+        assertIncomplete(left);
+    }
+
+    @Test
+    void shutdownEndsTheSpanAndTheApplicationCanReadOn() throws Exception {
+        service.streamChunks = List.of(chunk("Hel"), lastChunk("lo"));
+        Iterator<GenerateContentResponse> iterator = model().generateContentStream("hello").iterator();
+        iterator.next();
+        long left = System.nanoTime();
+        TraceAI.shutdown();
+        assertIncomplete(left);
+
+        assertThat(iterator.hasNext()).isTrue();
+        assertThat(iterator.next().getCandidates(0).getContent().getParts(0).getText()).isEqualTo("lo");
+        assertThat(iterator.hasNext()).isFalse();
+        assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+    }
+
+    private long readOnlyTheFirstChunk() throws Exception {
+        for (GenerateContentResponse ignored : model().generateContentStream("hello")) break;
+        return System.nanoTime();
+    }
+
+    private void assertIncomplete(long left) {
+        assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+        SpanData span = exporter.getFinishedSpanItems().get(0);
+        assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
+        assertThat(span.getAttributes().get(AttributeKey.booleanKey("fi.stream.incomplete"))).isTrue();
+        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hel");
+        // The time until the span was ended does not count as time of the call.
+        assertThat(Instant.ofEpochSecond(0, span.getEndEpochNanos()))
+            .isBeforeOrEqualTo(Instant.now().minusNanos(System.nanoTime() - left).plusMillis(5));
     }
 
     @Test
@@ -419,8 +462,7 @@ class VertexAIStreamTracingTest {
         SpanData span = exporter.getFinishedSpanItems().get(0);
         var output = JsonParser.parseString(attr(span, SemanticConventions.RAW_OUTPUT)).getAsJsonObject();
         assertThat(output.getAsJsonArray("candidates")).hasSize(1);
-        assertThat(span.getAttributes().get(AttributeKey.stringArrayKey("gen_ai.response.finish_reasons")))
-            .containsExactly("STOP");
+        assertThat(attr(span, "gen_ai.response.finish_reasons")).isEqualTo("STOP");
         var input = JsonParser.parseString(attr(span, SemanticConventions.RAW_INPUT)).getAsJsonArray();
         assertThat(input.get(0).getAsJsonObject().get("role").getAsString()).isEqualTo("user");
         assertThat(attr(span, SemanticConventions.LLM_REQUEST_MODEL)).isEqualTo("gemini-test");

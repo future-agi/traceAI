@@ -40,7 +40,10 @@ final class ChatSpanAttributes {
 
     static void output(FITracer tracer, Span span, AiMessage message) {
         if (message == null || tracer.getConfig().isHideOutputs()) return;
-        if (tracer.getConfig().isHideOutputMessages()) return;
+        if (tracer.getConfig().isHideOutputMessages()) {
+            tracer.setOutputValue(span, ""); // writes the mark that content is hidden
+            return;
+        }
         tracer.setOutputMessage(span, assistantMessage(message));
         if (message.hasToolExecutionRequests()) {
             List<ToolExecutionRequest> requests = message.toolExecutionRequests();

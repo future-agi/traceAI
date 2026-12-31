@@ -10,14 +10,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Flow;
 
 /**
  * Factory for creating traced proxies of LangChain4j AiServices.
- * Traces synchronous and CompletionStage-returning service methods. Lazy TokenStream
- * and Flow.Publisher methods are delegated unchanged without a service span: creating
- * a stream handle is not completing a service invocation. Attach LangChain4jListener
- * to the streaming model for model-level spans; this proxy does not observe tool execution.
+ * Traces every service method. The span of a CompletionStage method ends when the stage completes.
+ * The span of a lazy TokenStream or Flow.Publisher method covers only the call that creates the
+ * stream, so it has the input but not the answer. Attach LangChain4jListener to the streaming model
+ * for spans with the answer; this proxy does not observe tool execution.
  *
  * <p>Usage:</p>
  * <pre>
@@ -84,10 +83,7 @@ public final class TracedAiServices {
         // AiServices permits package-private interfaces in application code.
         if (!method.canAccess(target)) method.trySetAccessible();
 
-        // Do not report lazy handle construction as a successful service invocation.
-        if (method.getDeclaringClass() == Object.class
-                || Flow.Publisher.class.isAssignableFrom(method.getReturnType())
-                || isTokenStream(method.getReturnType())) {
+        if (method.getDeclaringClass() == Object.class) {
             try {
                 return method.invoke(target, args);
             } catch (InvocationTargetException e) {
@@ -106,17 +102,18 @@ public final class TracedAiServices {
 
             // Capture input parameters
             boolean hideInput = tracer.getConfig().isHideInputs() || tracer.getConfig().isHideInputMessages();
-            if (!hideInput && args != null && args.length > 0) {
+            if (args != null && args.length > 0) {
                 StringBuilder inputBuilder = new StringBuilder();
                 String[] paramNames = getParameterNames(method);
 
-                for (int i = 0; i < args.length; i++) {
+                for (int i = 0; i < args.length && !hideInput; i++) {
+                    String value = args[i] != null ? args[i].toString() : null;
                     if (i > 0) inputBuilder.append(", ");
-                    inputBuilder.append(paramNames[i]).append("=");
-                    inputBuilder.append(args[i] != null ? args[i].toString() : "null");
+                    inputBuilder.append(paramNames[i]).append("=").append(value);
+                    tracer.setAttribute(span, "langchain4j.param." + paramNames[i], value);
                 }
 
-                tracer.setInputValue(span, inputBuilder.toString());
+                tracer.setInputValue(span, inputBuilder.toString()); // writes only a mark when messages are hidden
             }
 
             // Invoke the method
@@ -131,8 +128,8 @@ public final class TracedAiServices {
                                     ? error.getCause() : error;
                             tracer.setError(span, cause);
                         } else {
-                            if (value != null && !hideOutput)
-                                tracer.setOutputValue(span, value.toString());
+                            if (value != null)
+                                tracer.setOutputValue(span, hideOutput ? "" : value.toString());
                             span.setStatus(StatusCode.OK);
                         }
                     } finally {
@@ -144,8 +141,8 @@ public final class TracedAiServices {
             }
 
             // Capture output
-            if (result != null && !hideOutput) {
-                tracer.setOutputValue(span, result.toString());
+            if (result != null) {
+                tracer.setOutputValue(span, hideOutput ? "" : result.toString());
             }
 
             span.setStatus(StatusCode.OK);
@@ -161,16 +158,6 @@ public final class TracedAiServices {
         } finally {
             if (!deferred) span.end();
         }
-    }
-
-    private static boolean isTokenStream(Class<?> type) {
-        if (type == null) return false;
-        // TokenStream lives in the optional langchain4j service module, not core.
-        if (type.getName().equals("dev.langchain4j.service.TokenStream")) return true;
-        for (Class<?> parent : type.getInterfaces()) {
-            if (isTokenStream(parent)) return true;
-        }
-        return isTokenStream(type.getSuperclass());
     }
 
     private static String[] getParameterNames(Method method) {

@@ -16,25 +16,20 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
- * Compatibility wrapper for the LangChain4j 0.35 ChatLanguageModel API.
- *
- * @deprecated Attach {@link LangChain4jListener} to the model builder instead. The
- * listener also works with current ChatModel/StreamingChatModel implementations;
- * this legacy class requires the old ChatLanguageModel interface at runtime.
+ * Traced wrapper for the ChatLanguageModel interface of LangChain4j 0.35.
+ * LangChain4j 1.x no longer has this interface: attach {@link LangChain4jListener} to the model
+ * builder there. The listener also works with StreamingChatModel implementations.
  */
-@Deprecated
 public class TracedChatLanguageModel implements ChatLanguageModel {
-    private static final AtomicBoolean WARNED = new AtomicBoolean();
     private final ChatLanguageModel delegate;
     private final FITracer tracer;
     private final String provider;
 
     /**
-     * Creates a compatibility wrapper.
+     * Creates a traced model.
      * @param delegate underlying model
      * @param tracer instrumentation tracer
      * @param provider model provider name
@@ -43,15 +38,10 @@ public class TracedChatLanguageModel implements ChatLanguageModel {
         this.delegate = delegate;
         this.tracer = tracer;
         this.provider = provider;
-        if (WARNED.compareAndSet(false, true)) {
-            System.getLogger(TracedChatLanguageModel.class.getName()).log(System.Logger.Level.WARNING,
-                    "TracedChatLanguageModel is deprecated; attach LangChain4jListener through model builder.listeners(...) instead. "
-                            + "The compatibility wrapper remains available for LangChain4j 0.35.");
-        }
     }
 
     /**
-     * Creates a compatibility wrapper using the global TraceAI tracer.
+     * Creates a traced model using the global TraceAI tracer.
      * @param delegate underlying model
      * @param provider model provider name
      */
