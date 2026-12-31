@@ -1014,10 +1014,14 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 const (
 	responsesScope  = "github.com/future-agi/traceAI/go/openai"
 	errorMessageKey = "error.message"
+	// The status of a failed result begins with it (setResponseError in go/openai/stream.go).
+	resultErrorStatus = "error in response"
 )
 
 // failedResult reports a go/openai span of a Responses call that was answered without an HTTP error and has an error message: the
-// provider's message of a failed result or of a stream's error event, which always follows the credential pair rule.
+// provider's message of a failed result or of a stream's error event, which always follows the credential pair rule. A span at
+// its attribute limit may have dropped both attributes, so the words go/openai begins such a status with decide too (that of an
+// HTTP error begins with "HTTP").
 func failedResult(span sdktrace.ReadOnlySpan, operation string) bool {
 	if operation != "generate_content" || span.InstrumentationScope().Name != responsesScope {
 		return false
@@ -1031,7 +1035,7 @@ func failedResult(span sdktrace.ReadOnlySpan, operation string) bool {
 			message = true
 		}
 	}
-	return answered && message
+	return answered && message || strings.HasPrefix(span.Status().Description, resultErrorStatus)
 }
 
 // pairText is text for a value that always follows the credential pair rule.

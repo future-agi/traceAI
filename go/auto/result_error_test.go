@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"context"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -56,6 +57,28 @@ func TestResultErrorFollowsTheCredentialPairRule(t *testing.T) {
 	}{{responsesScope, "generate_content", 400}, {responsesScope, "chat", 200}, {responsesScope, "embeddings", 200}, {"app", "generate_content", 200}, {wireScope, "generate_content", 200}} {
 		if message, status, _ := export(other.scope, other.operation, other.status, object, "failed: "+object, Config{}); message != captureString(object, Config{}) || status != captureString("failed: "+object, Config{}) {
 			t.Errorf("%v: message %q, status %q", other, message, status)
+		}
+	}
+	// A long conversation fills the span up to the provider's attribute limit, and the attributes written last are dropped: first
+	// error.message, then the answer's status code too. The status text is still sent.
+	for name, limit := range map[string]int{"both kept": 5, "error.message dropped": 4, "status code dropped too": 3} {
+		exporter := tracetest.NewInMemoryExporter()
+		limits := sdktrace.NewSpanLimits()
+		limits.AttributeCountLimit = limit
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter), sdktrace.WithRawSpanLimits(limits))
+		_, span := provider.Tracer(responsesScope).Start(context.Background(), "generate_content m")
+		span.SetAttributes(attribute.String("gen_ai.operation.name", "generate_content"), attribute.String("gen_ai.input.messages.0.message.role", "user"),
+			attribute.String("gen_ai.input.messages.0.message.content", "why does the job fail?"))
+		span.SetAttributes(attribute.Int("http.response.status_code", 200))
+		span.SetAttributes(attribute.String("error.message", object))
+		span.SetStatus(codes.Error, "error in response server_error: "+object)
+		span.End()
+		stub := exporter.GetSpans()[0]
+		if len(stub.Attributes) != limit || stub.DroppedAttributes != 5-limit {
+			t.Fatalf("%s: %d attributes, %d dropped", name, len(stub.Attributes), stub.DroppedAttributes)
+		}
+		if got := exportSpan(stub.Snapshot(), Config{}, nil).Status().Description; got != "error in response server_error: login failed for User(name=ann, password=<redacted>" {
+			t.Errorf("%s: status %q", name, got)
 		}
 	}
 	// Without an answer, or without a message, the span has no error text of a provider.
