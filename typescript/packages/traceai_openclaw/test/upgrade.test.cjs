@@ -5,8 +5,8 @@ const {join} = require('node:path');
 const {tmpdir} = require('node:os');
 const {readFileSync} = require('node:fs');
 const Module = require('node:module');
-const {resolveConfig} = require('@traceai/agent-core');
-const {createOpenClawAdapter,fitsThisRelease,parseHost} = require('../dist/adapter.js');
+const {compatiblePlugin,resolveConfig} = require('@traceai/agent-core');
+const {createOpenClawAdapter,parseHost} = require('../dist/adapter.js');
 const version=require('../package.json').version;
 
 test('update stages the new owned plugin and requires fresh native consent before replacement',async t=>{
@@ -54,7 +54,7 @@ test('an installed plugin fits when npm would take it to this release',()=>{
     ['0.1.0','0.1.0',true],['0.1.0','0.1.7',true],['0.1.8','0.1.7',false],['0.1.9','0.2.0',false],
     ['1.2.3','1.4.0',true],['1.4.1','1.4.0',false],['1.9.9','2.0.0',false],
     ['0.1.1-rc.1','0.1.1-rc.1',true],['0.1.0-rc.1','0.1.1',false],[undefined,'0.1.0',false],['','0.1.0',false],
-  ]) assert.equal(fitsThisRelease(installed,current),fits,`${installed} with ${current}`);
+  ]) assert.equal(compatiblePlugin(installed,current),fits,`${installed} with ${current}`);
 });
 
 /** The adapter as the next patch release has it, while OpenClaw still has the plugin of this one. */

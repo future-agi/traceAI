@@ -24,15 +24,6 @@ export function supportedHostVersion(version: unknown): version is string {
   return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
 const VERSION = '0.1.1'; // x-release-please-version
-/** True for our own plugin inside OpenClaw when it has the version of this package, or an older
- * one of the same release line, which npm's caret range also accepts. */
-export function fitsThisRelease(installed: unknown, current: string = VERSION): boolean {
-  if (installed === current) return true;
-  const [older, newer] = [String(installed), current].map((version) =>
-    /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number));
-  if (!older || !newer || older[0] !== newer[0] || (newer[0] === 0 && older[1] !== newer[1])) return false;
-  return (older[1] - newer[1] || older[2] - newer[2]) <= 0;
-}
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
 const PLUGIN = 'futureagi-openclaw';
 const BUSY_ATTEMPTS = 5;
