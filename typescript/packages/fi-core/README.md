@@ -254,6 +254,7 @@ The evaluation system provides comprehensive AI model assessment capabilities:
 ### Environment Variables
 
 - `FI_BASE_URL`: Base URL for the TraceAI collector
+- `FI_GRPC_URL`: gRPC collector address for `Transport.GRPC`. Set it when `FI_BASE_URL` or `FI_TRACES_URL` names a host other than `api.futureagi.com`; without it a warning is printed and no spans are sent over gRPC
 - `FI_API_KEY` / `FI_SECRET_KEY` are sent only to the Future AGI endpoint: a `futureagi.com` host, or the endpoint `FI_BASE_URL` (or the default) selects, including a self-hosted one. For any other `endpoint`, pass the headers it needs in `headers`; they are sent exactly as given. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` apply to exporters for other collectors, not to the Future AGI endpoint.
 - An exporter's target is its `endpoint` or the standard OTLP `url`; passing both is an error unless they name the same host and port. Whether a target is Future AGI is decided on the host the exporter dials. The custom eval checks (`evalTags`, `checkCustomEvalConfigExists`, `checkCustomEvalTemplateExists`) also send the keys only to a Future AGI base, and check the base `FI_BASE_URL` (or the default) selects when you pass any other endpoint.
 - Self-hosted collector without `FI_BASE_URL`: `register({ endpoint })` sends no authentication, because the endpoint is not known to be Future AGI. Set `FI_BASE_URL` to the deployment's base URL to send the FI keys there, or pass the headers it needs in `headers`.
