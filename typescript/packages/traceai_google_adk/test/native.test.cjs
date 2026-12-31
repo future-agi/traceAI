@@ -169,8 +169,7 @@ test('the destination follows the environment unless an endpoint is passed', asy
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/behind/a/path/`})).received, [`${host}/behind/a/path/tracer/v1/traces`]);
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/tracer/v1/traces`})).received, [traces]);
     assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/v1/traces`})).received, [traces]);
-    // This version of the OpenTelemetry exporter sends the path without the query.
-    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/otel/v1/traces/?tenant=a`})).received, [`${host}/otel/tracer/v1/traces`]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/otel/v1/traces/?tenant=a`})).received, [`${host}/otel/tracer/v1/traces?tenant=a`]);
     assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
     // null and a blank endpoint count as not given.
     for (const endpoint of [null, '', ' ']) {
