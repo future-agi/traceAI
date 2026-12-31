@@ -56,6 +56,7 @@ from collections import OrderedDict
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
+from fi_instrumentation.instrumentation.pii_redaction import replace_whole
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan
@@ -92,10 +93,10 @@ _BASE64 = re.compile(r"[A-Za-z0-9+/=_\-\r\n]+\Z")
 _DATA = re.compile(r'''(?<![A-Za-z0-9+.\-_:])data:[^\s"'<>\\]*(?:[\r\n]+[A-Za-z0-9+/_=\-]+)*''', re.I)
 _OMISSION = re.compile(r"<omitted: (?:[0-9]+ base64 chars|media|data URI)>")
 _STABLE_MARKER = re.compile(rf"<redacted>|{_OMISSION.pattern}")
-# One URI token, including stable replacement markers. A relative reference starts at a text
-# boundary; apostrophes are legal URI characters.
+# One URI token, including stable replacement markers, also those that TraceConfig writes for keys and personal data.
+# A relative reference starts at a text boundary; apostrophes are legal URI characters.
 _URL = re.compile(
-    r'''(?:https?://|(?<!\S)[/?])(?:<redacted>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>|[^\s"<>\\])+''',
+    r'''(?:https?://|(?<!\S)[/?])(?:<redacted>|<(?:API_KEY|EMAIL_ADDRESS|SSN|CREDIT_CARD|IP_ADDRESS|PHONE_NUMBER)>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>|[^\s"<>\\])+''',
     re.I)
 # URL framing goes first, so a literal data URI in a query cannot swallow later parameters.
 _TEXT = re.compile(rf"(?P<url>{_URL.pattern})|(?P<data>{_DATA.pattern})", re.I)
@@ -2982,10 +2983,11 @@ class _Catalog:
             logins = self.inner_logins(base)
             rest = raw_query + hashmark + fragment
             pairs = not any("&" in rest[start:end] for start, end in self.inner_logins(rest))
-        if pairs:
+        # Without the text rule a path is read only behind a scheme: /data/session_date=2026-01-01/part-0 is a file.
+        if pairs and (_text_rule or _SCHEME.match(original)):
             self.path_pairs(base, out, logins)
         else:
-            out.region(base)
+            out.region(base, logins)
         out.keep(question)
         for index, (prefix, raw_value, decoded, cut, replacement) in enumerate(self.query_values(raw_query, pairs=pairs)):
             if index:
@@ -3485,6 +3487,7 @@ class _KnownSecrets:
             while len(self._values) > SECRET_LIMIT:
                 self._values.popitem(last=False)
             self._snapshot = None
+        replace_whole(value)
 
     def snapshot(self) -> Tuple[str, ...]:
         snapshot = self._snapshot

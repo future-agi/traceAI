@@ -6,7 +6,7 @@ Zero external dependencies — uses only stdlib `re`.
 """
 
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
@@ -176,13 +176,14 @@ _API_KEY_RE = re.compile(
     r"|AIza[0-9A-Za-z_-]{35}"
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}"
-    r")(?:\b|$|(?=[\\\"\'\s,}\].)]))",
+    # A key is ASCII, so it also ends before a letter of any other script, where there is no \b.
+    r")(?:\b|$|(?=[^\x00-\x7f])|(?=[\\\"\'\s,}\].)]))",
 )
 
 _BEARER_TOKEN_RE = re.compile(
     _JSON_ESCAPE_BOUNDARY
     + r"[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16,2048}"
-    + r"(?:\b|$|(?=[\\\"\'\s,}\].)]))"
+    + r"(?:\b|$|(?=[^\x00-\x7f])|(?=[\\\"\'\s,}\].)]))"
 )
 
 # After email: credentials/API keys run BEFORE SSN/credit-card/IP/phone so
@@ -577,11 +578,34 @@ def _redact_api_keys(text: str) -> str:
     return _BEARER_TOKEN_RE.sub("Bearer <API_KEY>", text)
 
 
+# Known secrets of the zero-code agent that hold a key next to other text, longest first. They are replaced before
+# the key in them is, so that no rest of them stays.
+_SECRETS_AROUND_A_KEY: Tuple[str, ...] = ()
+_MAX_SECRETS_AROUND_A_KEY = 256
+
+
+def replace_whole(secret: str) -> None:
+    """Remember a known secret that the replacement of keys would take a part out of."""
+    global _SECRETS_AROUND_A_KEY
+    if secret in _SECRETS_AROUND_A_KEY or _SECRET_QUICK_CHECK.search(secret) is None:
+        return
+    if _redact_api_keys(secret) not in (secret, "<API_KEY>"):
+        kept = (*_SECRETS_AROUND_A_KEY[-_MAX_SECRETS_AROUND_A_KEY + 1:], secret)
+        _SECRETS_AROUND_A_KEY = tuple(sorted(kept, key=len, reverse=True))
+
+
+def _without_known_secrets(text: str) -> str:
+    for secret in _SECRETS_AROUND_A_KEY:
+        if secret in text:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
 def redact_secrets_in_string(text: str) -> str:
     """Scan *text* for credential/token patterns only and replace each match."""
     if not text or not _SECRET_QUICK_CHECK.search(text):
         return text
-    return _redact_api_keys(text)
+    return _redact_api_keys(_without_known_secrets(text))
 
 
 def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
@@ -632,6 +656,7 @@ def redact_pii_in_string(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
     if not text or ("@" not in text and not _QUICK_CHECK.search(text)):
         return text
+    text = _without_known_secrets(text)
     if "@" in text:
         text = _redact_email_addresses(text)
     for pattern, replacement in _PII_PATTERNS:

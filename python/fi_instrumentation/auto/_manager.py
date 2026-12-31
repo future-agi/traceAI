@@ -585,6 +585,18 @@ def _masked(attributes: Mapping[str, Any], config: Any) -> Dict[str, Any]:
     return masked
 
 
+def _replace_keys(copy: ReadableSpan, config: Any) -> None:
+    """Replace every key that the secret redaction knows in the checked copy of a span, which only the agent holds."""
+    def replaced(attributes: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        return {key: config.redact_value(value, attribute_key=key) for key, value in (attributes or {}).items()}
+
+    if copy.status.description is not None:
+        copy._status = Status(copy.status.status_code, config.redact_value(copy.status.description))
+    copy._attributes = replaced(copy.attributes)
+    copy._events = [Event(event.name, replaced(event.attributes), timestamp=event.timestamp) for event in copy.events]
+    copy._links = [Link(link.context, replaced(link.attributes)) for link in copy.links]
+
+
 # The OpenTelemetry event a recorded exception becomes; its message and stack trace are error details.
 _EXCEPTION_EVENT = "exception"
 # Request details a web server span records that can carry credentials or personal data: the query
@@ -822,7 +834,9 @@ class _ResourceOverlayProcessor(SpanProcessor):
                 # the numeric value still goes through the usual masking and privacy sanitizer.
                 attributes["fi.sampling.ratio"] = rate
         events, links, status = list(span.events), list(span.links), span.status
-        config = self._config
+        # Keys are replaced last: their marker would change what the catalog reads in an address, or
+        # take a part out of a known secret.
+        config = self._config._without_key_step() if self._config is not None else None
         if config is not None and config.hide_error_details:
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]
@@ -868,6 +882,9 @@ class _ResourceOverlayProcessor(SpanProcessor):
             if not self._forwards(span):
                 return
             routed = self._future_agi_copy(span, session)
+            keys = self._config._key_step_only() if self._config is not None else None
+            if routed is not None and keys is not None:
+                _replace_keys(routed, keys)
         except Exception as error:
             # Never fail the application's span.end(); a copy that cannot be prepared is not sent.
             if not self._warned:
@@ -1015,6 +1032,14 @@ def _exports_elsewhere(provider: Any) -> bool:
     return exporter is not None and not _is_future_agi_exporter(exporter)
 
 
+def _add_route(provider: Any, route: _ResourceOverlayProcessor) -> None:
+    """Note the route of a provider. The tracers of that provider then leave the replacement of keys to it."""
+    _state.overlays[provider] = route
+    active = getattr(provider, "_active_span_processor", None)
+    if active is not None:
+        active._traceai_key_route = route
+
+
 def _route_registered_provider(provider: Any, config: Any) -> Optional[_ResourceOverlayProcessor]:
     """Put the route in front of the Future AGI export of a provider the application registered.
 
@@ -1035,7 +1060,7 @@ def _route_registered_provider(provider: Any, config: Any) -> Optional[_Resource
         route = _ResourceOverlayProcessor(processors[0], config=config, value_limits=_value_limits(provider))
         route.borrowed = True
         active._span_processors = (route,) + processors[1:]
-    _state.overlays[provider] = route
+    _add_route(provider, route)
     return route
 
 
@@ -1193,7 +1218,7 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
                                             settings.sample_rate, config=settings.trace_config,
                                             value_limits=_value_limits(existing))
         existing.add_span_processor(overlay)
-        _state.overlays[existing] = overlay
+        _add_route(existing, overlay)
         return existing, False
 
     kwargs["span_exporter"] = selected
@@ -1213,7 +1238,7 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
     overlay = _ResourceOverlayProcessor(processors[0], config=settings.trace_config,
                                         value_limits=_value_limits(provider), metadata_sampler=metadata_sampler)
     active._span_processors = (overlay,) + processors[1:]
-    _state.overlays[provider] = overlay
+    _add_route(provider, overlay)
     # The agent flushes and closes its route at exit itself, bounded, and only once.
     atexit.unregister(provider.shutdown)
     handler = getattr(provider, "_atexit_handler", None)

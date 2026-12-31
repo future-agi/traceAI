@@ -26,6 +26,8 @@ def test_a_text_leaves_as_the_released_version_sends_it(case):
     ("https://x.example.com/cb#access_token=q8W2e4R6t1Y3&state=7", "https://x.example.com/cb#access_token=<redacted>&state=7"),
     ("open https://x.example.com/token=q8W2e4R6t1Y3/list now", "open https://x.example.com/token=<redacted>/list now"),
     ("https://x.example.com/a?next=/b?token=q8W2e4R6t1Y3&page=2", "https://x.example.com/a?next=/b?token=<redacted>&page=2"),
+    # A path without a scheme is a file.
+    ("read /data/session_date=2026-01-01/part-0.parquet", "read /data/session_date=2026-01-01/part-0.parquet"),
 ])
 def test_values_in_every_part_of_a_url_are_replaced(value, expected):
     assert _exported(value) == expected
