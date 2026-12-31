@@ -3,6 +3,7 @@
   "skip": {
     "traceai": "the PyPI name traceai belongs to another publisher; the package has no registry name yet",
     "futureagi-hermes-plugin": "Hermes plugin dependency manifest, explicitly not a buildable distribution",
+    "traceAI-DSPy": "its next release waits for its own review",
     "traceAI-agentspec": "its first release waits for its own review",
     "@traceai/opencode-plugin": "waits for a dependency update in @opencode/plugin",
     "@traceai/agents": "installs @traceai/opencode-plugin and waits for the same update",
