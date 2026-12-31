@@ -28,6 +28,7 @@ from opentelemetry.trace import Link, Status
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
+from fi_instrumentation.instrumentation._export_settings import ContentSettings, carry_settings
 from fi_instrumentation.instrumentation._id_marker import redact_secrets_in_identifier
 
 logger = logging.getLogger("fi_instrumentation.auto")
@@ -691,6 +692,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._delegate = delegate
         self._resource = resource
         self._config = config
+        self._content_settings: Optional[ContentSettings] = None
         # Only the sampler we installed on our own provider can restore export metadata.
         self._metadata_sampler = metadata_sampler
         # The provider's attribute value length limits: for span attributes, then for event and link
@@ -849,6 +851,14 @@ class _ResourceOverlayProcessor(SpanProcessor):
                                tuple(_privacy.cut_keys(event.attributes, other_limit) for event in events),
                                tuple(_privacy.cut_keys(link.attributes, other_limit) for link in links))
         if config is not None:
+            settings = self._content_settings
+            if settings is None or settings.config is not config:
+                settings = self._content_settings = ContentSettings(config)
+            if settings.hides:
+                # Content under the names the library itself uses, before the shared names below.
+                scope, writer = getattr(span.instrumentation_scope, "name", None) or "", settings.writer(span)
+                attributes = settings.attributes(scope, attributes, writer)
+                events = [settings.event(scope, event, writer) for event in events]
             attributes = _masked(attributes, config)
             if config.hide_error_details:
                 if status.description is not None:
@@ -875,7 +885,11 @@ class _ResourceOverlayProcessor(SpanProcessor):
         exempt = value if type(value) is str and (
             _scope_name(span).startswith(self.scopes)
             or value in (session, redact_secrets_in_identifier(session))) else None
-        return _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+        copy = _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+        if copy is not None:
+            # The provider's own settings hold in its exporter, which finds them from the span.
+            carry_settings(span, copy)
+        return copy
 
     def on_end(self, span: ReadableSpan) -> None:
         session = self._ended_session(span)

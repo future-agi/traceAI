@@ -13,6 +13,7 @@ from threading import RLock
 from weakref import WeakKeyDictionary
 
 from fi_instrumentation.instrumentation._errors import is_error_detail_key
+from fi_instrumentation.instrumentation._export_settings import carry_settings
 from fi_instrumentation.instrumentation.config import TraceConfig
 from fi_instrumentation.otel import HTTPSpanExporter
 from opentelemetry import trace
@@ -192,7 +193,7 @@ class MirascopeSpanExporter(SpanExporter):
             description = self._config.mask("exception.message", description)
         status = Status(span.status.status_code, description)
         scope = span.instrumentation_scope
-        return ReadableSpan(
+        copied = ReadableSpan(
             name=span.name,
             context=_context(span.context),
             parent=_context(span.parent),
@@ -208,6 +209,9 @@ class MirascopeSpanExporter(SpanExporter):
             if scope
             else None,
         )
+        # The settings of register() are noted on the span; the exporter reads them from this copy.
+        carry_settings(span, copied)
+        return copied
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         try:

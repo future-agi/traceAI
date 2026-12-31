@@ -50,6 +50,8 @@ trace_provider = register(
 
 `MappedSpanExporter` retains the configured exporter itself, including explicit headers, timeout, compression, TLS settings and custom session. It forwards export results, flushes and shutdown. Attach only the wrapper, not both exporters. When using the provider above, do not separately call Pipecat's `setup_tracing()` or install another exporter for the same destination.
 
+With `fi-instrumentation-otel` newer than 1.5.2, the Future AGI exporter applies the hide settings as well, also those given to `register(trace_config=...)`, and hides more than the list under "Content privacy" says. `FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT` and `FI_HIDE_INPUT_MESSAGES` each hide what the caller said on every span, system instructions, the arguments and definitions of tools, and the `prompt` and `instructions` in the settings of a service. `FI_HIDE_OUTPUTS`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` each hide tool results too.
+
 Enable Pipecat's native tracing and turn tracking in your existing pipeline worker, then run your bot normally. See the [Pipecat tracing guide](https://docs.pipecat.ai/server/utilities/opentelemetry) for the API matching your Pipecat version.
 
 After the runner stops and its conversation spans end, flush and shut down once:
