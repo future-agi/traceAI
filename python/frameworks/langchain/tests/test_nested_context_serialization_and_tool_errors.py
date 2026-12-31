@@ -528,11 +528,11 @@ def test_self_referential_io_does_not_crash_serialization():
 
 
 # ---------------------------------------------------------------------------
-# Defect 3: Tool errors propagate error status to parent chain/agent spans
+# Tool errors fail the tool, and not the steps and runs that go on after them
 # ---------------------------------------------------------------------------
 
 
-def test_caught_tool_exception_propagates_error_status_to_parent_agent():
+def test_caught_tool_exception_fails_only_the_tool():
     @tool
     def search(query: str) -> str:
         """Search web."""
@@ -569,15 +569,30 @@ def test_caught_tool_exception_propagates_error_status_to_parent_agent():
     by_name = {s.name: s for s in exporter.get_finished_spans()}
     assert by_name["search"].status.status_code is StatusCode.ERROR
     assert "401 unauthorized" in (by_name["search"].status.description or "")
-    assert by_name["tools"].status.status_code is StatusCode.ERROR
-    assert "401 unauthorized" in (by_name["tools"].status.description or "")
-    assert by_name["ReAct Agent"].status.status_code is StatusCode.ERROR
-    assert "401 unauthorized" in (by_name["ReAct Agent"].status.description or "")
-    # Unrelated sibling node that succeeded stays OK.
-    assert by_name["call_model"].status.status_code is StatusCode.OK
+    for name in ("tools", "call_model", "ReAct Agent"):
+        assert by_name[name].status.status_code is StatusCode.OK
+        assert "error.type" not in by_name[name].attributes
 
 
-def test_tool_returning_error_tool_message_marks_tool_and_ancestors_error():
+def test_tool_exception_that_nobody_catches_fails_the_run():
+    @tool
+    def search(query: str) -> str:
+        """Search web."""
+        raise RuntimeError("search 401 unauthorized")
+
+    with _instrumented() as (_, exporter, _):
+        def agent(_):
+            return search.invoke({"name": "search", "args": {"query": "news"}, "id": "c1", "type": "tool_call"})
+
+        with pytest.raises(RuntimeError):
+            RunnableLambda(agent).with_config(run_name="ReAct Agent").invoke({"input": "news"})
+
+    for span in exporter.get_finished_spans():
+        assert span.status.status_code is StatusCode.ERROR
+        assert "401 unauthorized" in (span.status.description or "")
+
+
+def test_tool_returning_error_tool_message_fails_only_the_tool():
     @tool
     def search(query: str) -> str:
         """Search web."""
@@ -595,11 +610,10 @@ def test_tool_returning_error_tool_message_marks_tool_and_ancestors_error():
     by_name = {s.name: s for s in exporter.get_finished_spans()}
     assert by_name["search"].status.status_code is StatusCode.ERROR
     assert "quota exceeded" in (by_name["search"].status.description or "")
-    assert by_name["ReAct Agent"].status.status_code is StatusCode.ERROR
-    assert "quota exceeded" in (by_name["ReAct Agent"].status.description or "")
+    assert by_name["ReAct Agent"].status.status_code is StatusCode.OK
 
 
-def test_tool_node_error_message_without_child_tool_marks_ancestors_and_not_downstream_passthrough():
+def test_error_message_of_a_step_does_not_fail_the_step():
     with _instrumented() as (_, exporter, _):
         def tools_node(_):
             return {
@@ -623,14 +637,13 @@ def test_tool_node_error_message_without_child_tool_marks_ancestors_and_not_down
 
         RunnableLambda(agent).with_config(run_name="ReAct Agent").invoke({"messages": []})
 
-    by_name = {s.name: s for s in exporter.get_finished_spans()}
-    assert by_name["tools"].status.status_code is StatusCode.ERROR
-    assert by_name["ReAct Agent"].status.status_code is StatusCode.ERROR
-    assert by_name["format_reply"].status.status_code is StatusCode.OK
+    for span in exporter.get_finished_spans():
+        assert span.status.status_code is StatusCode.OK
 
 
-def test_passthrough_with_assigned_id_stays_ok_and_multimodal_new_error_detected():
-    with _instrumented() as (_, exporter, _):
+@pytest.mark.skipif(not NATIVE_ERROR_POLICY, reason="explicit hide_error_details requires core >=1.2")
+def test_hidden_error_details_leave_out_new_tool_errors_and_keep_a_passthrough():
+    with _instrumented(TraceConfig(hide_error_details=True)) as (_, exporter, _):
         # Input has id=None; reducer assigns an id in output -> still passthrough (OK).
         def reducer_passthrough(state):
             old = state["messages"][0]
@@ -678,9 +691,10 @@ def test_passthrough_with_assigned_id_stays_ok_and_multimodal_new_error_detected
         )
 
     by_name = {s.name: s for s in exporter.get_finished_spans()}
-    assert by_name["PassthroughWithNewId"].status.status_code is StatusCode.OK
-    assert by_name["FreshMultimodalError"].status.status_code is StatusCode.ERROR
-    assert "fresh rate-limit error" in (by_name["FreshMultimodalError"].status.description or "")
+    assert "ack" in by_name["PassthroughWithNewId"].attributes["output.value"]
+    fresh = by_name["FreshMultimodalError"]
+    assert fresh.status.status_code is StatusCode.OK
+    assert "fresh rate-limit error" not in str(dict(fresh.attributes))
 
 
 def test_hide_outputs_does_not_leak_tool_error_content_in_status_description():
@@ -704,9 +718,9 @@ def test_hide_outputs_does_not_leak_tool_error_content_in_status_description():
         RunnableLambda(agent).with_config(run_name="ReAct Agent").invoke({"input": "q"})
 
     by_name = {s.name: s for s in exporter.get_finished_spans()}
-    for name in ("search", "ReAct Agent"):
+    for name, status in (("search", StatusCode.ERROR), ("ReAct Agent", StatusCode.OK)):
         span = by_name[name]
-        assert span.status.status_code is StatusCode.ERROR
+        assert span.status.status_code is status
         assert secret not in (span.status.description or "")
         for val in (span.attributes or {}).values():
             assert secret not in str(val)
@@ -741,9 +755,9 @@ def test_tool_error_propagation_respects_error_hiding_privacy(config_kwargs):
         RunnableLambda(agent).with_config(run_name="ReAct Agent").invoke({"input": "q"})
 
     by_name = {s.name: s for s in exporter.get_finished_spans()}
-    for name in ("search", "ReAct Agent"):
+    for name, status in (("search", StatusCode.ERROR), ("ReAct Agent", StatusCode.OK)):
         span = by_name[name]
-        assert span.status.status_code is StatusCode.ERROR
+        assert span.status.status_code is status
         assert span.status.description is None
         for val in (span.attributes or {}).values():
             assert secret not in str(val)

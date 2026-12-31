@@ -216,12 +216,9 @@ class FiTracer(BaseTracer):
         self._errors_by_run: Dict[UUID, BaseException] = _DictWithLock[
             UUID, BaseException
         ]()
-        # Propagated child tool errors keyed by ancestor run_id as
-        # (tool_name, detail, from_output) so parent chain/agent spans reflect
-        # tool failures even when caught by ToolNode while respecting hide_outputs.
-        self._child_errors_by_run: Dict[
-            UUID, Tuple[Optional[str], Optional[str], bool]
-        ] = _DictWithLock[UUID, Tuple[Optional[str], Optional[str], bool]]()
+        # Run ids above a tool that failed. Their outputs can repeat the error
+        # text, so hide_error_details leaves them out. Their status is their own.
+        self._child_errors_by_run: Dict[UUID, bool] = _DictWithLock[UUID, bool]()
 
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
@@ -284,28 +281,14 @@ class FiTracer(BaseTracer):
         #     output_data=None  # Output not available at start
         # )
 
-    def _propagate_child_error(
-        self,
-        run: Run,
-        tool_name: Optional[str],
-        detail: Optional[str],
-        *,
-        from_output: bool,
-    ) -> None:
+    def _propagate_child_error(self, run: Run) -> None:
         visited: Set[UUID] = set()
         parent_id = run.parent_run_id
         with self._lock:
             while parent_id is not None and parent_id not in visited:
                 visited.add(parent_id)
-                if (
-                    self._spans_by_run.get(parent_id) is not None
-                    and self._child_errors_by_run.get(parent_id) is None
-                ):
-                    self._child_errors_by_run[parent_id] = (
-                        tool_name,
-                        detail,
-                        from_output,
-                    )
+                if self._spans_by_run.get(parent_id) is not None:
+                    self._child_errors_by_run[parent_id] = True
                 parent_run = self.run_map.get(str(parent_id))
                 if parent_run is None:
                     break
@@ -322,7 +305,7 @@ class FiTracer(BaseTracer):
             captured_context = self._context_by_run.pop(run.id, {})
             is_interrupt = bool(self._interrupt_run_ids.pop(run.id, False))
             error = self._errors_by_run.pop(run.id, None)
-            child_error = self._child_errors_by_run.pop(run.id, None)
+            child_failed = bool(self._child_errors_by_run.pop(run.id, False))
         if span is None:
             return
 
@@ -338,18 +321,10 @@ class FiTracer(BaseTracer):
                     tool_output_error = _extract_tool_error(
                         run.outputs, inputs=run.inputs, is_tool=False
                     )
-            if not is_interrupt:
-                if run_type == "tool" and run.error is not None:
-                    detail = _error_description(error, run.error)
-                    self._propagate_child_error(
-                        run, run.name, detail, from_output=False
-                    )
-                elif tool_output_error is not None:
-                    tool_name, detail = tool_output_error
-                    resolved_name = tool_name or (run.name if run_type == "tool" else None)
-                    self._propagate_child_error(
-                        run, resolved_name, detail, from_output=True
-                    )
+            if tool_output_error is not None or (
+                run_type == "tool" and run.error is not None and not is_interrupt
+            ):
+                self._propagate_child_error(run)
             try:
                 _update_span(
                     span,
@@ -358,7 +333,7 @@ class FiTracer(BaseTracer):
                     is_interrupt=is_interrupt,
                     error=error,
                     tool_output_error=tool_output_error,
-                    child_error=child_error,
+                    child_failed=child_failed,
                 )
 
                 # Send final span data with both input and output
@@ -586,18 +561,6 @@ def _error_description(
 _MAX_TOOL_ERROR_DEPTH = 8
 
 
-def _format_child_tool_error(
-    tool_name: Optional[str], detail: Optional[str]
-) -> str:
-    if tool_name and detail:
-        return f"Tool '{tool_name}' failed: {detail}"
-    if detail:
-        return detail
-    if tool_name:
-        return f"Tool '{tool_name}' failed"
-    return "Tool execution failed"
-
-
 def _extract_message_text(content: Any) -> Optional[str]:
     if isinstance(content, str):
         return content.strip() or None
@@ -777,32 +740,21 @@ def _update_span(
     is_interrupt: bool = False,
     error: Optional[BaseException] = None,
     tool_output_error: Optional[Tuple[Optional[str], Optional[str]]] = None,
-    child_error: Optional[Tuple[Optional[str], Optional[str], bool]] = None,
+    child_failed: bool = False,
 ) -> None:
     own_error = run.error is not None and not is_interrupt
-    output_failed = tool_output_error is not None and not is_interrupt
-    child_failed = child_error is not None and not is_interrupt
-    failed = own_error or output_failed or child_failed
-    if not failed:
+    # Only the tool itself failed. A step or run that went on after it has not.
+    tool_failed = tool_output_error is not None and (run.run_type or "").lower() == "tool"
+    if not (own_error or tool_failed):
         span.set_status(trace_api.StatusCode.OK)
     else:
-        hide_output_detail = _hides_output_content(span)
         if own_error:
             description = _error_description(error, run.error)
-        elif output_failed and tool_output_error is not None:
-            tool_name, detail = tool_output_error
-            if hide_output_detail:
-                description = _format_child_tool_error(tool_name, None)
-            else:
-                description = detail or _format_child_tool_error(tool_name, None)
-        elif child_error is not None:
-            tool_name, detail, from_output = child_error
-            if from_output and hide_output_detail:
-                description = _format_child_tool_error(tool_name, None)
-            else:
-                description = _format_child_tool_error(tool_name, detail)
         else:
-            description = None
+            tool_name, detail = tool_output_error
+            description = f"Tool '{tool_name or run.name}' failed"
+            if detail and not _hides_output_content(span):
+                description = detail
         span.set_status(
             trace_api.Status(
                 trace_api.StatusCode.ERROR,
@@ -810,8 +762,10 @@ def _update_span(
             )
         )
     # Failed model outputs contain provider error bodies, headers and request
-    # ids. Drop all output representations when error details are hidden.
-    outputs = None if failed and _hides_error_details(span) else run.outputs
+    # ids. Drop all output representations when error details are hidden, also
+    # those of a run that holds the error text of a tool.
+    holds_error = own_error or tool_output_error is not None or child_failed
+    outputs = None if holds_error and _hides_error_details(span) else run.outputs
     span_kind = (
         FiSpanKindValues.AGENT
         if "agent" in run.name.lower()
