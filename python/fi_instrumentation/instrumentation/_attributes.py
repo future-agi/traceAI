@@ -46,6 +46,7 @@ from ._types import (
     TokenCount,
     Tool,
 )
+from ._writable import key_name, unused
 from .helpers import safe_json_dumps
 
 pydantic: Optional[ModuleType]
@@ -294,10 +295,12 @@ def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
             return "<circular reference>"
         _seen.add(obj_id)
         try:
-            return {
-                (k if isinstance(k, (str, int, float, bool)) or k is None else _safe_str(k)): _coerce_json_keys(v, _seen)
-                for k, v in obj.items()
-            }
+            entries: Dict[Any, Any] = {}
+            numbers: Dict[Any, int] = {}
+            for k, v in obj.items():
+                name = k if isinstance(k, (str, int, float, bool)) or k is None else key_name(k, _safe_str)
+                entries[unused(name, entries, numbers)] = _coerce_json_keys(v, _seen)
+            return entries
         finally:
             _seen.discard(obj_id)
     if isinstance(obj, (list, tuple, set, frozenset)):
@@ -359,11 +362,8 @@ def _json_serialize(obj: Any, **kwargs: Any) -> str:
                 cls=IOValueJSONEncoder,
                 ensure_ascii=False,
             )
-        except Exception:
-            try:
-                return json.dumps(_safe_str(obj), ensure_ascii=False)
-            except Exception:
-                return json.dumps(f"<unserializable {type(obj).__name__}>")
+        except Exception:  # such as a value that is nested too deep
+            return safe_json_dumps(obj)
 
 
 def get_tool_attributes(

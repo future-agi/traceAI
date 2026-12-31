@@ -14,7 +14,10 @@ from pathlib import PurePosixPath
 from uuid import UUID
 
 import pytest
-from fi_instrumentation import safe_json_dumps
+from fi_instrumentation import FITracer, TraceConfig, safe_json_dumps
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, ConfigDict
 
 
@@ -93,6 +96,48 @@ def test_what_is_in_a_key_is_not_written(key):
     assert "synthetic-value" not in written
     store = json.loads(written)["lm"]["store"]
     assert list(store.values()) == [{"n": 1}, "client"] and all(name.startswith("<") for name in store)
+
+
+@pytest.fixture
+def traced():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = FITracer(provider.get_tracer("test"), config=TraceConfig())
+
+    def run(value, kind="chain"):
+        exporter.clear()
+        assert getattr(tracer, kind)(lambda value: value)(value) is value
+        (span,) = exporter.get_finished_spans()
+        return span.attributes
+
+    yield run
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("key,name", [
+    ((None, ("api_key", "synthetic-value")), "<tuple>"), (frozenset({"synthetic-value"}), "<frozenset>"),
+    (Frozen(), "<Frozen>"), (FrozenPair(), "<FrozenPair>"), (Key("synthetic-value"), "<Key>"),
+    (date(2026, 1, 2), "2026-01-02"), (Color.RED, "Color.RED"),
+])
+def test_a_key_in_the_input_and_the_output_of_a_function(traced, key, name):
+    attributes = traced({"store": {key: {"n": 1}}, "last": 2})
+    assert json.loads(attributes["output.value"]) == {"store": {name: {"n": 1}}, "last": 2}
+    assert json.loads(attributes["input.value"]) == {"store": {name: {"n": 1}}, "last": 2}
+    assert "synthetic-value" not in str(dict(traced({"store": {key: {"n": 1}}}, "tool")))
+
+
+def test_keys_with_the_same_name_in_the_input_of_a_function(traced):
+    attributes = traced({("a", 1): 1, ("b",): 2, "b": 3})
+    assert json.loads(attributes["input.value"]) == {"<tuple>": 1, "<tuple> 2": 2, "b": 3}
+
+
+def test_a_key_in_an_input_that_is_nested_deeply(traced):
+    value = {("api_key", "synthetic-value"): 1}
+    for _ in range(3_000):
+        value = {"a": value}
+    attributes = traced({"first": 1, "deep": value})
+    assert json.loads(attributes["input.value"])["first"] == 1 and "synthetic-value" not in str(dict(attributes))
 
 
 def test_keys_with_the_same_name_keep_their_entries():

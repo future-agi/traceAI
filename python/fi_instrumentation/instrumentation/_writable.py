@@ -25,18 +25,11 @@ _LEAVE = object()
 
 
 def writable(value: Any, text: Callable[[Any], str], max_depth: int, *, sort_keys: bool = False, allow_nan: bool = True) -> Any:
-    """The copy. ``text`` writes a plain value that is a key. Deeper than ``max_depth`` it says ``...``.
-
-    Of any other key, such as a tuple or an object, only the type is written: the values in it have no names, so the
-    rules for credentials cannot see what they are.
-    """
+    """The copy. ``text`` writes a plain value that is a key. Deeper than ``max_depth`` it says ``...``."""
 
     def name_of(key: Any) -> Any:
-        kind = type(key)
-        if key is not None and not issubclass(kind, _KEY_TYPES):
-            if issubclass(kind, Enum) and type(key._name_) is str:
-                return f"{kind.__name__}.{key._name_}"
-            return text(key) if issubclass(kind, _PLAIN_TYPES) else f"<{kind.__name__}>"
+        if key is not None and not issubclass(type(key), _KEY_TYPES):
+            return key_name(key, text)
         is_infinite = issubclass(type(key), float) and not allow_nan and not math.isfinite(key)
         if type(key) is str or not (sort_keys or is_infinite or _is_long(key)):
             return key
@@ -87,17 +80,33 @@ def writable(value: Any, text: Callable[[Any], str], max_depth: int, *, sort_key
         numbers: Dict[Any, int] = {}
         for index, part in enumerate(entries):
             if is_dict:
-                index, part = name_of(part[0]), part[1]
-                name = index
-                while index in copy:  # two keys can have the same name, and both entries stay
-                    numbers[name] = numbers.get(name, 1) + 1
-                    index = f"{name} {numbers[name]}"
+                index, part = unused(name_of(part[0]), copy, numbers), part[1]
             if issubclass(type(part), (dict, list, tuple)):
                 copy[index] = None  # keeps the order
                 pending.append((part, copy, index, depth + 1))
             else:
                 copy[index] = entry(part)
     return root[0]
+
+
+def key_name(key: Any, text: Callable[[Any], str]) -> str:
+    """The name of a key that JSON cannot hold: one plain value as its text, any other key as its type.
+
+    The values in a tuple or an object have no names, so the rules for credentials cannot see what they are.
+    """
+    kind = type(key)
+    if issubclass(kind, Enum) and type(key._name_) is str:
+        return f"{kind.__name__}.{key._name_}"
+    return text(key) if issubclass(kind, _PLAIN_TYPES) else f"<{kind.__name__}>"
+
+
+def unused(name: Any, entries: Dict[Any, Any], numbers: Dict[Any, int]) -> Any:
+    """``name``, with a number when it is in ``entries``: two keys can have the same name, and both entries stay."""
+    free = name
+    while free in entries:
+        numbers[name] = numbers.get(name, 1) + 1
+        free = f"{name} {numbers[name]}"
+    return free
 
 
 def _items(mapping: Dict[Any, Any]) -> List[Any]:
