@@ -97,6 +97,7 @@ _STABLE_MARKER = re.compile(rf"<redacted>|{_OMISSION.pattern}")
 _URL = re.compile(
     r'''(?:https?://|(?<!\S)[/?])(?:<redacted>|<(?:API_KEY|EMAIL_ADDRESS|SSN|CREDIT_CARD|IP_ADDRESS|PHONE_NUMBER)>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>|[^\s"<>\\])+''',
     re.I)
+_PERSONAL_MARKER = re.compile("<(?:EMAIL_ADDRESS|SSN|CREDIT_CARD|IP_ADDRESS|PHONE_NUMBER)>")
 # URL framing goes first, so a literal data URI in a query cannot swallow later parameters.
 _TEXT = re.compile(rf"(?P<url>{_URL.pattern})|(?P<data>{_DATA.pattern})", re.I)
 _URL_START = re.compile(r"(?:https?://|[/?])", re.I)
@@ -277,19 +278,6 @@ _QUOTED_EQUALS = True
 # The text rule: credential-named pairs in any text (_Catalog._pairs) and the catalog's vocabulary words. Read at each call.
 # While it is off, text that begins as JSON and does not parse has its credential-named members read by _Catalog.members.
 _text_rule = False
-
-
-class _Reading(threading.local):
-    """Whether the value that this thread checks now is read with the text rule although the rule is off."""
-
-    pairs = False
-
-
-_reading = _Reading()
-
-
-def _reads_pairs() -> bool:
-    return _text_rule or _reading.pairs
 
 
 def _java_space(c):
@@ -1418,7 +1406,7 @@ class _Catalog:
 
     def credential_name(self, name: str) -> bool:
         """The one credential-name predicate: every component of a path, then the folded whole name."""
-        names = self._names[_reads_pairs()]
+        names = self._names[_text_rule]
         known = names.get(name)
         if known is None:
             known = self._credential_name(name)
@@ -1430,7 +1418,7 @@ class _Catalog:
 
     def _component(self, part: str) -> Tuple[bool, bool]:
         """(excluded, credential-like) for one path component, kept, as components repeat."""
-        parts = self._parts[_reads_pairs()]
+        parts = self._parts[_text_rule]
         known = parts.get(part)
         if known is None:
             folded = self.normalize(part)
@@ -1760,7 +1748,7 @@ class _Catalog:
             if record_all:
                 steps.append((source, joined, (), value))
             before = value
-            if not _reads_pairs():
+            if not _text_rule:
                 crossed = self.crossed_urls(value, secrets)
             value = _substitute(_TEXT, value, recorded if record_all else token)
             if record_all:
@@ -1900,11 +1888,8 @@ class _Catalog:
         with a known secret stays, as the secret is replaced whole later."""
         if _TEXT.search(text) is None:
             return text
-        spans = sorted(span for shape in self.spaced_shapes for span in _shape_spans(shape, text))
-        if spans:
-            # The spans of the secrets do not overlap, so only the last one that begins before a credential's end can reach it.
-            known = [(-1, -1)] + sorted(self.secret_spans(text, secrets))
-            spans = [(start, end) for start, end in spans if known[bisect.bisect_left(known, (end, 0)) - 1][1] <= start]
+        spans = self.outside_secrets(
+            sorted(span for shape in self.spaced_shapes for span in _shape_spans(shape, text)), text, secrets)
         if not spans:
             return text
         urls = [(first, last) for first, last, group in _scan_text(_TEXT, text) if group == "url"]
@@ -1919,6 +1904,32 @@ class _Catalog:
             if last < end:
                 out += (text[kept:start], self.redacted)
                 kept, reach = end, _URL_REST.match(text, end).end()
+        return "".join(out) + text[kept:] if out else text
+
+    def outside_secrets(self, spans: List[Tuple[int, int]], text: str, secrets: Tuple[str, ...]) -> List[Tuple[int, int]]:
+        """The spans (start, end) of text that share no character with a known secret."""
+        if not spans:
+            return spans
+        # The spans of the secrets do not overlap, so only the last one that begins before a span's end can reach it.
+        known = [(-1, -1)] + sorted(self.secret_spans(text, secrets))
+        return [(start, end) for start, end in spans if known[bisect.bisect_left(known, (end, 0)) - 1][1] <= start]
+
+    def behind_personal_markers(self, text: str, secrets: Tuple[str, ...]) -> str:
+        """text with the credentials replaced that a URL with a marker of personal data (``http://<IP_ADDRESS>/...``) would keep:
+        the user information of the URLs inside it, and a credential that runs on past its end. The URL pass reads such a URL as
+        one; read up to the marker, what follows it would be text."""
+        if len(text) > self.max_text or _PERSONAL_MARKER.search(text) is None:
+            return text
+        text = self.without_credentials_past_urls(text, secrets)
+        logins = []
+        for first, last, group in _scan_text(_TEXT, text):
+            if group == "url" and _PERSONAL_MARKER.search(text, first, last):
+                logins += [(first + start, first + end) for start, end in self.inner_logins(text[first:last])]
+        out, kept = [], 0
+        for start, end in self.outside_secrets(logins, text, secrets):
+            if start >= kept:
+                out += (text[kept:start], self.redacted)
+                kept = end
         return "".join(out) + text[kept:] if out else text
 
     def overlap_runs(self, text, secrets, budget=None, escaped=True, view=None):
@@ -2279,7 +2290,7 @@ class _Catalog:
         """Whether a segment of the name is one of the catalog's vocabulary words: PrivacyCatalog.vocabulary, which reads UTF-16
         units. A segment is split at every unit that is not a letter or digit (a surrogate, half of a character outside the BMP,
         is neither) and at a lowercase unit followed by an uppercase one. The words belong to the text rule."""
-        if not _reads_pairs():
+        if not _text_rule:
             return False
         # A segment that is a word lowercases to it unit by unit, so the word is then a substring of the lowercased name (U+0130 is
         # the one non-ASCII unit java_lower maps to one of the words' letters). Without one, no unit loop is needed.
@@ -2438,7 +2449,7 @@ class _Catalog:
         (sweep_bound) is computed before the value is read: it skips the pair, or gives the bound every value-end read then stops at,
         so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep).
         Without the text rule there are no pairs: the text is returned as it is and edits stays empty."""
-        if not _reads_pairs():
+        if not _text_rule:
             return text
         length, out, copied, known, i = len(text), [], 0, {}, 0
         # The ':' that follows a --name and its gap: the pair's separator, never the start of "://" user information.
@@ -3023,14 +3034,14 @@ class _Catalog:
             out.keep("@")
             base = base[info[1] + 1:]
         logins: List[Tuple[int, int]] = []
-        if pairs and not _reads_pairs():
+        if pairs and not _text_rule:
             # A pair of the path can take the scheme of an address inside this one, so the user information of that address is
             # replaced with it. A pair of the fragment or after a second '?' ends at an '&', which user information can hold.
             logins = self.inner_logins(base)
             rest = raw_query + hashmark + fragment
             pairs = not any("&" in rest[start:end] for start, end in self.inner_logins(rest))
         # Without the text rule a path is read only behind a scheme: /data/session_date=2026-01-01/part-0 is a file.
-        if pairs and (_reads_pairs() or _SCHEME.match(original)):
+        if pairs and (_text_rule or _SCHEME.match(original)):
             self.path_pairs(base, out, logins)
         else:
             out.region(base, logins)
@@ -3352,7 +3363,7 @@ class _Catalog:
             if parsed is _UNPARSED:
                 # Cut JSON or a Python repr: its credential members, then the media in its strings. With the text rule
                 # the members are read as quoted names, with the rest of the text.
-                value = self.quoted_media(value if _reads_pairs() else self.members(value, secrets))
+                value = self.quoted_media(value if _text_rule else self.members(value, secrets))
             else:
                 structured = True
                 clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget, _root=False)
@@ -3700,16 +3711,6 @@ def _attribute(value: Any) -> Any:
     return _DROP
 
 
-def _retrieved_texts(span: ReadableSpan) -> FrozenSet[str]:
-    """The attributes in which DSPy tracing records what an application's own retriever returned. They are read with the
-    text rule on; ``dspy.Retrieve`` itself and every other library are read as the rest of the span."""
-    attributes = span.attributes or {}
-    if (getattr(span.instrumentation_scope, "name", None) != "traceai_dspy" or span.name == "Retrieve.forward"
-            or attributes.get("gen_ai.span.kind") != "RETRIEVER" or "output.value" not in attributes):
-        return frozenset()
-    return frozenset(key for key in attributes if key == "output.value" or key.startswith("retrieval.documents"))
-
-
 class _Walker:
     """The sanitizer for one span: the catalog and a snapshot of the known secrets."""
 
@@ -3723,6 +3724,8 @@ class _Walker:
     def native(self, value: Any, depth: int = 0) -> Any:
         """Plain data for the walk, read without calling application code; _DROP for anything else."""
         kind = type(value)
+        if kind is str:
+            return self.catalog.behind_personal_markers(value, self.secrets)
         if kind in _PLAIN:
             return value
         if depth >= self.catalog.max_depth:
@@ -3747,7 +3750,7 @@ class _Walker:
             return self.catalog.media_marker
         # Subclasses of plain types: their base value, without their own methods.
         if issubclass(kind, str):
-            return str.__str__(value)
+            return self.catalog.behind_personal_markers(str.__str__(value), self.secrets)
         if issubclass(kind, int):
             return int.__int__(value)
         if issubclass(kind, float):
@@ -3756,7 +3759,8 @@ class _Walker:
 
     def _walk_text(self, value: Any, budget: List[int]) -> str:
         """A text through the walk alone (no export emit): what a decision of the export pass reads."""
-        clean = self.catalog.scrub(_plain_text(value), "", None, self.secrets, _budget=budget)
+        text = self.catalog.behind_personal_markers(_plain_text(value), self.secrets)
+        clean = self.catalog.scrub(text, "", None, self.secrets, _budget=budget)
         if type(clean) is not str:
             raise TypeError("privacy: text became structure")
         return clean
@@ -3905,23 +3909,8 @@ class _Walker:
             return InstrumentationScope(name, version, schema)
         return InstrumentationScope(name, version, schema, clean)
 
-    def with_pairs(self, attributes: Dict[str, Any], keys: FrozenSet[str], cut: FrozenSet[str]) -> Dict[str, Any]:
-        """``attributes`` checked with the text rule on, for the attributes named ``keys`` alone."""
-        _reading.pairs = True
-        try:
-            return self.attributes({key: attributes[key] for key in keys}, cut=cut)
-        finally:
-            _reading.pairs = False
-
     def span(self, span: ReadableSpan, session_id: Optional[str] = None, cut: Optional[CutKeys] = None) -> ReadableSpan:
         cut = cut or CutKeys()
-        raw = span.attributes
-        pairs_in = _retrieved_texts(span)
-        if pairs_in:
-            raw = {key: value for key, value in raw.items() if key not in pairs_in}
-        attributes = self.attributes(raw, session_id, cut.span)
-        if pairs_in:
-            attributes.update(self.with_pairs(span.attributes, pairs_in, cut.span))
 
         def nth(keys: Tuple[FrozenSet[str], ...], index: int) -> FrozenSet[str]:
             return keys[index] if index < len(keys) else frozenset()
@@ -3931,7 +3920,7 @@ class _Walker:
             status = Status(status.status_code, self.text(status.description))
         return ReadableSpan(
             name=self.text(span.name), context=self.context(span.context), parent=self.context(span.parent),
-            resource=self.resource(span.resource), attributes=attributes,
+            resource=self.resource(span.resource), attributes=self.attributes(span.attributes, session_id, cut.span),
             events=[Event(self.text(event.name), self.attributes(event.attributes, cut=nth(cut.events, index)),
                           timestamp=event.timestamp)
                     for index, event in enumerate(span.events)],
