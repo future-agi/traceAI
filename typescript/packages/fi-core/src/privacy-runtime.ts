@@ -4884,33 +4884,62 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
   // here knows: a text is told by its choice, its path and the index of each list item. An item without an index is read
   // by its place in the list, and once more together with all that have none. The payload is parsed and has its size limit
   // already, so this draws nothing from the budget of the walk below.
-  const labels = new Set(["id", "type", "index", "role", "name", "logprobs"]);
-  const pieces = new Map<string, { text: string; at: { choice: object; parent: object; name: string }[] }>();
+  // The lists of tokens (`logprobs`, bytes, any list of numbers) repeat the texts of their choice, whichever they are. They go
+  // in all chunks of a choice, and in a whole answer, when a rule changes one of its texts or the text that the tokens make up.
+  // What stands beside the choices is read in the same way; its lists go with those of any choice.
+  type Owner = { choices: object[]; changed: boolean; lists: { parent: object; name: string }[] };
+  const owners = new Map<string, Owner>();
+  const ownerOf = (key: string): Owner => {
+    const owner = owners.get(key) ?? { choices: [], changed: false, lists: [] };
+    owners.set(key, owner);
+    return owner;
+  };
+  const answer = ownerOf("");
+  const labels = new Set(["id", "type", "index", "role", "name"]);
+  const pieces = new Map<string, { text: string; at: { owner: Owner; parent: object; name: string; piece: string; token: boolean }[] }>();
   const indexOf = (item: unknown): string | undefined => { const index = own(item, "index"); return Number.isSafeInteger(index) ? String(index) : undefined; };
-  const collect = (choice: object): void => {
-    const add = (field: string, parent: object, name: string, key: string): void => {
+  const isTokens = (name: string, item: unknown): item is object => item !== null && typeof item === "object"
+    && (/(?:logprobs|^tokens|^bytes)$/i.test(name) || Array.isArray(item) && item.length > 0 && item.every(part => typeof part === "number"));
+  const read = (owner: Owner, start: object, startPlace: string, startLoose: string): void => {
+    const add = (piece: string, parent: object, name: string, key: string, token = false): void => {
       const all = pieces.get(key) ?? { text: "", at: [] };
-      all.text += field; all.at.push({ choice, parent, name }); pieces.set(key, all);
+      all.text += piece; all.at.push({ owner, parent, name, piece, token }); pieces.set(key, all);
     };
-    if (!streaming) {
-      const message = own(choice, "message"), refusal = own(message, "refusal");
-      if (typeof refusal === "string") add(refusal, message, "refusal", `refusal ${pieces.size}`);
-      return;
-    }
+    // The text that the chosen tokens make up; the alternatives of a token are no part of it.
+    const tokens = (node: object, parent: object, field: string, key: string, depth: number): void => {
+      if (depth > catalog.limits.max_depth) return;
+      const list = Array.isArray(node);
+      for (const name of Object.keys(node)) {
+        const item = own(node, name);
+        if (typeof item === "string") { if (list || name === "token") add(item, parent, field, key, true); }
+        else if (item && typeof item === "object" && (list || !/^(?:top_|bytes$)/.test(name))) tokens(item, parent, field, list ? key : `${key}/${name}`, depth + 1);
+      }
+    };
     // A text that is itself a list item has no name: `parent` and `field` are the nearest named place, the list.
     const visit = (node: object, parent: object, field: string, place: string, loose: string, depth: number): void => {
       if (depth > catalog.limits.max_depth) return;
       const list = Array.isArray(node);
       for (const name of Object.keys(node)) {
-        if (!list && labels.has(name)) continue;
-        const item = own(node, name), index = list ? indexOf(item) : name;
+        const item = own(node, name);
+        if (!list && (labels.has(name) || owner === answer && node === start && name === "choices" && Array.isArray(item))) continue;
+        const index = list ? indexOf(item) : name;
         const [holder, holderField] = list ? [parent, field] : [node, name];
-        const at = `${place}/${index ?? name}`, other = `${loose}/${index ?? "*"}`;
-        if (typeof item === "string") for (const key of new Set([at, other])) add(item, holder, holderField, key);
+        const at = `${place}/${index ?? name}`, other = streaming ? `${loose}/${index ?? "*"}` : at;
+        if (isTokens(name, item)) {
+          owner.lists.push({ parent: holder, name: holderField });
+          tokens(item, holder, holderField, at, depth + 1);
+        } else if (typeof item === "string") for (const key of new Set([at, other])) add(item, holder, holderField, key);
         else if (item && typeof item === "object") visit(item, holder, holderField, at, other, depth + 1);
       }
     };
-    visit(choice, choice, "", indexOf(choice) ?? "0", indexOf(choice) ?? "*", 0);
+    visit(start, start, "", startPlace, startLoose, 0);
+  };
+  for (const root of responseRoots(value, budget)) if (root && typeof root === "object") read(answer, root, "", "");
+  let place = 0;
+  const collect = (choice: object): void => {
+    const index = streaming ? indexOf(choice) : String(place++), owner = ownerOf(index ?? "0");
+    owner.choices.push(choice);
+    read(owner, choice, index ?? "0", index ?? "*");
   };
   for (const root of responseRoots(value, budget)) {
     const choices = own(root, "choices");
@@ -4959,10 +4988,28 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
       }
     }
   }
-  for (const { text, at } of pieces.values()) if (textPolicy(text) !== text) for (const { choice, parent, name } of at) {
-    // The tokens of a refusal repeat its text.
-    if (name === "refusal") policy.maskedChoices.add(choice);
-    if (streaming) policy.maskedText.set(parent, (policy.maskedText.get(parent) ?? new Set<string>()).add(name));
+  for (const { text, at } of pieces.values()) {
+    // A field that says the same in every chunk, such as a date, is no text in pieces.
+    const [{ token, owner: first, piece: one }] = at, repeated = one.length > 7 && at.every(({ piece }) => piece === one);
+    const whole = repeated ? one : text;
+    // An earlier pass may have hidden a text already. The policy says whether that counts; the tokens of the text go then.
+    if (!token && text.includes(replacement) && textPolicy(replacement) !== replacement) for (const { owner } of at) owner.changed = true;
+    if (textPolicy(whole) === whole) continue;
+    // Beside the choices a text mostly stands whole in every chunk, and a value can be one whole token. The rules find it
+    // there and leave the rest; the pieces or the tokens go only when a value is still left, because it is cut.
+    const rest = repeated ? "" : at.map(({ piece }) => textPolicy(piece)).join("");
+    const cut = !token && first !== answer || textPolicy(rest) !== rest;
+    if (token && !cut) continue;
+    for (const { owner, parent, name } of at) {
+      owner.changed = true;
+      if (streaming && cut) policy.maskedText.set(parent, (policy.maskedText.get(parent) ?? new Set<string>()).add(name));
+    }
+  }
+  // A choice whose content was changed above counts too. One without an index is masked there in any case, which says nothing.
+  for (const owner of owners.values()) owner.changed ||= owner.choices.some(choice => policy.maskedChoices.has(choice) && (!streaming || indexOf(choice) !== undefined));
+  answer.changed ||= [...owners.values()].some(owner => owner.changed);
+  for (const owner of owners.values()) if (owner.changed) for (const { parent, name } of owner.lists) {
+    policy.maskedText.set(parent, (policy.maskedText.get(parent) ?? new Set<string>()).add(name));
   }
   return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, incomplete, true, policy);
 }

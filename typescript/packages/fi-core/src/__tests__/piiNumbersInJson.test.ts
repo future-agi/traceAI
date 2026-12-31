@@ -19,10 +19,10 @@ const answer = (more: object = {}, message: object = {}) => ({
 });
 
 /** The span of one chat completion as `@traceai/openai` writes it. */
-async function sent(response: object, traceConfig?: object) {
+async function sent(response: object, traceConfig?: object, prompt = "Hello") {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({ resource: resourceFromAttributes({ project_name: "shop" }), spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(exporter))] });
-  const span = new FITracer({ tracer: provider.getTracer("test"), traceConfig }).startSpan("chat");
+  const span = new FITracer({ tracer: provider.getTracer("test"), traceConfig }).startSpan("chat", { attributes: { "raw.input": JSON.stringify({ messages: [{ role: "user", content: prompt }] }) } });
   const raw = JSON.stringify(response);
   rememberProviderResponse(span.spanContext(), { "raw.output": raw }, "openai.chat");
   span.setAttributes({ "raw.output": raw, "output.value": "The museum opens at nine.", "gen_ai.request.model": "gpt-4o", "gen_ai.usage.total_tokens": 15 });
@@ -118,6 +118,93 @@ describe("FI_PII_REDACTION=true", () => {
     expect(JSON.parse(await sent(whole)).choices[0]).toMatchObject({ logprobs: "<redacted>", message: { refusal: PHONE } });
     const stream = tokens.map((token) => chunk({ refusal: token.token }, { index: 0, logprobs: { content: null, refusal: [token] } }));
     expect(JSON.parse(await sent(stream)).map((c: any) => c.choices[0].logprobs)).toEqual(["<redacted>", "<redacted>", "<redacted>"]);
+  });
+
+  // The tokens as a server with `logprobs` sends them, whatever field the text stands in.
+  const PHONES = "Call Ann at 415-555-0144 or write to ann.lee@shop.example.", CLEAN = "The museum in the old town opens at nine.";
+  const token = (text: string) => ({ token: text, logprob: -0.1, bytes: [...Buffer.from(text)], top_logprobs: [{ token: text, logprob: -0.1, bytes: [...Buffer.from(text)] }] });
+  const codes = (text: string) => [...text].map((letter) => letter.charCodeAt(0));
+  const lists: [string, (pieces: string[]) => object][] = [
+    ["logprobs", (pieces) => ({ logprobs: { content: pieces.map(token) } })],
+    ["logprobs as lists of texts", (pieces) => ({ logprobs: { tokens: pieces, text_offset: pieces.map(() => 0) } })],
+    ["a list of numbers with a name that nobody knows yet", (pieces) => ({ meta: { codes: codes(pieces.join("")) } })],
+  ];
+  const fields: [string, (text: string) => object][] = [
+    ["reasoning", (reasoning) => ({ reasoning })],
+    ["reasoning_details", (text) => ({ reasoning_details: [{ type: "reasoning.text", text, index: 0 }] })],
+    ["a tool", (text) => ({ tool_calls: [{ index: 0, function: { arguments: text } }] })],
+  ];
+  it.each(lists.flatMap(([list, tokens]) => fields.map(([field, delta]) => [list, field, tokens, delta] as const)))("%s go with the text they repeat, in %s, streamed and whole", async (_list, _field, tokens, delta) => {
+    const [name] = Object.keys(tokens(["a"]));
+    const listOf = (choice: any) => name === "meta" ? choice.meta.codes : choice[name];
+    for (const [text, changed] of [[PHONES, true], [CLEAN, false]] as const) {
+      const pieces = cut(text, 4);
+      const stream = [...pieces.map((piece) => chunk(delta(piece), { index: 0, ...tokens([piece]) })), chunk(delta("The end."), { index: 1, ...tokens(["The end."]) })];
+      const chunks = JSON.parse(await sent(stream));
+      if (changed) expect(chunks.map((c: any) => listOf(c.choices[0]))).toEqual([...pieces.map(() => "<redacted>"), listOf(stream[pieces.length].choices[0])]);
+      else expect(chunks).toEqual(stream);
+      const whole = answer({ created: 17 }, { content: null, ...delta(text) });
+      whole.choices = [{ ...whole.choices[0], ...tokens(pieces) }, { ...answer().choices[0], index: 1, ...tokens(["The end."]) } as any];
+      const { choices } = JSON.parse(await sent(whole));
+      if (changed) expect(choices.map(listOf)).toEqual(["<redacted>", listOf(whole.choices[1])]);
+      else expect(choices).toEqual(whole.choices);
+    }
+  });
+
+  it("the tokens go too when the server leaves out the text they make up", async () => {
+    const pieces = cut(PHONES, 4), stream = pieces.map((piece) => chunk({}, { index: 0, logprobs: { content: [token(piece)] } }));
+    expect(JSON.parse(await sent(stream)).map((c: any) => c.choices[0].logprobs)).toEqual(pieces.map(() => "<redacted>"));
+    const whole = answer({ created: 17 });
+    whole.choices[0] = { ...whole.choices[0], logprobs: { content: pieces.map(token) } } as any;
+    expect(JSON.parse(await sent(whole)).choices[0]).toEqual({ ...whole.choices[0], logprobs: "<redacted>" });
+  });
+
+  it("the tokens go too when the first pass, without the setting, already hid the text", async () => {
+    delete process.env.FI_PII_REDACTION;
+    // Its own text: the first pass takes a long `token` for a credential and hides that text from then on.
+    const pieces = cut("Ring Bo Kay on 415-555-0177 or send a line to bo.kay@shop.example soon.", 25), exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(exporter, { traceConfig: { piiRedaction: true } }))] });
+    const span = new FITracer({ tracer: provider.getTracer("test") }).startSpan("chat");
+    const raw = JSON.stringify(pieces.map((refusal) => chunk({ refusal }, { index: 0, logprobs: { content: null, refusal: [token(refusal)] } })));
+    rememberProviderResponse(span.spanContext(), { "raw.output": raw }, "openai.chat");
+    span.setAttributes({ "raw.output": raw });
+    span.end();
+    const sentChunks = JSON.parse(exporter.getFinishedSpans()[0].attributes["raw.output"] as string);
+    expect(sentChunks.map((c: any) => [c.choices[0].delta.refusal, c.choices[0].logprobs])).toEqual(pieces.map(() => ["<redacted>", "<redacted>"]));
+  });
+
+  it("a message beside the delta that grows with every chunk is read as a whole", async () => {
+    const pieces = cut(PHONES, 4), stream = pieces.map((piece, i) => chunk({ content: piece }, { index: 0, message: { role: "assistant", content: pieces.slice(0, i + 1).join("") } }));
+    expect(JSON.parse(await sent(stream)).map((c: any) => [c.choices[0].delta.content, c.choices[0].message.content])).toEqual(pieces.map(() => ["<redacted>", "<redacted>"]));
+  });
+
+  it("a text beside the choices: one in pieces goes, one that stands whole in every chunk keeps the rest of its words", async () => {
+    const pieces = cut(PHONES, 4), more = { citations: ["https://shop.example/a"], search_results: [{ snippet: "Call 415-555-0144", title: "Shop" }] };
+    const chunks = JSON.parse(await sent(pieces.map((piece) => ({ ...chunk({}), ...more, notes: { text: piece }, codes: codes(piece) }))));
+    expect(chunks).toEqual(pieces.map(() => ({ ...chunk({}), ...more, search_results: [{ snippet: `Call ${PHONE}`, title: "Shop" }], notes: { text: "<redacted>" }, codes: "<redacted>" })));
+  });
+
+  it("a field that holds the same date in every chunk stays", async () => {
+    const stream = Array.from({ length: 5 }, () => ({ ...chunk({ content: "Hi", day: "2026-12-31" }), day: "2026-12-31" }));
+    expect(await sent(stream)).toBe(JSON.stringify(stream));
+  });
+
+  it("the tokens of the prompt go when a rule changes the prompt, and stay when none does", async () => {
+    const more = (text: string) => ({ created: 17, prompt_logprobs: [null, ...codes(text).map((id) => ({ [id]: { logprob: -0.1, rank: 1 } }))] });
+    for (const response of [answer(more(PHONES)), [{ ...chunk({ content: "Hi" }), ...more(PHONES) }, chunk({ content: "." })]]) {
+      const [first] = [JSON.parse(await sent(response, undefined, PHONES))].flat();
+      expect(first.prompt_logprobs).toBe("<redacted>");
+    }
+    for (const response of [answer(more(CLEAN)), [{ ...chunk({ content: "Hi" }), ...more(CLEAN) }]]) expect(JSON.parse(await sent(response, undefined, CLEAN))).toEqual(response);
+  });
+
+  it("without the setting the tokens stay as they are", async () => {
+    delete process.env.FI_PII_REDACTION;
+    const stream = cut(PHONES, 4).map((piece) => ({ ...chunk({ reasoning: piece }, { index: 0, logprobs: { content: [token(piece)] }, codes: codes(piece) }), prompt_logprobs: [{ 415: { rank: 1 } }] }));
+    expect(await sent(stream, undefined, PHONES)).toBe(JSON.stringify(stream));
+    const whole = answer({}, { reasoning: PHONES });
+    whole.choices[0] = { ...whole.choices[0], logprobs: { content: cut(PHONES, 4).map(token) }, codes: codes(PHONES) } as any;
+    expect(await sent(whole, undefined, PHONES)).toBe(JSON.stringify(whole));
   });
 
   it("without the setting a stream stays as it is", async () => {
