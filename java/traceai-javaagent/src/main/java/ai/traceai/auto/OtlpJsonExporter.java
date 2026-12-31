@@ -25,7 +25,8 @@ final class OtlpJsonExporter implements SpanExporter {
     }
     @Override public CompletableResultCode export(Collection<SpanData> spans) {
         if (spans.isEmpty()) return CompletableResultCode.ofSuccess();
-        // A failed batch is dropped: never retried, never sent to a different target. After shutdown nothing is sent.
+        // A failed batch is dropped and never sent to a different target. It is sent once more only when the collector closed a kept
+        // connection before any answer. After shutdown nothing is sent.
         if (!sends.begin()) { lastExport = "refused (shut down)"; return CompletableResultCode.ofFailure(); }
         try {
             config.checkKeyTransport();
@@ -33,12 +34,12 @@ final class OtlpJsonExporter implements SpanExporter {
             List<Object> resources = new ArrayList<>();
             for (SpanData span : spans) resources.add(serialize(span));
             if (client == null) client = KeyTransport.client(target, Duration.ofSeconds(2), executor);
-            HttpRequest request = HttpRequest.newBuilder(target.endpoint("/tracer/v1/traces")).timeout(Duration.ofSeconds(2))
-                .header("Content-Type", "application/json").header("X-Api-Key", config.get("FI_API_KEY"))
-                .header("X-Secret-Key", config.get("FI_SECRET_KEY")).header("fi-project-name", projectHeader(config.get("FI_PROJECT_NAME")))
-                .POST(HttpRequest.BodyPublishers.ofString(WireCore.dump(Map.of("resourceSpans", resources)))).build();
+            URI endpoint = target.endpoint("/tracer/v1/traces"); Duration timeout = Duration.ofSeconds(2);
+            byte[] body = WireCore.dump(Map.of("resourceSpans", resources)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Map<String, String> headers = Map.of("Content-Type", "application/json", "X-Api-Key", config.get("FI_API_KEY"),
+                "X-Secret-Key", config.get("FI_SECRET_KEY"), "fi-project-name", projectHeader(config.get("FI_PROJECT_NAME")));
             int status;
-            try (AutoCloseable ignored = TraceAIAuto.suppress()) { status = client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode(); }
+            try (AutoCloseable ignored = TraceAIAuto.suppress()) { status = KeyTransport.postNow(client, endpoint, timeout, headers, body); }
             KeyTransport.checkStatus(status);
             if (status >= 200 && status < 300) { lastExport = "accepted"; return CompletableResultCode.ofSuccess(); }
             lastExport = "rejected (HTTP " + status + ")";

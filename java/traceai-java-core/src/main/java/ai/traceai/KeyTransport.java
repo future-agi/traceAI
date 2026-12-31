@@ -1,16 +1,21 @@
 package ai.traceai;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -20,17 +25,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <ul>
  *   <li>Literal loopback ({@code localhost}, {@code 127.0.0.1}, {@code ::1}, exactly as written) may use plaintext.</li>
- *   <li>Future AGI hosts (the written host, one trailing dot ignored) require https; the opt-in never applies.</li>
- *   <li>A written host that differs from the parsed host, userinfo, a backslash, an escaped authority or an empty
- *       authority is refused.</li>
- *   <li>Any other host over plaintext is refused unless {@code FI_ALLOW_INSECURE_HTTP} is exactly {@code 1}
- *       or the explicit option is set.</li>
- *   <li>A transport built for a plaintext send uses no proxy, and a key-carrying request never follows a redirect.</li>
+ *   <li>Future AGI hosts (the written host, one trailing dot ignored) are always sent to over https: an http address
+ *       on the default port is used as https, one on another port is refused.</li>
+ *   <li>A written host that differs from the parsed host, a backslash, an escaped host or an empty authority is refused.</li>
+ *   <li>User information in front of the host is left out: it is never sent and never logged. A user name that reads like a loopback or
+ *       Future AGI host is refused.</li>
+ *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
+ *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
+ *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback, and HTTP/1.1 over plaintext.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
 public final class KeyTransport {
-    /** The setting that opts in to plaintext http for hosts other than loopback and Future AGI. */
+    /** The setting for plaintext http to hosts other than loopback and Future AGI: 1 leaves the warning out, 0 refuses it. */
     public static final String ALLOW_INSECURE_SETTING = "FI_ALLOW_INSECURE_HTTP";
     private static final AtomicBoolean WARNED = new AtomicBoolean();
     private static final ProxySelector NO_PROXY = new ProxySelector() {
@@ -49,9 +56,9 @@ public final class KeyTransport {
     public static final class Target {
         private final String scheme, host, path;
         private final int port;
-        private final boolean plaintext;
-        Target(String scheme, String host, int port, String path, boolean plaintext) {
-            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext;
+        private final boolean plaintext, loopback;
+        Target(String scheme, String host, int port, String path, boolean plaintext, boolean loopback) {
+            this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback;
         }
         public boolean plaintext() { return plaintext; }
         /** The endpoint for {@code suffix} (starting with "/"), on exactly the approved host. */
@@ -67,7 +74,7 @@ public final class KeyTransport {
      * @param url the target as written
      * @param completePair true only when both halves of the key pair are present
      * @param settings the settings to read FI_ALLOW_INSECURE_HTTP from (normally the environment); may be null
-     * @param explicitInsecure the explicit option form of the opt-in
+     * @param explicitInsecure the explicit option form of FI_ALLOW_INSECURE_HTTP=1; it comes before the setting
      * @throws Refused when the target may not receive keys
      */
     public static Target check(String url, boolean completePair, Map<String, String> settings, boolean explicitInsecure) {
@@ -85,6 +92,14 @@ public final class KeyTransport {
             if (c == '/' || c == '?' || c == '#') { end = i; break; }
         }
         String authority = url.substring(start, end);
+        // What stands in front of the last '@' is left out, and never sent.
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) {
+            if (readsLikeAHost(authority.substring(0, at))) throw new Refused("the target host is ambiguous");
+            authority = authority.substring(at + 1);
+            url = url.substring(0, start) + authority + url.substring(end);
+            end = start + authority.length();
+        }
         if (authority.isEmpty()) throw new Refused("the target has an empty authority");
         String written;
         if (authority.startsWith("[")) {
@@ -96,7 +111,7 @@ public final class KeyTransport {
         } else {
             for (int i = 0; i < authority.length(); i++) {
                 char c = authority.charAt(i);
-                if (c == '@' || c == '\\' || c == '%' || c <= ' ' || c >= 0x7f) throw new Refused("the target host is ambiguous");
+                if (c == '\\' || c == '%' || c <= ' ' || c >= 0x7f) throw new Refused("the target host is ambiguous");
             }
             int colon = authority.indexOf(':');
             written = colon < 0 ? authority : authority.substring(0, colon);
@@ -109,25 +124,67 @@ public final class KeyTransport {
         URI parsed;
         try { parsed = new URI(url); } catch (URISyntaxException e) { throw new Refused("the target is not a valid URL"); }
         String parsedHost = parsed.getHost();
+        int port = parsed.getPort();
+        // java.net.URI reads no host from a name with an underscore (a common Docker Compose service name). The name is plain text that
+        // every parser reads the same way, so the written form is used.
+        if (parsedHost == null && plainNameWithUnderscore(written) && authority.equals(parsed.getRawAuthority())) {
+            parsedHost = written;
+            port = authority.length() > written.length() + 1 ? Integer.parseInt(authority.substring(written.length() + 1)) : -1;
+        }
         if (parsedHost == null || parsed.getRawUserInfo() != null) throw new Refused("the target host is ambiguous");
         if (parsedHost.startsWith("[") && parsedHost.endsWith("]")) parsedHost = parsedHost.substring(1, parsedHost.length() - 1);
         if (!parsedHost.equalsIgnoreCase(written)) throw new Refused("the written and parsed hosts differ");
         boolean loopback = written.equals("localhost") || written.equals("127.0.0.1") || written.equals("::1");
-        String name = written.toLowerCase(Locale.ROOT);
-        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
-        boolean futureAgi = name.equals("futureagi.com") || name.endsWith(".futureagi.com");
-        if (!tls && !loopback) {
-            if (futureAgi) throw new Refused("plaintext http to a Future AGI host is not allowed");
-            boolean optIn = explicitInsecure || (settings != null && "1".equals(settings.get(ALLOW_INSECURE_SETTING)));
-            if (!optIn) throw new Refused("plaintext http requires " + ALLOW_INSECURE_SETTING + "=1");
-            if (WARNED.compareAndSet(false, true)) {
-                System.err.println("[traceai] Plaintext http export is enabled by " + ALLOW_INSECURE_SETTING
-                    + (explicitInsecure ? " (explicit option)" : " (environment)") + "; keys are sent without TLS");
+        if (!tls && futureAgi(written)) {
+            if (port != -1 && port != 80) throw new Refused("plaintext http to a Future AGI host is not allowed");
+            tls = true; port = -1;
+            warnOnce("The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. "
+                + "Write https:// in your settings.");
+        } else if (!tls && !loopback) {
+            String setting = settings == null || settings.get(ALLOW_INSECURE_SETTING) == null ? "" : settings.get(ALLOW_INSECURE_SETTING).trim().toLowerCase(Locale.ROOT);
+            if (!explicitInsecure && List.of("0", "false", "no", "off").contains(setting)) throw new Refused("plaintext http is switched off by " + ALLOW_INSECURE_SETTING);
+            if (!explicitInsecure && !setting.equals("1")) {
+                warnOnce("The trace collector address starts with http://, so your Future AGI keys and traces travel without encryption. "
+                    + "Use https:// if your collector supports it; a later version may refuse http://. "
+                    + "Set " + ALLOW_INSECURE_SETTING + "=1 to hide this warning, or =0 to refuse http://.");
             }
         }
         String host = written.indexOf(':') >= 0 ? "[" + written + "]" : written;
         String path = parsed.getRawPath() == null ? "" : parsed.getRawPath().replaceAll("/+$", "");
-        return new Target(tls ? "https" : "http", host, parsed.getPort(), path, !tls);
+        return new Target(tls ? "https" : "http", host, port, path, !tls, loopback);
+    }
+
+    private static void warnOnce(String message) {
+        if (WARNED.compareAndSet(false, true)) System.err.println("[traceai] " + message);
+    }
+
+    private static boolean futureAgi(String host) {
+        String name = host.toLowerCase(Locale.ROOT);
+        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        return name.equals("futureagi.com") || name.endsWith(".futureagi.com");
+    }
+
+    /**
+     * User information that a person or another parser can take for the host: a user name that is a loopback or Future AGI host, or a
+     * backslash (also escaped), bracket, space or control character anywhere.
+     */
+    private static boolean readsLikeAHost(String user) {
+        if (user.toLowerCase(Locale.ROOT).contains("%5c")) return true;
+        for (int i = 0; i < user.length(); i++) {
+            char c = user.charAt(i);
+            if (c <= ' ' || c == 0x7f || c == '\\' || c == '[' || c == ']') return true;
+        }
+        int colon = user.indexOf(':');
+        String name = decodeLenient(colon < 0 ? user : user.substring(0, colon));
+        return futureAgi(name) || name.equalsIgnoreCase("localhost") || name.equals("127.0.0.1");
+    }
+
+    private static boolean plainNameWithUnderscore(String host) {
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-')) return false;
+        }
+        return host.indexOf('_') >= 0;
     }
 
     /**
@@ -156,15 +213,107 @@ public final class KeyTransport {
         for (int i = 1; i < rest.length(); i++) if (rest.charAt(i) < '0' || rest.charAt(i) > '9') throw new Refused("the target port is invalid");
     }
 
-    /** A client for key-carrying sends: never follows redirects, and uses no proxy for plaintext. */
+    /** A client for key-carrying sends: never follows redirects, and uses the proxy of the JVM except to loopback. */
     public static HttpClient client(Target target, Duration connectTimeout) { return client(target, connectTimeout, null); }
 
     /** As {@link #client(Target, Duration)}, running on {@code executor} (which the caller shuts down with the exporter), when given. */
     public static HttpClient client(Target target, Duration connectTimeout, java.util.concurrent.Executor executor) {
         HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(connectTimeout).followRedirects(HttpClient.Redirect.NEVER);
-        if (target.plaintext()) builder.proxy(NO_PROXY);
+        // Over plaintext the JDK client offers an upgrade to HTTP/2 with the first request, and some servers then drop its body.
+        if (target.plaintext()) builder.version(HttpClient.Version.HTTP_1_1);
+        if (target.plaintext() && target.loopback) builder.proxy(NO_PROXY);
         if (executor != null) builder.executor(executor);
         return builder.build();
+    }
+
+    /**
+     * Posts {@code body} to an approved endpoint and gives the status code. When the collector closes a connection it kept open just as
+     * the request arrives on it, the request is sent once more on a new connection (see {@link Send#again}). The JDK client cannot
+     * address a host name with an underscore; such a request goes through {@link #postByName}, on {@code executor}.
+     */
+    public static CompletableFuture<Integer> post(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
+        if (endpoint.getHost() == null) {
+            return CompletableFuture.supplyAsync(() -> {
+                try { return postByName(endpoint, timeout, headers, body); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+            }, executor);
+        }
+        Send first = new Send(client, endpoint, timeout, headers, body);
+        return client.sendAsync(first.request, first).exceptionallyCompose(failure -> {
+            Send again = first.again(failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+            return again == null ? CompletableFuture.failedFuture(failure) : client.sendAsync(again.request, again);
+        }).thenApply(HttpResponse::statusCode);
+    }
+
+    /** As {@link #post}, on the calling thread. */
+    public static int postNow(HttpClient client, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException, InterruptedException {
+        if (endpoint.getHost() == null) return postByName(endpoint, timeout, headers, body);
+        Send first = new Send(client, endpoint, timeout, headers, body);
+        try {
+            return client.send(first.request, first).statusCode();
+        } catch (IOException failure) {
+            Send again = first.again(failure);
+            if (again == null) throw failure;
+            return client.send(again.request, again).statusCode();
+        }
+    }
+
+    /** The clients whose last request was answered: their next request may go out on a connection that was kept open. */
+    private static final java.util.Set<HttpClient> ANSWERED = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+
+    /** One request on its way. It is its own body handler, which the client calls once the status of the answer is there. */
+    private static final class Send implements HttpResponse.BodyHandler<Void> {
+        private final HttpClient client;
+        private final URI endpoint;
+        private final Map<String, String> headers;
+        private final byte[] body;
+        private final long end;
+        private final boolean mayUseAKeptConnection;
+        private volatile boolean answered;
+        final HttpRequest request;
+
+        Send(HttpClient client, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
+            this.client = client; this.endpoint = endpoint; this.headers = headers; this.body = body;
+            this.end = System.nanoTime() + timeout.toNanos();
+            this.mayUseAKeptConnection = ANSWERED.contains(client);
+            HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            headers.forEach(builder::header);
+            this.request = builder.build();
+        }
+
+        @Override public HttpResponse.BodySubscriber<Void> apply(HttpResponse.ResponseInfo answer) {
+            answered = true;
+            ANSWERED.add(client);
+            return HttpResponse.BodySubscribers.discarding();
+        }
+
+        /**
+         * The second and last send of the same request in the time that is left, or null when there is none. The JDK client repeats only
+         * GET and HEAD after a kept connection was closed; the HTTP client of the OpenTelemetry exporter repeats a POST too. As there, a
+         * request on a new connection, a timeout, a failure to connect and a started answer do not lead to a repeat.
+         */
+        Send again(Throwable failure) {
+            ANSWERED.remove(client);
+            long left = end - System.nanoTime();
+            boolean closed = failure instanceof IOException && !(failure instanceof java.net.http.HttpTimeoutException)
+                && !(failure instanceof java.net.ConnectException) && !(failure instanceof javax.net.ssl.SSLException);
+            return closed && mayUseAKeptConnection && !answered && left > 0 ? new Send(client, endpoint, Duration.ofNanos(left), headers, body) : null;
+        }
+    }
+
+    /** One POST with the JDK's URL connection: no redirect is followed and nothing is sent twice. It uses the proxy of the JVM. */
+    public static int postByName(URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) endpoint.toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout((int) timeout.toMillis());
+            connection.setReadTimeout((int) timeout.toMillis());
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            headers.forEach(connection::setRequestProperty);
+            try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
+            return connection.getResponseCode();
+        } finally { connection.disconnect(); }
     }
 
     /** A daemon executor for one exporter's client. */

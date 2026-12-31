@@ -48,16 +48,18 @@ class KeyTransportAgentAmbientTest {
     }
 
     @Test void theTargetIsCheckedAtStartup() {
-        refused(config("http://api.futureagi.com", Map.of("allow_insecure_http", "1"), Map.of("FI_ALLOW_INSECURE_HTTP", "1")));
-        refused(config("http://collector.internal:4318", Map.of(), Map.of()));
-        assertDoesNotThrow(() -> config("http://collector.internal:4318", Map.of("allow_insecure_http", "1"), Map.of()).checkKeyTransport());
-        assertDoesNotThrow(() -> config("http://collector.internal:4318", Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "1")).checkKeyTransport());
+        refused(config("http://api.futureagi.com:8080", Map.of("allow_insecure_http", "1"), Map.of("FI_ALLOW_INSECURE_HTTP", "1")));
+        refused(config("http://collector.internal:4318", Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "0")));
+        assertDoesNotThrow(() -> config("http://collector.internal:4318", Map.of(), Map.of()).checkKeyTransport());
+        assertDoesNotThrow(() -> config("http://otel_collector:4318", Map.of(), Map.of()).checkKeyTransport());
+        assertDoesNotThrow(() -> config("http://api.futureagi.com", Map.of(), Map.of()).checkKeyTransport());
     }
 
-    @Test void theOptInIsReadOnlyFromTheEnvironmentAndTheExplicitOption(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+    @Test void theConfigFileCanRefusePlaintextToo(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
         java.nio.file.Path file = directory.resolve("futureagi.toml");
-        java.nio.file.Files.writeString(file, "FI_ALLOW_INSECURE_HTTP = \"1\"\n");
+        java.nio.file.Files.writeString(file, "allow_insecure_http = false\n");
         refused(config("http://collector.internal:4318", Map.of("config_file", file.toString()), Map.of()));
+        assertDoesNotThrow(() -> config("http://collector.internal:4318", Map.of("config_file", file.toString()), Map.of("FI_ALLOW_INSECURE_HTTP", "1")).checkKeyTransport());
     }
 
     @Test void aRefusedStartupInstallsNoExporterAndWarnsWithoutValues() {
@@ -69,11 +71,18 @@ class KeyTransportAgentAmbientTest {
         for (String value : List.of(API, SECRET, "other")) assertFalse(err.toString().contains(value));
     }
 
+    @Test void aStartupRefusedBecausePlaintextIsOffNamesTheSetting() {
+        TraceAIAuto.resetForTest();
+        TraceAIAuto.start(Map.of("api_key", API, "secret_key", SECRET, "base_url", "http://collector.internal:4318"), null, Map.of("FI_ALLOW_INSECURE_HTTP", "0"));
+        assertFalse(TraceAIAuto.runtimeInstalled());
+        assertTrue(err.toString().contains("FI_ALLOW_INSECURE_HTTP"), err.toString());
+        for (String value : List.of(API, SECRET, "collector.internal")) assertFalse(err.toString().contains(value));
+    }
+
     @Test void numericAndTrailingDotLoopbackSpellingsAreOtherHostsInTheAgentToo() {
         for (String host : List.of("127.1", "0x7f.0.0.1", "2130706433", "0177.0.0.1", "127.0.0.1.")) {
             String base = "http://" + host + ":4318";
-            refused(config(base, Map.of(), Map.of()));
-            refused(config(base, Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "true")));
+            refused(config(base, Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "0")));
             boolean readAsHost = host.equals("2130706433") || host.equals("0177.0.0.1");
             if (readAsHost) {
                 assertDoesNotThrow(() -> config(base, Map.of("allow_insecure_http", "1"), Map.of()).checkKeyTransport(), host);
@@ -85,15 +94,17 @@ class KeyTransportAgentAmbientTest {
         }
     }
 
-    /** The environment variable is exactly "1"; the explicit option is a boolean true, or the string "1" or "true". */
-    @Test void theExplicitOptInAcceptsTrueOneAndTheStringTrueAndNothingElse() {
+    /** Only a value that says no refuses plaintext; true and 1 leave the warning out. The option in code comes before the environment. */
+    @Test void theSettingHidesTheWarningOrRefusesPlaintext() {
         String base = "http://collector.internal:4318";
-        for (Object accepted : List.of(Boolean.TRUE, "1", "true"))
-            assertDoesNotThrow(() -> config(base, Map.of("allow_insecure_http", accepted), Map.of()).checkKeyTransport(), String.valueOf(accepted));
-        for (Object rejected : List.of(Boolean.FALSE, "0", "false", "yes", "", "2"))
-            refused(config(base, Map.of("allow_insecure_http", rejected), Map.of()));
-        for (String value : List.of("true", "TRUE", "yes", "0", ""))
-            refused(config(base, Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", value)));
+        for (Object hides : List.of(Boolean.TRUE, "1", "true"))
+            assertDoesNotThrow(() -> config(base, Map.of("allow_insecure_http", hides), Map.of("FI_ALLOW_INSECURE_HTTP", "0")).checkKeyTransport(), String.valueOf(hides));
+        assertFalse(err.toString().contains("without encryption"));
+        for (Object refuses : List.of(Boolean.FALSE, "0", "false", "no", "off"))
+            refused(config(base, Map.of("allow_insecure_http", refuses), Map.of("FI_ALLOW_INSECURE_HTTP", "1")));
+        for (String value : List.of("", "2"))
+            assertDoesNotThrow(() -> config(base, Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", value)).checkKeyTransport(), value);
+        assertTrue(err.toString().contains("without encryption"));
     }
 
     @Test void controlTheSameStartupWithoutARefusalInstallsAnExporter() {

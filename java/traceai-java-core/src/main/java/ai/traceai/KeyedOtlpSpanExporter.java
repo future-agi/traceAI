@@ -10,8 +10,6 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -19,7 +17,7 @@ import java.util.Map;
 
 /**
  * OTLP/HTTP protobuf exporter for the FI key pair. The target was approved by {@link KeyTransport}, the
- * client never follows a redirect and, for plaintext, uses no proxy.
+ * client never follows a redirect.
  */
 final class KeyedOtlpSpanExporter implements SpanExporter {
     private static final Logger logger = LoggerFactory.getLogger(KeyedOtlpSpanExporter.class);
@@ -39,6 +37,7 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
         this.endpoint = target.endpoint("/tracer/v1/traces");
         this.waitLimit = waitLimit;
         this.client = KeyTransport.client(target, TIMEOUT, executor);
+        headers.put("Content-Type", "application/x-protobuf");
         headers.put("X-Api-Key", apiKey);
         headers.put("X-Secret-Key", secretKey);
         headers.put("fi-project-name", projectName);
@@ -46,21 +45,18 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
 
     @Override public CompletableResultCode export(Collection<SpanData> spans) {
         CompletableResultCode result = new CompletableResultCode();
-        // A failed batch is dropped: it is never retried, and never sent to a different target.
+        // A failed batch is dropped and never sent to a different target. KeyTransport.post sends it once more only when the
+        // collector closed a kept connection before any answer.
         if (!sends.begin()) { result.fail(); return result; }
         try {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             TraceRequestMarshaler.create(spans).writeBinaryTo(body);
-            HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(TIMEOUT)
-                .header("Content-Type", "application/x-protobuf").POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()));
-            headers.forEach(request::header);
-            client.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding()).whenComplete((response, failure) -> {
+            KeyTransport.post(client, executor, endpoint, TIMEOUT, headers, body.toByteArray()).whenComplete((status, failure) -> {
                 // The send ends before its result completes: a callback of the result may call shutdown() and must not wait for this send.
                 boolean ok = false;
                 try {
                     if (failure != null) logger.warn("TraceAI export failed");
                     else {
-                        int status = response.statusCode();
                         try { KeyTransport.checkStatus(status); ok = status >= 200 && status < 300; if (!ok) logger.warn("TraceAI export rejected (HTTP {})", status); }
                         catch (KeyTransport.Refused redirect) { logger.warn("TraceAI export refused a redirect"); }
                     }
