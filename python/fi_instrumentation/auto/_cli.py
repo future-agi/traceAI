@@ -55,24 +55,16 @@ def _destination(settings: AutoConfig) -> Tuple[str, dict]:
 _BARE_PYTHON_NAMES = frozenset({"python", "python.exe", "python3", "python3.exe"})
 
 
-def _resolve_program(name: str, env: dict) -> str:
-    """Resolve the program to launch, preferring the active venv interpreter for bare ``python``."""
-    has_sep = "/" in name or "\\" in name
-    if not has_sep and name.lower() in _BARE_PYTHON_NAMES:
-        venv = env.get("VIRTUAL_ENV")
-        if venv:
-            candidates = (
-                [Path(venv) / "Scripts" / "python.exe"]
-                if _WINDOWS
-                else [Path(venv) / "bin" / name, Path(venv) / "bin" / "python"]
-            )
-            for candidate in candidates:
-                if candidate.is_file():
-                    return str(candidate)
-        if sys.executable and (sys.prefix != sys.base_prefix or (Path(sys.prefix) / "pyvenv.cfg").is_file()):
-            if Path(sys.executable).is_file():
-                return sys.executable
-    return shutil.which(name, path=env.get("PATH")) or name
+def _venv_python(name: str, env: dict) -> Optional[str]:
+    """The interpreter of the active virtual environment, for a bare ``python`` that is not on PATH."""
+    venv = env.get("VIRTUAL_ENV")
+    if not venv or name.lower() not in _BARE_PYTHON_NAMES:
+        return None
+    folder = Path(venv) / ("Scripts" if _WINDOWS else "bin")
+    for candidate in ([folder / "python.exe"] if _WINDOWS else [folder / name, folder / "python"]):
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def _run(argv: Sequence[str]) -> int:
@@ -85,11 +77,15 @@ def _run(argv: Sequence[str]) -> int:
     paths = [str(SITECUSTOMIZE_DIR)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["FI_AUTO_INSTRUMENT"] = "true"
-    program = _resolve_program(argv[0], env)
+    # The program the shell would start for this name.
+    program, command = shutil.which(argv[0]), list(argv)
+    if program is None and (program := _venv_python(argv[0], env)):
+        command[0] = program  # Python finds its environment from the path it is started with.
+    program = program or argv[0]
     try:
         if _WINDOWS:
             return _wait_for([program, *argv[1:]], env)
-        os.execve(program, list(argv), env)
+        os.execve(program, command, env)
     except OSError as error:
         print(f"fi-instrument: cannot run {argv[0]}: {error}", file=sys.stderr)
         return 127

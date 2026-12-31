@@ -602,7 +602,8 @@ def test_sigterm_flushes_and_keeps_the_default_exit(tmp_path):
     assert [s["name"] for s in spans] == ["ChatCompletion"]
 
 
-def test_fi_instrument_prefers_active_venv_python_on_windows(tmp_path, monkeypatch):
+@pytest.mark.parametrize("on_path", [r"C:\Python312\python.exe", None])
+def test_fi_instrument_uses_the_python_on_path_then_the_active_venv_on_windows(tmp_path, monkeypatch, on_path):
     venv = tmp_path / ".venv"
     venv_python = venv / "Scripts" / "python.exe"
     venv_python.parent.mkdir(parents=True)
@@ -618,47 +619,64 @@ def test_fi_instrument_prefers_active_venv_python_on_windows(tmp_path, monkeypat
 
     monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
-    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: r"C:\Python312\python.exe")
+    monkeypatch.setattr(_cli.shutil, "which", lambda name: on_path)
     monkeypatch.setattr(_cli.subprocess, "Popen", FakePopen)
 
     assert _cli.main(["python", "-c", "import app"]) == 0
-    assert launched == [[str(venv_python), "-c", "import app"]]
+    assert launched == [[on_path or str(venv_python), "-c", "import app"]]
 
 
-def test_fi_instrument_falls_back_to_venv_sys_executable_without_virtual_env(tmp_path, monkeypatch):
-    venv = tmp_path / ".venv"
-    venv_python = venv / "Scripts" / "python.exe"
-    venv_python.parent.mkdir(parents=True)
-    venv_python.write_text("")
-    launched = []
+@pytest.fixture
+def launch(tmp_path):
+    """Run `fi-instrument python -c ...` with only the given folder on PATH."""
+    if os.name == "nt":
+        pytest.skip("the programs of this test are POSIX files")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    (tmp_path / "bin").mkdir()
 
-    class FakePopen:
-        def __init__(self, argv, env=None):
-            launched.append(list(argv))
+    def run(name="python", virtual_env=False):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FI_", "VIRTUAL_ENV"))}
+        env.update({"PATH": str(tmp_path / "bin"), "PYTHONPATH": str(PYTHON_ROOT)})
+        if virtual_env:
+            env["VIRTUAL_ENV"] = str(tmp_path / "venv")
+        command = [sys.executable, "-m", "fi_instrumentation.auto", name, "-c", "import sys; print(sys.prefix)"]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, cwd=tmp_path)
 
-        def wait(self):
-            return 0
-
-    monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
-    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
-    monkeypatch.setattr(_cli.sys, "executable", str(venv_python))
-    monkeypatch.setattr(_cli.sys, "prefix", str(venv))
-    monkeypatch.setattr(_cli.sys, "base_prefix", str(tmp_path / "system"))
-    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: r"C:\Python312\python.exe")
-    monkeypatch.setattr(_cli.subprocess, "Popen", FakePopen)
-
-    assert _cli.main(["python.exe", "app.py"]) == 0
-    assert launched == [[str(venv_python), "app.py"]]
+    return run
 
 
-def test_fi_instrument_keeps_explicit_python_path_and_other_programs(tmp_path, monkeypatch):
-    venv = tmp_path / ".venv"
-    venv_python = venv / "Scripts" / "python.exe"
-    venv_python.parent.mkdir(parents=True)
-    venv_python.write_text("")
-    monkeypatch.setattr(_cli, "_WINDOWS", True, raising=False)
-    monkeypatch.setattr(_cli.shutil, "which", lambda name, path=None: f"C:\\bin\\{name}")
+@pytest.mark.parametrize("virtual_env", [False, True])
+def test_fi_instrument_starts_the_python_the_shell_finds(tmp_path, launch, virtual_env):
+    python = tmp_path / "bin" / "python"
+    python.write_text("#!/bin/sh\necho the python on PATH\n")
+    python.chmod(0o755)
+    result = launch(virtual_env=virtual_env)
+    assert (result.returncode, result.stdout) == (0, "the python on PATH\n")
 
-    env = {"VIRTUAL_ENV": str(venv), "PATH": r"C:\bin"}
-    assert _cli._resolve_program(r"C:\custom\python.exe", env) == r"C:\bin\C:\custom\python.exe"
-    assert _cli._resolve_program("uvicorn", env) == r"C:\bin\uvicorn"
+
+@pytest.mark.parametrize("name", ["python", "python3"])
+def test_without_a_python_on_path_the_active_venv_is_used_with_its_packages(tmp_path, launch, name):
+    result = launch(name, virtual_env=True)
+    assert result.returncode == 0, result.stderr
+    assert os.path.realpath(result.stdout.strip()) == os.path.realpath(tmp_path / "venv")
+
+
+def test_without_any_python_the_error_says_so(launch):
+    # The environment that fi-instrument is installed in, a tool environment for example, is not the program's.
+    result = launch()
+    assert (result.returncode, result.stdout) == (127, "")
+    assert "fi-instrument: cannot run python:" in result.stderr
+
+
+def test_a_python_given_by_its_path_is_started(tmp_path, launch):
+    (tmp_path / "bin" / "python").write_text("not started")
+    result = launch(str(tmp_path / "venv" / "bin" / "python"))
+    assert result.returncode == 0, result.stderr
+    assert os.path.realpath(result.stdout.strip()) == os.path.realpath(tmp_path / "venv")
+
+
+def test_another_program_is_not_taken_from_the_venv(tmp_path, launch):
+    program = tmp_path / "venv" / "bin" / "server"
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    assert launch("server", virtual_env=True).returncode == 127
