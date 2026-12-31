@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, Optional
 
 from . import _server_address
+from ._writable import writable
 
 _PARAMETER_KEYS = ("gen_ai.request.parameters", "llm.invocation_parameters")
 _TOOL_KEYS = ("gen_ai.tool.definitions", "huggingface.tools")
@@ -106,20 +107,58 @@ def without_request_credentials(key: Optional[str], value: Any) -> Any:
 
 
 def as_json(value: Any, **kwargs: Any) -> str:
-    """``json.dumps(value)`` that writes an object JSON cannot hold as text, an SDK's model with these values hidden."""
-    models = False
+    """``json.dumps(value)`` that writes an object JSON cannot hold as text, an SDK's model with these values hidden.
 
-    def text(item: Any) -> str:
-        nonlocal models
-        models = models or _is_model(item)
-        return _as_text(item, _NO_NAMES, _DATA)
+    It does not raise: what ``json.dumps()`` refuses, such as a key that is not text, is written from a copy.
+    """
+    text = _Text()
+    try:
+        return _dumps(value, text, kwargs)
+    except Exception:  # noqa: BLE001 - see _writable
+        text.is_repeated = True
+    for options in (kwargs, {}):  # an encoder class of the caller can raise itself
+        for depth in _DEPTHS:
+            try:
+                copy = writable(
+                    value, text, depth, sort_keys=bool(options.get("sort_keys")), allow_nan=options.get("allow_nan", True)
+                )
+                return _dumps(copy, text, options)
+            except Exception:  # noqa: BLE001, PERF203 - the next depth, or the next options
+                continue
+    return json.dumps(f"<{type(value).__name__}>")
 
-    written = json.dumps(value, default=text, ensure_ascii=False, **kwargs)
-    if models:
+
+# How deep a copy is. The stack of the application can leave little room.
+_DEPTHS = (400, 100, 20)
+
+
+class _Text:
+    """Writes an object as text. When a value is written again, each object keeps the text it gave the first time."""
+
+    def __init__(self) -> None:
+        self.has_models = False
+        self.is_repeated = False
+        self._known: Dict[int, Any] = {}
+
+    def __call__(self, item: Any) -> str:
+        self.has_models = self.has_models or _is_model(item)
+        if self.is_repeated and id(item) in self._known:
+            return self._known[id(item)][1]
+        try:
+            text = _as_text(item, _NO_NAMES, _DATA)
+        except Exception:  # noqa: BLE001 - an object without a text must not cost the other values
+            text = f"<{type(item).__name__}>"
+        self._known[id(item)] = (item, text)  # with the object, so that its id stays its own
+        return text
+
+
+def _dumps(value: Any, text: _Text, options: Dict[str, Any]) -> str:
+    written = json.dumps(value, default=text, ensure_ascii=False, **options)
+    if text.has_models:
         # json.dumps() does not say in which field an object is, and a model can be one of _CONNECTIONS.
         named = _with_connections_as_text(value, _DATA, 0)
         if named is not value:
-            return json.dumps(named, default=text, ensure_ascii=False, **kwargs)
+            return json.dumps(named, default=text, ensure_ascii=False, **options)
     return written
 
 
