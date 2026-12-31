@@ -389,6 +389,49 @@ test("missing terminal response stays incomplete and returns within the hook bud
   assert.equal((await core.readJson(f.stateFile)).pending, false);
 });
 
+test("a turn that needs more than the hook's time for content still sends every step, its usage and itself", async (t) => {
+  const f = await fixture(t);
+  await f.hook("UserPromptSubmit");
+  const steps = 30;
+  f.add([
+    simpleRows()[0],
+    ...Array.from({ length: steps }, (_, i) => [
+      row(2 + 2 * i, "assistant", [{ type: "toolRequest", id: "call-" + i, toolCall: {
+        status: "success", value: { name: "write", arguments: { path: `file-${i}` } },
+      } }], inference),
+      row(3 + 2 * i, "user", [{ type: "toolResponse", id: "call-" + i, toolResult: {
+        status: "success", value: { content: [{ type: "text", text: `result-${i}` }] },
+      } }]),
+    ]).flat(),
+    row(2 + 2 * steps, "assistant", [{ type: "text", text: "completed" }], inference),
+  ]);
+  await f.hook("Stop");
+  // The clock jumps to the end of the time for content once the first request has arrived.
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + (f.received.length ? 7000 : 0));
+  await f.hook("SessionEnd");
+  t.mock.restoreAll();
+  const spans = f.spans();
+  const root = spans.find((s) => !s.parentSpanId);
+  const children = spans.filter((s) => s.parentSpanId).map(attrs);
+  assert.equal(children.length, 2 * steps + 1);
+  assert.equal(attrs(root)["fi.agent.outcome"], "success");
+  assert.equal(attrs(root)["fi.agent.gap"], "CONTENT_TIME_LIMIT");
+  assert.equal(attrs(root)["input.value"], "request");
+  assert.equal(attrs(root)["output.value"], "completed");
+  const late = children.filter((a) => a["fi.agent.gap"] === "CONTENT_TIME_LIMIT");
+  assert.ok(late.length > 0 && late.length < children.length);
+  for (const a of children)
+    assert.equal("output.value" in a, !late.includes(a));
+  assert.equal(
+    children.reduce((n, a) => n + (a["gen_ai.usage.input_tokens"] || 0), 0),
+    8 * (steps + 1),
+  );
+  const status = await core.readJson(core.deliveryStatePath(f.config));
+  assert.equal(status.dropped, 0);
+  assert.equal(status.lastError, "CONTENT_TIME_LIMIT");
+});
+
 test("a disable during terminal persistence wait prevents export", async (t) => {
   const f = await fixture(t);
   await f.hook("UserPromptSubmit");

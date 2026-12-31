@@ -20,6 +20,7 @@ import { collectionEnabled } from "@traceai/agent-core/control";
 import { EVENTS, nativeConflict } from "./paths.js";
 import { registeredFor } from "./registration.js";
 import {
+  CONTENT_TIME_LIMIT,
   exportTurn,
   hasTerminalResponse,
   messageIndex,
@@ -35,6 +36,8 @@ import {
 const STATE_LIMIT = 1024 * 1024;
 // Leave time for export inside the bundled hook's eight-second capture budget.
 const TERMINAL_WAIT_MS = 6500;
+// Content is read until here; the rest of the eight seconds sends what is left without it.
+const CONTENT_BUDGET_MS = 7000;
 // Only called while holding this session's recoverable .hook-lock. Keep one
 // lease per state write; legacy O_EXCL .lock claims are intentionally inert.
 const saveState = (file: string, state: SessionState) =>
@@ -78,7 +81,19 @@ async function diagnostic(c: ResolvedConfig, code: string) {
     }),
   ).catch(() => {});
 }
+async function send(
+  config: ResolvedConfig,
+  session: string,
+  state: SessionState,
+  rows: Row[],
+  started: number,
+) {
+  const contentDeadline = started + CONTENT_BUDGET_MS;
+  if (await exportTurn(config, session, { ...state, contentDeadline }, rows))
+    await diagnostic(config, CONTENT_TIME_LIMIT);
+}
 export async function handleHook(event: Hook): Promise<void> {
+  const started = Date.now();
   if (
     !event ||
     typeof event !== "object" ||
@@ -219,7 +234,7 @@ export async function handleHook(event: Hook): Promise<void> {
       // Commit the new boundary before delivery; ambiguous delivery is never retried.
       await saveState(file, state);
       if (previous?.pending)
-        await exportTurn(config, event.session_id, previous, previousRows);
+        await send(config, event.session_id, previous, previousRows, started);
       return;
     }
     if (!state?.pending) return;
@@ -312,7 +327,7 @@ export async function handleHook(event: Hook): Promise<void> {
         state.policy !== policy(config)
       )
         return;
-      await exportTurn(config, event.session_id, state, rows);
+      await send(config, event.session_id, state, rows, started);
     }
   } catch (e) {
     const message =
