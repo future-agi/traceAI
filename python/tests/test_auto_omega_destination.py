@@ -1,6 +1,7 @@
 """Unit and loopback delivery tests for the opt-in Omega OTLP destination preset."""
 
 import json
+import logging
 import signal
 import threading
 from decimal import Decimal
@@ -99,18 +100,22 @@ def test_omega_config_precedence_masking_and_cwd_file_guard(tmp_path, monkeypatc
     assert guarded.export_off is not None
 
 
-@pytest.mark.parametrize("variables, toml", [
-    ({"TRACEAI_DESTINATION": "staging"}, ""), ({"FI_DESTINATION": "eu"}, ""), ({}, 'destination = "eu"\n'),
+@pytest.mark.parametrize("variables, toml, level", [
+    # The variable alone may be another tool's.
+    ({"TRACEAI_DESTINATION": "staging"}, "", logging.DEBUG), ({"FI_DESTINATION": "eu"}, "", logging.DEBUG),
+    ({"FI_DESTINATION": "omgea", "OMEGA_OTLP_TOKEN": "token"}, "", logging.WARNING),
+    ({}, 'destination = "eu"\n', logging.WARNING),
 ])
-def test_unknown_destination_is_ignored_with_one_warning(tmp_path, caplog, variables, toml):
+def test_unknown_destination_is_ignored_with_one_message(tmp_path, caplog, variables, toml, level):
     cfg = tmp_path / "futureagi.toml"
     cfg.write_text(toml)
-    settings = resolve(environ={"FI_API_KEY": "key", "FI_SECRET_KEY": "secret", **variables}, config_file=str(cfg))
+    with caplog.at_level(logging.DEBUG, logger="fi_instrumentation.auto"):
+        settings = resolve(environ={"FI_API_KEY": "key", "FI_SECRET_KEY": "secret", **variables}, config_file=str(cfg))
     assert settings.destination == "futureagi"
     assert settings.has_credentials is True
-    assert [record.getMessage() for record in caplog.records if "destination" in record.getMessage()] == [
-        f"traceAI: ignoring an unknown destination ({'file ' + str(cfg) if toml else 'env ' + next(iter(variables))}); "
-        "expected futureagi or omega. Traces go to Future AGI."
+    assert [(record.levelno, record.getMessage()) for record in caplog.records if "destination" in record.getMessage()] == [
+        (level, f"traceAI: ignoring an unknown destination ({'file ' + str(cfg) if toml else 'env ' + next(iter(variables))}); "
+                "expected futureagi or omega. Traces go to Future AGI.")
     ]
 
 

@@ -1476,13 +1476,6 @@ def init(
     if hasattr(provider, "force_flush"):
         _flush_on_sigterm(provider)
     auto_instrument(tracer_provider=provider, config=settings.trace_config, settings=settings, lazy=lazy)
-    if settings.destination == "omega" and settings.has_omega_destination and "span_exporter" not in register_kwargs:
-        from fi_instrumentation.auto._omega import validate_omega_endpoint
-        logger.info("traceAI: trace export endpoint: %s", validate_omega_endpoint(settings.omega_endpoint or ""))
-    elif settings.destination == "futureagi" and settings.has_credentials and "span_exporter" not in register_kwargs:
-        from fi_instrumentation.otel import _normalized_endpoint as _norm_ep
-        _, _resolved_ep = _norm_ep((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
-        logger.info("traceAI: trace export endpoint: %s", _resolved_ep)
     if settings.debug:
         logger.warning("%s", format_report())
     return provider
