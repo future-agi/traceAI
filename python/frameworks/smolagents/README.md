@@ -103,11 +103,15 @@ and every `AgentAudio` are never read.
 
 Attachments are off unless the provider's attachment manager is enabled
 (`fi_instrumentation.register(..., attachment_config=AttachmentConfig(enabled=True))`
-or `traceai.init(attachment_config=...)`). Tool media is tool output and
+or `traceai.init(attachment_config=...)`). An image that a tool returns is tool output and
 potential model input, so every input and output hide flag
 (`hide_inputs`, `hide_outputs` and their message/text variants),
-`hide_input_images` for images, and `pii_redaction` deny the upload; they
-cannot be relaxed by the server or the core. Only typed inline bytes are
+`hide_input_images` and `pii_redaction` deny the upload. An image that is
+handed to a model is input: the output flags do not deny it, the others do.
+They cannot be relaxed by the server or the core. Uploads follow the
+`trace_config=` of the call that gets `attachment_config=`, and the
+`FI_HIDE_*` and `FI_PII_REDACTION` variables: give `register()` the same
+`trace_config` that you give `init()`. Only typed inline bytes are
 read, and only after the manager admitted them; URLs, file IDs, resource URIs
 and local paths are never fetched or opened. Call the manager's `flush()`
 before a short process exits. Upload completion means "transferred for
