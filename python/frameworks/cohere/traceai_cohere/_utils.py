@@ -1,10 +1,16 @@
 import logging
+from datetime import date
+from decimal import Decimal
+from enum import Enum
+from pathlib import PurePath
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+from uuid import UUID
 
 from fi_instrumentation import safe_json_dumps
 from fi_instrumentation.fi_types import MessageAttributes, ToolCallAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
+from pydantic import BaseModel
 
 from traceai_cohere._with_span import _WithSpan
 
@@ -25,6 +31,80 @@ def _to_dict(obj: Any) -> Dict[str, Any]:
     if hasattr(obj, "__dict__"):
         return obj.__dict__
     return {"value": str(obj)}
+
+
+def _text(obj: Any, inside: bool = False) -> str:
+    """The text an object has for itself. ``inside`` a model Python writes an object with ``repr()``."""
+    try:
+        return repr(obj) if inside else str(obj)
+    except Exception:  # noqa: BLE001 - an object without a text must not cost the other values
+        return f"<{type(obj).__name__}>"
+
+
+def _has_own_text(model: BaseModel) -> bool:
+    """Whether the application's class says how the model is written."""
+    for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
+        owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
+        if owner is not None and not owner.__module__.startswith(("pydantic", "cohere.")):
+            return True
+    return False
+
+
+def _model_value(value: Any) -> Any:
+    """A value of a pydantic model: models, dicts and lists as JSON, any other object with its text."""
+    if value is None or isinstance(value, (str, int, float, date, Decimal, Enum, PurePath, UUID)):
+        return value
+    if isinstance(value, BaseModel) and not _has_own_text(value):
+        # Without the fields that the model leaves out of its text or its JSON.
+        described = {**type(value).model_fields, **type(value).model_computed_fields}
+        fields = {
+            name: _model_value(getattr(value, name, None))
+            for name, field in described.items()
+            if getattr(field, "exclude", None) is not True and field.repr is not False
+        }
+        return {**fields, **{name: _model_value(extra) for name, extra in (value.model_extra or {}).items()}}
+    if isinstance(value, dict):
+        return {key: _model_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_model_value(item) for item in value]
+    return _text(value, inside=True)
+
+
+def _request_value(obj: Any) -> Any:
+    """A value of the request: a dict as it is, a pydantic model as a dict, any other object as its text."""
+    if obj is None:
+        return {}
+    if isinstance(obj, (dict, str)):
+        return obj
+    if isinstance(obj, BaseModel) and not _has_own_text(obj):
+        try:
+            return _model_value(obj)
+        except RecursionError:
+            pass
+    return _text(obj)
+
+
+def _request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
+    """Like ``_request_value``; of another object that has them, only the fields ``names`` of the Cohere API."""
+    value = _request_value(obj)
+    if isinstance(value, dict):
+        return value
+    fields = {}
+    try:
+        for name in names:
+            field = obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+            if field is not None:
+                fields[name] = field
+    except Exception:  # noqa: BLE001 - an attribute of the application must not cost the other values
+        pass
+    return fields or value
+
+
+_MESSAGE_FIELDS = ("role", "content", "message", "tool_calls", "tool_call_id", "tool_plan", "citations")
+_TOOL_CALL_FIELDS = ("id", "type", "function", "name", "parameters")
+_FUNCTION_FIELDS = ("name", "arguments")
+_BLOCK_FIELDS = ("type", "text", "thinking", "image_url", "document")
+_IMAGE_FIELDS = ("url", "detail")
 
 
 # Response-side fields that may be recorded while input settings are on. The request echoes (chat_history,
@@ -129,7 +209,9 @@ def _message_attributes(
     message: Any, prefix: str
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """Use canonical keys so the core masks message content and tool arguments."""
-    message = _to_dict(message)
+    message = _request_fields(message, _MESSAGE_FIELDS)
+    if not isinstance(message, dict):
+        message = {}
     yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", message.get("role") or ""
     content = message.get("content", message.get("message"))
     if content is not None:
@@ -142,8 +224,12 @@ def _message_attributes(
             message["tool_call_id"],
         )
     for index, item in enumerate(message.get("tool_calls") or []):
-        tool = _to_dict(item)
-        function = tool.get("function") or {}
+        tool = _request_fields(item, _TOOL_CALL_FIELDS)
+        if not isinstance(tool, dict):
+            tool = {}
+        function = _request_fields(tool.get("function"), _FUNCTION_FIELDS)
+        if not isinstance(function, dict):
+            function = {}
         key = f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}"
         if tool.get("id"):
             yield f"{key}.{ToolCallAttributes.TOOL_CALL_ID}", tool["id"]
