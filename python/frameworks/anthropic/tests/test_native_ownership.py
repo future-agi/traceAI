@@ -176,6 +176,8 @@ OPERATIONS = [
     ("create", True),
     ("raw_stream", False),
     ("raw_stream", True),
+    ("helper_stream", False),
+    ("helper_stream", True),
     ("count_tokens", False),
 ]
 
@@ -249,16 +251,6 @@ def test_disabled_native_tracing_keeps_the_instrumentor(
     else:
         call(operation, asynchronous, open_telemetry=False)
     assert scopes(fi_exporter) == [FI_SCOPE]
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_helper_stream_is_traced_once_by_the_sdk(providers, instrument, asynchronous):
-    # messages.stream() does not go through Messages.create, so the instrumentor
-    # never wraps it and the SDK's span is the only one; the client is not changed.
-    fi, fi_exporter, _, _ = providers
-    instrument(tracer_provider=fi)
-    call("helper_stream", asynchronous, open_telemetry={"tracer_provider": fi})
-    assert scopes(fi_exporter) == [NATIVE_SCOPE]
 
 
 def test_sampling_out_the_instrumentor_span_does_not_bring_back_the_native_span(instrument):
@@ -551,6 +543,8 @@ WRAPPED_METHODS = {
     ("create", True): ("AsyncMessages", "create"),
     ("raw_stream", False): ("Messages", "create"),
     ("raw_stream", True): ("AsyncMessages", "create"),
+    ("helper_stream", False): ("Messages", "stream"),
+    ("helper_stream", True): ("AsyncMessages", "stream"),
     ("count_tokens", False): ("Messages", "count_tokens"),
 }
 
