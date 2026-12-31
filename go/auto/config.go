@@ -2,6 +2,7 @@ package auto
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -141,7 +142,7 @@ func readConfigWithOverrides(ignore map[string]bool, overrides ...func(*Config))
 	if apiKey == "" && secretKey == "" {
 		apiKey, secretKey = credentialPair("config file", values["API_KEY"], values["SECRET_KEY"])
 	}
-	c := Config{APIKey: apiKey, SecretKey: secretKey, BaseURL: get("BASE_URL", "https://api.futureagi.com"), ProjectName: get("PROJECT_NAME", service), ProjectType: get("PROJECT_TYPE", "observe"), ProjectVersionName: get("PROJECT_VERSION_NAME", "DEFAULT_PROJECT_VERSION_NAME"), ProjectVersionID: get("PROJECT_VERSION_ID", ""), ServiceName: otelServiceName(), SampleRate: 1, WireCapture: boolValue(get("WIRE_CAPTURE", "true")), WireMaxBodyBytes: 4194304, Debug: boolValue(get("AUTO_DEBUG", "false")), Disabled: boolValue(os.Getenv("OTEL_SDK_DISABLED")), ConfigFile: path, Instrumentations: splitList(get("INSTRUMENTATIONS", "")), DisabledInstrumentations: splitList(get("DISABLED_INSTRUMENTATIONS", ""))}
+	c := Config{APIKey: apiKey, SecretKey: secretKey, BaseURL: cmp.Or(tracesURL(), get("BASE_URL", "https://api.futureagi.com")), ProjectName: get("PROJECT_NAME", service), ProjectType: get("PROJECT_TYPE", "observe"), ProjectVersionName: get("PROJECT_VERSION_NAME", "DEFAULT_PROJECT_VERSION_NAME"), ProjectVersionID: get("PROJECT_VERSION_ID", ""), ServiceName: otelServiceName(), SampleRate: 1, WireCapture: boolValue(get("WIRE_CAPTURE", "true")), WireMaxBodyBytes: 4194304, Debug: boolValue(get("AUTO_DEBUG", "false")), Disabled: boolValue(os.Getenv("OTEL_SDK_DISABLED")), ConfigFile: path, Instrumentations: splitList(get("INSTRUMENTATIONS", "")), DisabledInstrumentations: splitList(get("DISABLED_INSTRUMENTATIONS", ""))}
 	_, envSampleRate := os.LookupEnv("FI_SAMPLE_RATE")
 	_, fileSampleRate := values["SAMPLE_RATE"]
 	c.sampleRateSet = envSampleRate || fileSampleRate
@@ -185,6 +186,15 @@ func readConfigWithOverrides(ignore map[string]bool, overrides ...func(*Config))
 	// Upstream's kill switch cannot be overridden by an agent option.
 	c.Disabled = c.Disabled || boolValue(os.Getenv("OTEL_SDK_DISABLED"))
 	return c, nil
+}
+
+// tracesURL is the base URL in FI_TRACES_URL, which names the trace collector
+// when its address is not FI_BASE_URL, as on self-hosted Docker installs. The
+// variable may hold the full address with the traces path. A blank value counts
+// as not set.
+func tracesURL() string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("FI_TRACES_URL")), "/")
+	return strings.TrimRight(strings.TrimSuffix(base, "/tracer/v1/traces"), "/")
 }
 
 // A source either contributes both FI credentials or contributes neither. Never
