@@ -664,6 +664,26 @@ def _is_written_by_its_class(value: Any) -> bool:
     return str(module).partition(".")[0] not in _STANDARD_LIBRARY | _LIBRARIES
 
 
+def _key_name(key: Any) -> str:
+    """The name of a key that JSON cannot hold: one plain value as its text, any other key as its type.
+
+    The values in a tuple or an object have no names, so nothing says whether they can be recorded.
+    """
+    kind = type(key)
+    if _is_a(key, Enum) and type(key._name_) is str:
+        return f"{kind.__name__}.{key._name_}"
+    return _text(key) if _is_a(key, bytes, *_VALUE_TYPES) else f"<{kind.__name__}>"
+
+
+def _unused(name: Any, entries: Dict[Any, Any], numbers: Dict[Any, int]) -> Any:
+    """``name``, with a number when it is in ``entries``: two keys can have the same name, and both entries stay."""
+    free = name
+    while free in entries:
+        numbers[name] = numbers.get(name, 1) + 1
+        free = f"{name} {numbers[name]}"
+    return free
+
+
 def _model_fields(model: BaseModel) -> Dict[str, Any]:
     """The fields that a model of the SDK holds, without those that it leaves out of its JSON."""
     held = vars(model)
@@ -714,13 +734,13 @@ def _to_jsonable(
                 obj = obj.to_dict()
         if _is_a(obj, dict):
             entries: Dict[Any, Any] = {}
+            numbers: Dict[Any, int] = {}
             for k, v in list(obj.items()):
-                if _inside and _is_written_by_its_class(k):
+                if _inside and _is_a(k, str, int, float, *_VALUE_TYPES) and _is_written_by_its_class(k):
                     key = _text(k, True)
-                elif k is None or _is_a(k, str, int, float):
-                    key = k
                 else:
-                    key = _text(k, not _is_a(k, *_VALUE_TYPES))
+                    is_json = k is None or _is_a(k, str, int, float)
+                    key = _unused(k if is_json else _key_name(k), entries, numbers)
                 entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
             return entries
         if _is_a(obj, list, tuple):

@@ -3,8 +3,11 @@
 import json
 import sys
 from contextlib import suppress
+from dataclasses import dataclass
+from datetime import date
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, NamedTuple
 
 import anthropic
 import pytest
@@ -204,6 +207,49 @@ def test_a_value_that_cannot_be_read_costs_no_other_value(call):
     metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
     assert (metadata["first"], metadata["changing"], metadata["last"]) == (1, "<Changing>", 2)
     assert metadata["gone"].startswith("<")
+
+
+class Color(Enum):
+    RED = "red"
+
+
+@dataclass(frozen=True)
+class Pair:
+    code: str = "synthetic-value"
+
+
+class Point(NamedTuple):
+    code: str = "synthetic-value"
+
+    def __repr__(self):
+        return f"at {self.code}"
+
+
+@pytest.mark.parametrize("key,name", [
+    ((None, ("api_key", "synthetic-value")), "<tuple>"), (frozenset({"synthetic-value"}), "<frozenset>"),
+    (Pair(), "<Pair>"), (Point(), "<Point>"), (date(2026, 1, 2), "2026-01-02"), (Color.RED, "Color.RED"), (b"ab", "b'ab'"),
+])
+def test_a_key_that_is_not_text(call, key, name):
+    value = {key: {"n": 1}, "last": 2}
+    attributes = call(
+        metadata={"store": value, "block": block_with(store=value)},
+        tools=[{"name": "f", "input_schema": {"type": "object", "default": value}}],
+        messages=[
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "f", "input": value}]},
+        ],
+    )
+    recorded = {name: {"n": 1}, "last": 2}
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata["store"] == metadata["block"]["input"]["store"] == recorded
+    assert json.loads(attributes["gen_ai.tool.definitions"])[0]["input_schema"]["default"] == recorded
+    assert "synthetic-value" not in str(dict(attributes))
+
+
+def test_keys_with_the_same_name_keep_their_entries(call):
+    attributes = call(metadata={"store": {("a", 1): 1, ("b",): 2, "b": 3}})
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata == {"store": {"<tuple>": 1, "<tuple> 2": 2, "b": 3}}
 
 
 def test_ordinary_values_stay_json(call):
