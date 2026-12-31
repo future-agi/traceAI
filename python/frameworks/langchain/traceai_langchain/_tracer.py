@@ -1246,12 +1246,14 @@ def _text(obj: Any, inside: bool = False) -> str:
         return f"<{type(obj).__name__}>"
 
 
-_LIBRARIES = frozenset({"pydantic", "pydantic_core", "langchain", "langchain_core", "langchain_classic", "langgraph"})
+_STANDARD_LIBRARY = frozenset({"builtins", "collections", "datetime", "decimal", "enum", "pathlib", "uuid"})
+_PYDANTIC = frozenset({"pydantic", "pydantic_core"})
+_LANGCHAIN = frozenset({"langchain", "langchain_core", "langchain_classic", "langgraph"})
 
 
-def _is_library(module: Any) -> bool:
-    """Whether a class is LangChain's or pydantic's own. ``langchain_tools`` can be a module of the application."""
-    return str(module).partition(".")[0] in _LIBRARIES
+def _package(module: Any) -> str:
+    """The package of a module. ``langchain_tools`` is not LangChain, it can be a module of the application."""
+    return str(module).partition(".")[0]
 
 
 def _has_own_text(model: PydanticBaseModel) -> bool:
@@ -1260,23 +1262,32 @@ def _has_own_text(model: PydanticBaseModel) -> bool:
     A tool, model or retriever of the application is one: LangChain writes it without the fields that have their
     default value.
     """
-    if isinstance(model, Serializable) and not _is_library(type(model).__module__):
+    if isinstance(model, Serializable) and _package(type(model).__module__) not in _PYDANTIC | _LANGCHAIN:
         return True
     for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
         owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
-        if owner is not None and not _is_library(owner.__module__):
+        if owner is not None and _package(owner.__module__) not in _PYDANTIC | _LANGCHAIN:
             return True
     return False
 
 
-def _is_written_by_its_class(container: Any) -> bool:
-    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
-    kind = type(container)
-    if kind in (dict, list, tuple):
-        return False
-    owner = next((cls for cls in kind.__mro__ if "__repr__" in vars(cls)), object)
+def _is_written_by_its_class(value: Any) -> bool:
+    """Whether a text, a number or a container is of a class with its own text, such as the URL of a database."""
+    owner = next((cls for cls in type(value).__mro__ if "__repr__" in vars(cls)), object)
     module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
-    return module not in ("builtins", "collections") and not _is_library(module)
+    return _package(module) not in _STANDARD_LIBRARY | _PYDANTIC | _LANGCHAIN
+
+
+def _hides_its_value(value: Any) -> bool:
+    """Whether a text or number class writes itself without its value, such as ``CardNumber('***')``.
+
+    Other classes with their own text, such as the numbers of numpy, stay the value.
+    """
+    if not _is_a(value, str, int, float, *_VALUE_TYPES) or not _is_written_by_its_class(value):
+        return False
+    base = next((kind for kind in (str, int, float) if _is_a(value, kind)), None)
+    plain = base.__repr__(value).strip("'\"") if base else _text(value)
+    return plain not in _text(value, True)
 
 
 def _to_jsonable(
@@ -1286,6 +1297,8 @@ def _to_jsonable(
 
     An object of the application is recorded with its text.
     """
+    if _inside and (_hides_its_value(obj) or _is_a(obj, dict, list, tuple) and _is_written_by_its_class(obj)):
+        return _text(obj, True)
     if obj is None or _is_a(obj, int, str):
         return obj
     if _is_a(obj, bytes, bytearray, memoryview):
@@ -1313,12 +1326,15 @@ def _to_jsonable(
             if (doc_id := getattr(obj, "id", None)) is not None:
                 doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen, True)
             return doc
-        if _inside and _is_a(obj, dict, list, tuple) and _is_written_by_its_class(obj):
-            return _text(obj, True)
         if _is_a(obj, dict):
             entries: Dict[Any, Any] = {}
             for k, v in list(obj.items()):
-                key = k if k is None or _is_a(k, str, int, float) else _text(k, not _is_a(k, *_VALUE_TYPES))
+                if _inside and _hides_its_value(k):
+                    key = _text(k, True)
+                elif k is None or _is_a(k, str, int, float):
+                    key = k
+                else:
+                    key = _text(k, not _is_a(k, *_VALUE_TYPES))
                 entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
             return entries
         if _is_a(obj, list, tuple):
@@ -1352,7 +1368,7 @@ def _to_jsonable(
                         pass
             return out
         # The types of pydantic fields, such as a URL or a secret, write their value with str().
-        return _text(obj, _inside and type(obj).__module__.partition(".")[0] not in ("pydantic", "pydantic_core"))
+        return _text(obj, _inside and _package(type(obj).__module__) not in _PYDANTIC)
     except Exception:  # noqa: BLE001 - for example a dict that another thread changes
         return f"<{type(obj).__name__}>"
     finally:

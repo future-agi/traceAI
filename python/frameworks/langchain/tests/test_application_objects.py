@@ -2,11 +2,13 @@
 
 import dataclasses
 import json
+import sys
 import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime, time
 from enum import Enum
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -20,6 +22,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import BaseModel, HttpUrl, SecretStr
 
 from traceai_langchain import LangChainInstrumentor
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+
+from harness.application_values import SHORTENED, Payment, assert_not_recorded  # noqa: E402
 
 
 @dataclasses.dataclass(eq=False)
@@ -357,6 +363,44 @@ def test_a_tuple_or_dict_class_with_its_own_text(exported):
     attributes = json.loads(exported("step")["input.value"])
     assert attributes["holder"] == {"item": recorded}
     assert attributes["message"]["additional_kwargs"] == {"values": recorded}
+
+
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_that_shortens_itself(exported, item, inside, value):
+    given = {
+        "payment": Payment(item=item), "nested": Payment(item=[{"number": item}]), "keys": Payment(item={item: 1}),
+        "message": HumanMessage("hello", additional_kwargs={"item": item}),
+        "document": Document(page_content="text", metadata={"item": item}),
+    }
+    step(lambda value: value).invoke(given, config={"metadata": {"payment": Payment(item=item)}})
+    attributes = exported("step")
+    assert_not_recorded(attributes, value)
+    recorded = json.loads(attributes["input.value"])
+    assert recorded == json.loads(attributes["output.value"])
+    assert recorded["payment"] == {"amount": 5, "item": inside}
+    assert recorded["nested"]["item"] == [{"number": inside}]
+    assert recorded["keys"]["item"] == {inside: 1}
+    assert recorded["message"]["additional_kwargs"] == recorded["document"]["metadata"] == {"item": inside}
+
+
+class Score(float):
+    """A number that is written with its class, as the ones of numpy."""
+
+    def __repr__(self):
+        return f"Score({super().__repr__()})"
+
+
+class Markup(str):
+    def __repr__(self):
+        return f"Markup({super().__repr__()})"
+
+
+def test_a_text_or_number_class_that_shows_its_value_stays_a_value(exported):
+    text = Markup("it's\na \"text\"")
+    values = {"score": Score(0.87), "text": text, "empty": Markup("")}
+    step().invoke({"document": Document(page_content="text", metadata=values), "holder": Holder(item=values)})
+    recorded = json.loads(exported("step")["input.value"])
+    assert recorded["document"]["metadata"] == recorded["holder"]["item"] == {"score": 0.87, "text": str(text), "empty": ""}
 
 
 def test_the_types_of_pydantic_fields_in_a_model(exported):
