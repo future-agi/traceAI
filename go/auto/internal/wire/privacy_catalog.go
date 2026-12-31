@@ -813,9 +813,7 @@ func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mas
 	return privacyValueWithMasker(value, path, siblings, mask, registered...)
 }
 func privacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any {
-	budget := newPrivacyBudget()
-	budget.mask, budget.registered = mask, registered
-	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
+	return IndexKnownValues(registered).Value(value, path, siblings, mask, nil)
 }
 
 // MediaRisk describes an attribute object whose MIME/type context may be
@@ -853,11 +851,7 @@ func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mas
 	return privacyValueFailClosed(value, path, siblings, mask, risk, registered...)
 }
 func privacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any {
-	budget := newPrivacyBudget()
-	budget.mask, budget.registered = mask, registered
-	budget.degraded = true
-	budget.risk = risk
-	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
+	return IndexKnownValues(registered).Value(value, path, siblings, mask, &risk)
 }
 
 // atRisk reports a path inside a scope whose MIME/type context may be lost.

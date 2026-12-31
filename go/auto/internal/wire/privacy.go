@@ -43,7 +43,7 @@ type privacyBudget struct {
 	emitNodes    int // separate traversal of the already-walked final tree
 	takeEmitText func(int) bool
 	mask         func(string) string
-	registered   []string // admitted values of mask, for mapping an already-masked piece
+	registered   *KnownValues // the values of mask, for mapping an already-masked piece
 	// degraded is the fail-closed media mode (see PrivacyValueFailClosed): a
 	// limit or fallback may have separated MIME/type context from its payload.
 	degraded bool
@@ -195,7 +195,7 @@ func privacyStringToken(raw string, cut bool) (token string, ok bool) {
 func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int) string {
 	registered := budget.registered
 	if registered == nil {
-		registered = orderedSecrets(secrets)
+		registered = IndexKnownValues(orderedSecrets(secrets))
 	}
 	var writes []sourceEdit
 	for i := 0; i < len(s); i++ {
@@ -281,8 +281,8 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 
 // wholeSecrets widens each write on s that holds only a part of a registered secret, in its raw or an escaped spelling, to the
 // whole secret.
-func (b *privacyBudget) wholeSecrets(s string, writes []sourceEdit, registered []string) []sourceEdit {
-	if len(writes) == 0 || len(registered) == 0 {
+func (b *privacyBudget) wholeSecrets(s string, writes []sourceEdit, registered *KnownValues) []sourceEdit {
+	if len(writes) == 0 || registered.empty() {
 		return writes
 	}
 	var view *spellingView

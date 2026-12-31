@@ -27,6 +27,14 @@ type secretRegistry struct {
 type secretSnapshot struct {
 	values  []string // Longest first; immutable after publication.
 	matcher *strings.Replacer
+	indexed sync.Once
+	index   *wire.KnownValues
+}
+
+// known is the index of the values, built at its first use, outside the registry's lock.
+func (s *secretSnapshot) known() *wire.KnownValues {
+	s.indexed.Do(func() { s.index = wire.IndexKnownValues(s.values) })
+	return s.index
 }
 
 // RegisterSecret marks an additional credential for export-time redaction in
