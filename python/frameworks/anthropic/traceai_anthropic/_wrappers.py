@@ -48,6 +48,7 @@ from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
 from traceai_anthropic._utils import _finish_request_error
 from traceai_anthropic._with_span import _WithSpan
+from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     from anthropic.types import Usage
@@ -110,18 +111,7 @@ class _WithTracer(ABC):
     def _start_messages_media_span(self, span_name: str, arguments: Mapping[str, Any]) -> Iterator[_WithSpan]:
         """Messages span with attachment capture: content attributes are set after capture,
         from a telemetry-only copy whose admitted media blocks are fi-attachment URIs."""
-        with self._start_as_current_span(
-            span_name=span_name,
-            attributes=dict(
-                chain(
-                    get_attributes_from_context(),
-                    _get_llm_model_name_from_input(arguments),
-                    _get_llm_provider(),
-                    _get_llm_system(),
-                    _get_llm_span_kind(),
-                )
-            ),
-        ) as span:
+        with self._start_as_current_span(span_name=span_name, attributes=_basic_attributes(arguments)) as span:
             telemetry = arguments
             try:
                 from traceai_anthropic._attachments import (
@@ -139,6 +129,21 @@ class _WithTracer(ABC):
                 span.set_attributes(_content_attributes(telemetry, config=self._config))
             except Exception:
                 logger.warning("Failed to set input attributes")
+            yield span
+
+    @contextmanager
+    def _start_message_span(self, span_name: str, arguments: Mapping[str, Any]) -> Iterator[_WithSpan]:
+        """Messages span with the request's attributes, with or without attachment capture."""
+        if self._attachments is not None:
+            with self._start_messages_media_span(span_name, arguments) as span:
+                yield span
+            return
+        attributes = _basic_attributes(arguments)
+        try:
+            attributes.update(_content_attributes(arguments, config=self._config))
+        except Exception:
+            logger.warning("Failed to set input attributes")
+        with self._start_as_current_span(span_name=span_name, attributes=attributes) as span:
             yield span
 
     def _without_native_span(self, wrapped: Callable[..., Any], instance: Any) -> Callable[..., Any]:
@@ -330,7 +335,7 @@ class _AsyncCompletionsWrapper(_WithTracer):
 def _snapshot_messages(kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
     """Share a reusable message sequence between telemetry and the SDK."""
     messages = kwargs.get("messages")
-    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple)):
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple, str, Mapping)):
         # An iterable may share a single iterator without implementing __next__.
         # Copy kwargs, not the message values, and retain ordinary sequences as-is.
         return {**kwargs, "messages": list(messages)}
@@ -355,44 +360,7 @@ class _MessagesWrapper(_BaseWrapper):
         wrapped = self._without_native_span(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
-        if self._attachments is not None:
-            with self._start_messages_media_span("Messages", kwargs) as span:
-                try:
-                    response = wrapped(*args, **kwargs)
-                except BaseException as exception:
-                    _finish_request_error(span, exception)
-                    raise
-                return _observe_message_response(response, span)
-        arguments = kwargs
-        llm_input_messages = dict(arguments).pop("messages", None)
-        llm_prompt = dict(arguments).pop("system", None)
-        invocation_parameters = _get_invocation_parameters(arguments)
-
-        extracted_data = _extract_image_data(llm_input_messages)
-        llm_filtered_input_messages = extracted_data["filtered_messages"]
-        input_images = extracted_data["input_images"]
-        eval_input = extracted_data["eval_input"]
-
-        with self._start_as_current_span(
-            span_name="Messages",
-            attributes=dict(
-                chain(
-                    get_attributes_from_context(),
-                    _get_llm_model_name_from_input(arguments),
-                    _get_llm_provider(),
-                    _get_llm_system(),
-                    _get_llm_span_kind(),
-                    _get_llm_prompts(llm_prompt),
-                    _get_llm_input_messages(llm_input_messages),
-                    _get_llm_invocation_parameters(invocation_parameters),
-                    _get_llm_tools(invocation_parameters),
-                    _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
-                    _get_raw_input(arguments),
-                    _get_eval_input(eval_input),
-                )
-            ),
-        ) as span:
+        with self._start_message_span("Messages", kwargs) as span:
             try:
                 response = wrapped(*args, **kwargs)
             except BaseException as exception:
@@ -420,44 +388,7 @@ class _AsyncMessagesWrapper(_WithTracer):
         wrapped = self._without_native_span_async(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
-        if self._attachments is not None:
-            with self._start_messages_media_span("AsyncMessages", kwargs) as span:
-                try:
-                    response = await wrapped(*args, **kwargs)
-                except BaseException as exception:
-                    _finish_request_error(span, exception)
-                    raise
-                return _observe_message_response(response, span, is_async=True)
-        arguments = kwargs
-        llm_prompt = dict(arguments).pop("system", None)
-        llm_input_messages = dict(arguments).pop("messages", None)
-        invocation_parameters = _get_invocation_parameters(arguments)
-
-        extracted_data = _extract_image_data(llm_input_messages)
-        llm_filtered_input_messages = extracted_data["filtered_messages"]
-        input_images = extracted_data["input_images"]
-        eval_input = extracted_data["eval_input"]
-
-        with self._start_as_current_span(
-            span_name="AsyncMessages",
-            attributes=dict(
-                chain(
-                    get_attributes_from_context(),
-                    _get_llm_provider(),
-                    _get_llm_system(),
-                    _get_llm_model_name_from_input(arguments),
-                    _get_llm_span_kind(),
-                    _get_llm_prompts(llm_prompt),
-                    _get_llm_input_messages(llm_input_messages),
-                    _get_llm_invocation_parameters(invocation_parameters),
-                    _get_llm_tools(invocation_parameters),
-                    _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
-                    _get_raw_input(arguments),
-                    _get_eval_input(eval_input),
-                )
-            ),
-        ) as span:
+        with self._start_message_span("AsyncMessages", kwargs) as span:
             try:
                 response = await wrapped(*args, **kwargs)
             except BaseException as exception:
@@ -491,6 +422,95 @@ def _observe_message_response(response: Any, span: _WithSpan, *, is_async: bool 
     return response
 
 
+class _MessageStreamManager(ObjectProxy):  # type: ignore[misc]
+    """The manager `messages.stream()` returns, with one span for the request and its events.
+
+    The span starts when the `with` block sends the request. The block gets the SDK's own
+    `MessageStream`; only the raw event stream it reads from is replaced with the traced one.
+    """
+
+    def __init__(self, manager: Any, wrapper: _WithTracer, resource: Any, arguments: Mapping[str, Any]) -> None:
+        super().__init__(manager)
+        self._self_wrapper = wrapper
+        self._self_resource = resource
+        self._self_arguments = arguments
+        self._self_events: Optional[_MessagesStream] = None
+
+    def _trace_events(self, stream: Any, span: _WithSpan) -> Any:
+        try:
+            events = _MessagesStream(stream._raw_stream, span)
+            stream._raw_stream = events
+            self._self_events = events
+        except Exception as error:
+            # The request succeeded and the application gets its stream; only the output is not recorded.
+            logger.warning("Could not trace the events of messages.stream() (%s)", type(error).__name__)
+            span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
+        return stream
+
+    def __enter__(self) -> Any:
+        wrapper = self._self_wrapper
+        enter = wrapper._without_native_span(self.__wrapped__.__enter__, self._self_resource)
+        with wrapper._start_message_span("Messages", self._self_arguments) as span:
+            try:
+                stream = enter()
+            except BaseException as exception:
+                _finish_request_error(span, exception)
+                raise
+            return self._trace_events(stream, span)
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        events = self._self_events
+        if events is None:
+            return self.__wrapped__.__exit__(exc_type, exc, tb)
+        events._begin_close()
+        try:
+            result = self.__wrapped__.__exit__(exc_type, exc, tb)
+        except BaseException as error:
+            events._end_operation(terminal=True, error=error)
+            raise
+        events._end_operation(terminal=True, error=exc)
+        return result
+
+    async def __aenter__(self) -> Any:
+        wrapper = self._self_wrapper
+        enter = wrapper._without_native_span_async(self.__wrapped__.__aenter__, self._self_resource)
+        with wrapper._start_message_span("AsyncMessages", self._self_arguments) as span:
+            try:
+                stream = await enter()
+            except BaseException as exception:
+                _finish_request_error(span, exception)
+                raise
+            return self._trace_events(stream, span)
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        events = self._self_events
+        if events is None:
+            return await self.__wrapped__.__aexit__(exc_type, exc, tb)
+        events._begin_close()
+        try:
+            result = await self.__wrapped__.__aexit__(exc_type, exc, tb)
+        except BaseException as error:
+            events._end_operation(terminal=True, error=error)
+            raise
+        events._end_operation(terminal=True, error=exc)
+        return result
+
+
+class _MessageStreamHelperWrapper(_WithTracer):
+    """Wrapper for `messages.stream()`, which returns its manager without sending a request, sync and async."""
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            return wrapped(*args, **kwargs)
+        kwargs = _snapshot_messages(kwargs)
+        return _MessageStreamManager(wrapped(*args, **kwargs), self, instance, kwargs)
+
 
 class _MessagesCountTokensWrapper(_BaseWrapper):
     """
@@ -509,33 +529,24 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
         wrapped = self._without_native_span(wrapped, instance)
 
         kwargs = _snapshot_messages(kwargs)
-        arguments = kwargs
-        llm_input_messages = arguments.get("messages", None)
-        llm_prompt = dict(arguments).pop("system", None)
-
-        extracted_data = _extract_image_data(llm_input_messages)
-        llm_filtered_input_messages = extracted_data["filtered_messages"]
-        input_images = extracted_data["input_images"]
-        eval_input = extracted_data["eval_input"]
-
-        with self._start_as_current_span(
-            span_name="MessagesCountTokens",
-            attributes=dict(
-                chain(
-                    get_attributes_from_context(),
-                    _get_llm_model_name_from_input(arguments),
-                    _get_llm_provider(),
-                    _get_llm_system(),
-                    _get_llm_span_kind(),
-                    _get_llm_prompts(llm_prompt),
-                    _get_llm_input_messages(llm_input_messages),
-                    _get_inputs(llm_filtered_input_messages),
-                    _get_image_inputs(input_images, config=getattr(self, "_config", None)),
-                    _get_raw_input(arguments),
-                    _get_eval_input(eval_input),
+        attributes = _basic_attributes(kwargs)
+        try:
+            messages = _readable_messages(kwargs.get("messages"))
+            extracted_data = _extract_image_data(messages)
+            attributes.update(
+                _readable_attributes(
+                    _get_llm_prompts(kwargs.get("system")),
+                    _get_llm_input_messages(messages),
+                    _get_inputs(extracted_data["filtered_messages"]),
+                    _get_image_inputs(extracted_data["input_images"], config=self._config),
+                    _get_raw_input(kwargs),
+                    _get_eval_input(extracted_data["eval_input"]),
                 )
-            ),
-        ) as span:
+            )
+        except Exception:
+            logger.warning("Failed to set input attributes")
+
+        with self._start_as_current_span(span_name="MessagesCountTokens", attributes=attributes) as span:
             try:
                 response = wrapped(*args, **kwargs)
                 span.set_attributes(dict(_get_raw_output(response)))
@@ -556,23 +567,53 @@ class _MessagesCountTokensWrapper(_BaseWrapper):
 
 
 def _content_attributes(arguments: Mapping[str, Any], config: Optional[TraceConfig] = None) -> Dict[str, Any]:
-    """The Messages content attributes, in the same order the non-attachment path sets them."""
-    llm_input_messages = dict(arguments).pop("messages", None)
-    llm_prompt = dict(arguments).pop("system", None)
+    """The Messages content attributes, with or without attachment capture."""
+    messages = _readable_messages(arguments.get("messages"))
     invocation_parameters = _get_invocation_parameters(arguments)
-    extracted_data = _extract_image_data(llm_input_messages)
-    return dict(
-        chain(
-            _get_llm_prompts(llm_prompt),
-            _get_llm_input_messages(llm_input_messages),
-            _get_llm_invocation_parameters(invocation_parameters),
-            _get_llm_tools(invocation_parameters),
-            _get_inputs(extracted_data["filtered_messages"]),
-            _get_image_inputs(extracted_data["input_images"], config=config),
-            _get_raw_input(arguments),
-            _get_eval_input(extracted_data["eval_input"]),
-        )
+    extracted_data = _extract_image_data(messages)
+    return _readable_attributes(
+        _get_llm_prompts(arguments.get("system")),
+        _get_llm_input_messages(messages),
+        _get_llm_invocation_parameters(invocation_parameters),
+        _get_llm_tools(invocation_parameters),
+        _get_inputs(extracted_data["filtered_messages"]),
+        _get_image_inputs(extracted_data["input_images"], config=config),
+        _get_raw_input(arguments),
+        _get_eval_input(extracted_data["eval_input"]),
     )
+
+
+def _basic_attributes(arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    """The attributes of every Messages span that do not depend on the content."""
+    return _readable_attributes(
+        get_attributes_from_context(),
+        _get_llm_model_name_from_input(arguments),
+        _get_llm_provider(),
+        _get_llm_system(),
+        _get_llm_span_kind(),
+    )
+
+
+def _readable_attributes(*groups: Iterable) -> Dict[str, Any]:
+    """The attributes of all groups. A group that cannot be read ends there: tracing never makes the call fail."""
+    attributes: Dict[str, Any] = {}
+    for group in groups:
+        try:
+            for key, value in group:
+                attributes[key] = value
+        except Exception as error:
+            logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return attributes
+
+
+def _readable_messages(messages: Any) -> Any:
+    """The messages as mappings. The SDK also accepts model objects, its own and the application's."""
+    if not isinstance(messages, (list, tuple)):
+        return None
+    if all(isinstance(message, Mapping) for message in messages):
+        return messages
+    readable = [message if isinstance(message, Mapping) else _to_jsonable(message) for message in messages]
+    return [message if isinstance(message, Mapping) else {} for message in readable]
 
 
 _MAX_JSON_DEPTH = 32
@@ -655,7 +696,24 @@ def _get_inputs(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
 
 
 def _get_raw_input(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    yield INPUT_VALUE, _safe_json_dumps(arguments)
+    """The arguments of the request, without its extra headers, extra query values and MCP server tokens."""
+    fields = {key: value for key, value in arguments.items() if key not in ("extra_headers", "extra_query")}
+    if isinstance(extra_body := fields.get("extra_body"), Mapping):
+        # The SDK merges these into the request, so the same fields can be here.
+        fields["extra_body"] = _without_server_tokens(extra_body)
+    yield INPUT_VALUE, _safe_json_dumps(_without_server_tokens(fields))
+
+
+def _without_server_tokens(fields: Mapping[str, Any]) -> Dict[str, Any]:
+    fields = dict(fields)
+    if servers := fields.pop("mcp_servers", None):
+        servers = _to_jsonable(servers)
+        fields["mcp_servers"] = [
+            {key: value for key, value in server.items() if key != "authorization_token"}
+            for server in (servers if isinstance(servers, list) else [])
+            if isinstance(server, Mapping)
+        ]
+    return fields
 
 
 def _get_raw_output(response) -> Iterator[Tuple[str, Any]]:
@@ -724,7 +782,7 @@ def _extract_image_data(messages):
                             process_non_image_item(item, filtered_content)
             return filtered_content
 
-        if isinstance(messages, list):
+        if isinstance(messages, (list, tuple)):
             for message in messages:
                 content = message.get("content", [])
                 filtered_content = process_message_content(content)
@@ -861,13 +919,15 @@ def _get_llm_input_messages(messages: Optional[List[Dict[str, str]]]) -> Any:
                 yield f"{msg_prefix}.{MESSAGE_CONTENT}", content
             elif isinstance(content, list):
                 for block_index, block in enumerate(content):
-                    if isinstance(block, ToolUseBlock):
-                        yield from _get_tool_use_block(block, msg_prefix, tool_index)
-                        tool_index += 1
-                    elif isinstance(block, TextBlock):
-                        yield from _get_text_block(block, msg_prefix, block_index)
-                    elif isinstance(block, dict):
-                        block_type = block.get("type")
+                    # Beta answers have block classes of their own, with the same wire types.
+                    block_type = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+                    if not isinstance(block, dict):
+                        if block_type == "tool_use":
+                            yield from _get_tool_use_block(block, msg_prefix, tool_index)
+                            tool_index += 1
+                        elif block_type == "text":
+                            yield from _get_text_block(block, msg_prefix, block_index)
+                    else:
                         if block_type == "image":
                             yield from _get_image_block(block, msg_prefix, block_index)
                         elif block_type == "tool_use":
@@ -964,7 +1024,9 @@ def _get_output_messages(response: Any) -> Any:
     tool_index = 0
     for block in response.content:
         yield f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_ROLE}", response.role
-        if isinstance(block, ToolUseBlock):
+        # Beta answers have block classes of their own, with the same wire types.
+        block_type = getattr(block, "type", None)
+        if block_type == "tool_use":
             yield (
                 f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_TOOL_CALLS}.{tool_index}.{TOOL_CALL_ID}",
                 block.id,
@@ -978,7 +1040,7 @@ def _get_output_messages(response: Any) -> Any:
                 _safe_json_dumps(block.input),
             )
             tool_index += 1
-        if isinstance(block, TextBlock):
+        if block_type == "text":
             yield f"{GEN_AI_OUTPUT_MESSAGES}.{0}.{MESSAGE_CONTENT}", block.text
 
 
