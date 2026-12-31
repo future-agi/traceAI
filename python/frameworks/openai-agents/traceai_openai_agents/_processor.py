@@ -157,6 +157,11 @@ class FiTracingProcessor(TracingProcessor):
         """
         if not span.started_at:
             return
+        if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+            # The workflow goes on after its earlier errors. The end of a span does not
+            # show that: older SDKs end the agent span of a failed run without an error.
+            self._trace_errors.pop(span.trace_id, None)
+            self._trace_fallback_errors.pop(span.trace_id, None)
         start_time = datetime.fromisoformat(span.started_at)
         parent_span = (
             self._otel_spans.get(span.parent_id)
@@ -205,16 +210,11 @@ class FiTracingProcessor(TracingProcessor):
                     except ValueError:
                         pass
                 span_status = _get_span_status(span)
-                failed = span_status.status_code == StatusCode.ERROR
-                if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
-                    if failed:
+                if span_status.status_code == StatusCode.ERROR:
+                    if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
                         self._trace_errors.setdefault(span.trace_id, span_status)
                     else:
-                        # The workflow has recovered from its earlier errors.
-                        self._trace_errors.pop(span.trace_id, None)
-                        self._trace_fallback_errors.pop(span.trace_id, None)
-                elif failed:
-                    self._trace_fallback_errors.setdefault(span.trace_id, span_status)
+                        self._trace_fallback_errors.setdefault(span.trace_id, span_status)
                 otel_span.set_status(status=span_status)
             finally:
                 otel_span.end(end_time)

@@ -10,6 +10,7 @@ from agents.tracing.span_data import (
     AgentSpanData,
     FunctionSpanData,
     GenerationSpanData,
+    GuardrailSpanData,
     ResponseSpanData,
 )
 from opentelemetry.sdk.trace import TracerProvider
@@ -115,45 +116,77 @@ def test_root_span_marked_error_when_unrecovered_tool_fails_without_output():
     assert "Tool execution failed" in (root.status.description or "")
 
 
-MODEL, AGENT, TOOL = GenerationSpanData, AgentSpanData, FunctionSpanData
+STEPS = {
+    "agent": lambda: AgentSpanData(name="helper"),
+    "checker": lambda: AgentSpanData(name="checker"),
+    "model": lambda: GenerationSpanData(),
+    "response": lambda: ResponseSpanData(),
+    "checker-model": lambda: GenerationSpanData(),
+    "guardrail": lambda: GuardrailSpanData(name="checker"),
+    "tool": lambda: FunctionSpanData(name="lookup", input="{}", output=None),
+}
 
 
+# "+step" starts a span, "-step" ends it, "-step!text" ends it with an error.
+# openai-agents before 0.19.4 ends the agent span of a failed run without an error.
 @pytest.mark.parametrize(
-    "ended, error",
+    "events, error",
     [
-        pytest.param([(MODEL, "busy"), (MODEL, None), (AGENT, None)], None, id="model-call-retried"),
+        pytest.param("+agent +model -model!busy +model -model -agent", None, id="model-call-retried"),
         pytest.param(
-            [(MODEL, "busy"), (AGENT, "failed"), (MODEL, None), (AGENT, None)], None, id="run-retried"
+            "+agent +model -model!busy -agent!failed +agent +model -model -agent", None, id="run-retried"
         ),
-        pytest.param([(TOOL, "timeout"), (AGENT, None)], None, id="tool-error-handled"),
-        pytest.param([(MODEL, "busy"), (AGENT, "failed")] * 2, "busy", id="gave-up"),
         pytest.param(
-            [(MODEL, "busy"), (MODEL, None), (AGENT, "too many turns")],
-            "too many turns",
-            id="failed-after-a-recovery",
+            "+agent +response -response!busy -agent +agent +response -response -agent",
+            None,
+            id="run-retried-older-sdk",
         ),
-        pytest.param([(AGENT, None), (AGENT, "failed")], "failed", id="second-run-failed"),
+        pytest.param("+agent -agent!failed +agent -agent", None, id="run-retried-without-model-spans"),
+        pytest.param("+agent +tool -tool!timeout +model -model -agent", None, id="tool-error-handled"),
+        pytest.param("+agent +model -model!busy -agent!failed", "busy", id="failed"),
+        pytest.param("+agent +response -response!busy -agent", "busy", id="failed-older-sdk"),
+        pytest.param("+agent +tool -tool!timeout -agent", "timeout", id="tool-ended-the-run"),
+        pytest.param("+agent +guardrail -guardrail!blocked -agent", "blocked", id="stopped-by-guardrail"),
+        pytest.param(
+            "+agent +guardrail +checker +checker-model +model -model!busy "
+            "-checker-model -checker -guardrail -agent",
+            "busy",
+            id="guardrail-agent-answered-after-the-error",
+        ),
+        pytest.param(
+            "+agent +model -model!busy -agent +agent +model -model!down -agent", "down", id="gave-up"
+        ),
+        pytest.param(
+            "+agent +model -model!busy +model -model -agent!turns", "turns", id="failed-after-a-recovery"
+        ),
+        pytest.param(
+            "+agent +model -model -agent +agent +model -model!busy -agent", "busy", id="second-run-failed"
+        ),
     ],
 )
-def test_root_span_has_the_error_that_the_workflow_ended_with(ended, error):
+def test_root_span_has_the_error_that_the_workflow_ended_with(events, error):
     processor, exporter = _make_processor()
     trace = SimpleNamespace(trace_id="trace-1", name="Agent workflow")
     processor.on_trace_start(trace)
-    for number, (kind, message) in enumerate(ended):
-        names = {} if kind is MODEL else {"name": "step"}
-        if kind is TOOL:
-            names.update(input="{}", output=None)
-        span = SimpleNamespace(
-            span_id=f"span-{number}",
-            trace_id="trace-1",
-            parent_id=None,
-            started_at=_iso_now(),
-            ended_at=_iso_now(),
-            span_data=kind(**names),
-            error=message and {"message": message, "data": None},
-        )
-        processor.on_span_start(span)
-        processor.on_span_end(span)
+    running = {}
+    for number, event in enumerate(events.split()):
+        step, _, message = event[1:].partition("!")
+        if event[0] == "+":
+            running[step] = SimpleNamespace(
+                span_id=f"span-{number}",
+                trace_id="trace-1",
+                parent_id=None,
+                started_at=_iso_now(),
+                ended_at=None,
+                span_data=STEPS[step](),
+                error=None,
+            )
+            processor.on_span_start(running[step])
+        else:
+            span = running.pop(step)
+            span.ended_at = _iso_now()
+            span.error = {"message": message, "data": None} if message else None
+            processor.on_span_end(span)
     processor.on_trace_end(trace)
 
     root = [s for s in exporter.get_finished_spans() if s.name == "Agent workflow"][0]
