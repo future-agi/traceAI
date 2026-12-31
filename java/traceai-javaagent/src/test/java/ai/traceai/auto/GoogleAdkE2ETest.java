@@ -250,6 +250,59 @@ class GoogleAdkE2ETest {
         }
     }
 
+    /** Runs AdkToolsApp, whose model makes no HTTP call, and returns its tool spans by tool name; none of them holds a password. */
+    private Map<String, Map<String, Object>> toolSpans(String prompt, Map<String, String> options, String scenario, int checks) throws Exception {
+        spans.clear(); appClass = "ai.traceai.googleadk.AdkToolsApp";
+        String log = run("plain", prompt, options, "none", scenario);
+        assertEquals(Collections.nCopies(checks, "UNCHANGED=true"), log.lines().filter(l -> l.startsWith("UNCHANGED=")).toList(), "the application's own arguments, results and exception: " + log);
+        assertEquals(List.of(), byLayer("wire"), "no HTTP call");
+        Map<String, Map<String, Object>> tools = new LinkedHashMap<>();
+        for (Map<String, Object> span : named("execute_tool")) {
+            assertFalse(span.toString().contains("55Qx"), span.toString());
+            tools.put(String.valueOf(attributes(span).get("gen_ai.tool.name")), span);
+        }
+        return tools;
+    }
+
+    /** The credential pair rule reads the arguments and the result of a tool call; the other spans are as before. */
+    @Test void theArgumentsAndResultsOfAToolCallGoThroughTheCredentialPairRule() throws Exception {
+        String noDriver = "No suitable driver found for jdbc:mysql://db.example.com/shop?user=ann&password=<redacted>", prompt = "Release reset_password: 2024, is it out?";
+        for (boolean hide : new boolean[] {false, true}) {
+            Map<String, Map<String, Object>> tools = toolSpans(prompt, hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of(), "tools", 8);
+            assertEquals(Set.of("printed", "account", "failed", "sentence"), tools.keySet());
+            Map<String, Object> results = new LinkedHashMap<>();
+            results.put("printed", Map.of("result", "Account(user=ann, password=<redacted>"));
+            results.put("account", Map.of("user", "ann", "password", "<redacted>", "port", 5432));
+            results.put("failed", hide ? null : Map.of("status", "error", "message", noDriver));
+            results.put("sentence", Map.of("answer", "The order 4711 ships on Monday; the key point is the date."));
+            results.forEach((name, result) -> {
+                Map<String, Object> attrs = attributes(tools.get(name));
+                for (String key : List.of("gen_ai.tool.call.arguments", "input.value"))
+                    assertEquals(Map.of("note", "log in with password=<redacted>"), WireCore.parse(String.valueOf(attrs.get(key))), key + " of " + name);
+                for (String key : List.of("gen_ai.tool.call.result", "output.value")) {
+                    if (result == null) assertFalse(attrs.containsKey(key), key + " of " + name);
+                    else assertEquals(WireCore.parse(WireCore.dump(result)), WireCore.parse(String.valueOf(attrs.get(key))), key + " of " + name);
+                }
+            });
+            List<Map<String, Object>> llm = named("call_llm");
+            assertEquals(5, llm.size(), spans.toString());
+            for (Map<String, Object> span : llm) assertEquals(prompt, attributes(span).get("input.value"), "a model call follows the rule of exported texts: " + span);
+        }
+    }
+
+    @Test void theErrorTextOfAToolThatThrowsGoesThroughTheCredentialPairRule() throws Exception {
+        for (boolean hide : new boolean[] {false, true}) {
+            Map<String, Object> tool = toolSpans(PROMPT, hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of(), "throws", 2).get("throwing");
+            Map<?, ?> status = (Map<?, ?>) tool.get("status");
+            assertFalse(tool.toString().contains("stacktrace"), tool.toString());
+            if (adkVersion100) continue; // ADK 1.0.0 does not report the failure on the tool's span.
+            assertEquals(2, ((Number) status.get("code")).intValue(), tool.toString());
+            if (hide) assertEquals("", status.get("message"));
+            // Some ADK versions wrap the tool's exception.
+            assertTrue(String.valueOf(attributes(tool).get("error.type")).startsWith("java."), tool.toString());
+        }
+    }
+
     @Test void theResultOfAFailedToolCallIsRecordedOnlyWhileErrorDetailsAreShown() throws Exception {
         run("plain", PROMPT, Map.of(), "subscribe", "tool-error");
         assertTrue(String.valueOf(attributes(tool()).get("gen_ai.tool.call.result")).contains("SEED-TOOL-ERROR"), "control: " + spans);

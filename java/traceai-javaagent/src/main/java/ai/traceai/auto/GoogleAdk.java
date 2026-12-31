@@ -402,6 +402,9 @@ public final class GoogleAdk {
             return space >= 0 ? name.substring(space + 1) : name;
         }
 
+        /** The attributes that hold the arguments and the result of a tool call ({@link AdkAttributes#tool}). */
+        private static final List<String> TOOL_CONTENT = List.of("gen_ai.tool.call.arguments", "input.value", "gen_ai.tool.call.result", "output.value");
+
         private void emit(Map<String, Object> attrs, long endEpochNanos) {
             AutoConfig config = state.config();
             var resource = snapshot.resource() == null ? state.resource : TraceAIAuto.withRouting(snapshot.resource(), state.resource);
@@ -412,6 +415,9 @@ public final class GoogleAdk {
                 // A failed call's output can carry the error's own text; withheld as on the wire path.
                 attrs = AdkAttributes.withoutFailedOutput(attrs);
             }
+            // The arguments and the result of a tool call go through the credential pair rule before the span holds them, as in ToolSpans.
+            if ("TOOL".equals(kind)) for (String key : TOOL_CONTENT)
+                if (attrs.get(key) instanceof String text) attrs.put(key, CredentialPairs.cleanCaptured(key, text, config));
             try {
                 int samplingSlots = shadow instanceof io.opentelemetry.sdk.trace.ReadableSpan readable
                     && readable.getAttribute(io.opentelemetry.api.common.AttributeKey.doubleKey("fi.sampling.ratio")) != null ? 1 : 0;
