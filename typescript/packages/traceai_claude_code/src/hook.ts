@@ -15,6 +15,7 @@ import {
   updateJson,
 } from "@traceai/agent-core/files";
 import {
+  answerHash,
   EVENTS,
   exportTranscriptTurn,
   readPendingTranscript,
@@ -518,7 +519,7 @@ export async function handleHook(event: HookEvent): Promise<void> {
             state.terminal = "success";
             state.terminalTextHash =
               typeof event.last_assistant_message === "string"
-                ? contentHash(event.last_assistant_message)
+                ? answerHash(event.last_assistant_message)
                 : undefined;
             state.terminalPromptId = event.prompt_id;
             state.stopTime = Date.now();

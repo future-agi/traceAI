@@ -337,6 +337,10 @@ export interface TurnExport {
   exported: number;
   dropped: number;
 }
+/** Identifies an answer without its whitespace: Claude Code trims the answer that it hands to the
+ * Stop hook, while the transcript keeps it as the model wrote it. */
+export const answerHash = (text: string): string =>
+  contentHash(text.replace(/\s+/g, ""));
 export async function exportTranscriptTurn(
   config: ResolvedConfig,
   state: SessionState,
@@ -372,7 +376,7 @@ export async function exportTranscriptTurn(
   const expectedHash =
     options.terminalText === undefined
       ? state.terminalTextHash
-      : contentHash(options.terminalText);
+      : answerHash(options.terminalText);
   const terminalPresent = () => {
     if (expectedHash === undefined) return true;
     const scoped = read.rows.filter((r) => r.sessionId === sessionId);
@@ -421,7 +425,8 @@ export async function exportTranscriptTurn(
               .join("\n"),
       )
       .join("\n");
-    return contentHash(output) === expectedHash;
+    // A session that was open during an update still has the hash of the exact text.
+    return [answerHash(output), contentHash(output)].includes(expectedHash);
   };
   for (let i = 0; (read.partial || !terminalPresent()) && i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));

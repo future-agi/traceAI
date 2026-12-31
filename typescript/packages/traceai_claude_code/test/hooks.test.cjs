@@ -1123,6 +1123,36 @@ for (const expires of [false, true])
     assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
   });
 
+for (const [name, change] of [
+  ["spaces and line breaks around it", (rows, last) => { last.message.content[0].text = `\n\n${last.message.content[0].text} \n`; }],
+  ["thinking in a row of its own", (rows, last) => {
+    const thinking = structuredClone(last);
+    thinking.uuid = "00000000-0000-4000-8000-0000000000aa";
+    thinking.message.content = [{ type: "thinking", thinking: "sample", signature: "c2FtcGxl" }];
+    rows.splice(-1, 0, thinking);
+  }],
+])
+  test(`an answer is recognised with ${name}`, async (t) => {
+    const f = await fixture(t);
+    const rows = await readRows(f), last = rows.at(-1), answer = last.message.content[0].text;
+    change(rows, last);
+    await writeRows(f, rows);
+    await hooks(f, prompt, ["UserPromptSubmit"]);
+    await handleHook({
+      session_id: session,
+      prompt_id: prompt,
+      transcript_path: f.transcript,
+      cwd: f.home,
+      hook_event_name: "Stop",
+      last_assistant_message: answer,
+    });
+    await hooks(f, prompt, ["SessionEnd"]);
+    const roots = spans(f.received).filter((s) => !s.parentSpanId);
+    assert.equal(roots.length, 1);
+    assert.equal(attrs(roots[0])["fi.agent.outcome"], "success");
+    assert.match(attrs(roots[0])["output.value"], /read complete/);
+  });
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");
