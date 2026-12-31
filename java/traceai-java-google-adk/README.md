@@ -7,6 +7,8 @@ Tracing for Google ADK for Java (1.0.0 to 1.15.0) in a manual setup.
 
 A call that throws is recorded with status `ERROR` and the type and the message of the exception (no stack trace); the application gets the exception unchanged. The message, and the text of an error that the model or the tool returns, are kept out under `hideErrorDetails` and under any content hide setting (`hideInputs`, `hideOutputs`, `hideInputMessages`, `hideOutputMessages`).
 
+Code that runs after the model's answer, such as an `afterModelCallback`, cannot write on the model's span: what it sets on `Span.current()` is not recorded. Start a span of your own there; it becomes a child of the model's span.
+
 ```java
 LlmAgent agent = LlmAgent.builder()
     .name("helper")
