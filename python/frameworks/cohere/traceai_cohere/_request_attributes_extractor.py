@@ -17,15 +17,18 @@ from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry.util.types import AttributeValue
 
 from traceai_cohere._content import MAX_DOCUMENTS, _document_attributes, _hide_input_content
-from traceai_cohere._utils import (
-    _BLOCK_FIELDS,
-    _IMAGE_FIELDS,
-    _MESSAGE_FIELDS,
-    _message_attributes,
-    _plain,
-    _request_fields,
-    _request_value,
+from traceai_cohere._objects import (
+    BLOCK_FIELDS,
+    IMAGE_FIELDS,
+    MESSAGE_FIELDS,
+    is_a,
+    is_open_model,
+    plain,
+    request_fields,
+    request_value,
+    tool_calls,
 )
+from traceai_cohere._utils import _message_attributes
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -45,36 +48,43 @@ class _ChatRequestAttributesExtractor:
         # Both input.value and message.content serialize entire content blocks.
         # Apply the core's image mask before either copy loses its semantic keys.
         # Copy only telemetry data: never redact the request sent to Cohere.
-        message = _request_fields(message, _MESSAGE_FIELDS)
-        if not isinstance(message, dict):
+        in_model = is_open_model(message)
+        message = request_fields(message, MESSAGE_FIELDS)
+        if not is_a(message, dict):
             return self._object_text(message)
         message = dict(message)
         content = message.get("content")
-        if not isinstance(content, (list, tuple)):
-            return _plain(message)
-        masked_content = []
-        for block_index, item in enumerate(content):
-            block = _request_fields(item, _BLOCK_FIELDS)
-            if not isinstance(block, dict):
-                masked_content.append(self._object_text(block))
-                continue
-            if block.get("type") == "image_url":
-                image = _request_fields(block.get("image_url"), _IMAGE_FIELDS)
-                if not isinstance(image, dict):
-                    image = {"url": image}
-                key = (
-                    f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}."
-                    f"{MessageAttributes.MESSAGE_CONTENTS}.{block_index}."
-                    f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}."
-                    f"{ImageAttributes.IMAGE_URL}"
-                )
-                url = self._config.mask(key, image.get("url"))
-                if url is None:
-                    continue
-                block = {**block, "image_url": {**image, "url": url}}
-            masked_content.append(block)
-        message["content"] = masked_content
-        return _plain(message)
+        if is_a(content, list, tuple):
+            blocks = [self._mask_block(item, index, position) for position, item in enumerate(list(content))]
+            message["content"] = [block for block in blocks if block is not None]
+        elif is_a(content, dict):
+            message["content"] = self._mask_block(content, index, 0)
+        elif content is not None and not is_a(content, str):
+            message["content"] = self._object_text(plain(content, in_model))
+        if message.get("tool_calls") is not None:
+            message["tool_calls"] = tool_calls(message["tool_calls"])
+        return plain(message, in_model)
+
+    def _mask_block(self, item: Any, index: int, block_index: int) -> Any:
+        """One part of a message, or ``None`` for an image that is left out."""
+        block = request_fields(item, BLOCK_FIELDS)
+        if not is_a(block, dict):
+            return self._object_text(block)
+        if plain(block.get("type")) == "image_url":
+            image = request_fields(block.get("image_url"), IMAGE_FIELDS)
+            if not is_a(image, dict):
+                image = {"url": image}
+            key = (
+                f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}."
+                f"{MessageAttributes.MESSAGE_CONTENTS}.{block_index}."
+                f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}."
+                f"{ImageAttributes.IMAGE_URL}"
+            )
+            url = self._config.mask(key, plain(image.get("url")))
+            if url is None:
+                return None
+            block = {**block, "image_url": {**image, "url": url}}
+        return plain(block, is_open_model(item))
 
     def get_attributes_from_request(
         self, request_parameters: Mapping[str, Any]
@@ -148,7 +158,7 @@ class _ChatRequestAttributesExtractor:
                         yield (
                             f"{SpanAttributes.GEN_AI_TOOL_DEFINITIONS}.{i}."
                             f"{ToolAttributes.TOOL_JSON_SCHEMA}",
-                            safe_json_dumps(_request_value(tool)),
+                            safe_json_dumps(request_value(tool)),
                         )
 
     def _extract_invocation_parameters(
@@ -219,11 +229,11 @@ class _EmbedRequestAttributesExtractor:
         text_count = plain_text_count
         image_count = plain_image_count
         for item in inputs if isinstance(inputs, (list, tuple)) else ():
-            fields = _request_fields(item, ("content",))
-            content = fields.get("content") if isinstance(fields, dict) else None
-            for block in content if isinstance(content, (list, tuple)) else ():
-                part = _request_fields(block, ("type",))
-                modality = part.get("type") if isinstance(part, dict) else None
+            fields = request_fields(item, ("content",))
+            content = fields.get("content") if is_a(fields, dict) else None
+            for block in list(content) if is_a(content, list, tuple) else ():
+                part = request_fields(block, ("type",))
+                modality = plain(part.get("type")) if is_a(part, dict) else None
                 if modality == "text":
                     text_count += 1
                 elif modality == "image_url":
@@ -249,7 +259,7 @@ class _EmbedRequestAttributesExtractor:
             # does not mask embedding.text under the selective input flags.
             yield SpanAttributes.INPUT_VALUE, REDACTED_VALUE
         elif isinstance(texts, (list, tuple)):
-            yield SpanAttributes.INPUT_VALUE, safe_json_dumps(texts[:5])  # Limit
+            yield SpanAttributes.INPUT_VALUE, safe_json_dumps(plain(list(texts[:5])))  # Limit
             for i, text in enumerate(texts[:5]):
                 if isinstance(text, str):
                     yield (
