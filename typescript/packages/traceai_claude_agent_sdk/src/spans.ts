@@ -37,7 +37,14 @@ import {
   parseMcpToolName,
 } from "./attributes";
 import { ScrubContext, defaultScrubContext, scrubContent, scrubErrorText } from "./scrub";
-import { NOTHING_USED, SessionStart, USAGE_FIELDS, UsageTotals, cumulativeUsage } from "./sessionStart";
+import {
+  NOTHING_USED,
+  SYNTHETIC_MODEL,
+  SessionStart,
+  USAGE_FIELDS,
+  UsageTotals,
+  cumulativeUsage,
+} from "./sessionStart";
 import {
   AbortSignalLike,
   AssistantMessageLike,
@@ -71,8 +78,6 @@ export type FinishOutcome =
   | { kind: "error"; error: unknown }
   | { kind: "aborted"; reason?: unknown };
 
-/** `message.model` on an assistant message the CLI synthesized itself (API errors). */
-const SYNTHETIC_MODEL = "<synthetic>";
 const PROMPT_MAX = 2000;
 const SYSTEM_PROMPT_MAX = 1000;
 const CONTENT_MAX = 5000;
@@ -249,6 +254,8 @@ export class QueryTracer {
   /** The model the CLI's init message reports for the main loop. */
   private initModel?: string;
   private finished = false;
+  /** What this query used after its last result was left to the next query of the session. */
+  private left = false;
   private abortListener?: () => void;
 
   private readonly scopes = new Map<Scope, ScopeState>();
@@ -303,7 +310,7 @@ export class QueryTracer {
       // A plain resume continues the same session id.
       this.sessionId = this.options.resume;
     }
-    this.sessionStart = args.sessionStart ?? new SessionStart(this.options, this.params.prompt);
+    this.sessionStart = args.sessionStart ?? new SessionStart(this.options);
   }
 
   get isFinished(): boolean {
@@ -333,10 +340,17 @@ export class QueryTracer {
 
   /** Record one SDK message. Never throws and never mutates the message. */
   onMessage(message: unknown): void {
-    if (this.finished || !this.conversation || !message || typeof message !== "object") {
+    if (!this.conversation || !message || typeof message !== "object") {
       return;
     }
     try {
+      this.sessionStart.saw(message);
+      if (this.finished) {
+        // The query was stopped and Claude Code took its prompt all the same.
+        const { type, subtype, session_id } = message as SystemMessageLike;
+        if (type === "system" && subtype === "init") this.leaveUnfinished(session_id);
+        return;
+      }
       this.messageSeen = true;
       const type = (message as { type?: unknown }).type;
       this.trackIdleAfterResult(type, message as { parent_tool_use_id?: unknown; subtype?: unknown; state?: unknown });
@@ -381,7 +395,7 @@ export class QueryTracer {
       if (stopped || this.usageNotReported || this.usageMissing) {
         this.conversation.setAttribute(T.USAGE_UNKNOWN, true);
       }
-      if (!this.resultSeen) this.sessionStart.leaveUnfinished(this.sessionId);
+      if (this.promptOpen) this.leaveUnfinished(this.sessionId);
       const signal = this.options?.abortController?.signal;
       const cancelled =
         outcome.kind === "aborted" ||
@@ -453,6 +467,15 @@ export class QueryTracer {
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: failed to finish spans: ${error}`);
     }
+  }
+
+  /** The next query of the session counts what this one used after its last result. Only the first call does something. */
+  private leaveUnfinished(sessionId: string | undefined): void {
+    if (this.left || !sessionId) return;
+    this.left = true;
+    // The last totals are those of another session when `/clear` had no result.
+    if (this.usagePrev && this.usageSessionId !== sessionId) return;
+    this.sessionStart.leaveUnfinished(sessionId, this.usagePrev);
   }
 
   /**

@@ -8,7 +8,6 @@
  * same (`_session_start.py`). With `options.sessionStore` the entries are those
  * that the SDK loads from the store.
  */
-import { createHash } from "crypto";
 import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, join } from "path";
@@ -37,6 +36,9 @@ export const NOTHING_USED: Readonly<UsageTotals> = {
   cacheCreationTokens: 0,
 };
 
+/** `message.model` on an assistant message the CLI synthesized itself (API errors). */
+export const SYNTHETIC_MODEL = "<synthetic>";
+
 const SESSION_ID = /^[0-9A-Za-z-]+$/;
 /** How much of the end of a transcript is read, until it holds totals. */
 const READ_BYTES = [1 << 20, 1 << 23, 1 << 26];
@@ -47,47 +49,53 @@ interface Entry {
   type?: unknown;
   totalCostUSD?: number;
   modelUsage?: ResultMessageLike["modelUsage"];
+  uuid?: string;
+  parentUuid?: string | null;
+  isSidechain?: unknown;
   promptId?: unknown;
   isMeta?: unknown;
   timestamp?: unknown;
-  message?: { content?: unknown };
+  message?: { model?: unknown };
 }
 
-/** What an entry says: the session's totals at the end of a run, or the prompt a run began with. */
+/** What an entry says: the session's totals at the end of a run, or that it belongs to a prompt or an answer. */
 interface Fact {
   state?: UsageTotals;
-  prompt?: { id: string; digest: string; at: number };
+  uuid?: string;
+  parent?: string | null;
+  prompt?: { id: string; at: number };
+  answer?: boolean;
 }
 
-/** The prompt of a query that ended without a result, and when that query ran. */
+/** What tells the runs of this query from those of other processes. */
 interface Asked {
-  digest: string;
   start: number;
-  end: number;
+  /** When Claude Code said that it took a prompt. It writes the prompt into the transcript before. */
+  taken: number[];
+  /** The ids of the answers: a message and its entry in the transcript have the same. */
+  answers: Set<string>;
 }
 
-/** A transcript up to the moment the query was made. Positions are bytes of a file or entries of a store. */
+/** The transcript that a query went on from. Positions are bytes of a file or entries of a store. */
 interface Transcript {
+  /** Where it ended when the query was made. */
   size: number;
   /** The last totals before `end`: zero when there are none, null when they are not known. */
   totalsBefore(end: number): UsageTotals | null;
-  facts(from: number, to: number): Fact[];
+  /** What was added between two positions, up to now without `to`. */
+  facts(from: number, to?: number): Fact[];
 }
 
 /** Queries of one session, one after the other, that ended without a result. Nobody counted what they used. */
 interface Unfinished {
   /** Where the transcript ended before the first of them. */
   from: number;
-  prompts: Asked[];
+  /** The totals that are counted already, when they are not those at `from`: the first query had results before. */
+  counted?: UsageTotals;
+  queries: Asked[];
 }
 
 const unfinished = new Map<string, Unfinished>();
-
-function takeUnfinished(sessionId: string): Unfinished | undefined {
-  const found = unfinished.get(sessionId);
-  unfinished.delete(sessionId);
-  return found;
-}
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -119,8 +127,6 @@ export function cumulativeUsage(
   return USAGE_FIELDS.some((f) => totals[f]) ? totals : undefined;
 }
 
-const digest = (text: string) => createHash("sha256").update(text.trim()).digest("base64");
-
 const differ = (a: UsageTotals, b: UsageTotals) => USAGE_FIELDS.some((f) => (a[f] ?? 0) !== (b[f] ?? 0));
 
 /** An error by its name only: its message can quote the transcript. */
@@ -130,29 +136,38 @@ function factOf(entry: Entry | null | undefined): Fact {
   if (entry?.type === "cost-state") {
     return { state: cumulativeUsage({ total_cost_usd: entry.totalCostUSD, modelUsage: entry.modelUsage }) ?? {} };
   }
-  if (entry?.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true) {
-    const content = entry.message?.content;
-    const text = Array.isArray(content) ? (content[0] as { text?: unknown } | undefined)?.text : content;
-    const at = Date.parse(String(entry.timestamp));
-    return { prompt: { id: entry.promptId, digest: digest(typeof text === "string" ? text : ""), at } };
+  if (!entry || entry.isSidechain === true) return {};
+  const fact: Fact = { uuid: entry.uuid, parent: entry.parentUuid };
+  if (entry.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true) {
+    fact.prompt = { id: entry.promptId, at: Date.parse(String(entry.timestamp)) };
   }
-  return {};
+  // Claude Code writes a synthetic answer itself, also for the query before.
+  fact.answer = entry.type === "assistant" && entry.message?.model !== SYNTHETIC_MODEL;
+  return fact;
 }
 
-/** Whether `facts` are what queries with these prompts left, and no other run of the session. */
-function areLeftBy(prompts: readonly Asked[], facts: readonly Fact[]): boolean {
-  // The entries of one run have the same prompt id; the first one has the prompt.
-  const found = new Map<string, NonNullable<Fact["prompt"]>>();
-  for (const { prompt } of facts) if (prompt && !found.has(prompt.id)) found.set(prompt.id, prompt);
-  // A query that was stopped at once left nothing, so there can be fewer. The
-  // time tells it from the same prompt that another process ran after it.
+/** Whether all prompts and answers in `facts` are of the queries `before` and of `last`, and none of another process. */
+function areOf(before: readonly Asked[], last: Asked, facts: readonly Fact[]): boolean {
+  const prompts = new Map<string, number>();
+  // The entries that hang on one of these prompts.
+  const known = new Set<string>();
+  for (const { uuid, parent, prompt, answer } of facts) {
+    if (prompt && !prompts.has(prompt.id)) prompts.set(prompt.id, prompt.at);
+    if (prompt || known.has(String(parent))) known.add(String(uuid));
+    else if (answer) return false;
+  }
+  // A query that saw answers left them. If they are missing, what is here is of another process.
+  if (!before.every(({ answers }) => answers.size === 0 || [...answers].some((id) => known.has(id)))) return false;
+  // A prompt is written after its query began and before Claude Code says that it
+  // took it. There can be fewer of them, when a query was stopped at once.
+  const taken = [...before, last].flatMap(({ start, taken: ends }) => ends.map((end) => ({ start, end })));
   let next = 0;
-  for (const { digest: text, at } of found.values()) {
-    const place = prompts.findIndex((p, i) => i >= next && p.digest === text && p.start <= at && at <= p.end);
+  for (const at of prompts.values()) {
+    const place = taken.findIndex(({ start, end }, i) => i >= next && start <= at && at <= end);
     if (place === -1) return false;
     next = place + 1;
   }
-  return facts.filter(({ state }) => state).length <= found.size;
+  return true;
 }
 
 /** `~/.claude/projects` as the subprocess sees it: `options.env` replaces its environment. */
@@ -209,10 +224,9 @@ class TranscriptFile implements Transcript {
     return null;
   }
 
-  facts(from: number, to: number): Fact[] {
+  facts(from: number, to = statSync(this.path).size): Fact[] {
     if (to < from || to - from > READ_BYTES[READ_BYTES.length - 1]) throw new RangeError("transcript");
-    const text = readRange(this.path, from, to);
-    return text.split("\n").flatMap((line) => [...factsIn(line, '"cost-state"'), ...factsIn(line, '"promptId"')]);
+    return factsIn(readRange(this.path, from, to), "{");
   }
 
   /** The totals that were added since; undefined when it is another file now. */
@@ -236,7 +250,7 @@ class StoredTranscript implements Transcript {
     return { ...NOTHING_USED, ...states[states.length - 1] };
   }
 
-  facts(from: number, to: number): Fact[] {
+  facts(from: number, to?: number): Fact[] {
     return this.known.slice(from, to);
   }
 }
@@ -266,25 +280,20 @@ export class SessionStart {
   readonly resumed: boolean;
   private readonly resume?: string;
   private readonly fork: boolean;
-  /** The digest of the prompt, when it is a text. */
-  private readonly prompt?: string;
   private projects = "";
   /** The transcripts that can be the one to go on from; undefined when not known. */
   private readonly files?: readonly TranscriptFile[];
   /** With a session store: what the SDK loaded from it, by session id; null when the store had nothing. */
   private readonly loaded?: Map<string, StoredTranscript | null>;
-  private before?: Unfinished;
-  private readonly start = Date.now();
+  private readonly asked: Asked = { start: Date.now(), taken: [], answers: new Set() };
 
-  constructor(options: OptionsLike = {}, prompt?: unknown) {
+  constructor(options: OptionsLike = {}) {
     const extra = (options.extraArgs ?? {}) as Record<string, unknown>;
     const resume = options.resume || extra.resume;
-    this.prompt = typeof prompt === "string" ? digest(prompt) : undefined;
     this.fork = options.forkSession === true || "fork-session" in extra;
     this.resume = typeof resume === "string" && resume ? resume : undefined;
     this.resumed = this.resume !== undefined || options.continue === true || "continue" in extra;
     if (!this.resumed) return;
-    if (this.resume !== undefined) this.before = takeUnfinished(this.resume);
     if (options.sessionStore) this.loaded = new Map();
     try {
       this.files = this.transcripts(options);
@@ -360,11 +369,20 @@ export class SessionStart {
     return this.files.find(({ path }) => basename(path) === `${sessionId}.jsonl`) ?? null;
   }
 
-  /** The unfinished queries before this one, when nothing but them was added to the transcript since. */
-  private unfinishedBefore(transcript: Transcript): Unfinished | undefined {
-    const { before } = this;
+  /**
+   * The unfinished queries before this one, when nothing but them and this one
+   * was added to the transcript since. Without the totals of this one, `now`,
+   * that is looked at up to where this one began: it may be running still.
+   */
+  private unfinishedBefore(sessionId: string, transcript: Transcript, now?: UsageTotals): Unfinished | undefined {
+    const before = unfinished.get(sessionId);
+    unfinished.delete(sessionId);
+    if (!before || before.from > transcript.size) return undefined;
     try {
-      return before && areLeftBy(before.prompts, transcript.facts(before.from, transcript.size)) ? before : undefined;
+      const facts = transcript.facts(before.from, now ? undefined : transcript.size);
+      // Each of them can have added its totals at the end.
+      const ended = facts.filter(({ state }) => state && (!now || differ(state, now))).length;
+      return ended <= before.queries.length && areOf(before.queries, this.asked, facts) ? before : undefined;
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
       return undefined;
@@ -384,31 +402,45 @@ export class SessionStart {
           ? { ...NOTHING_USED }
           : null;
       }
+      // What a stopped query used is counted with the query after it.
+      const before = this.unfinishedBefore(this.resume ?? String(sessionId), transcript, now);
+      if (before) return before.counted ?? transcript.totalsBefore(before.from);
       if (transcript instanceof TranscriptFile) {
         // Another run of the session ended meanwhile; which totals this one started from is open.
         const since = transcript.statesSince();
         if (!since || since.some((state) => differ(state, now))) return null;
       }
-      if (this.resume === undefined && sessionId) this.before = takeUnfinished(sessionId);
-      // What a stopped query used is counted with the query after it.
-      return transcript.totalsBefore(this.unfinishedBefore(transcript)?.from ?? transcript.size);
+      return transcript.totalsBefore(transcript.size);
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
       return null;
     }
   }
 
-  /** The query ended without any result. The next query of the session in this process counts from here. */
-  leaveUnfinished(sessionId: string | undefined): void {
-    // The transcript of a fork begins with a copy; more than one prompt cannot be told from other runs.
-    if (!sessionId || !this.prompt || this.fork) return;
-    if (this.resume !== undefined && this.resume !== sessionId) return;
-    const transcript = this.resumed ? this.transcript(sessionId) : null;
+  /** Called with every message of the query, also with those that come after the application stopped it. */
+  saw(message: { type?: unknown; subtype?: unknown; uuid?: unknown }): void {
+    if (message.type === "assistant" && typeof message.uuid === "string") this.asked.answers.add(message.uuid);
+    if (message.type === "system" && message.subtype === "init") this.asked.taken.push(Date.now());
+  }
+
+  /**
+   * The query ended without a result for its last prompt. The next query of the
+   * session in this process counts from here, or from the totals of the last
+   * result of this one, `counted`.
+   */
+  leaveUnfinished(sessionId: string | undefined, counted?: UsageTotals): void {
+    // The transcript of a fork begins with a copy of another session.
+    if (!sessionId || this.fork) return;
+    // After `/clear` the session is another one, with a new transcript.
+    const goesOn = this.resumed && (this.resume === undefined || this.resume === sessionId);
+    const transcript = goesOn ? this.transcript(sessionId) : null;
     if (transcript === undefined) return;
-    const before = transcript && this.unfinishedBefore(transcript);
+    const before = transcript && !counted ? this.unfinishedBefore(sessionId, transcript) : undefined;
+    unfinished.delete(sessionId);
     unfinished.set(sessionId, {
-      from: before ? before.from : (transcript?.size ?? 0),
-      prompts: [...(before ? before.prompts : []), { digest: this.prompt, start: this.start, end: Date.now() }],
+      from: before?.from ?? transcript?.size ?? 0,
+      counted: before?.counted ?? counted,
+      queries: [...(before?.queries ?? []), this.asked],
     });
     if (unfinished.size > MAX_UNFINISHED) unfinished.delete(unfinished.keys().next().value as string);
   }

@@ -575,38 +575,67 @@ describe("a stopped query is counted with the next one of its session in the sam
   const ONE: Totals = { cost: TURN_COST_USD, input: 20, output: 8 };
   const times = (n: number): Totals => ({ cost: n * ONE.cost, input: n * ONE.input, output: n * ONE.output });
 
-  /** What a run leaves in the transcript: its prompt and, unless it was cut off, its totals. */
-  function writeRun(id: string, promptId: string, text: string, totals: Totals, at = Date.now()): void {
-    const run = { type: "user", promptId, timestamp: new Date(at).toISOString() };
-    const entry = { ...run, message: { role: "user", content: [{ type: "text", text }] } };
-    const result = { ...run, message: { role: "user", content: [{ type: "tool_result" }] } };
-    appendFileSync(transcript(id), `${JSON.stringify(entry)}\n${JSON.stringify(result)}\n`);
+  function writeEntries(id: string, ...entries: object[]): void {
+    appendFileSync(transcript(id), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+  }
+
+  /** What a run writes when it takes a prompt. */
+  function writePrompt(id: string, promptId: string, at = Date.now()): void {
+    const timestamp = new Date(at).toISOString();
+    const attachment = { type: "attachment", uuid: `${promptId}+`, parentUuid: promptId };
+    writeEntries(id, { type: "user", uuid: promptId, promptId, timestamp }, attachment);
+  }
+
+  /** The entry of an answer has the id of its message and hangs on the prompt. */
+  function writeAnswer(id: string, promptId: string, uuid: string): void {
+    writeEntries(id, { type: "assistant", uuid, parentUuid: `${promptId}+`, message: { model: MODEL } });
+  }
+
+  /** A whole run of another process. */
+  function otherRun(id: string, totals: Totals, at?: number): void {
+    writePrompt(id, "other", at);
+    writeAnswer(id, "other", "other-answer");
     writeState(id, totals);
   }
 
-  /** A query that the application stops; `run` is what Claude Code does until then. */
-  async function stoppedQuery(id: string, options: { resume?: string }, run: () => void = () => undefined) {
+  /** A query that ends with the last of `messages` and has no result for its last prompt. */
+  async function stoppedQuery(
+    id: string,
+    options: object,
+    messages: () => Iterable<SDKMessage>,
+    prompt: unknown = PROMPT,
+  ): Promise<ReadableSpan> {
     const { provider, exporter } = memoryProvider();
     const query = async function* () {
-      yield init({ session_id: id });
-      run();
+      yield* messages();
     };
     const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
-    await drain(traced({ prompt: PROMPT, options }));
+    await drain(traced({ prompt: prompt as string, options }));
     const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
-    expect(usageKeys(conversation)).toEqual(["claude_agent.usage.unknown"]);
+    expect(conversation.attributes["claude_agent.usage.unknown"]).toBe(true);
+    return conversation;
+  }
+
+  /** What Claude Code does with a prompt until it is stopped: while the model is asked, or after its answer. */
+  function* takes(id: string, promptId: string, totals: Totals, answer?: string): Generator<SDKMessage> {
+    writePrompt(id, promptId);
+    yield init({ session_id: id });
+    if (answer) {
+      writeAnswer(id, promptId, answer);
+      yield assistant("msg_s", [text("Working.")], null, { session_id: id, uuid: answer as never });
+    }
+    writeState(id, totals);
   }
 
   /** A chat with one counted message and `stopped` stopped ones; what is counted for the message after them. */
-  async function chatWith(stopped: number, between: (id: string) => void, resume = true): Promise<ReadableSpan> {
+  async function chatWith(stopped: number, between: (id: string) => void, resume = true, prompt?: unknown) {
     const id = newSessionId();
     if (resume) {
       await runQuery(sessionQuery(id, ONE));
     }
     for (let n = 1; n <= stopped; n += 1) {
-      await stoppedQuery(id, resume || n > 1 ? { resume: id } : {}, () =>
-        writeRun(id, `p${n}`, PROMPT, times((resume ? 1 : 0) + n)),
-      );
+      const options = resume || n > 1 ? { resume: id } : {};
+      await stoppedQuery(id, options, () => takes(id, `p${n}`, times((resume ? 1 : 0) + n)), prompt);
     }
     between(id);
     const total = times((resume ? 1 : 0) + stopped + 1);
@@ -625,26 +654,121 @@ describe("a stopped query is counted with the next one of its session in the sam
   });
 
   it("not when another run was added to the session, which its own process counts", async () => {
-    const conversation = await chatWith(1, (id) => writeRun(id, "other", "asked elsewhere", times(2)));
+    const conversation = await chatWith(1, (id) => otherRun(id, times(2)));
     expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
   });
 
-  it.each([
-    ["another run", "asked elsewhere"],
-    ["the same prompt, asked again in another process,", PROMPT],
-  ])("not when only %s left something", async (_name, text) => {
+  it("not when another run left its totals only", async () => {
+    const conversation = await chatWith(1, (id) => writeState(id, times(2)));
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it("not when another run ends while the next query runs: the start is not known", async () => {
     const id = newSessionId();
     await runQuery(sessionQuery(id, ONE));
-    await stoppedQuery(id, { resume: id });
-    writeRun(id, "other", text, times(2), Date.now() + 1000);
+    await stoppedQuery(id, { resume: id }, () => takes(id, "p1", times(2), "answer-1"));
+    const { provider, exporter } = memoryProvider();
+    const next = wrapQuery(makeFakeQuery(sessionQuery(id, times(3))).query, { tracerProvider: provider });
+    const stream = next({ prompt: PROMPT, options: { resume: id } });
+    otherRun(id, times(4));
+    await drain(stream);
+    const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+    expect(promoted(conversation)).toEqual({});
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+  });
+
+  it("the answers of subagents do not matter", async () => {
+    const conversation = await chatWith(1, (id) =>
+      writeEntries(id, { type: "assistant", uuid: "sub", parentUuid: "elsewhere", isSidechain: true, message: { model: MODEL } }),
+    );
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+  });
+
+  it("streamed input: like a text", async () => {
+    const conversation = await chatWith(1, () => undefined, true, (async function* () {})());
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+  });
+
+  it("streamed input: what came after the last result", async () => {
+    const id = newSessionId();
+    const stopped = await stoppedQuery(id, {}, function* () {
+      writePrompt(id, "p1");
+      yield* sessionQuery(id, ONE);
+      yield* takes(id, "p2", times(2), "answer-2");
+    });
+    expect(stopped.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+    const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+  });
+
+  it.each([
+    ["ran after it", 1000, true],
+    ["ran at the same time, and Claude Code did not say that it took this prompt", 0, false],
+  ])("not when only another process, which %s, left something", async (_name, later, taken) => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    await stoppedQuery(id, { resume: id }, function* () {
+      if (taken) yield init({ session_id: id });
+      otherRun(id, times(2), Date.now() + later);
+    });
     const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
     expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it("not when the answer that the query saw is not there, only what another process left at the same time", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    await stoppedQuery(id, { resume: id }, function* () {
+      otherRun(id, times(2));
+      yield init({ session_id: id });
+      yield assistant("msg_s", [text("Working.")], null, { session_id: id });
+    });
+    const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it("not when an answer belongs to a run that began before", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    writePrompt(id, "earlier");
+    await stoppedQuery(id, { resume: id }, () => takes(id, "p1", times(2), "answer-1"));
+    writeAnswer(id, "earlier", "answer-elsewhere");
+    const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  it("when Claude Code takes the prompt after the application stopped the query", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    const abortController = new AbortController();
+    await stoppedQuery(id, { resume: id, abortController }, function* () {
+      abortController.abort();
+      yield* takes(id, "p1", times(2), "answer-1");
+    });
+    const { conversation } = await runQuery(sessionQuery(id, times(3)), { resume: id });
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+  });
+
+  it("when the stopped query writes its totals after the next one began", async () => {
+    const id = newSessionId();
+    await runQuery(sessionQuery(id, ONE));
+    const run = takes(id, "p1", times(2), "answer-1");
+    await stoppedQuery(id, { resume: id }, () => [run.next().value, run.next().value]);
+    const { provider, exporter } = memoryProvider();
+    const next = wrapQuery(makeFakeQuery(sessionQuery(id, times(3))).query, { tracerProvider: provider });
+    const stream = next({ prompt: PROMPT, options: { resume: id } });
+    run.next(); // The stopped one writes its totals.
+    writePrompt(id, "p2");
+    await drain(stream);
+    const conversation = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+    expect(conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
+    expect(conversation.attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
   });
 
   it("only once, also when the session is forked", async () => {
     const id = newSessionId();
     await runQuery(sessionQuery(id, ONE));
-    await stoppedQuery(id, { resume: id }, () => writeRun(id, "p1", PROMPT, times(2)));
+    await stoppedQuery(id, { resume: id }, () => takes(id, "p1", times(2)));
     const fork = await runQuery(sessionQuery(newSessionId(), times(3)), { resume: id, forkSession: true });
     const next = await runQuery(sessionQuery(id, times(3)), { resume: id });
     expect(fork.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
@@ -695,11 +819,11 @@ describe("sessions in a session store", () => {
         await sessionStore.load({ sessionId: from, subpath: "subagents/a" });
         await sessionStore.load({ sessionId: from });
       }
+      const timestamp = new Date().toISOString();
       yield* messages;
       const last = sessionQuery(id, total)[2] as { total_cost_usd: number; modelUsage: unknown };
-      const timestamp = new Date().toISOString();
       await sessionStore.append({}, [
-        { type: "user", promptId: `p${turns}`, timestamp, message: { content: [{ type: "text", text: PROMPT }] } },
+        { type: "user", uuid: `u${turns}`, promptId: `p${turns}`, timestamp },
         { type: "cost-state", totalCostUSD: last.total_cost_usd, modelUsage: last.modelUsage },
       ]);
     };

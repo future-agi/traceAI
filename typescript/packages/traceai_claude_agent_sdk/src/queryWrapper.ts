@@ -51,7 +51,7 @@ export function wrapQueryFunction<Q extends QueryFunctionLike>(
     let sessionStart: SessionStart | undefined;
     try {
       // Before the SDK call, which starts Claude Code: it reads and extends the transcript.
-      sessionStart = new SessionStart(params?.options, params?.prompt);
+      sessionStart = new SessionStart(params?.options);
       if (args.length > 0) args[0] = sessionStart.observed(params);
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: ${error}`);
