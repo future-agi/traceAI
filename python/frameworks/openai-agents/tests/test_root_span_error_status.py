@@ -127,6 +127,16 @@ STEPS = {
 }
 
 
+PARENTS = {
+    "checker": "guardrail",
+    "model": "agent",
+    "response": "agent",
+    "checker-model": "checker",
+    "guardrail": "agent",
+    "tool": "agent",
+}
+
+
 # "+step" starts a span, "-step" ends it, "-step!text" ends it with an error.
 # openai-agents before 0.19.4 ends the agent span of a failed run without an error.
 @pytest.mark.parametrize(
@@ -154,6 +164,28 @@ STEPS = {
             id="guardrail-agent-answered-after-the-error",
         ),
         pytest.param(
+            "+agent +guardrail +model -model!busy -agent "
+            "+checker +checker-model -checker-model -checker -guardrail",
+            "busy",
+            id="guardrail-agent-started-after-the-run",
+        ),
+        pytest.param(
+            "+agent +guardrail +checker +checker-model -checker-model +model -model!busy -agent "
+            "+checker-model -checker-model -checker -guardrail",
+            "busy",
+            id="guardrail-agent-went-on-after-the-run",
+        ),
+        pytest.param(
+            "+agent +guardrail +model -model!busy -agent +checker -checker -guardrail +agent +model -model -agent",
+            None,
+            id="run-retried-after-a-late-guardrail-agent",
+        ),
+        pytest.param(
+            "+agent +model -model!busy +guardrail +checker +checker-model -checker-model -checker -guardrail -agent",
+            None,
+            id="guardrail-agent-of-a-run-that-goes-on",
+        ),
+        pytest.param(
             "+agent +model -model!busy -agent +agent +model -model!down -agent", "down", id="gave-up"
         ),
         pytest.param(
@@ -168,14 +200,15 @@ def test_root_span_has_the_error_that_the_workflow_ended_with(events, error):
     processor, exporter = _make_processor()
     trace = SimpleNamespace(trace_id="trace-1", name="Agent workflow")
     processor.on_trace_start(trace)
-    running = {}
+    running, span_ids = {}, {}
     for number, event in enumerate(events.split()):
         step, _, message = event[1:].partition("!")
         if event[0] == "+":
+            span_ids[step] = f"span-{number}"
             running[step] = SimpleNamespace(
-                span_id=f"span-{number}",
+                span_id=span_ids[step],
                 trace_id="trace-1",
-                parent_id=None,
+                parent_id=span_ids.get(PARENTS.get(step)),
                 started_at=_iso_now(),
                 ended_at=None,
                 span_data=STEPS[step](),

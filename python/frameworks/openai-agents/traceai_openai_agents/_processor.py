@@ -157,7 +157,9 @@ class FiTracingProcessor(TracingProcessor):
         """
         if not span.started_at:
             return
-        if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+        if self._is_below_open_spans(span) and isinstance(
+            span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)
+        ):
             # The workflow goes on after its earlier errors. The end of a span does not
             # show that: older SDKs end the agent span of a failed run without an error.
             self._trace_errors.pop(span.trace_id, None)
@@ -185,6 +187,19 @@ class FiTracingProcessor(TracingProcessor):
         self._otel_spans[span.span_id] = otel_span
         self._parents[span.span_id] = span.parent_id
         self._tokens[span.span_id] = attach(set_span_in_context(otel_span))
+
+    def _is_below_open_spans(self, span: Span[Any]) -> bool:
+        """Whether every span above ``span`` is still open.
+
+        It is not so for work that is left over from a run that has ended, such as the
+        agent of a guardrail.
+        """
+        parent_id = span.parent_id
+        while parent_id:
+            if parent_id not in self._otel_spans:
+                return False
+            parent_id = self._parents.get(parent_id)
+        return True
 
     def on_span_end(self, span: Span[Any]) -> None:
         """Called when a span is finished. Should not block or raise exceptions.
