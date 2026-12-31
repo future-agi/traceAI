@@ -51,9 +51,9 @@ beforeAll(() => { instrumentation.setTracerProvider(provider); instrumentation.m
 beforeEach(() => exporter.reset());
 afterAll(async () => { instrumentation.disable(); await provider.shutdown(); });
 
-async function spanOf(chunks: Array<object | Error>, onChunk: (count: number, stream: any) => boolean | void = () => {}) {
+async function spanOf(chunks: Array<object | Error>, onChunk: (count: number, stream: any) => boolean | void = () => {}, content = "hi") {
   answer = chunks;
-  const stream = await client.chat.completions.create({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true });
+  const stream = await client.chat.completions.create({ model: "m", messages: [{ role: "user", content }], stream: true });
   let count = 0, received = "", error: unknown;
   try {
     for await (const chunk of stream) { received += chunk.choices[0].delta.content; if (onChunk(++count, stream)) break; }
@@ -100,7 +100,7 @@ it("raw.output is the joined answer", async () => {
 
 // SDK 1.0.0 has chat completions only.
 (client.completions ? it : it.skip)("raw.output of a text completion has its text", async () => {
-  answer = [{ id: "t", model: "m", choices: [{ index: 0, text: "one " }] }, { id: "t", model: "m", choices: [{ index: 0, text: "two", finish_reason: "stop" }] }];
+  answer = [{ id: "t", model: "m", choices: [{ index: 0, text: "one ", delta: null }] }, { id: "t", model: "m", choices: [{ index: 0, text: "two", finish_reason: "stop" }] }];
   for await (const chunk of await client.completions.create({ model: "m", prompt: "hi", stream: true })) void chunk;
   expect(JSON.parse(String(exporter.getFinishedSpans()[0].attributes[S.RAW_OUTPUT]))).toEqual({
     id: "t", model: "m", choices: [{ index: 0, text: "one two", finish_reason: "stop" }],
@@ -112,6 +112,33 @@ it("a long stream keeps its attributes on the way to the server", async () => {
   const sent = sentSpan();
   expect(sent.attributes).toMatchObject({ [S.GEN_AI_RESPONSE_MODEL]: "resolved-model", [S.LLM_TOKEN_COUNT_TOTAL]: 10 });
   expect(sent.attributes[S.OUTPUT_VALUE]).toMatch(/^w0 .*w1999 end$/);
+});
+
+it("a very long stream after a long prompt keeps its attributes on the way to the server", async () => {
+  // Chunks as long as the ones of the service: 6,001 of them are more than 1 MiB of JSON.
+  const chunk = (i: number) => ({ ...part(i), system_fingerprint: "fp_0123456789", object: "chat.completion.chunk", created: 1735000000, note: "x".repeat(40) });
+  const prompt = "The model reads a line, then writes. ".repeat(6_000).slice(0, 210_000);
+  await spanOf([...Array.from({ length: 6_000 }, (_, i) => chunk(i)), last], undefined, prompt);
+  const sent = sentSpan();
+  expect(sent.name).toBe("Cerebras Chat Completions");
+  expect(sent.attributes).toMatchObject({ [S.GEN_AI_RESPONSE_MODEL]: "resolved-model", [S.LLM_TOKEN_COUNT_TOTAL]: 10 });
+  expect(sent.attributes[S.INPUT_VALUE]).toContain(prompt);
+  expect(sent.attributes[S.OUTPUT_VALUE]).toMatch(/^w0 .*w5999 end$/);
+  expect(sent.attributes[S.LLM_OUTPUT_MESSAGES]).toContain("w5999 end");
+  expect(sent.attributes).not.toHaveProperty([S.RAW_OUTPUT]);
+});
+
+it("tool calls without an index stay apart by their id", async () => {
+  const tools = (...tool_calls: object[]) => ({ ...part(0), choices: [{ index: 0, delta: { content: "", tool_calls }, finish_reason: null }] });
+  const span = await spanOf([
+    tools({ id: "a", type: "function", function: { name: "weather", arguments: "{" } }, { id: "b", type: "function", function: { name: "time", arguments: "{}" } }),
+    tools({ id: "a", function: { arguments: '"city":' } }), tools({ id: "a", function: { arguments: '"Oslo"}' } }), last,
+  ]);
+  const [message] = JSON.parse(String(span.attributes[S.LLM_OUTPUT_MESSAGES]));
+  expect(message.tool_calls).toEqual([
+    { id: "a", type: "function", function: { name: "weather", arguments: '{"city":"Oslo"}' } },
+    { id: "b", type: "function", function: { name: "time", arguments: "{}" } },
+  ]);
 });
 
 it("a credential that two chunks share is hidden in raw.output too", async () => {

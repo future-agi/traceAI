@@ -118,7 +118,7 @@ For this integration, `hideInputMessages`, `hideInputText`, and `hideInputImages
 | `gen_ai.usage.input_tokens` | Input token count, when returned |
 | `gen_ai.usage.output_tokens` | Output token count, when returned |
 | `gen_ai.usage.total_tokens` | Total token count, when returned |
-| `raw.output` | The response as JSON; for a stream, the joined answer in the same form |
+| `raw.output` | The response as JSON; for a stream, the joined answer in the same form. Left out when the chunks of a stream are longer than 1 MiB; the answer is then in `output.value` and `gen_ai.output.messages` |
 | `cerebras.queue_time` | Queue time in seconds, when returned |
 | `cerebras.prompt_time` | Prompt processing time in seconds, when returned |
 | `cerebras.completion_time` | Completion generation time in seconds, when returned |

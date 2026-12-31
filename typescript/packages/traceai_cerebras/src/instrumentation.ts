@@ -448,6 +448,22 @@ function metadataAttributes(response: Completion): Attributes {
   return attrs;
 }
 
+/** A stream whose chunks are longer than this, as JSON, is recorded without `raw.output`. */
+const MAX_RAW_STREAM_SIZE = 1_048_576;
+
+/** The place of a tool call. Without an index, an id that is new starts a call, and other parts belong to the last one. */
+function toolCallIndex(
+  calls: Map<number, { id?: string }>,
+  part: { index?: number; id?: string },
+): number {
+  if (part.index != null) return part.index;
+  const places = Array.from(calls.keys());
+  const known = part.id
+    ? places.find((place) => calls.get(place)?.id === part.id)
+    : places[places.length - 1];
+  return known ?? Math.max(-1, ...places) + 1;
+}
+
 function observeStream(
   stream: Stream,
   span: Span,
@@ -477,6 +493,8 @@ function observeStream(
   const answer: Record<string, unknown> = {};
   // The span is written once, at the end: each write is checked for credentials.
   const collected: Attributes = {};
+  // The length of the chunks as JSON.
+  let streamSize = 0;
   let finished = false;
   const end = (error?: unknown, complete = false) => {
     if (finished) return;
@@ -514,16 +532,21 @@ function observeStream(
         [S.LLM_OUTPUT_MESSAGES]: json(messages),
         // The joined answer in the form of one that is not streamed. A list of all chunks would be too large for a
         // span, and a credential that two chunks share could not be recognized in it.
-        [S.RAW_OUTPUT]: json({
-          ...answer,
-          choices: sorted.map(([index], i) => ({
-            index,
-            ...(textChoices.has(index)
-              ? { text: messages[i].content }
-              : { message: messages[i] }),
-            finish_reason: finishReasons.get(index) ?? null,
-          })),
-        }),
+        // After a very long stream a third copy of the answer could be too much for the span; it has the other two.
+        ...(streamSize <= MAX_RAW_STREAM_SIZE
+          ? {
+              [S.RAW_OUTPUT]: json({
+                ...answer,
+                choices: sorted.map(([index], i) => ({
+                  index,
+                  ...(textChoices.has(index)
+                    ? { text: messages[i].content }
+                    : { message: messages[i] }),
+                  finish_reason: finishReasons.get(index) ?? null,
+                })),
+              }),
+            }
+          : {}),
       });
     }
     span.setAttributes(collected);
@@ -533,6 +556,8 @@ function observeStream(
   const read = (chunk: Completion) => {
     Object.assign(collected, metadataAttributes(chunk));
     if (!hideOutputs) {
+      if (streamSize <= MAX_RAW_STREAM_SIZE)
+        streamSize += (json(chunk)?.length ?? 0) + 1;
       const { choices: _choices, object: _object, ...rest } = chunk;
       for (const [key, value] of Object.entries(rest))
         if (value != null) answer[key] = value;
@@ -551,7 +576,7 @@ function observeStream(
         choices.set(choice.index, accumulated);
       }
       if (choice.delta?.role) accumulated.role = choice.delta.role;
-      if (choice.delta === undefined && typeof choice.text === "string")
+      if (choice.delta == null && typeof choice.text === "string")
         textChoices.add(choice.index);
       accumulated.content += choice.delta?.content ?? choice.text ?? "";
       if (typeof choice.delta?.reasoning === "string")
@@ -560,10 +585,11 @@ function observeStream(
       const calls = choice.delta?.tool_calls;
       for (const delta of Array.isArray(calls) ? calls : []) {
         if (!delta || typeof delta !== "object") continue;
-        let call = accumulated.toolCalls.get(delta.index);
+        const index = toolCallIndex(accumulated.toolCalls, delta);
+        let call = accumulated.toolCalls.get(index);
         if (!call) {
           call = { function: { name: "", arguments: "" } };
-          accumulated.toolCalls.set(delta.index, call);
+          accumulated.toolCalls.set(index, call);
         }
         if (delta.id) call.id = delta.id;
         if (delta.type) call.type = delta.type;
