@@ -181,5 +181,5 @@ def test_application_error_is_preserved(completion_case):
     # Streaming or not, the failed call records the exception exactly once and
     # ends its span exactly once.
     case.span.record_exception.assert_called_once_with(error)
-    case.span.set_status.assert_called_with(trace_api.StatusCode.ERROR)
+    case.span.set_status.assert_called_with(trace_api.StatusCode.ERROR, "provider failure")
     case.span.end.assert_called_once_with()
