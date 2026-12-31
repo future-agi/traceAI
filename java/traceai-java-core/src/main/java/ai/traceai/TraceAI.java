@@ -45,6 +45,8 @@ public final class TraceAI {
     private static FITracer instance;
     // Non-null only for the provider constructed by init(config), never for a borrowed SDK.
     private static SdkTracerProvider ownedTracerProvider;
+    // The keyed exporter of that provider; null when it has none.
+    private static KeyedOtlpSpanExporter ownedExporter;
     private static boolean shutdownHookRegistered;
     private static boolean initialized = false;
     private static final Object lock = new Object();
@@ -136,6 +138,7 @@ public final class TraceAI {
                     .build();
 
                 providerBuilder.addSpanProcessor(batchProcessor);
+                ownedExporter = otlpExporter;
                 // The approved target holds no user info, query or fragment; a known key in the path is replaced.
                 logger.info("TraceAI OTLP HTTP exporter configured for endpoint: {}",
                     loggable(exportTarget.endpoint("/tracer/v1/traces").toString()));
@@ -261,6 +264,10 @@ public final class TraceAI {
                 ownedTracerProvider.forceFlush().join(10, TimeUnit.SECONDS);
                 ownedTracerProvider.shutdown().join(10, TimeUnit.SECONDS);
                 ownedTracerProvider = null;
+            }
+            if (ownedExporter != null) {
+                ownedExporter.logUnanswered();
+                ownedExporter = null;
             }
             instance = null;
             initialized = false;

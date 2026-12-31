@@ -9,6 +9,7 @@ import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -232,16 +234,60 @@ public final class KeyTransport {
      * address a host name with an underscore; such a request goes through {@link #postByName}, on {@code executor}.
      */
     public static CompletableFuture<Integer> post(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
+        return ask(client, executor, endpoint, timeout, headers, body).thenApply(Answer::status);
+    }
+
+    /** What a collector answered; {@code body} holds the first bytes of an answer that is not a success, and is empty for a success. */
+    record Answer(int status, byte[] body) { }
+
+    /** As {@link #post}, and gives the whole answer. */
+    static CompletableFuture<Answer> ask(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
         if (endpoint.getHost() == null) {
             return CompletableFuture.supplyAsync(() -> {
-                try { return postByName(endpoint, timeout, headers, body); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+                try { return askByName(endpoint, timeout, headers, body, true); } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
             }, executor);
         }
         Send first = new Send(client, endpoint, timeout, headers, body);
         return client.sendAsync(first.request, first).exceptionallyCompose(failure -> {
             Send again = first.again(failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure);
             return again == null ? CompletableFuture.failedFuture(failure) : client.sendAsync(again.request, again);
-        }).thenApply(HttpResponse::statusCode);
+        }).thenApply(answer -> new Answer(answer.statusCode(), answer.body()));
+    }
+
+    private static final byte[] NO_BYTES = new byte[0];
+    private static final int MAX_BODY = 64 * 1024;
+
+    private static boolean success(int status) { return status >= 200 && status < 300; }
+
+    /**
+     * Reads the first bytes of a body. The timeout of a request ends with the headers of its answer, so a body that stops half way has a
+     * limit of its own.
+     */
+    private static final class FirstBytes implements HttpResponse.BodySubscriber<byte[]> {
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        private Flow.Subscription subscription;
+        @Override public CompletableFuture<byte[]> getBody() { return body; }
+        @Override public synchronized void onSubscribe(Flow.Subscription given) {
+            subscription = given;
+            CompletableFuture.delayedExecutor(5, TimeUnit.SECONDS).execute(this::stop);
+            given.request(Long.MAX_VALUE);
+        }
+        @Override public synchronized void onNext(List<ByteBuffer> parts) {
+            for (ByteBuffer part : parts) {
+                byte[] read = new byte[Math.min(part.remaining(), MAX_BODY - bytes.size())];
+                part.get(read);
+                bytes.writeBytes(read);
+            }
+            if (bytes.size() == MAX_BODY) stop();
+        }
+        @Override public void onError(Throwable failure) { onComplete(); }
+        @Override public synchronized void onComplete() { body.complete(bytes.toByteArray()); }
+        private synchronized void stop() {
+            if (body.isDone()) return;
+            subscription.cancel();
+            onComplete();
+        }
     }
 
     /** As {@link #post}, on the calling thread. */
@@ -261,7 +307,7 @@ public final class KeyTransport {
     private static final java.util.Set<HttpClient> ANSWERED = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
     /** One request on its way. It is its own body handler, which the client calls once the status of the answer is there. */
-    private static final class Send implements HttpResponse.BodyHandler<Void> {
+    private static final class Send implements HttpResponse.BodyHandler<byte[]> {
         private final HttpClient client;
         private final URI endpoint;
         private final Map<String, String> headers;
@@ -280,10 +326,10 @@ public final class KeyTransport {
             this.request = builder.build();
         }
 
-        @Override public HttpResponse.BodySubscriber<Void> apply(HttpResponse.ResponseInfo answer) {
+        @Override public HttpResponse.BodySubscriber<byte[]> apply(HttpResponse.ResponseInfo answer) {
             answered = true;
             ANSWERED.add(client);
-            return HttpResponse.BodySubscribers.discarding();
+            return success(answer.statusCode()) ? HttpResponse.BodySubscribers.replacing(NO_BYTES) : new FirstBytes();
         }
 
         /**
@@ -302,6 +348,10 @@ public final class KeyTransport {
 
     /** One POST with the JDK's URL connection: no redirect is followed and nothing is sent twice. It uses the proxy of the JVM. */
     public static int postByName(URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) throws IOException {
+        return askByName(endpoint, timeout, headers, body, false).status();
+    }
+
+    private static Answer askByName(URI endpoint, Duration timeout, Map<String, String> headers, byte[] body, boolean readBody) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) endpoint.toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
@@ -312,8 +362,15 @@ public final class KeyTransport {
             connection.setFixedLengthStreamingMode(body.length);
             headers.forEach(connection::setRequestProperty);
             try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
-            return connection.getResponseCode();
+            int status = connection.getResponseCode();
+            return new Answer(status, readBody && !success(status) ? firstBytes(connection) : NO_BYTES);
         } finally { connection.disconnect(); }
+    }
+
+    private static byte[] firstBytes(HttpURLConnection connection) {
+        // The error stream is there from status 400 on.
+        try (java.io.InputStream in = connection.getErrorStream()) { return in == null ? NO_BYTES : in.readNBytes(MAX_BODY); }
+        catch (IOException unreadable) { return NO_BYTES; }
     }
 
     /** A daemon executor for one exporter's client. */

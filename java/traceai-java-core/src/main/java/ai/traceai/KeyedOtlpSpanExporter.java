@@ -4,8 +4,6 @@ import io.opentelemetry.exporter.internal.otlp.traces.TraceRequestMarshaler;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -20,9 +18,9 @@ import java.util.Map;
  * client never follows a redirect.
  */
 final class KeyedOtlpSpanExporter implements SpanExporter {
-    private static final Logger logger = LoggerFactory.getLogger(KeyedOtlpSpanExporter.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private final URI endpoint;
+    private final ExportFailureLog failures;
     private final HttpClient client;
     private final java.util.concurrent.ExecutorService executor = KeyTransport.newExecutor();
     private final KeyTransport.Sends sends = new KeyTransport.Sends();
@@ -35,6 +33,7 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
 
     KeyedOtlpSpanExporter(KeyTransport.Target target, String apiKey, String secretKey, String projectName, Duration waitLimit) {
         this.endpoint = target.endpoint("/tracer/v1/traces");
+        this.failures = new ExportFailureLog(endpoint);
         this.waitLimit = waitLimit;
         this.client = KeyTransport.client(target, TIMEOUT, executor);
         headers.put("Content-Type", "application/x-protobuf");
@@ -51,21 +50,22 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
         try {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             TraceRequestMarshaler.create(spans).writeBinaryTo(body);
-            KeyTransport.post(client, executor, endpoint, TIMEOUT, headers, body.toByteArray()).whenComplete((status, failure) -> {
+            KeyTransport.ask(client, executor, endpoint, TIMEOUT, headers, body.toByteArray()).whenComplete((answer, failure) -> {
                 // The send ends before its result completes: a callback of the result may call shutdown() and must not wait for this send.
                 boolean ok = false;
                 try {
-                    if (failure != null) logger.warn("TraceAI export failed");
+                    if (failure != null) failures.notSent(failure);
                     else {
-                        try { KeyTransport.checkStatus(status); ok = status >= 200 && status < 300; if (!ok) logger.warn("TraceAI export rejected (HTTP {})", status); }
-                        catch (KeyTransport.Refused redirect) { logger.warn("TraceAI export refused a redirect"); }
+                        // A redirect is refused like any other answer that is not a success.
+                        ok = answer.status() >= 200 && answer.status() < 300;
+                        if (!ok) failures.rejected(answer.status(), answer.body());
                     }
                 } finally { sends.end(); }
                 if (ok) result.succeed(); else result.fail();
             });
         } catch (Throwable failure) {
             sends.end();
-            logger.warn("TraceAI export failed");
+            failures.notSent(failure);
             result.fail();
         }
         return result;
@@ -75,6 +75,14 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     @Override public CompletableResultCode flush() {
         if (sends.closed()) return CompletableResultCode.ofFailure();
         return sends.awaitIdle(waitLimit) ? CompletableResultCode.ofSuccess() : CompletableResultCode.ofFailure();
+    }
+
+    /**
+     * For TraceAI when it stops waiting: says in the log when a send is still in flight. A batch processor that waits for that send does
+     * not reach {@link #shutdown()} in time.
+     */
+    void logUnanswered() {
+        if (!sends.awaitIdle(Duration.ZERO)) failures.unanswered();
     }
 
     /** Refuses further exports, waits for a send in flight up to the wait limit (failure when one still runs), then releases the client. */
