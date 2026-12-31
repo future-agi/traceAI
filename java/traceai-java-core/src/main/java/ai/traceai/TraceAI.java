@@ -85,7 +85,7 @@ public final class TraceAI {
                 if (complete) {
                     exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
                 } else {
-                    if (!config.getApiKey().isBlank()) exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
+                    if (!config.getApiKey().isBlank()) exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
                     if (exportTarget != null && exportTarget.futureAgi()) exportTarget = null;
                     logger.warn(exportTarget == null ? "TraceAI export is off: both the API key and the secret key are required"
                         : "TraceAI sends to your collector with the API key alone. If it is a Future AGI installation, set the secret key too");

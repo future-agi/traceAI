@@ -57,9 +57,37 @@ class TracesUrlTest {
         TraceConfig config = TraceConfig.builder().apiKey("synthetic-api-key").secretKey("synthetic-secret-key").build(environment::get);
         assertThatThrownBy(() -> TraceAI.initWithEnvironment(config, environment)).isInstanceOf(KeyTransport.Refused.class)
             .hasMessageStartingWith("FI_TRACES_URL: ").hasMessageNotContaining("collector").hasMessageNotContaining("FI_BASE_URL");
+        TraceConfig keyAlone = TraceConfig.builder().apiKey("synthetic-api-key").build(environment::get);
+        assertThatThrownBy(() -> TraceAI.initWithEnvironment(keyAlone, environment)).isInstanceOf(KeyTransport.Refused.class)
+            .hasMessageStartingWith("FI_TRACES_URL: ").hasMessageNotContaining("collector").hasMessageNotContaining("FI_BASE_URL");
         TraceConfig code = TraceConfig.builder().baseUrl("ftp://code").apiKey("synthetic-api-key").secretKey("synthetic-secret-key").build(environment::get);
         assertThatThrownBy(() -> TraceAI.initWithEnvironment(code, environment)).isInstanceOf(KeyTransport.Refused.class)
             .hasMessageNotContaining("FI_TRACES_URL");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"synthetic-secret-key", ""})
+    void theQueryArrivesWithBothKeysAndWithTheApiKeyAlone(String secretKey) throws Exception {
+        java.util.List<String> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var collector = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        collector.createContext("/", exchange -> {
+            try (exchange) {
+                requests.add(exchange.getRequestURI().toString());
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        collector.start();
+        TraceAI.shutdown();
+        try {
+            Map<String, String> environment = Map.of("FI_TRACES_URL", "http://127.0.0.1:" + collector.getAddress().getPort() + "/in?token=abc");
+            TraceAI.initWithEnvironment(TraceConfig.builder().apiKey("synthetic-api-key").secretKey(secretKey).build(environment::get), environment);
+            TraceAI.getTracer().startSpan("probe", FISpanKind.CHAIN).end();
+        } finally {
+            TraceAI.shutdown();
+            collector.stop(0);
+        }
+        assertThat(requests).containsExactly("/in/tracer/v1/traces?token=abc");
     }
 
     @Test
