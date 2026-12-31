@@ -6,6 +6,7 @@ have, so a subclass cannot be called while any callback is set.
 """
 
 from collections.abc import Iterator
+from functools import partial
 from inspect import isfunction
 from types import CodeType
 from typing import Any
@@ -32,7 +33,13 @@ def _is_decorated(method: Any) -> bool:
     return isfunction(method) and method.__code__.co_filename == file and hasattr(method, "__wrapped__")
 
 
-def decorated_once(method: Any) -> Any:
+def guard_of_redecorated(method: Any) -> Any:
+    """The guard for a method that this DSPy cannot call because it is decorated again, else ``None``."""
+    once = _decorated_once(method)
+    return None if once is method else partial(_OneCallbackGuard, method=once)
+
+
+def _decorated_once(method: Any) -> Any:
     """``method`` with one decorator, as DSPy made it for the class that defines it."""
     while not _CAN_BE_REPEATED and _is_decorated(method):
         inner = method.__wrapped__
@@ -44,7 +51,7 @@ def decorated_once(method: Any) -> Any:
     return method
 
 
-class OneCallbackGuard(_ContextGuard):
+class _OneCallbackGuard(_ContextGuard):
     """Calls ``method`` in place of the method that is decorated twice."""
 
     def __init__(self, tracer: Any, *, method: Any, **kwargs: Any) -> None:
