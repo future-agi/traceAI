@@ -1,13 +1,14 @@
-import dataclasses
 import logging
 import math
 import sys
 from abc import ABC
 from collections.abc import Iterable
-from contextlib import contextmanager
-from datetime import date, datetime
+from contextlib import contextmanager, suppress
+from datetime import date, timedelta
+from decimal import Decimal
 from enum import Enum
 from itertools import chain
+from pathlib import PurePath
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -43,6 +44,7 @@ from fi_instrumentation.fi_types import (
 )
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
+from pydantic import BaseModel
 from traceai_anthropic._native import _NativeTracing
 from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
@@ -52,7 +54,6 @@ from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     from anthropic.types import Usage
-    from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -619,22 +620,54 @@ def _readable_messages(messages: Any) -> Any:
 _MAX_JSON_DEPTH = 32
 
 
-def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) -> Any:
-    """Recursively convert SDK models and dataclasses into plain JSON-serializable values."""
+_VALUE_TYPES = (date, timedelta, Decimal, Enum, PurePath, UUID)
+
+
+def _text(obj: Any, inside: bool = False) -> str:
+    """The text an object has for itself. ``inside`` a model Python writes an object with ``repr()``."""
+    try:
+        return repr(obj) if inside else str(obj)
+    except Exception:  # noqa: BLE001 - an object without a text must not cost the other values
+        return f"<{type(obj).__name__}>"
+
+
+def _has_own_text(model: BaseModel) -> bool:
+    """Whether the application's class says how the model is written."""
+    for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
+        owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
+        if owner is not None and not owner.__module__.startswith(("pydantic", "anthropic")):
+            return True
+    return False
+
+
+def _model_fields(model: BaseModel) -> Dict[str, Any]:
+    """The fields of a pydantic model, without those that it leaves out of its text or its JSON."""
+    described = {**type(model).model_fields, **type(model).model_computed_fields}
+    fields = {
+        name: getattr(model, name, None)
+        for name, field in described.items()
+        if getattr(field, "exclude", None) is not True and field.repr is not False
+    }
+    return {**fields, **(model.model_extra or {})}
+
+
+def _to_jsonable(
+    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None, _inside: bool = False
+) -> Any:
+    """Convert dicts, lists, pydantic models and the SDK's own tools into plain JSON-serializable values.
+
+    An object of the application is recorded with its text.
+    """
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
     if isinstance(obj, (bytes, bytearray, memoryview)):
         return f"<bytes len={len(obj)}>"
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
-    if isinstance(obj, Enum):
-        return _to_jsonable(obj.value, _depth + 1, _seen)
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, UUID):
-        return str(obj)
+    if isinstance(obj, _VALUE_TYPES):
+        return _text(obj)
     if _depth >= _MAX_JSON_DEPTH:
-        return str(obj)
+        return _text(obj, _inside)
     if _seen is None:
         _seen = set()
     obj_id = id(obj)
@@ -642,28 +675,21 @@ def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) ->
         return "<circular>"
     _seen.add(obj_id)
     try:
-        if isinstance(obj, Mapping):
-            return {
-                str(k): _to_jsonable(v, _depth + 1, _seen)
-                for k, v in obj.items()
-            }
-        if isinstance(obj, (list, tuple, set, frozenset)):
-            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
-        for method_name in ("model_dump", "to_dict", "dict"):
-            dumper = getattr(obj, method_name, None)
-            if callable(dumper) and type(obj).__module__ != "unittest.mock":
-                try:
-                    dumped = dumper()
-                except Exception:
-                    continue
-                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
-                    return _to_jsonable(dumped, _depth + 1, _seen)
-        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            return {
-                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
-                for f in dataclasses.fields(obj)
-            }
-        return str(obj)
+        if isinstance(obj, BaseModel) and not _has_own_text(obj):
+            obj, _inside = _model_fields(obj), True
+        elif any(cls.__module__.startswith("anthropic.") for cls in type(obj).__mro__) and hasattr(obj, "to_dict"):
+            # A tool of the SDK, also with a function of the application: the definition that is sent.
+            with suppress(Exception):
+                obj = obj.to_dict()
+        if isinstance(obj, dict):
+            entries: Dict[Any, Any] = {}
+            for k, v in obj.items():
+                key = k if k is None or isinstance(k, (str, int, float)) else _text(k, not isinstance(k, _VALUE_TYPES))
+                entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
+            return entries
+        if isinstance(obj, (list, tuple)):
+            return [_to_jsonable(item, _depth + 1, _seen, _inside) for item in obj]
+        return _text(obj, _inside)
     finally:
         _seen.discard(obj_id)
 
