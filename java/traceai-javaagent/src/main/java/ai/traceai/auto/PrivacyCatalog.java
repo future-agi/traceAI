@@ -699,10 +699,12 @@ final class PrivacyCatalog {
 
     /** The URL path pair rule: every '=' and %3D in each path segment; a credential name's value is replaced to the next pair of the
      *  segment or the segment end. The scheme and authority of an absolute URL are no path segments. A replacement that would cut a
-     *  {@code held} span is left out ({@code at} is where base starts in the text of held; held may be null). */
-    private void pathPairs(String base, Framed out, Held held, int at) {
+     *  {@code held} span is left out ({@code at} is where base starts in the text of held; held may be null). While the pair rule does
+     *  not run, only the path of an {@code absolute} address is read: a path without a scheme can be a file. */
+    private void pathPairs(String base, boolean absolute, Framed out, Held held, int at) {
         int path = 0;
-        if (httpPrefix(base, 0)) {
+        if (!absolute && !CredentialPairs.active()) path = base.length();
+        else if (httpPrefix(base, 0)) {
             path = base.indexOf('/', base.indexOf("//") + 2);
             if (path < 0) path = base.length();
         }
@@ -875,6 +877,7 @@ final class PrivacyCatalog {
         int question = target.indexOf('?');
         String base = question < 0 ? target : target.substring(0, question), query = question < 0 ? "" : target.substring(question + 1);
         int userinfo = userinfoEnd(base);
+        boolean absolute = httpPrefix(base, 0);
         if (userinfo >= 0) {
             int schemeEnd = base.indexOf("://") + 3;
             out.keep(base.substring(0, schemeEnd));
@@ -882,7 +885,7 @@ final class PrivacyCatalog {
             out.keep("@");
             base = base.substring(userinfo);
         }
-        pathPairs(base, out, held, at + out.srcPos);
+        pathPairs(base, absolute, out, held, at + out.srcPos);
         if (question >= 0) out.keep("?");
         List<QueryPair> parsed = queryPairs(query);
         Map<String, Hint> hints = queryHints(parsed);

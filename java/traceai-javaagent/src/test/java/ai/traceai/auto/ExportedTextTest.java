@@ -44,6 +44,9 @@ class ExportedTextTest {
         "Pin code of Pune: 411001", "Signature: Dr. A. Moreau, 30 Dec 2026", "we want to negotiate conditions before the digest of the report",
         "In RSA the public_key=(17, 3233) and private_key=(2753, 3233)", "Token contract: 0xdAC17F958D2ee523a2206206994597C13D831ec7",
         "  --api-key string   key of the service",
+        // files
+        "/data/session_date=2026-01-01/part-0.parquet", "wrote /data/session_date=2026-01-01/part-0.parquet in 4 s", "s3://lake/session_date=2026-01-01/x",
+        "{\"path\": \"/warehouse/token_type=a/key=5/f.csv\", \"rows\": 12}",
         // tool calls and addresses
         "{\"type\": \"function\", \"function\": {\"name\": \"move_servo\", \"arguments\": \"{\\\"pin\\\": 9, \\\"angle\\\": 45}\"}}",
         "{\"service\": {\"pass\": 14, \"fault\": 3}, \"smash\": {\"pass\": 9, \"fault\": 1}}", "https://example.com/p?lang=de&sort=price",
@@ -87,7 +90,8 @@ class ExportedTextTest {
         {"https://x.example.com/password=kestrel7713/b", "https://x.example.com/password=<redacted>/b"},
         {"https://x.example.com/?next=https://y.example.com/?sig=kestrel7713&page=2", "https://x.example.com/?next=https://y.example.com/?sig=<redacted>&page=2"},
         // the user information of an address inside another address
-        {"{\"content\":\"/token=;https://bob:kestrel77@x.example.com/\"}", "{\"content\":\"/token=<redacted>//<redacted>@x.example.com/\"}"},
+        {"{\"content\":\"/token=;https://bob:kestrel77@x.example.com/\"}", "{\"content\":\"/token=;https://<redacted>@x.example.com/\"}"},
+        {"https://a.example.com/token=;https://bob:kestrel77@x.example.com/", "https://a.example.com/token=<redacted>//<redacted>@x.example.com/"},
         {"/r/https://bob:kestrel77@x.example.com/a", "/r/https://<redacted>@x.example.com/a"},
         {"https://x.example.com/cb#token=https://bob:a&kestrel77@y.example.com/ ok", "https://x.example.com/cb#token=<redacted> ok"},
         {"https://x.example.com/?a=b?token=https://bob:a&kestrel77@y.example.com/ ok", "https://x.example.com/?a=b?token=<redacted> ok"},
