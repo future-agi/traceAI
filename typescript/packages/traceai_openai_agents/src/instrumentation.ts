@@ -736,16 +736,16 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
     try {
       const runner = (agentsModule as { Runner?: { prototype?: { run: (...args: any[]) => any } } }).Runner?.prototype;
       if (typeof runner?.run !== "function") return;
-      // Passes on what the run gives. The caller stays the only one to handle a rejection.
-      const noted = async (run: Promise<unknown>) => {
-        const result = await run;
+      // Passes on what the run gives. The caller stays the only one to handle a rejection. This is a then() and not an
+      // async function: compiled for CommonJS, that one takes the lines of the application out of the stack of an error.
+      const noted = (run: Promise<unknown>) => run.then(result => {
         try {
           this._processor?.noteStreamedRun(result as StreamedRun | undefined);
         } catch {
           // The run of the application goes on.
         }
         return result;
-      };
+      });
       this._wrap(runner, "run", original => function (this: unknown, ...args: any[]) {
         const alone = Boolean(args[2]?.stream) && !currentWorkflow();
         const run = original.apply(this, args);

@@ -334,6 +334,17 @@ describe("processor semantics and lifecycle", () => {
         expect(await roots()).toEqual([["summary", 1], ["Agent workflow", code]]);
       });
 
+      it("the error of a stream that does not start has the lines of the application", async () => {
+        // Not compiled: the async functions of the application are native ones. The error comes after a wait.
+        const application = new Function("start", `
+          const getItems = async () => { await new Promise(resolve => setTimeout(resolve, 5)); throw new Error("no history"); };
+          return (async function applicationCode() { await start({ getSessionId: async () => "s", getItems }); })()`);
+        const start = (session: unknown) => new agents.Runner().run(agent(false), "hi", { stream: true, session } as any);
+        const failure = await application(start).catch((error: Error) => error);
+        expect(failure.message).toBe("no history");
+        expect(failure.stack).toContain("applicationCode");
+      });
+
       it("disable() leaves a wrapper that the application has put on run()", async () => {
         const { prototype } = agents.Runner;
         const ours = prototype.run;
