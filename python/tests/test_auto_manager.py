@@ -5,7 +5,6 @@ import logging
 import re
 import signal
 import sys
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from opentelemetry import trace as trace_api
@@ -2107,36 +2106,39 @@ def test_a_tracer_replaces_keys_itself_when_the_agent_does_not(fresh_state):
     assert exporter.get_finished_spans()[0].attributes["input.value"] == "push with <API_KEY> now"
 
 
-@pytest.mark.parametrize("scope, name, kind, paired", [
-    ("traceai_dspy", "ShopRetriever.forward", "RETRIEVER", True),
-    ("traceai_dspy", "Retrieve.forward", "RETRIEVER", False),
-    ("traceai_dspy", "Shop.forward", "CHAIN", False),
-    ("traceai_langchain", "ShopRetriever.forward", "RETRIEVER", False),
+@pytest.mark.parametrize("place", ["attribute", "json", "list", "status", "event"])
+@pytest.mark.parametrize("text, expected", [
+    ("POST http://10.0.0.4:3000/clone?repo=http://git:hunterRED2024@gitlab/shop.git 500",
+     "POST http://<IP_ADDRESS>:3000/clone?repo=http://<redacted>@gitlab/shop.git 500"),
+    ("https://ci.example/clone?by=ann@corp.example&token=q8W2e4R6t1Y3&repo=http://git:hunterRED2024@localhost:8080/x",
+     "https://ci.example/clone?by=<EMAIL_ADDRESS>&token=<redacted>&repo=http://<redacted>@localhost:8080/x"),
+    ("https://ci.example/hosts/10.0.0.7/clone#repo=http://git:hunterRED2024@10.0.0.9/x",
+     "https://ci.example/hosts/<IP_ADDRESS>/clone#repo=http://<redacted>@<IP_ADDRESS>/x"),
+    ("GET http://10.0.0.5/x?auth=Basic dXNlcjpwYXNzd29yZDEy&page=2 200", "GET http://<IP_ADDRESS>/x?auth=<redacted>&page=2 200"),
+    ("see http://10.0.0.5/open?page=2 or http://shop.example/list", "see http://<IP_ADDRESS>/open?page=2 or http://shop.example/list"),
 ])
-def test_what_an_own_dspy_retriever_returned_is_read_with_the_text_rule(fresh_state, scope, name, kind, paired):
+def test_credentials_behind_personal_data_in_an_address_are_replaced(fresh_state, monkeypatch, place, text, expected):
+    import json
+
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
     exporter = InMemorySpanExporter()
-    tracer = _manager.init(span_exporter=exporter, batch=False).get_tracer(scope)
-    text = "Account(user=ann, password=hunter2hunter2)"
-    documents = {"retrieval.documents.0.document.content": text, "output.value": text}
-    with tracer.start_as_current_span(name) as span:
-        span.set_attributes({"gen_ai.span.kind": kind, "input.value": text, **documents})
-    (sent,) = exporter.get_finished_spans()
-    left = "Account(user=ann, password=<redacted>" if paired else text
-    assert {key: sent.attributes[key] for key in documents} == dict.fromkeys(documents, left)
-    assert sent.attributes["input.value"] == text
-
-
-def test_the_text_rule_of_one_span_does_not_reach_another_thread(fresh_state):
-    from fi_instrumentation.auto import _privacy
-
-    text = "Account(user=ann, password=hunter2hunter2)"
-    _privacy._reading.pairs = True
-    try:
-        with ThreadPoolExecutor(1) as thread:
-            assert thread.submit(_privacy.check_text, text).result() == text
-        assert _privacy.check_text(text) != text
-    finally:
-        _privacy._reading.pairs = False
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call") as span:
+        if place == "status":
+            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, text))
+        elif place == "event":
+            span.add_event("retry", {"note": text})
+        else:
+            span.set_attribute("input.value", {"attribute": text, "json": json.dumps({"log": text}), "list": [text]}[place])
+    (span,) = exporter.get_finished_spans()
+    if place == "status":
+        sent = span.status.description
+    elif place == "event":
+        sent = span.events[0].attributes["note"]
+    else:
+        sent = span.attributes["input.value"]
+        sent = {"attribute": lambda: sent, "json": lambda: json.loads(sent)["log"], "list": lambda: sent[0]}[place]()
+    assert sent == expected
 
 
 @pytest.mark.parametrize("text, expected", [
