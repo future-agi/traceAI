@@ -2,7 +2,7 @@
 
 import os
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from openinference.instrumentation import TraceConfig
@@ -210,7 +210,7 @@ def test_exporter_resource_headers_and_global_compatibility(batch, monkeypatch):
         )
         try:
             factory.assert_called_once_with(
-                endpoint="http://localhost:4318/v1/traces", headers=headers
+                endpoint="http://localhost:4318/v1/traces", headers=headers, session=ANY
             )
             assert factory.call_args.kwargs["headers"] is not headers
             assert provider.resource.attributes["service.name"] == "service"

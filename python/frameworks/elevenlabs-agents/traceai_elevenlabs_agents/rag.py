@@ -16,6 +16,7 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote, urlencode
 
+from ._http import open_url
 from .config import ForwarderConfig
 from .map import AGENT_TURN_SPAN_NAME, _set_attr, _set_masked, attributes_to_dict, iter_spans
 from .privacy import Capture, contains_signed_url, conversation_text, scrub_identity
@@ -28,20 +29,13 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 REQUEST_TIMEOUT = 2.0
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Never send xi-api-key to a redirect destination, even on the same host.
-        return None
-
-
 def _get_json(config: ForwarderConfig, path: str) -> Dict[str, Any]:
     request = urllib.request.Request(
         config.elevenlabs_base_url.rstrip("/") + path,
         headers={"xi-api-key": config.elevenlabs_api_key, "Accept": "application/json"},
     )
-    opener = urllib.request.build_opener(_NoRedirect())
     try:
-        with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+        with open_url(request, timeout=REQUEST_TIMEOUT) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
         error.close()

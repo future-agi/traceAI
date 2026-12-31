@@ -22,6 +22,7 @@ from temporalio.contrib.opentelemetry import (
 )
 from typing_extensions import Self
 
+from ._http import same_host_exporter
 from ._privacy import SafeSpanExporter
 from ._session import WorkflowIdAsSession
 
@@ -227,7 +228,8 @@ def configure(
                 raise ValueError(
                     "Set both FI_API_KEY and FI_SECRET_KEY, or pass api_key and secret_key"
                 )
-            exporter = OTLPSpanExporter(
+            exporter = same_host_exporter(
+                OTLPSpanExporter,
                 endpoint=base_url.rstrip("/") + "/tracer/v1/traces",
                 headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key},
                 timeout=export_timeout,
