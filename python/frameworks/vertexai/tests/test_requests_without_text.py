@@ -57,6 +57,10 @@ def requests(sdk):
         "direct_raw_predict": sdk.DirectRawPredictRequest(endpoint=ENDPOINT, method_name="/x", input=b"canary"),
         "explain": sdk.ExplainRequest.from_json(instances(sdk, {"prompt": "canary"}, deployedModelId="d")),
         "predict": sdk.PredictRequest.from_json(instances(sdk, {"features": [1, 2], "name": "canary"})),
+        "predict prompt": sdk.PredictRequest.from_json(
+            instances(sdk, {"prompt": "canary", "context": "c", "own": 1}, parameters={"temperature": 0.4})
+        ),
+        "predict content": sdk.PredictRequest.from_json(instances(sdk, {"content": "canary", "title": "t"})),
         "count_tokens": sdk.CountTokensRequest.from_json(instances(sdk, {"prompt": "canary"})),
         "function result": sdk.GenerateContentRequest(model="m", contents=[{"role": "user", "parts": [function]}]),
         "file": sdk.GenerateContentRequest(model="m", contents=[{"role": "user", "parts": [file]}]),

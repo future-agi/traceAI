@@ -54,19 +54,21 @@ def exported_request():
 
 
 @pytest.mark.parametrize(
-    "instances,expected",
+    "instances",
     [
-        ([{"prompt": "first"}], "first"),
-        ([{"prompt": "first"}, {"prompt": "second"}], "first\nsecond"),
-        ([{"prompt": "first"}, {"prompt": 7}, {}, {"prompt": "last"}], "first\nlast"),
-        ([{}, {}], None),
+        [{"prompt": "first"}],
+        [{"prompt": "first"}, {"prompt": "second"}],
+        [{"prompt": "first"}, {"prompt": 7}, {}, {"prompt": "last"}],
+        [{}, {}],
     ],
     ids=["single", "double", "mixed", "empty"],
 )
-def test_typed_prompts(exported_request, instances, expected):
+def test_typed_prompts(exported_request, instances):
     attrs = exported_request(instances, TraceConfig(), predict=True)
-    assert attrs.get(_wrapper.INPUT_VALUE) == expected
-    assert attrs.get(_wrapper.INPUT_MIME_TYPE) == ("text/plain" if expected else None)
+    if any(instances):
+        assert json.loads(attrs[_wrapper.INPUT_VALUE])["instances"] == instances
+    else:
+        assert _wrapper.INPUT_VALUE not in attrs
     for idx, instance in enumerate(instances):
         key = f"{_wrapper.GEN_AI_INPUT_MESSAGES}.{idx}.{_wrapper.MESSAGE_CONTENT}"
         prompt = instance.get("prompt")
