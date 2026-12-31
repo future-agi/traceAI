@@ -23,7 +23,7 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 from harness.application_objects import (  # noqa: E402
-    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Turn, assert_not_opened,
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Turn, assert_not_opened, dead_reference,
 )
 
 MESSAGE = {
@@ -133,6 +133,20 @@ def test_a_function_tool_of_the_sdk_stays_json(call):
     (recorded,) = json.loads(call(tools=[lookup])["gen_ai.tool.definitions"])
     assert (recorded["name"], recorded["description"]) == ("lookup", "Look it up.")
     assert recorded["input_schema"]["required"] == ["question"]
+
+
+class Changing(dict):
+    """A dict that another thread changes while it is read."""
+
+    def items(self):
+        raise RuntimeError("dictionary changed size during iteration")
+
+
+def test_a_value_that_cannot_be_read_costs_no_other_value(call):
+    attributes = call(metadata={"first": 1, "gone": dead_reference(), "changing": Changing(a=1), "last": 2})
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert (metadata["first"], metadata["changing"], metadata["last"]) == (1, "<Changing>", 2)
+    assert metadata["gone"].startswith("<")
 
 
 def test_ordinary_values_stay_json(call):
