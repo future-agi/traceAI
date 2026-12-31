@@ -77,7 +77,7 @@ No policy hooks are registered and no directives are returned. In particular, th
 
 ## Privacy and delivery
 
-The plugin observes event payloads, not transcripts, memory, skills, `.env` files or keychains. Content-bearing fields are bounded, configured FI keys are redacted best-effort, and system prompts are represented by size only. Redaction is not a general secret/PII scrubber. Model IDs, provider hostnames, tool names and source IDs are metadata and may themselves be sensitive.
+The plugin observes event payloads, not transcripts, memory, skills, `.env` files or keychains. Content-bearing fields are bounded, and system prompts are represented by size only. Best effort, a marker replaces configured FI keys, values of credential names in JSON and in plain text (`password: ...`, `API_KEY=...`, `--token ...`), mail addresses, user names in addresses, and http(s) links with a query or fragment. Addresses without a query and local paths stay readable. Redaction is not a general secret/PII scrubber. Model IDs, provider hostnames, tool names and source IDs are metadata and may themselves be sensitive.
 
 A private OpenTelemetry provider leaves the host's global provider and signal handlers alone. Exports use standard OTLP/HTTP with explicit API, secret and project headers; redirects are refused. Batching and shutdown are bounded. Delivery failures drop data rather than block the agent indefinitely; there is no disk content queue or exactly-once guarantee.
 
