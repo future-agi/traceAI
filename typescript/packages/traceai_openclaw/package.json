@@ -1,6 +1,6 @@
 {
   "name": "@traceai/openclaw",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One-command setup and in-process normalization of OpenClaw's official diagnostics traces",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

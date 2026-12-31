@@ -22,7 +22,7 @@ export function supportedHostVersion(version: unknown): version is string {
   const [minYear, minMonth, minPatch] = HOST_VERSION.split('.').map(Number);
   return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
-const VERSION = '0.1.0'; // x-release-please-version
+const VERSION = '0.1.1'; // x-release-please-version
 /** True for our own plugin inside OpenClaw when it has the version of this package, or an older
  * one of the same release line, which npm's caret range also accepts. */
 export function fitsThisRelease(installed: unknown, current: string = VERSION): boolean {
