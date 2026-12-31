@@ -11,7 +11,13 @@ import {
   type AdapterContext,
   type CoreAdapter,
 } from "@traceai/agent-core";
-import { EVENTS, TESTED_HOST, VERSION, supportedHost } from "./transcript.js";
+import {
+  EVENTS,
+  TESTED_HOST,
+  VERSION,
+  hostTooOld,
+  supportedHost,
+} from "./transcript.js";
 const exec = promisify(execFile);
 interface CommandHook {
   type: string;
@@ -302,7 +308,9 @@ export async function inspectHooks(context: AdapterContext) {
           : (host.reason ??
             (registered && !runtimeIntact
               ? "RUNTIME_MISSING_OR_CHANGED"
-              : "USER_HOOKS_TRANSCRIPT_MODE")),
+              : hostTooOld(host.version)
+                ? "HOST_VERSION_TOO_OLD"
+                : "USER_HOOKS_TRANSCRIPT_MODE")),
   };
 }
 export async function uninstallHooks(context: AdapterContext): Promise<void> {
@@ -341,6 +349,8 @@ export const claudeAdapter: CoreAdapter = {
     UNQUALIFIED_TRANSCRIPT_SCHEMA: "Use Claude Code 2.x.",
     HOST_HOOKS_DISABLED:
       "Claude Code disableAllHooks is enabled. Review that host setting and re-enable hooks to resume tracing; setup does not change it.",
+    HOST_VERSION_TOO_OLD:
+      "This Claude Code is older than 2.1.300 and sends no complete traces. Update Claude Code.",
   },
   detect: detectClaude,
   async install(context) {

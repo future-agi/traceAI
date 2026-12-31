@@ -288,13 +288,22 @@ export async function handleHook(event: HookEvent): Promise<void> {
         const candidates = [
           ...new Set([state.promptId, ...(state.pendingPrompts ?? [])]),
         ];
-        const targets = candidates.filter((id) => {
+        const written = candidates.filter((id) => {
           if (state.completed.includes(id)) return false;
           const row = source.rows.find(
             (row) => row.promptId === id && row.type === "user",
           );
-          return row ? isHumanPrompt(row) : id === state.promptId;
+          return row && isHumanPrompt(row);
         });
+        // A prompt that the user stopped before Claude Code wrote it never gets a row. It must
+        // not hold up the prompts after it.
+        const waiting =
+          !state.completed.includes(state.promptId) &&
+          !source.rows.some(
+            (row) => row.promptId === state.promptId && row.type === "user",
+          );
+        const targets =
+          written.length || !waiting ? written : [state.promptId];
         for (const [index, promptId] of targets.entries()) {
           const last = index === targets.length - 1;
           const finalize = final || !last;
@@ -351,6 +360,8 @@ export async function handleHook(event: HookEvent): Promise<void> {
                 // snapshots remain fixed so repeated Stops recreate parent contexts.
                 state.childCursors = { ...state.childCursors, ...children };
                 await lease.assertHeld();
+                // A prompt that waited for the earlier turn starts at the time of its row.
+                if (state.promptId !== promptId) state.start = undefined;
                 state.promptId = promptId;
                 state.checkpoint = ids;
                 if (finalize) {
@@ -403,7 +414,24 @@ export async function handleHook(event: HookEvent): Promise<void> {
         }
       }
     }
-    if (name === "UserPromptSubmit") {
+    // Claude Code submits a prompt that was typed while it still worked under the ID of the
+    // earlier prompt. The next hook has the right one, and the transcript has its row.
+    const queuedPrompt =
+      ["PreToolUse", "Stop", "StopFailure"].includes(name!) &&
+      validId(state.promptId) &&
+      validId(event.prompt_id) &&
+      event.prompt_id !== state.promptId &&
+      !state.pendingPrompts?.includes(event.prompt_id) &&
+      typeof event.transcript_path === "string" &&
+      (
+        await readPendingTranscript(event.transcript_path, config, state.offset)
+      ).rows.some(
+        (row) =>
+          row.promptId === event.prompt_id &&
+          row.sessionId === event.session_id &&
+          isHumanPrompt(row),
+      );
+    if (name === "UserPromptSubmit" || queuedPrompt) {
       if (
         !validId(event.prompt_id) ||
         state.completed.includes(event.prompt_id) ||
@@ -421,9 +449,20 @@ export async function handleHook(event: HookEvent): Promise<void> {
         const row = source.rows.find(
           (r) => r.type === "user" && r.promptId === event.prompt_id,
         );
-        if (!row || isHumanPrompt(row)) await exportTurn(true);
+        if (!row || isHumanPrompt(row)) {
+          // Claude Code can submit a prompt twice. This one begins now, so it is not
+          // finished together with the earlier ones.
+          state.pendingPrompts = state.pendingPrompts?.filter(
+            (id) => id !== event.prompt_id,
+          );
+          await exportTurn(true);
+        }
       }
-      if (state.promptId && !state.ended) {
+      if (
+        state.promptId &&
+        !state.ended &&
+        !state.completed.includes(state.promptId)
+      ) {
         state.pendingPrompts = [
           ...new Set([...(state.pendingPrompts ?? []), event.prompt_id]),
         ].slice(-16);
@@ -437,7 +476,8 @@ export async function handleHook(event: HookEvent): Promise<void> {
           privacyPending: privateNow,
           privateTurn: privateNow,
           promptId: event.prompt_id,
-          start: Date.now(),
+          // The hook of a queued prompt runs late; its row has the time it began.
+          start: queuedPrompt ? undefined : Date.now(),
           ended: false,
           stopped: false,
           tools: {},
@@ -454,7 +494,9 @@ export async function handleHook(event: HookEvent): Promise<void> {
           gap: undefined,
         };
       }
-    } else {
+    }
+    if (name !== "UserPromptSubmit") {
+      state.childCursors ??= {};
       if (
         !validId(state.promptId) ||
         state.ended ||

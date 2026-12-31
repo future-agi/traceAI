@@ -2,7 +2,7 @@
 
 See each Claude Code prompt, its model generations, tools and subagents in Future AGI, grouped by conversation.
 
-Requires Claude Code **2.x** and Node.js **22.16–22.x or 24.x**. The installer uses Claude Code's user hooks and its own transcripts. Compatible 2.x updates are accepted after transcript-shape checks; unrecognized records produce an incomplete-turn diagnostic rather than silently dropping the turn. It does not require a collector, daemon, model gateway, or beta telemetry flags.
+Requires Claude Code **2.1.300 or later 2.x** and Node.js **22.16–22.x or 24.x**. The installer uses Claude Code's user hooks and its own transcripts. Compatible 2.x updates are accepted after transcript-shape checks; unrecognized records produce an incomplete-turn diagnostic rather than silently dropping the turn. It does not require a collector, daemon, model gateway, or beta telemetry flags.
 
 ## 1. Get your keys
 
@@ -101,6 +101,8 @@ Export has a bounded deadline and never changes the agent's answer or exit statu
 **Doctor reports `PROJECT_CONFIG_IGNORED`.** The repository configuration is malformed or unsafe, so it is ignored. Tracing uses your protected user configuration instead. Keep the configuration valid and move the project to an owner-controlled directory, or correct permissions before relying on project-specific routing or privacy.
 
 **Doctor reports `HOST_HOOKS_DISABLED`.** Claude Code's `disableAllHooks` setting prevents tracing hooks from running. Review that setting and re-enable hooks to resume tracing. Setup does not change it, and an earlier successful export does not mean hooks are currently enabled.
+
+**Setup or status reports `HOST_VERSION_TOO_OLD`.** Claude Code before 2.1.300 sends no complete traces. Update Claude Code; the setup stays as it is.
 
 **Doctor reports `RUNTIME_MISSING_OR_CHANGED`.** Restore your Node.js installation, then run `npx @traceai/agents update claude`. The hooks reuse your existing interpreter instead of copying it. Updates and uninstall remove the old owned hook bundle.
 

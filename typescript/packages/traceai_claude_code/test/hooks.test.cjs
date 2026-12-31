@@ -1230,6 +1230,125 @@ test("/exit finishes the last turn although the end of the session names the com
   assert.equal(all.filter((s) => !s.parentSpanId).length, 1);
 });
 
+test("a prompt that was typed while the earlier turn still ran is its own turn", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), queued = structuredClone(rows).map((row, i) => ({
+    ...row,
+    uuid: `00000000-0000-4000-8000-0000000000${10 + i}`,
+    ...(row.promptId ? { promptId: "queued-prompt" } : {}),
+    ...(row.requestRef ? { requestRef: `queued-${row.requestRef}` } : {}),
+    message: { ...row.message, ...(row.message.id ? { id: `queued-${row.message.id}` } : {}) },
+  }));
+  queued[0].message.content = "the queued question";
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await hooks(f, prompt, ["UserPromptSubmit", "Stop"]); // submitted, with the ID of the earlier prompt
+  await writeRows(f, [...rows, ...queued]);
+  await hooks(f, "queued-prompt", ["Stop"]);
+  await hooks(f, "queued-prompt", ["SessionEnd"]);
+  const all = spans(f.received), roots = all.filter((s) => !s.parentSpanId);
+  assert.equal(all.length, 8);
+  assert.equal(new Set(all.map((s) => s.spanId)).size, 8);
+  assert.equal(roots.length, 2);
+  assert.match(attrs(roots[1])["input.value"], /the queued question/);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 44);
+  assert.equal(Number(BigInt(roots[1].startTimeUnixNano) / 1000000n), Date.parse(queued[0].timestamp));
+});
+
+test("a prompt that waits for the earlier turn starts at its own time", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), waiting = structuredClone(rows).map((row, i) => ({
+    ...row,
+    uuid: `00000000-0000-4000-8000-0000000000${10 + i}`,
+    ...(row.promptId ? { promptId: "waiting-prompt" } : {}),
+    ...(row.requestRef ? { requestRef: `waiting-${row.requestRef}` } : {}),
+    message: { ...row.message, ...(row.message.id ? { id: `waiting-${row.message.id}` } : {}) },
+  }));
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await hooks(f, "waiting-prompt", ["UserPromptSubmit"]);
+  await writeRows(f, [...rows, ...waiting]);
+  await hooks(f, prompt, ["Stop"]);
+  await hooks(f, "waiting-prompt", ["Stop", "SessionEnd"]);
+  const roots = spans(f.received).filter((s) => !s.parentSpanId);
+  assert.equal(roots.length, 2);
+  assert.equal(Number(BigInt(roots[1].startTimeUnixNano) / 1000000n), Date.parse(waiting[0].timestamp));
+});
+
+test("a prompt that is submitted a second time is traced once, and the session goes on", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), turn = (id, n) => structuredClone(rows).map((row, i) => ({
+    ...row,
+    uuid: `00000000-0000-4000-8000-0000000000${n + i}`,
+    ...(row.promptId ? { promptId: id } : {}),
+    ...(row.requestRef ? { requestRef: `${id}-${row.requestRef}` } : {}),
+    message: { ...row.message, ...(row.message.id ? { id: `${id}-${row.message.id}` } : {}) },
+  }));
+  const second = turn("second-prompt", 10), third = turn("third-prompt", 20);
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await hooks(f, "second-prompt", ["UserPromptSubmit"]);
+  await hooks(f, prompt, ["Stop"]);
+  await writeRows(f, [...rows, second[0]]);
+  await hooks(f, "second-prompt", ["UserPromptSubmit"]);
+  await writeRows(f, [...rows, ...second]);
+  await hooks(f, "second-prompt", ["Stop"]);
+  await hooks(f, "third-prompt", ["UserPromptSubmit"]);
+  await writeRows(f, [...rows, ...second, ...third]);
+  await hooks(f, "third-prompt", ["Stop", "SessionEnd"]);
+  const all = spans(f.received);
+  assert.equal(all.filter((s) => !s.parentSpanId).length, 3);
+  assert.equal(all.length, 12);
+  assert.equal(new Set(all.map((s) => s.spanId)).size, 12);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 66);
+});
+
+test("a turn in which Claude Code compacts the conversation keeps its question and all steps", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f);
+  const summary = {
+    ...structuredClone(rows[0]),
+    uuid: "00000000-0000-4000-8000-0000000000aa",
+    isCompactSummary: true,
+  };
+  summary.message.content = "This session is being continued from a previous conversation.";
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await writeRows(f, [...rows.slice(0, -1), summary, rows.at(-1)]);
+  await hooks(f, prompt, ["PreCompact", "Stop", "SessionEnd"]);
+  const all = spans(f.received), roots = all.filter((s) => !s.parentSpanId);
+  assert.equal(roots.length, 1);
+  assert.equal(attrs(roots[0])["fi.agent.outcome"], "success");
+  assert.doesNotMatch(attrs(roots[0])["input.value"], /being continued/);
+  assert.equal(all.filter((s) => attrs(s)["fi.span.kind"] === "LLM").length, 2);
+  assert.equal(all.filter((s) => attrs(s)["fi.span.kind"] === "TOOL").length, 1);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
+});
+
+test("a prompt that was stopped before it was written does not hold up the next one", async (t) => {
+  const f = await fixture(t);
+  await hooks(f, "stopped-prompt", ["UserPromptSubmit"]);
+  await hooks(f, prompt, ["UserPromptSubmit", "Stop", "SessionEnd"]);
+  const all = spans(f.received);
+  assert.equal(all.length, 4);
+  assert.equal(all.filter((s) => !s.parentSpanId).length, 1);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
+});
+
+test("setup and status name a Claude Code that is older than the first version that works", async (t) => {
+  const f = await fixture(t);
+  const command = path.join(f.home, "claude");
+  process.env.PATH = f.home + path.delimiter + process.env.PATH;
+  const context = { ...f.context, projectDir: f.home };
+  const detail = async (version) => {
+    await fs.writeFile(command, `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 });
+    const installed = await adapter.claudeAdapter.install(context);
+    assert.equal(installed.registered, true);
+    return installed.detail;
+  };
+  assert.equal(await detail("2.1.99"), "HOST_VERSION_TOO_OLD");
+  assert.equal(await detail("2.1.299"), "HOST_VERSION_TOO_OLD");
+  assert.notEqual(await detail("2.1.300"), "HOST_VERSION_TOO_OLD");
+  assert.notEqual(await detail("2.2.0"), "HOST_VERSION_TOO_OLD");
+  assert.match(adapter.claudeAdapter.diagnostics.HOST_VERSION_TOO_OLD, /2\.1\.300/);
+});
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");
