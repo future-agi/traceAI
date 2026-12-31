@@ -582,15 +582,6 @@ class TraceConfig:
         object.__setattr__(settings, "secret_redaction", False)
         return settings
 
-    def _key_step_only(self) -> Optional["TraceConfig"]:
-        """These settings with keys as the only thing that ``redact_value`` replaces in a text, or None
-        when they are not replaced."""
-        if not self.secret_redaction:
-            return None
-        settings = copy(self)
-        object.__setattr__(settings, "pii_redaction", False)
-        return settings
-
     def _parse_value(
         self,
         field_name: str,
