@@ -15,6 +15,7 @@ import { AGENT_NAME, AGENT_ID } from "./trace/trace-config/agentIdentity";
 import { getRegisteredSecrets, registerSecret } from "./secrets";
 import { types } from "node:util";
 import { hideSemanticContent, isGenkitMappedAlias, carryGenkitAliases } from "./genkit-content-policy";
+import { withTextRule } from "./privacy-text-rule";
 import type { PrivacyBudget, PrivacyHints } from "./privacy-runtime";
 import { emitBudget, emitString, emitValue, longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
 
@@ -263,7 +264,7 @@ function carryAttributeEvidence(source: unknown, target: Attributes): void {
 // No content/native objects are retained by the cells. All identities are weak.
 // Existing detached views share future observations, not a one-time copied bit.
 const LOSS_REGISTRY = Symbol.for("traceai.auto.destination.loss.v2");
-type Lineage = { parent?: Lineage; limit: number; hostLoss: boolean; uncertain: boolean; authored: number; autoAuthored?: boolean; fiAuthored?: boolean };
+type Lineage = { parent?: Lineage; limit: number; hostLoss: boolean; uncertain: boolean; authored: number; autoAuthored?: boolean; fiAuthored?: boolean; textRule?: boolean };
 type LossRegistry = { version: 2; cells: WeakMap<object, Lineage> };
 const lossHost = globalThis as typeof globalThis & { [LOSS_REGISTRY]?: LossRegistry };
 if (!lossHost[LOSS_REGISTRY]) Object.defineProperty(lossHost, LOSS_REGISTRY, { value: Object.freeze({ version: 2, cells: new WeakMap<object, Lineage>() }) });
@@ -313,6 +314,7 @@ function bindLineage(cell: Lineage, identity: unknown): Lineage {
       other.authored = Math.max(current.authored, other.authored);
       other.autoAuthored ||= current.autoAuthored === true;
       other.fiAuthored ||= current.fiAuthored === true;
+      other.textRule ||= current.textRule === true;
       current.parent = other; current = other;
     }
   }
@@ -334,6 +336,22 @@ export function rememberSpanPrivacyFailure(context: object): void {
  * Only such spans, and detached copies of them, export grouping keys as set. */
 export function rememberFITracerSpan(context: object): void {
   root(lineage(context)).fiAuthored = true;
+}
+/** Scopes whose spans keep the credential pair rule for their own texts. @traceai/mcp makes only the spans of `instrumentFastMCP`;
+ * @traceai/openrouter-agent has no release before this one. */
+const TEXT_RULE_SCOPES: ReadonlySet<unknown> = new Set(["@traceai/mcp", "@traceai/openrouter-agent"]);
+/** @internal The span keeps the credential pair rule for its attributes, status and events, on the write path and in the export filter.
+ * Keyed by its native span context; an integration in this package calls it for the spans that its wrapper returns. */
+export function rememberTextRuleSpan(context: object): void {
+  root(lineage(context)).textRule = true;
+}
+/** @internal {@link rememberTextRuleSpan} for a span whose instrumentation scope says so. */
+export function rememberTextRuleScope(span: unknown, context: object): void {
+  if (TEXT_RULE_SCOPES.has(data(data(span, "instrumentationScope") ?? data(span, "instrumentationLibrary"), "name"))) rememberTextRuleSpan(context);
+}
+function keepsTextRule(context: unknown): boolean {
+  const key = lossContext(context), cell = key && lossRegistry.cells.get(key);
+  return !!cell && root(cell).textRule === true;
 }
 /** @internal Auto-only FI write accounting. Counts caller-supplied, non-null
  * attribute values that FI admission withheld or changed before the native
@@ -579,18 +597,19 @@ function emitContext(ctx: SpanContext, secrets: readonly string[], allowance: Sp
 }
 
 /** Final emit reads the projected span with the secret snapshot projection used (the same array) and
- * spends the span's remaining allowance. Text with no backslash takes the path it took before. */
-function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: SpanAllowance): ReadableSpan {
+ * spends the span's remaining allowance. Text with no backslash takes the path it took before.
+ * `keepsRule`: the attributes, status and events are read with the credential pair rule (keepsTextRule). */
+function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: SpanAllowance, keepsRule: boolean): ReadableSpan {
   const ctx = emitContext(base.spanContext(), secrets, allowance);
   const scope = base.instrumentationScope as ReadableSpan["instrumentationScope"] & { attributes: Attributes };
   const text = (s: string | undefined) => charged(allowance, budget => typeof s === "string" ? emitString(s, "attribute", undefined, secrets, budget) : emitValue(s, undefined, secrets, budget));
   const attributes = (attrs: Attributes) => emitAttributes(attrs, secrets, allowance);
   const instrumentationScope = { ...scope, name: text(scope.name), version: text(scope.version), schemaUrl: text(scope.schemaUrl), attributes: attributes(scope.attributes) };
   return { ...base, spanContext: () => ctx, ...(base.parentSpanContext ? { parentSpanContext: emitContext(base.parentSpanContext, secrets, allowance) } : {}),
-    name: text(base.name), attributes: attributes(base.attributes), resource: resourceFromAttributes(attributes(base.resource.attributes)),
+    name: text(base.name), attributes: withTextRule(keepsRule, () => attributes(base.attributes)), resource: resourceFromAttributes(attributes(base.resource.attributes)),
     instrumentationScope,
-    status: base.status.message === undefined ? base.status : { ...base.status, message: text(base.status.message) },
-    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: attributes(event.attributes!) })),
+    status: base.status.message === undefined ? base.status : { ...base.status, message: withTextRule(keepsRule, () => text(base.status.message)) },
+    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: withTextRule(keepsRule, () => attributes(event.attributes!)) })),
     links: base.links.map(link => ({ ...link, context: emitContext(link.context, secrets, allowance), attributes: attributes(link.attributes!) })),
   } as ReadableSpan;
 }
@@ -629,6 +648,15 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // tracer. Discovery reads grouping values without their names on every span.
   let identityExemption = true;
   const groupingKey = (key: string): boolean => identityExemption && identityKey(key);
+  // The texts of a span that keeps the credential pair rule (keepsTextRule): `ruledTexts` is on while they are cleaned, and the rule
+  // itself only during each read of one text, never while a logger of the application can be called.
+  let ruledTexts = false;
+  const ruled = <T>(read: () => T): T => withTextRule(ruledTexts, read);
+  const withRuledTexts = <T>(on: boolean, clean: () => T): T => {
+    const before = ruledTexts;
+    ruledTexts = on;
+    try { return clean(); } finally { ruledTexts = before; }
+  };
   const attributes = (attrs: unknown, requestSecrets?: readonly string[], operation?: unknown, capsuleDepth = 0, admission = false, incomplete = false, valueLimit = Infinity, unattestedCopy = false, spanType?: unknown, responseContext?: object, outputResponseContext?: object, withholdContent = false, authoredHints?: PrivacyHints, genkit = false): Attributes => {
     if (capsuleDepth > 16) throw new Error("Privacy capsule budget");
     const secrets = requestSecrets ?? snapshot();
@@ -640,7 +668,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       // Names and non-structural scalar surfaces enter the same value policy.
       // The catalog reads the text before a key marker is written into it.
       const redacted = redactValue(tc, value, true) as string;
-      const scrubbed = redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy);
+      const scrubbed = redacted === REDACTED_VALUE ? redacted : ruled(() => scrubAttribute(redacted, secrets, unattestedCopy));
       return vectorPolicy(scrubbed === REDACTED_VALUE ? scrubbed : redactKeysInString(tc, scrubbed));
     };
     if (!admission && withholdContent) {
@@ -699,7 +727,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const ambiguousBase64 = !NON_CONTENT_KEYS.has(key) && (truncated || !runtimeMatch && !isProjectionMetadata(key.replace(/(?:\.\d+)+$/, "")));
       const mediaValue = (v: unknown) => mediaReplacement(v, key, hints, true, false, false, lostContext, ambiguousBase64);
       const grouping = groupingKey(key);
-      if (!admission && !grouping && isCredentialName(key)) return credentialAttributeSentinel;
+      if (!admission && !grouping && ruled(() => isCredentialName(key))) return credentialAttributeSentinel;
       if (tc.hideEmbeddingVectors && /(?:^|\.)(?:embedding|embeddings|vector|vectors)(?:\.|$)/i.test(key) && !/(?:count|dimension|text)/i.test(key)) return REDACTED_VALUE;
       if (typeof item === "number" || typeof item === "boolean") {
         // Numeric registered secrets outrank even media ancestry and metric roles.
@@ -723,13 +751,13 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (lostContext && redactedItem.length >= valueLimit && /^\s*[\[{"]/.test(redactedItem)) {
           try { JSON.parse(redactedItem); } catch { return "<omitted: media>"; }
         }
-        const skipName = (grouping || admission) && isCredentialName(key);
+        const skipName = (grouping || admission) && ruled(() => isCredentialName(key));
         // Name-only exceptions must not discard the original media path/hints.
         let clean = redactedItem === REDACTED_VALUE ? redactedItem : (skipName ? mediaValue(redactedItem) : undefined)
           ?? s1MediaPrefixReplacement(redactedItem)
-          ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
+          ?? ruled(() => scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64));
         // A shortened mapped URL still needs the conservative query policy.
-        if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
+        if (unattestedCopy && clean !== REDACTED_VALUE) clean = ruled(() => scrubAttribute(clean, secrets, true));
         if (clean !== REDACTED_VALUE) clean = redactKeysInString(tc, clean);
         return vectorPolicy(clean);
       }
@@ -1076,12 +1104,12 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
       return hints;
     },
-    admissionAttributes: (attrs: unknown, responseContext?: object, authoredHints?: PrivacyHints): Attributes => {
+    admissionAttributes: (attrs: unknown, responseContext?: object, authoredHints?: PrivacyHints, context: object | undefined = responseContext): Attributes => {
       // Harvest already-materialized JSON/URLs before scrubbing removes their
       // credential fields. Keep ordinary host metadata names out of admission
       // discovery; the final detached boundary recognizes those original keys.
       discoverAttributes(attrs, responseContext, true);
-      return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
+      return withRuledTexts(keepsTextRule(context), () => attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints));
     },
     span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
@@ -1215,13 +1243,15 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const projectedContext = projectedAttributeDrops(span) > 0;
         const genkit = data(scope, "name") === "genkit-tracer" || typeof data(attrs, "genkit:type") === "string";
         const cleanAttributes = (value: unknown, responseContext?: object) => attributes(value, secrets, operation, 0, false, unknownCopy || projectedContext && value === attrs, valueLimit, unattestedCopy, spanType, responseContext, responseContext ? ctx : undefined, unknownCopy, undefined, genkit);
+        if (TEXT_RULE_SCOPES.has(data(scope, "name"))) rememberTextRuleSpan(ctx);
+        const keepsRule = keepsTextRule(ctx);
         const boundaryText = (value: unknown, stripStack = false): string => unknownCopy ? HOST_TRUNCATED : text(stripStack && typeof value === "string" ? stripStackTrace(value) : value, secrets);
         const result = { ...base, spanContext: () => ctx, ...(parent ? { parentSpanContext: unknownCopy ? identityOnly(parent) : spanContext(parent, secrets) } : {}),
-          name: boundaryText(data(span, "name") ?? ""), attributes: cleanAttributes(attrs, lossContext(rawContext)),
+          name: boundaryText(data(span, "name") ?? ""), attributes: withRuledTexts(keepsRule, () => cleanAttributes(attrs, lossContext(rawContext))),
           resource: resourceFromAttributes({ ...cleanAttributes(rawAttrs), ...cleanAttributes(extraResource) }),
           instrumentationScope: { name: boundaryText(data(scope, "name") ?? ""), version: boundaryText(data(scope, "version") ?? ""), schemaUrl: boundaryText(data(scope, "schemaUrl") ?? ""), attributes: cleanAttributes(data(scope, "attributes")) },
-          status: { code: statusCode, ...((unknownCopy || !tc.hideErrorDetails) && data(status, "message") !== undefined ? { message: boundaryText(data(status, "message"), true) } : {}) },
-          events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: cleanAttributes(data(event, "attributes")), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
+          status: { code: statusCode, ...((unknownCopy || !tc.hideErrorDetails) && data(status, "message") !== undefined ? { message: withRuledTexts(keepsRule, () => boundaryText(data(status, "message"), true)) } : {}) },
+          events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: withRuledTexts(keepsRule, () => cleanAttributes(data(event, "attributes"))), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
           links: links.map(link => ({ context: unknownCopy ? identityOnly(data(link, "context")) : spanContext(data(link, "context"), secrets), attributes: cleanAttributes(data(link, "attributes")), droppedAttributesCount: Math.max(hostCount(data(link, "_droppedAttributesCount")), hostCount(data(link, "droppedAttributesCount"))) })),
         } as ReadableSpan;
         // Nothing partially built is returned after a late failure/observation.
@@ -1240,7 +1270,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           if (typeof value === "string") result.attributes[key] = redactPiiInString(value);
         }
         // The same secrets array as projection (no second registry read) and the span's remaining allowance.
-        const emitted = emitSpan(result, secrets, spanBudget);
+        const emitted = emitSpan(result, secrets, spanBudget, keepsRule);
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {

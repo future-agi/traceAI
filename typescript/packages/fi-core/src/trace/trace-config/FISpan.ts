@@ -14,7 +14,7 @@ import {
   import { TraceConfig } from "./types";
   import { mask, maskBeforeCatalog, redactValue } from "./maskingRules";
   import { runtimeSpans } from "../../runtime-metadata";
-  import { exportedAgentIdentity, privacyFilter, rememberAuthoredRedactions, rememberMediaAdmission, rememberProjectedAttributeDrops, rememberSpanPrivacyFailure } from "../../export-privacy";
+  import { exportedAgentIdentity, privacyFilter, rememberAuthoredRedactions, rememberMediaAdmission, rememberProjectedAttributeDrops, rememberSpanPrivacyFailure, rememberTextRuleScope } from "../../export-privacy";
   import { type PrivacyHints, providerResponseBinding } from "../../privacy-runtime";
   import { DROPPED_CONTENT_COUNT, LEGACY_DROPPED_COUNT, PROJECTION_METADATA, projectAttributes } from "../../attribute-projection";
   import {
@@ -178,6 +178,8 @@ import {
         ? nativeLimit : attributeCountLimit;
       this.projectedDropped = projectedDropped;
       this.privacy = privacyFilter(config);
+      try { rememberTextRuleScope(span, span.spanContext()); }
+      catch { /* The export filter reads the scope again. */ }
       if (startAttributes?.[ERROR_TYPE] != null) {
         this.hasExplicitErrorType = true;
       }
@@ -365,7 +367,7 @@ import {
       // Newer SDKs also truncate event/link values. Protect their exact values
       // before admission, while retaining native event names/times and identity.
       let clean = attributes;
-      try { if (attributes) clean = this.privacy.admissionAttributes(maskBeforeCatalog({ config: this.config, attributes: this.redactEventAttributes(attributes) ?? {} })); }
+      try { if (attributes) clean = this.privacy.admissionAttributes(maskBeforeCatalog({ config: this.config, attributes: this.redactEventAttributes(attributes) ?? {} }), undefined, undefined, this.span.spanContext()); }
       catch { clean = {}; }
       this.span.addEvent(name, clean, time);
       return this;
@@ -387,7 +389,7 @@ import {
           // Already-known secrets must be masked before any native exporter
           // sees this FI-authored write. Late registration still only rechecks
           // the detached auto view; end() does not replay this status.
-          const clean = this.privacy.admissionAttributes({ "status.description": redacted });
+          const clean = this.privacy.admissionAttributes({ "status.description": redacted }, undefined, undefined, this.span.spanContext());
           if (typeof clean["status.description"] === "string") message = clean["status.description"];
         } catch { /* Keep status code, never original detail, on privacy failure. */ }
         this.span.setStatus({ code: sanitized.code, ...(message === undefined ? {} : { message }) });
