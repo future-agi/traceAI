@@ -5,9 +5,11 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { privacyFilter } from "../export-privacy";
 import { ProjectType } from "../fi_types";
 import { register, withExportPrivacy } from "../otel";
 import { rememberProviderResponse } from "../privacy-runtime";
+import { registerSecret } from "../secrets";
 import { FITracer } from "../trace";
 import { redactPiiInString, redactPiiInValue } from "../trace/trace-config/piiRedaction";
 
@@ -213,6 +215,61 @@ describe("FI_PII_REDACTION=true", () => {
       if (valid) expect(Object.keys(JSON.parse(sentText))).toEqual(Object.keys(value));
       else expect(() => JSON.parse(sentText)).toThrow();
     }
+  });
+
+  /** The span of an embeddings call as `@traceai/openai` writes it: the answer, and the vector of each text as a list. */
+  const embedding = (vectors: unknown[], more: object = {}) => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(exporter))] });
+    const span = new FITracer({ tracer: provider.getTracer("test") }).startSpan("embeddings", { attributes: { "input.value": '["Hello"]', "gen_ai.request.model": "text-embedding-3-large" } });
+    span.setAttributes({
+      ...Object.fromEntries(vectors.map((vector, i) => [`embedding.embeddings.${i}.embedding.vector`, vector])) as any,
+      "raw.output": JSON.stringify({ data: vectors.map((vector, index) => ({ index, embedding: vector })) }), "gen_ai.usage.total_tokens": 4, ...more,
+    });
+    span.end();
+    return exporter.getFinishedSpans()[0].attributes;
+  };
+  it.each([[1, 3072], [2, 1536], [3, 1024]])("an embeddings call with %i x %i numbers keeps its fields, whatever its numbers look like", (texts, length) => {
+    let seed = 7;
+    const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 * 0.12 - 0.06; };
+    for (const write of [(value: number) => Number(value.toFixed(8)), Math.fround]) for (let call = 0; call < 5; call++) {
+      const attributes = embedding(list(texts, () => list(length, () => write(random()))));
+      expect(attributes).toMatchObject({ "input.value": '["Hello"]', "gen_ai.request.model": "text-embedding-3-large", "gen_ai.usage.total_tokens": 4 });
+      expect(JSON.parse(attributes["raw.output"] as string).data).toHaveLength(texts);
+      expect(attributes[`embedding.embeddings.${texts - 1}.embedding.vector`]).toHaveLength(length);
+    }
+  });
+
+  it("a card number and a known secret in a long list of numbers stay hidden", () => {
+    registerSecret("90817263540918");
+    const vector = [...list(1500, (i) => i / 8), 4111111111111111, 90817263540918, 4155550142];
+    for (const form of [vector, vector.map(String)]) {
+      const attributes = embedding([form], { "output.value": "It was 90817263540918." });
+      expect(attributes["gen_ai.usage.total_tokens"]).toBe(4);
+      expect(JSON.stringify(attributes)).not.toMatch(/4111111111111111|90817263540918|4155550142/);
+    }
+  });
+
+  it("each number of a list is judged by itself, next to numbers that stay", () => {
+    registerSecret("73005519281");
+    registerSecret("48151623");
+    const filter = privacyFilter({ piiRedaction: true });
+    const clean = (list: unknown[]) => filter.admissionAttributes({ "embedding.embeddings.0.embedding.vector": list as any })["embedding.embeddings.0.embedding.vector"];
+    expect(clean([0.5, -3, 1e-7, 4155550142, 4111111111111, 48151623, 73005519281, 415, 555, 142])).toEqual([0.5, -3, 1e-7, PHONE, "<CREDIT_CARD>", "<redacted>", "<redacted>", 415, 555, 142]);
+    expect(clean(["0.5", "4155550142", "48151623", "0.<PHONE_NUMBER>", "-1"])).toEqual(["0.5", PHONE, "<redacted>", "0.<PHONE_NUMBER>", "-1"]);
+    expect(clean([0.5, 4111111111111111, 2])).toEqual([0.5, "<CREDIT_CARD>", 2]);
+    expect(clean([0.5, 2, Infinity])).toEqual([0.5, 2, "Infinity"]);
+  });
+
+  it("a known secret that spans two neighbours stays hidden in JSON", () => {
+    registerSecret("1500.75,2125");
+    const attributes = embedding([[0.5, 1500.75, 2125, 3]]);
+    expect(attributes["raw.output"]).not.toContain("1500.75,2125");
+  });
+
+  it("the numbers in a list with the name of a credential are still known to the other attributes", () => {
+    const attributes = embedding([[1, 2]], { "output.value": JSON.stringify({ access_token: list(1500, (i) => 7000123400000 + i) }), "input.value": "It was 7000123400007." });
+    expect(attributes["input.value"]).toBe("It was <redacted>.");
   });
 
   it("a password in large JSON is still known to the other attributes", () => {

@@ -80,8 +80,10 @@ type InspectionBudget = {
   entries: WeakMap<object, [string, any][]>;
   refusedEntries: WeakSet<object>;
   suffixes: Map<string, boolean>;
+  /** Only where a list of numbers costs one node, see isNumberList; `left` is how many numbers such lists may still hold. */
+  numberLists?: { known: WeakMap<object, boolean>; left: number };
 };
-const inspectionBudget = (): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map() });
+const inspectionBudget = (numberLists = false): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map(), ...(numberLists ? { numberLists: { known: new WeakMap(), left: 16384 } } : {}) });
 // Synchronous and stack-restored: reentrant boundaries get their own ledger.
 let activeInspection: InspectionBudget | undefined;
 function chargeInspection(budget: InspectionBudget, characters = 0, nodes = 1): boolean {
@@ -93,8 +95,26 @@ function chargeInspection(budget: InspectionBudget, characters = 0, nodes = 1): 
 function requireInspection(budget: InspectionBudget, characters = 0, nodes = 1): void {
   if (!chargeInspection(budget, characters, nodes)) throw new Error("Privacy inspection budget");
 }
+const NUMBER_TEXT = /^[-+.\deE]*(?:<[A-Z_]+>[-+.\deE]*)*$/;
+/** A list that holds nothing but numbers, such as an embedding; also as texts, in which a rule may have replaced a part.
+ * With PII redaction it draws one node, however often it is read: the vector of one text stands in a span more than once,
+ * and number by number it would use up the whole budget. A span with too many numbers is still given up early. */
+function isNumberList(value: unknown, budget: InspectionBudget): value is (number | string)[] {
+  if (!budget.numberLists || !Array.isArray(value) || types.isProxy(value)) return false;
+  const lists = budget.numberLists, known = lists.known.get(value);
+  if (known !== undefined) return known;
+  requireInspection(budget);
+  let numbers = value.length > 0 && value.length <= lists.left && Reflect.ownKeys(value).length === value.length + 1;
+  for (let i = 0; numbers && i < value.length; i++) {
+    const item: unknown = Object.getOwnPropertyDescriptor(value, String(i))?.value;
+    numbers = typeof item === "number" || typeof item === "string" && item.length <= 60 && NUMBER_TEXT.test(item);
+  }
+  if (numbers) lists.left -= value.length;
+  lists.known.set(value, numbers);
+  return numbers;
+}
 function descriptor(value: object, key: PropertyKey, budget: InspectionBudget): PropertyDescriptor | undefined {
-  requireInspection(budget, typeof key === "string" ? key.length : 0);
+  if (!isNumberList(value, budget)) requireInspection(budget, typeof key === "string" ? key.length : 0);
   let cached = budget.descriptors.get(value);
   if (cached?.has(key)) return cached.get(key);
   // The debit precedes the actual descriptor probe, including rejected accessors.
@@ -170,6 +190,7 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
     return truncated;
   }
   if (!Array.isArray(value) || types.isProxy(value)) return false;
+  if (isNumberList(value, budget)) return value.some(item => typeof item === "string" && item.length >= limit);
   const length = data(value, "length", budget);
   if (length > 16384 || length > budget.nodes) throw new Error("Privacy array budget");
   for (let i = 0; i < length; i++) if (truncatedValue(data(value, String(i), budget), limit, budget, depth + 1, reuseSuffix)) return true;
@@ -665,7 +686,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     if (capsuleDepth > 16) throw new Error("Privacy capsule budget");
     const secrets = requestSecrets ?? snapshot();
     const budget = spanBudget ?? { remaining: 8 * 1024 * 1024, nodes: 20000 };
-    const scanBudget = spanScanBudget ?? inspectionBudget();
+    const scanBudget = spanScanBudget ?? inspectionBudget(tc.piiRedaction);
     const vectorPolicy = (clean: string): string => tc.hideEmbeddingVectors ? redactEmbeddingValues(clean) : clean;
     const string = (value: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
@@ -719,6 +740,22 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const hints = indexPrivacyHints(hintItems, "", authoredHints, !admission && incomplete ? 0 : valueLimit);
     const proven = attrs && typeof attrs === "object" ? admittedText.get(attrs) : undefined;
     const runtime = attrs && typeof attrs === "object" ? admittedRuntime.get(attrs) : undefined;
+    // The numbers of a list go through the rules as one text, with a comma between them: no rule for numbers reads across a
+    // comma. Undefined where the numbers have to be read one by one: a name or a type of a single one, a number that can be
+    // more than a number, a known value that holds a comma.
+    const numberList = (items: (number | string)[], key: string, depth: number, lostContext: boolean, ambiguousBase64: boolean): (number | string)[] | undefined => {
+      if (depth || [...hints.keys()].some(name => name.startsWith(`${key}.`))) return undefined;
+      const texts = items.map(String);
+      if (texts.some(text => text.length > 40 || text.length > 15 && !text.includes("."))) return undefined;
+      for (const type of ["number", "string"]) {
+        const one = items.find(item => typeof item === type);
+        if (one !== undefined && mediaReplacement(one, `${key}.0`, hints, true, false, false, lostContext, ambiguousBase64) !== undefined) return undefined;
+      }
+      if ((budget.nodes -= items.length) < 0) throw new Error("Privacy value budget");
+      const known = new Set(secrets), clean = string(texts.join(",")).split(",");
+      if (clean.length !== texts.length) return undefined;
+      return items.map((item, i) => typeof item === "number" && known.has(texts[i]) ? "<redacted>" : clean[i] === texts[i] && Number.isFinite(item) ? item : clean[i]);
+    };
     const value = (item: unknown, key: string, depth = 0, admitted = false, runtimeMatch = false): any => {
       if (!depth) runtimeMatch = !!runtime?.has(key) && sameAttribute(item, runtime.get(key));
       if (--budget.nodes < 0 || depth > 32) throw new Error("Privacy value budget");
@@ -769,6 +806,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (length > budget.nodes) throw new Error("Privacy array budget");
         const items = Array.from({ length }, (_, i) => data(item, String(i)));
         const media = mediaValue(items); if (media !== undefined) return media;
+        if (isNumberList(item, scanBudget)) { const clean = numberList(items, key, depth, lostContext, ambiguousBase64); if (clean) return clean; }
         return items.map((item, i) => value(item, `${key}.${i}`, depth + 1, admitted, runtimeMatch));
       }
       return string(item === null ? "null" : typeof item);
@@ -935,6 +973,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     // exported only as its type and never read. Attribute MAPS are enumerated
     // by entries() directly and still refuse proxies without running a trap.
     if (value && typeof value === "object" && types.isProxy(value)) { requireInspection(budget); return []; }
+    if (isNumberList(value, budget)) return value.map((item, i) => [String(i), item]);
     const pairs = entries(value, budget);
     for (const [key, item] of pairs) requireInspection(budget, key.length + (typeof item === "string" ? item.length : 0));
     return pairs;
@@ -964,7 +1003,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // nested maps discovery materializes go through the budgeted adapter.
           requireInspection(budget);
           const [key, item, own] = reserved, root = {};
-          const allowance = own ? { ...inspectionBudget(), remaining: 16 * 1024 * 1024, nodes: 80_000 } : budget;
+          const allowance = own ? { ...inspectionBudget(true), remaining: 16 * 1024 * 1024, nodes: 80_000 } : budget;
           const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, allowance);
           for (const secret of discoverSecrets([key === undefined ? item : root], read)) registerSecret(secret);
           continue;
@@ -980,7 +1019,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     // Incomplete accounting is never promoted to a successfully inspected view.
     if (incomplete) throw new Error("Privacy secret discovery incomplete");
   };
-  const discoverAttributes = (attrs: unknown, responseContext?: object, admission = false, depth = 0, scanBudget = activeInspection ?? inspectionBudget(), _valueLimit = Infinity, withholdContent = false, queued?: unknown[]): void => {
+  const discoverAttributes = (attrs: unknown, responseContext?: object, admission = false, depth = 0, scanBudget = activeInspection ?? inspectionBudget(tc.piiRedaction), _valueLimit = Infinity, withholdContent = false, queued?: unknown[]): void => {
     if (depth > 16) throw new Error("Privacy capsule budget");
     const sources = queued ?? [], ordinary: [string, unknown][] = [];
     for (const [key, item] of entries(attrs, scanBudget)) {
@@ -1174,7 +1213,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
-      const scanBudget = inspectionBudget();
+      const scanBudget = inspectionBudget(tc.piiRedaction);
       activeInspection = scanBudget; spanScanBudget = scanBudget;
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
       // Even failure to access the lineage registry must restore the active ledger.
