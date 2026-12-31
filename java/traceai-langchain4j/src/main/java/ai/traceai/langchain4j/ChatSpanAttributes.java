@@ -18,7 +18,7 @@ final class ChatSpanAttributes {
 
     static void input(FITracer tracer, Span span, List<ChatMessage> messages) {
         if (messages == null || tracer.getConfig().isHideInputs() || tracer.getConfig().isHideInputMessages()) return;
-        List<Map<String, String>> input = new ArrayList<>();
+        List<Map<String, ?>> input = new ArrayList<>();
         for (ChatMessage message : messages) {
             if (message instanceof UserMessage user) {
                 StringBuilder text = new StringBuilder();
@@ -30,7 +30,7 @@ final class ChatSpanAttributes {
             } else if (message instanceof SystemMessage system) {
                 input.add(FITracer.message("system", system.text()));
             } else if (message instanceof AiMessage ai) {
-                input.add(FITracer.message("assistant", ai.text()));
+                input.add(assistantMessage(ai));
             } else if (message instanceof ToolExecutionResultMessage tool) {
                 input.add(FITracer.message("tool", tool.text()));
             }
@@ -41,8 +41,7 @@ final class ChatSpanAttributes {
     static void output(FITracer tracer, Span span, AiMessage message) {
         if (message == null || tracer.getConfig().isHideOutputs()) return;
         if (tracer.getConfig().isHideOutputMessages()) return;
-        tracer.setOutputValue(span, message.text());
-        tracer.setOutputMessages(span, List.of(FITracer.message("assistant", message.text())));
+        tracer.setOutputMessage(span, assistantMessage(message));
         if (message.hasToolExecutionRequests()) {
             List<ToolExecutionRequest> requests = message.toolExecutionRequests();
             for (int i = 0; i < requests.size(); i++) {
@@ -54,6 +53,16 @@ final class ChatSpanAttributes {
                 tracer.setAttribute(span, prefix + SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS, request.arguments());
             }
         }
+    }
+
+    private static Map<String, Object> assistantMessage(AiMessage message) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        if (message.hasToolExecutionRequests()) {
+            for (ToolExecutionRequest request : message.toolExecutionRequests()) {
+                calls.add(FITracer.toolCall(request.id(), request.name(), request.arguments()));
+            }
+        }
+        return FITracer.toolCallMessage("assistant", message.text(), calls);
     }
 
     static void usage(Span span, TokenUsage usage, FinishReason finishReason) {

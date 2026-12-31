@@ -7,11 +7,14 @@ import ai.traceai.TraceConfig;
 import com.google.cloud.vertexai.api.Candidate;
 import com.google.cloud.vertexai.api.Content;
 import com.google.cloud.vertexai.api.CountTokensResponse;
+import com.google.cloud.vertexai.api.FunctionCall;
 import com.google.cloud.vertexai.api.GenerateContentResponse;
 import com.google.cloud.vertexai.api.Part;
 import com.google.cloud.vertexai.generativeai.GenerativeModel;
 import com.google.cloud.vertexai.generativeai.ResponseStream;
 import com.google.gson.JsonParser;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
 import io.grpc.Status;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
@@ -371,6 +374,39 @@ class VertexAIStreamTracingTest {
             assertThat(event.getAttributes().get(AttributeKey.stringKey("exception.stacktrace"))).isNull();
         });
         assertThat(span.getAttributes().toString()).doesNotContain("private diagnostic");
+    }
+
+    @Test
+    void functionCallsOfAnswersAndStreamsAreOutput() throws Exception {
+        Struct arguments = Struct.newBuilder()
+            .putFields("city", Value.newBuilder().setStringValue("Paris").build()).build();
+        GenerateContentResponse answer = GenerateContentResponse.newBuilder().addCandidates(Candidate.newBuilder()
+            .setContent(Content.newBuilder().setRole("model").addParts(Part.newBuilder()
+                .setFunctionCall(FunctionCall.newBuilder().setName("get_weather").setArgs(arguments))))).build();
+        service.unaryResponse = answer;
+        service.streamChunks = List.of(answer);
+
+        model().generateContent("weather?");
+        for (GenerateContentResponse ignored : model().generateContentStream("weather?")) { /* read to the end */ }
+
+        assertThat(exporter.getFinishedSpanItems()).hasSize(2).allSatisfy(span -> {
+            var function = JsonParser.parseString(attr(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).getAsJsonArray()
+                .get(0).getAsJsonObject().getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function");
+            assertThat(function.get("name").getAsString()).isEqualTo("get_weather");
+            assertThat(function.get("arguments").getAsString()).isEqualTo("{\"city\":\"Paris\"}");
+        });
+    }
+
+    @Test
+    void aFunctionCallBeyondTheLimitIsFlagged() throws Exception {
+        Struct arguments = Struct.newBuilder()
+            .putFields("text", Value.newBuilder().setStringValue("x".repeat(33_000)).build()).build();
+        service.streamChunks = List.of(GenerateContentResponse.newBuilder().addCandidates(Candidate.newBuilder()
+            .setContent(Content.newBuilder().setRole("model").addParts(Part.newBuilder()
+                .setFunctionCall(FunctionCall.newBuilder().setName("write_file").setArgs(arguments))))).build());
+        for (GenerateContentResponse ignored : model().generateContentStream("write")) { /* read to the end */ }
+        assertThat(exporter.getFinishedSpanItems().get(0).getAttributes()
+            .get(AttributeKey.booleanKey("fi.stream.tool_calls_truncated"))).isTrue();
     }
 
     @Test

@@ -74,8 +74,25 @@ class TracedCohereTransportTest {
         assertThat(value(span, SemanticConventions.RAW_INPUT)).contains("\"role\":\"user\"");
         assertThat(value(span, SemanticConventions.RAW_OUTPUT)).contains("private-tool");
         assertThat(value(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("private-output");
+        assertThat(value(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).contains("\"id\":\"call-id\"", "\"name\":\"private-tool\"");
         assertUsage(span);
         assertThat(Span.current().getSpanContext().isValid()).isFalse();
+    }
+
+    @Test
+    void v1ChatRecordsTheConversationInOrderAndToolCalls() throws Exception {
+        FakeTransport transport = new FakeTransport("""
+            {"text":"","generation_id":"g","finish_reason":"COMPLETE",
+             "tool_calls":[{"name":"get_weather","parameters":{"city":"Paris"}}]}
+            """);
+        traced(transport, TraceConfig.builder().build()).chat(json("""
+            {"model":"m","message":"newest","preamble":"rules",
+             "chat_history":[{"role":"USER","message":"oldest"}]}
+            """, com.cohere.api.requests.ChatRequest.class));
+        SpanData span = onlySpan();
+        assertThat(value(span, SemanticConventions.LLM_INPUT_MESSAGES))
+            .containsSubsequence("rules", "oldest", "newest");
+        assertThat(value(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).contains("get_weather", "Paris");
     }
 
     @Test

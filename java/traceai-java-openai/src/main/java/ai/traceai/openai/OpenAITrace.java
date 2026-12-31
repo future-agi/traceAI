@@ -1,8 +1,11 @@
 package ai.traceai.openai;
 
+import ai.traceai.ContentKeys;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.KnownSecrets;
+import ai.traceai.privacy.RequestFields;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -15,6 +18,7 @@ import io.opentelemetry.context.Scope;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,6 +33,7 @@ final class OpenAITrace {
     final Context context;
     private final AtomicBoolean ended = new AtomicBoolean();
     private final StringBuilder text = new StringBuilder();
+    private final StreamedToolCalls toolCalls = new StreamedToolCalls();
     private final ResponsesToolTrace tools;
     private boolean failed;
     private boolean complete;
@@ -56,13 +61,13 @@ final class OpenAITrace {
             attribute(json, "model", SemanticConventions.LLM_REQUEST_MODEL);
             if (json.has("messages")) {
                 if (!tracer.getConfig().isHideInputs() && !tracer.getConfig().isHideInputMessages()) {
-                    tracer.setRawInput(span, json.toString());
+                    tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
                     tracer.setInputMessages(span, messages(json.get("messages")));
-                    tracer.setInputValue(span, json.get("messages").toString());
+                    tracer.setInputValue(span, inputValue(tracer, json.get("messages")));
                 }
             } else if (!tracer.getConfig().isHideInputMessages()) {
-                tracer.setRawInput(span, json.toString());
-                if (json.has("input")) tracer.setInputValue(span, json.get("input").toString());
+                tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
+                if (json.has("input")) tracer.setInputValue(span, inputValue(tracer, json.get("input")));
             }
         });
     }
@@ -139,9 +144,15 @@ final class OpenAITrace {
         } else if (value.isJsonObject()) {
             JsonObject object = value.getAsJsonObject();
             if ("mcp".equals(string(object, "type"))) {
-                object.remove("authorization");
-                // Header names are user-defined; removing the whole map also covers custom auth.
-                object.remove("headers");
+                if (object.has("authorization")) object.addProperty("authorization", KnownSecrets.PLACEHOLDER);
+                // Header names are user-defined, so every value is replaced; that also covers custom auth.
+                if (object.has("headers") && !object.get("headers").isJsonNull()) {
+                    JsonObject headers = new JsonObject();
+                    if (object.get("headers").isJsonObject()) {
+                        for (String header : object.getAsJsonObject("headers").keySet()) headers.addProperty(header, KnownSecrets.PLACEHOLDER);
+                    }
+                    object.add("headers", headers);
+                }
             }
             for (Map.Entry<String, JsonElement> field : object.entrySet()) redactCredentials(field.getValue());
         }
@@ -165,32 +176,37 @@ final class OpenAITrace {
 
     private void output(JsonObject json) {
         if (json.has("choices") && json.get("choices").isJsonArray()) {
-            List<Map<String, String>> output = new ArrayList<>();
+            List<Map<String, Object>> output = new ArrayList<>();
             for (JsonElement item : json.getAsJsonArray("choices")) {
                 JsonObject choice = item.getAsJsonObject();
                 attribute(choice, "finish_reason", SemanticConventions.LLM_RESPONSE_FINISH_REASON);
                 if (choice.has("message")) output.add(message(choice.getAsJsonObject("message")));
                 // Primary text is bounded across all deltas; raw chunks are never retained.
                 if (choice.has("delta") && (!choice.has("index") || choice.get("index").getAsInt() == 0)) {
-                    append(string(choice.getAsJsonObject("delta"), "content"));
+                    JsonObject delta = choice.getAsJsonObject("delta");
+                    append(string(delta, "content"));
+                    if (capturesOutput() && !toolCalls.add(delta.get("tool_calls"))) {
+                        span.setAttribute("traceai.capture.truncated", true);
+                    }
                 }
             }
-            tracer.setOutputMessages(span, output);
-            if (!output.isEmpty() && !tracer.getConfig().isHideOutputMessages()) {
-                tracer.setOutputValue(span, output.get(0).get("content"));
-            }
+            outputMessages(tracer, span, output);
         }
         if (json.has("output") && !tracer.getConfig().isHideOutputMessages()) {
             tracer.setOutputValue(span, json.get("output").toString());
         }
         if (!json.has("type") && !"chat.completion.chunk".equals(string(json, "object"))
                 && !tracer.getConfig().isHideOutputMessages()) {
-            tracer.setRawOutput(span, json.toString());
+            tracer.setRawOutput(span, RequestFields.withoutCredentials(json.toString())); // it can echo the request
         }
     }
 
+    private boolean capturesOutput() {
+        return !tracer.getConfig().isHideOutputs() && !tracer.getConfig().isHideOutputMessages();
+    }
+
     private void append(String value) {
-        if (value != null && !tracer.getConfig().isHideOutputs() && !tracer.getConfig().isHideOutputMessages()) {
+        if (value != null && capturesOutput()) {
             int available = 32000 - text.length();
             text.append(value, 0, Math.min(value.length(), available));
             if (value.length() > available) span.setAttribute("traceai.capture.truncated", true);
@@ -215,9 +231,8 @@ final class OpenAITrace {
     synchronized void end(boolean exhausted) {
         if (!ended.compareAndSet(false, true)) return;
         try {
-            if (text.length() > 0) {
-                tracer.setOutputValue(span, text.toString());
-                tracer.setOutputMessages(span, List.of(FITracer.message("assistant", text.toString())));
+            if (text.length() > 0 || !toolCalls.isEmpty()) {
+                outputMessages(tracer, span, List.of(streamedMessage(text.toString(), toolCalls)));
             }
             if (!failed && (exhausted || complete)) span.setStatus(StatusCode.OK);
             if (!exhausted && !complete) span.setAttribute("traceai.response.closed_early", true);
@@ -246,21 +261,68 @@ final class OpenAITrace {
         }
     }
 
-    private static String string(JsonObject json, String key) {
+    static String string(JsonObject json, String key) {
         JsonElement value = json.get(key);
         return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
     }
 
-    private static List<Map<String, String>> messages(JsonElement value) {
-        List<Map<String, String>> result = new ArrayList<>();
+    /** The request messages or items as text. Any content hide setting also hides the arguments of the tool calls in them. */
+    static String inputValue(FITracer tracer, JsonElement input) {
+        var config = tracer.getConfig();
+        boolean hides = config.isHideInputs() || config.isHideOutputs()
+            || config.isHideInputMessages() || config.isHideOutputMessages();
+        if (!hides || !input.isJsonArray()) return input.toString();
+        JsonElement visible = input.deepCopy();
+        for (JsonElement item : visible.getAsJsonArray()) {
+            if (!item.isJsonObject()) continue;
+            JsonObject message = item.getAsJsonObject();
+            if (message.has("tool_calls")) {
+                message.add("tool_calls", JsonParser.parseString(tracer.toolCallsJson(message.get("tool_calls"))));
+            }
+            if (message.has("function_call") && message.get("function_call").isJsonObject()) {
+                hideArguments(message.getAsJsonObject("function_call"));
+            }
+            String type = string(message, "type");
+            if (type != null && type.endsWith("_call")) hideArguments(message);
+        }
+        return visible.toString();
+    }
+
+    private static void hideArguments(JsonObject call) {
+        for (String field : List.of("arguments", "input", "action", "queries", "code")) {
+            if (call.has(field)) call.addProperty(field, ContentKeys.REDACTED);
+        }
+    }
+
+    static List<Map<String, Object>> messages(JsonElement value) {
+        List<Map<String, Object>> result = new ArrayList<>();
         if (value.isJsonArray()) for (JsonElement item : value.getAsJsonArray()) result.add(message(item.getAsJsonObject()));
         return result;
     }
 
-    private static Map<String, String> message(JsonObject value) {
+    private static Map<String, Object> message(JsonObject value) {
         JsonElement content = value.get("content");
-        return FITracer.message(string(value, "role"), content == null || content.isJsonNull() ? null
-            : content.isJsonPrimitive() ? content.getAsString() : content.toString());
+        Map<String, Object> message = new LinkedHashMap<>(FITracer.message(string(value, "role"),
+            content == null || content.isJsonNull() ? null
+                : content.isJsonPrimitive() ? content.getAsString() : content.toString()));
+        for (String field : List.of("tool_calls", "tool_call_id")) {
+            if (value.has(field) && !value.get(field).isJsonNull()) message.put(field, value.get(field));
+        }
+        return message;
+    }
+
+    /** Output messages, and the first one's text (or its tool calls when it has no text) as the output value. */
+    static void outputMessages(FITracer tracer, Span span, List<Map<String, Object>> messages) {
+        if (messages.isEmpty() || tracer.getConfig().isHideOutputMessages()) return;
+        tracer.setOutputMessage(span, messages.get(0));
+        if (messages.size() > 1) tracer.setOutputMessages(span, messages);
+    }
+
+    static Map<String, Object> streamedMessage(String text, StreamedToolCalls toolCalls) {
+        Map<String, Object> message = new LinkedHashMap<>(FITracer.message("assistant",
+            text.isEmpty() && !toolCalls.isEmpty() ? null : text));
+        if (!toolCalls.isEmpty()) message.put("tool_calls", toolCalls.toJson());
+        return message;
     }
 
     // Kotlin SDK interfaces can throw checked failures through Java methods without throws clauses.

@@ -93,6 +93,25 @@ class CohereRequestSafetyTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void connectorOptionsThatCanHoldCredentialsAreTransportOnly(boolean streaming) throws Exception {
+        String json = "{\"model\":\"test-model\",\"message\":\"visible-input\",\"connectors\":[{\"id\":\"web\",\"options\":{\"api_key\":\""
+            + CONNECTOR_TOKEN + "\",\"site\":\"docs.example\"}}]}";
+        try (var server = new ProviderServer(200, streaming ? streamResponse(V1_RESPONSE) : V1_RESPONSE)) {
+            var traced = server.traced(TraceConfig.builder().build());
+            if (streaming) {
+                try (var stream = traced.chatStream(ObjectMappers.JSON_MAPPER.readValue(json, ChatStreamRequest.class))) {
+                    stream.forEach(event -> {});
+                }
+            } else traced.chat(ObjectMappers.JSON_MAPPER.readValue(json, ChatRequest.class));
+            assertThat(server.request.get()).contains(CONNECTOR_TOKEN);
+            SpanData span = onlySpan();
+            assertThat(span.getAttributes().toString()).doesNotContain(CONNECTOR_TOKEN);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey(SemanticConventions.RAW_INPUT))).contains("visible-input", "docs.example");
+        }
+    }
+
+    @ParameterizedTest
     @MethodSource("embeddingUsage")
     void embeddingUsageUsesBilledInputOnlyAsFallback(String meta, Long input, Long billed, Long output, Long total) throws Exception {
         String response = "{\"id\":\"embed-id\",\"embeddings\":{\"float\":[[0.1,0.2]]},\"meta\":" + meta + "}";
