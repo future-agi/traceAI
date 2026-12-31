@@ -70,7 +70,50 @@ describe.each(["FITracer", "provider"] as const)("texts with JSON and a register
   });
 });
 
+// A number under a credential name that an earlier span held: only the number is replaced where the rows stand in a text.
+describe("rows in a text with a number seen before", () => {
+  const rows = (id: number, more: Record<string, unknown>) => [{ session_id: id, event: "page_view", ...more }, { session_id: id, event: "purchase", ...more }];
+  const answer = (id: unknown, more: Record<string, unknown>) => `The query returned 2 rows:\n${pretty(rows(id as number, more))}\nThe visitor bought one item.`;
+  test.each([
+    ["next to a secret that shares a word with the rows", 1703980812, {}, "weekly_page_view_key_77"],
+    ["next to a number that shares four digits", 1803980913, { created: 1803981900 }, undefined],
+  ])("%s", async (_, id, more, secret) => {
+    if (secret) registerSecret(secret);
+    await sent(JSON.stringify({ session_id: id, limit: 20 }), "FITracer");
+    spans.length = 0;
+    const text = compact(answer(R, more));
+    const places = await sent(answer(id, more), "FITracer");
+    expect(Object.fromEntries(Object.entries(places).map(([place, value]) => [place, compact(String(value))]))).toEqual({ name: text, start: text, later: text, event: text, status: text, message: text, stack: text });
+  });
+
+  const N = 1703980812, S = String(N), OTHER = "weekly-report-key-77", row = { session_id: N, title: "weekly report" }, out = { session_id: R, title: "weekly report" };
+  const list = `{"session_id":[${N}, 1688, ${N}],"title":"weekly report"}`, listOut = `{"session_id":"${R}","title":"weekly report"}`;
+  test.each<[name: string, text: string, exported: string]>([
+    ["every form of a number", `Rows {"a": -${N}, "b": ${N}e3, "c": ${N}.25, "d": 77${N}, "e": [${N}, 5], "title": "weekly report"} end`, `Rows {"a":"-${R}","b":"${R}e3","c":"${R}.25","d":"77${R}","e":["${R}", 5],"title":"weekly report"} end`],
+    ["the number in a sentence too", `Rows ${JSON.stringify({ ...row, note: `report of ${N}, all: ${N}, end` })} end`, `Rows ${JSON.stringify({ ...out, note: `report of ${R}, all: ${R}, end` })} end`],
+    ["JSON lines", `${JSON.stringify(row)}\n${JSON.stringify(row)}`, `${JSON.stringify(out)}\n${JSON.stringify(out)}`],
+    ["a message list in a text", `Chat ${JSON.stringify([{ role: "tool", content: `Rows ${JSON.stringify(row)} end` }])} sent`, `Chat ${JSON.stringify([{ role: "tool", content: `Rows ${JSON.stringify(out)} end` }])} sent`],
+    ["a JSON string in a text", `Said ${JSON.stringify(list)} then`, `Said ${JSON.stringify(listOut)} then`],
+    ["a JSON string", JSON.stringify(list), JSON.stringify(listOut)],
+    ["a JSON string with a text", JSON.stringify(`Rows ${list} end`), JSON.stringify(`Rows ${listOut} end`)],
+  ])("%s", (_, text, exported) => {
+    expect(compact(exportAttribute(text, [S, OTHER]) as string)).toBe(compact(exported));
+  });
+});
+
 describe("one text at a time", () => {
+  // Quotes and blanks that JSON brings are no part of a secret, so another secret of JSON does not decide which part of this one stays.
+  test.each([["a quote", '"'], ["a backslash", "\\"], ["a line end", "\n"]])("a secret with %s and a part of it, in JSON inside a string of JSON", (_, joint) => {
+    const user = "svc-user-01", secret = `${user}:Kes77trel${joint}blueX9q`, account = JSON.stringify({ type: "service_account", value: "AeKgwgJZJH" });
+    const text = (value: string, rest: object) => `Chat ${JSON.stringify([{ role: "tool", content: pretty({ note: `uses ${value} now`, ...rest }) }])} sent`;
+    for (const rest of [{ ok: true }, { session_id: 1703980812 }]) {
+      const out = exportAttribute(text(secret, rest), [secret, user, account, "1703980812"]) as string;
+      expect(out).not.toMatch(/Kes7|trel|blue|eX9q/);
+      expect(out.replace(/\\n|\s/g, "")).toBe(text(R, "ok" in rest ? rest : { session_id: R }).replace(/\\n|\s/g, ""));
+    }
+  });
+
+
   test.each([
     ["a JSON string that holds JSON", JSON.stringify(pretty({ ok: null, private_key: OWN })), [OWN], JSON.stringify(JSON.stringify({ ok: null, private_key: R }))],
     ["a secret with a bracket", `called with {"q": "a big {size ${OWN}} b", "n": 1} now`, [`${OWN}}`], `called with {"q":"a big ${R} b","n":1} now`],
