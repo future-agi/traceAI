@@ -1,0 +1,158 @@
+"""Typed values are recorded; an object of the application is not opened."""
+
+import dataclasses
+import json
+import sys
+from collections import OrderedDict
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Any, Optional
+from uuid import UUID
+
+import dspy
+import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import BaseModel, HttpUrl
+
+from traceai_dspy import DSPyInstrumentor
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+
+from harness.application_objects import NOT_IN_TEXT, OBJECTS, City, Color, assert_not_opened  # noqa: E402
+
+OMITTED = "[object omitted]"
+
+
+@pytest.fixture
+def record():
+    """Run a module with a value as input and output, and read both from its span."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = DSPyInstrumentor()
+
+    class Program(dspy.Module):
+        def forward(self, value):
+            return dspy.Prediction(value=value)
+
+    def run(value):
+        assert Program()(value=value).value is value
+        (span,) = exporter.get_finished_spans()
+        assert_not_opened(span.attributes)
+        given = json.loads(span.attributes["input.value"])
+        given = given.get("kwargs", given)["value"]
+        assert json.loads(span.attributes["output.value"]) == {"value": given}
+        return given
+
+    instrumentor.instrument(tracer_provider=provider)
+    yield run
+    instrumentor.uninstrument()
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
+def test_an_object_is_not_opened(record, item, text, inside):
+    # A dataclass shows its fields, as in its text. DSPy spans leave out the text of any other object.
+    shown = {"region": "eu"} if dataclasses.is_dataclass(item) else OMITTED
+    assert record({"item": item, "list": [item, (item,)], "n": 1}) == {"item": shown, "list": [shown, [shown]], "n": 1}
+
+
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
+def test_an_object_inside_a_model(record, item, text, inside):
+    class Answer(BaseModel):
+        name: str = "Rome"
+        item: Any = None
+
+    shown = {"region": "eu"} if dataclasses.is_dataclass(item) else OMITTED
+    assert record(Answer(item=[item])) == {"name": "Rome", "item": [shown]}
+
+
+class Row(BaseModel):
+    id: int
+    city: City
+    next: Optional["Row"] = None
+    api_key: str = "synthetic"
+
+
+@dataclasses.dataclass
+class OwnText:
+    detail: str = NOT_IN_TEXT
+
+    def __repr__(self):
+        return "OwnText(...)"
+
+
+class Count(int):
+    def __str__(self):
+        return "a count"
+
+
+class Name(str):
+    def __str__(self):
+        return "a name"
+
+
+def test_typed_values_are_recorded(record):
+    assert record(Row(id=1, city=City(), next=Row(id=2, city=City()))) == {
+        "id": 1, "city": {"name": "Rome"}, "api_key": "__REDACTED__",
+        "next": {"id": 2, "city": {"name": "Rome"}, "next": None, "api_key": "__REDACTED__"},
+    }
+
+
+@pytest.mark.parametrize(
+    "value,shown",
+    [
+        (date(2026, 1, 2), "2026-01-02"),
+        (datetime(2026, 1, 2, 3, 4), "2026-01-02 03:04:00"),
+        (Decimal("1.50"), "1.50"),
+        (Color.RED, "Color.RED"),
+        (PurePosixPath("/a/b"), "/a/b"),
+        (UUID(int=1), "00000000-0000-0000-0000-000000000001"),
+        ({"a"}, ["a"]),
+        (frozenset({1}), [1]),
+        (b"abcd", "<bytes len=4>"),
+        (Count(3), 3),
+        (Name("Rome"), "Rome"),
+        (OrderedDict(a=1), {"a": 1}),
+        (MappingProxyType({"a": 1}), {"a": 1}),
+        (OwnText(), OMITTED),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_plain_values_keep_their_value(record, value, shown):
+    assert record([value]) == [shown]
+
+
+def test_a_url_field_is_recorded_without_a_login(record):
+    class Page(BaseModel):
+        url: HttpUrl
+
+    assert record([Page(url="https://example.com/a"), Page(url="https://user:synthetic@example.com/a")]) == [
+        {"url": "https://example.com/a"}, {"url": OMITTED},
+    ]
+
+
+def test_numpy_values_are_recorded(record):
+    numpy = pytest.importorskip("numpy")
+    values = [numpy.int64(3), numpy.float32(0.5), numpy.bool_(True), numpy.array([1, 2])]
+    assert record(values) == ["3", "0.5", "True", "[1 2]"]
+
+
+def test_a_model_that_contains_itself(record):
+    row = Row(id=1, city=City())
+    row.next = row
+    assert record({"row": row, "n": 1}) == {
+        "row": {"id": 1, "city": {"name": "Rome"}, "next": OMITTED, "api_key": "__REDACTED__"}, "n": 1,
+    }
+
+
+def test_an_image_is_recorded_without_its_data(record):
+    if not hasattr(dspy, "Image"):
+        pytest.skip("this release has no images")
+    data = "iVBORw0KGgo" * 40
+    (shown,) = record([dspy.Image(url=f"data:image/png;base64,{data}")])
+    assert isinstance(shown, str) and shown != OMITTED and data not in shown
