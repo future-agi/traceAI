@@ -207,6 +207,12 @@ def test_credentials_are_validated_before_exporter_creation(shared, source, valu
         resolve(env.get, host=host)
 
 
+def test_project_name_in_any_script_is_accepted(shared):
+    env, _, host, _ = shared
+    env['FI_PROJECT_NAME'] = 'परियोजना 🚀'
+    assert resolve(env.get, host=host)['project_name'] == 'परियोजना 🚀'
+
+
 def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     env, _, host, root = shared
     volume = root / 'external-volume'

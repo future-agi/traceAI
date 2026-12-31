@@ -148,6 +148,11 @@ def header_value(value: Any) -> str:
     return value
 
 
+def project_header(name: str) -> str:
+    """The project name as UTF-8 bytes; http.client writes one byte per character."""
+    return header_value(name.encode().decode("latin-1"))
+
+
 def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
             project: Path | None = None) -> dict:
     # Query the scoped accessor first: an unscoped gateway must not fall back to
@@ -234,7 +239,7 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     for value in (api, secret):
         if value is not None:
             header_value(value)
-    header_value(project_name)
+    project_header(project_name)
     generation = manifest.get("generations", {}).get("hermes", 0)
     # Cross-language v1 tuple. Only its digest is persisted: no credentials or
     # private paths in diagnostics. Account rotation also invalidates acceptance.
