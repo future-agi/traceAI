@@ -385,6 +385,58 @@ test("disable works even when a host configuration directory has not been discov
   const file = c.controlPaths(f.options).manifest;
   assert.equal(JSON.parse(await fs.readFile(file)).disabled.hermes, true);
 });
+test("switches accept the spellings of the other SDKs and tracing stays on", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const resolve = (env) => c.resolveConfig({ ...f.options, env });
+  for (const value of ["True", " TRUE ", "yes", "On", "1", "maybe"]) {
+    const config = await resolve({ FI_HIDE_INPUTS: value });
+    assert.equal(config.enabled, true, value);
+    assert.equal(config.hideInputs, true, value);
+    assert.equal(config.hideOutputs, false, value);
+  }
+  for (const value of ["False", "no", "OFF", "0", ""])
+    assert.equal((await resolve({ FI_HIDE_INPUTS: value })).hideInputs, false, value);
+  assert.equal((await resolve({ FI_AGENT_CAPTURE_CONTENT: "No" })).captureContent, false);
+  assert.equal((await resolve({ FI_AGENT_CAPTURE_CONTENT: "" })).captureContent, true);
+  assert.equal((await resolve({ FI_AGENT_ENABLED: "False" })).enabled, false);
+  await assert.rejects(resolve({ FI_AGENT_ENABLED: "maybe" }), /INVALID_BOOLEAN_ENV/);
+  await f.setup({ env: { FI_AGENT_CAPTURE_CONTENT: "Off" } });
+  assert.equal((await resolve({})).captureContent, false);
+});
+test("an empty content setting keeps the opt-out of a repository or the older variable", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.setup({ agent: "hermes" });
+  const projectDir = path.join(f.home, "repository");
+  await fs.mkdir(path.join(projectDir, ".futureagi"), { recursive: true });
+  await fs.mkdir(path.join(projectDir, ".pi"), { recursive: true });
+  const optOut = { schemaVersion: 1, captureContent: false };
+  await fs.writeFile(path.join(projectDir, ".futureagi", "agents.json"), JSON.stringify({ hermes: optOut }));
+  await fs.writeFile(path.join(projectDir, ".pi", "futureagi.json"), JSON.stringify(optOut));
+  const capture = async (agent, env) =>
+    (await c.resolveConfig({ ...f.options, agent, projectDir, env })).captureContent;
+  for (const agent of ["pi", "hermes"])
+    for (const env of [{}, { FI_AGENT_CAPTURE_CONTENT: "" }, { FI_AGENT_CAPTURE_CONTENT: " " }])
+      assert.equal(await capture(agent, env), false, `${agent} ${JSON.stringify(env)}`);
+  await fs.rm(path.join(projectDir, ".futureagi"), { recursive: true });
+  const older = { FI_AGENT_CAPTURE_CONTENT: "", FI_HERMES_CAPTURE_CONTENT: "false" };
+  assert.equal(await capture("hermes", older), false);
+  await f.setup({ agent: "hermes", env: older });
+  assert.equal(await capture("hermes", {}), false);
+});
+test("the kill switch stops a running process in every spelling", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const config = await c.resolveConfig(f.options);
+  t.after(() => { delete process.env.FI_AGENT_ENABLED; });
+  for (const value of ["false", "False", "no", "OFF", "0"]) {
+    process.env.FI_AGENT_ENABLED = value;
+    assert.equal(c.collectionEnabled(config), false, value);
+  }
+  process.env.FI_AGENT_ENABLED = "Yes";
+  assert.equal(c.collectionEnabled(config), true);
+});
 test("message/image privacy and inherited error-detail privacy are never weakened", async (t) => {
   const f = await fixture(t);
   await f.setup();

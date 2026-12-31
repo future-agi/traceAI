@@ -32,6 +32,7 @@ import {
   updateJson,
   ensurePrivateDirectory,
 } from "./files.js";
+import { readSwitch } from "./switches.js";
 import { validateCredentials, type DeliveryResult } from "./validation.js";
 
 export interface FinisherStatus {
@@ -270,19 +271,14 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
         project.projectName !== old?.projectName))
   )
     throw new Error("DESTINATION_APPROVAL_REQUIRED");
-  const envCapture =
-    env.FI_AGENT_CAPTURE_CONTENT ??
-    (options.agent === "hermes" ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
-  if (
-    envCapture !== undefined &&
-    !["true", "false", "1", "0"].includes(envCapture)
-  )
-    throw new Error("INVALID_BOOLEAN_ENV");
+  const requestedCapture =
+    readSwitch(env.FI_AGENT_CAPTURE_CONTENT) ??
+    (options.agent === "hermes"
+      ? readSwitch(env.FI_HERMES_CAPTURE_CONTENT)
+      : undefined);
   const captureContent =
     options.captureContent ??
-    (envCapture === undefined
-      ? undefined
-      : envCapture === "true" || envCapture === "1") ??
+    requestedCapture ??
     existing?.captureContent ??
     old?.captureContent ??
     true;

@@ -10,6 +10,7 @@ import {
   uninstall,
   resolveConfig,
   readSetupDefaults,
+  readSwitch,
   environmentCredentialsOnly,
   credentialPair,
   endpoint,
@@ -302,9 +303,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       ? false
       : p.flags.has("--capture-content")
         ? true
-        : process.env.FI_AGENT_CAPTURE_CONTENT === undefined
-          ? (existing?.captureContent ?? saved?.captureContent ?? true)
-          : ["true", "1"].includes(process.env.FI_AGENT_CAPTURE_CONTENT);
+        : (readSwitch(process.env.FI_AGENT_CAPTURE_CONTENT) ??
+          existing?.captureContent ??
+          saved?.captureContent ??
+          true);
     if (!json)
       stderr.write(
         `Destination: ${destination}\nProject: ${JSON.stringify(projectName)}\nCapture: ${captureContent ? "content (redacted and bounded); may include file text and secrets the agent reads" : "structure only"}\n`,

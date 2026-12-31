@@ -18,7 +18,7 @@ Setup defaults are scope-aware; repeated project setup and credential rotation r
 
 ## Privacy
 
-Content capture is on by default after setup. Captured prompts, model and tool input/output may include file text and secrets the agent reads. Set `FI_AGENT_CAPTURE_CONTENT=false` or persist `captureContent:false` to capture structure and usage without content. Existing `FI_HIDE_*` restrictions are preserved, including `FI_HIDE_ERROR_DETAILS`.
+Content capture is on by default after setup. Captured prompts, model and tool input/output may include file text and secrets the agent reads. Set `FI_AGENT_CAPTURE_CONTENT=false` or persist `captureContent:false` to capture structure and usage without content. Existing `FI_HIDE_*` restrictions are preserved, including `FI_HIDE_ERROR_DETAILS`. Switches accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off` in any case; an unknown value of a hide switch hides.
 
 Captured fields are capped at 20,000 characters. Known Future AGI credentials and common secret patterns are redacted on a best-effort basis; this is not a guarantee that arbitrary secrets can be detected. A project cannot raise a profile's approved content ceiling. Pending content stays in bounded process memory, not in an on-disk journal.
 
