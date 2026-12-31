@@ -22,9 +22,16 @@ from traceai_dspy import DSPyInstrumentor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
-from harness.application_objects import NOT_IN_TEXT, OBJECTS, City, Color, assert_not_opened  # noqa: E402
+from harness.application_objects import (  # noqa: E402
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Color, Holder, Query, Row as DatabaseRow, Store, assert_not_opened,
+)
 
 OMITTED = "[object omitted]"
+
+
+def fields_in_text(item):
+    """A dataclass shows its fields, as in its text. DSPy spans leave out the text of any other object."""
+    return {Store: {"region": "eu"}, DatabaseRow: {"id": 1}}.get(type(item), OMITTED)
 
 
 @pytest.fixture
@@ -56,8 +63,7 @@ def record():
 
 @pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_is_not_opened(record, item, text, inside):
-    # A dataclass shows its fields, as in its text. DSPy spans leave out the text of any other object.
-    shown = {"region": "eu"} if dataclasses.is_dataclass(item) else OMITTED
+    shown = fields_in_text(item)
     assert record({"item": item, "list": [item, (item,)], "n": 1}) == {"item": shown, "list": [shown, [shown]], "n": 1}
 
 
@@ -67,8 +73,34 @@ def test_an_object_inside_a_model(record, item, text, inside):
         name: str = "Rome"
         item: Any = None
 
-    shown = {"region": "eu"} if dataclasses.is_dataclass(item) else OMITTED
-    assert record(Answer(item=[item])) == {"name": "Rome", "item": [shown]}
+    assert record(Answer(item=[item])) == {"name": "Rome", "item": [fields_in_text(item)]}
+
+
+@pytest.mark.parametrize("item,inside", CONTAINERS)
+def test_a_container_with_its_own_text_is_not_opened(record, item, inside):
+    shown = {"item": OMITTED, "list": [OMITTED], "holder": {"item": OMITTED}}
+    assert record({"item": item, "list": [item], "holder": Holder(item=item)}) == shown
+
+
+def test_a_lazy_field_of_a_dataclass_is_not_read(record):
+    # The field is in the text of the class, so only the value that the row holds can be recorded.
+    @dataclasses.dataclass
+    class User:
+        id: int
+        orders: list = None
+
+    User.orders = Query()
+    assert record([User(1), Holder(item=User(2))]) == [{"id": 1}, {"item": {"id": 2}}]
+
+
+def test_a_dataclass_with_slots(record):
+    @dataclasses.dataclass
+    class Pair:
+        __slots__ = ("left", "right")
+        left: int
+        right: int
+
+    assert record(Pair(1, 2)) == {"left": 1, "right": 2}
 
 
 class Row(BaseModel):

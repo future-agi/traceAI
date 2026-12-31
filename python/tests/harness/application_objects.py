@@ -14,6 +14,7 @@ Each case is the object, its ``str()``, and its ``repr()``, which Python uses in
 """
 
 import dataclasses
+import sys
 from collections.abc import Mapping
 from enum import Enum
 from typing import Any
@@ -92,6 +93,56 @@ class NoText:
         raise RuntimeError("synthetic")
 
 
+class Preset(BaseModel):
+    """A model that leaves fields with their default value out of its text, as LangChain's tools do."""
+
+    detail: str = NOT_IN_TEXT
+
+    def __repr_args__(self):
+        return [(name, value) for name, value in super().__repr_args__() if value != type(self).model_fields[name].default]
+
+
+class Query:
+    """A field that runs a query when it is read, as the relationship of a database row."""
+
+    read_by_tracing = False
+
+    def __get__(self, row, kind=None):
+        if row is None:
+            return self
+        # An SDK may read every field to send it. Only the integrations and the core must not.
+        frame = sys._getframe(1)
+        while frame and frame.f_globals.get("__name__") in ("copy", "dataclasses", "inspect", "json.encoder"):
+            frame = frame.f_back
+        if frame and frame.f_globals.get("__name__", "").startswith(("traceai_", "fi_instrumentation")):
+            Query.read_by_tracing = True
+        raise RuntimeError("the session is closed")
+
+    def __set__(self, row, value):
+        pass
+
+
+@dataclasses.dataclass(eq=False)
+class Row:
+    id: int = 1
+    orders: Any = dataclasses.field(default=None, repr=False)
+
+
+Row.orders = Query()
+
+
+class Address(tuple):
+    """A tuple that hides a part of itself in its text, as the URL of a database driver."""
+
+    def __repr__(self):
+        return "db://user:***@host"
+
+
+class Options(dict):
+    def __repr__(self):
+        return "Options(...)"
+
+
 class City(BaseModel):
     """A model that is recorded as JSON, without the fields it leaves out itself."""
 
@@ -115,10 +166,19 @@ OBJECTS = [
     pytest.param(Settings(), "Settings(...)", "Settings(...)", id="mapping"),
     pytest.param(Report(), "a report", "Report(...)", id="model-with-own-text"),
     pytest.param(NoText(), "<NoText>", "<NoText>", id="without-text"),
+    pytest.param(Preset(), "", "Preset()", id="model-with-defaults"),
+    pytest.param(Row(), "Row(id=1)", "Row(id=1)", id="lazy-field"),
+]
+# Containers with their own text, and that text. It counts inside a message, a document or a model.
+CONTAINERS = [
+    pytest.param(Address(("user", NOT_IN_TEXT)), "db://user:***@host", id="tuple"),
+    pytest.param(Options(detail=NOT_IN_TEXT), "Options(...)", id="dict"),
 ]
 
 
 def assert_not_opened(attributes):
-    """No attribute of the span holds what the object does not write itself."""
+    """No attribute of the span holds what the object does not write itself, and no lazy field was read."""
     opened = {name: value for name, value in attributes.items() if NOT_IN_TEXT in str(value)}
     assert not opened, f"an object of the application was opened in {sorted(opened)}"
+    read, Query.read_by_tracing = Query.read_by_tracing, False
+    assert not read, "tracing read a field that runs code of the application"

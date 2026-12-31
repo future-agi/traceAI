@@ -3,12 +3,14 @@
 import inspect
 import json
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import fields, is_dataclass
 from datetime import date, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from numbers import Number
 from pathlib import PurePath
+from types import MemberDescriptorType
 from typing import Any
 from uuid import UUID
 
@@ -121,18 +123,53 @@ def _record_fields(record: Any) -> Any:
     if isinstance(record, type):
         return None
     if isinstance(record, BaseModel):
-        described = {**type(record).model_fields, **type(record).model_computed_fields}
-        extra = record.model_extra or {}
+        described = type(record).model_fields
     elif is_dataclass(record):
-        described, extra = {field.name: field for field in fields(record)}, {}
+        described = {field.name: field for field in fields(record)}
     else:
         return None
-    shown = {
-        name: getattr(record, name, None)
-        for name, field in described.items()
-        if field.repr is not False and getattr(field, "exclude", None) is not True
-    }
-    return {**shown, **extra}
+    shown = {}
+    for name, field in described.items():
+        if field.repr is not False and getattr(field, "exclude", None) is not True:
+            value = _held(record, name)
+            if value is not _NOT_HELD:
+                shown[name] = value
+    if isinstance(record, BaseModel):
+        for name, field in type(record).model_computed_fields.items():
+            if field.repr is not False:
+                with suppress(Exception):
+                    shown[name] = getattr(record, name)
+        shown.update(record.model_extra or {})
+    return shown
+
+
+_NOT_HELD = object()
+
+
+def _held(record: Any, name: str) -> Any:
+    """The value of a field that the record holds itself, else ``_NOT_HELD``.
+
+    ``getattr()`` can run code of the application, for example a property or the query of a database row.
+    """
+    held = getattr(record, "__dict__", None)
+    if isinstance(held, dict) and name in held:
+        return held[name]
+    member = next((vars(kind)[name] for kind in type(record).__mro__ if name in vars(kind)), _NOT_HELD)
+    if isinstance(member, MemberDescriptorType):  # a dataclass with slots
+        try:
+            return member.__get__(record)
+        except AttributeError:
+            return _NOT_HELD
+    return _NOT_HELD if hasattr(type(member), "__get__") else member
+
+
+def _is_written_by_its_class(container: Any) -> bool:
+    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
+    if type(container) in (dict, list, tuple):
+        return False
+    owner = next((kind for kind in type(container).__mro__ if "__repr__" in vars(kind)), object)
+    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
+    return module.partition(".")[0] not in {"builtins", "collections", "types", "pydantic", "dspy"}
 
 
 def _plain_text(record: Any) -> Any:
@@ -151,6 +188,8 @@ def _plain_text(record: Any) -> Any:
 
 def sanitize(value: Any) -> Any:
     """Copy payloads; credential configuration never depends on FI_HIDE_* flags."""
+    if isinstance(value, (dict, list, tuple)) and _is_written_by_its_class(value):
+        return _OMITTED
     if _is_open_mapping(value):
         return {
             key: REDACTED if isinstance(key, str) and _is_credential_key(key)
@@ -189,7 +228,7 @@ def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
             if _is_open_mapping(record):
                 return json.loads(json.dumps(sanitize(record), cls=CaptureEncoder))
             if isinstance(record, (set, frozenset)):
-                return json.loads(json.dumps(list(record), cls=CaptureEncoder))
+                return json.loads(json.dumps(sanitize(list(record)), cls=CaptureEncoder))
             shown = _record_fields(record)
             if shown is not None:
                 owner = _text_owner(record)
@@ -200,8 +239,8 @@ def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
                 return json.loads(json.dumps(sanitize(shown), cls=CaptureEncoder))
             from dspy.primitives.example import Example
 
-            if isinstance(record, Example) or hasattr(record, "_asdict"):
-                return super().default(record)
+            if isinstance(record, Example) or hasattr(type(record), "_asdict"):
+                return sanitize(super().default(record))
             return _OMITTED
 
     return safe_json_dumps(
