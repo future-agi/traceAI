@@ -72,12 +72,15 @@ test('a long turn with full three-byte content is delivered whole, in requests o
 });
 
 test('the status keeps the reason when some spans were dropped and the others arrived', async t => {
+  // Without the flush of every second: on a busy machine it empties the queue before the shutdown.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const { tracer, spans, config } = await fixture(t);
   const turn = tracer.startTurn({ sessionId: 'count', turnId: 'count' });
   for (let i = 0; i < 300; i++) turn.child({ id: 'tool' + i, kind: 'tool', name: 'read' }).end();
   // The loss is on disk before the first request, so that a later write could clear it.
   const read = () => core.readJson(core.deliveryStatePath(config));
-  while ((await read())?.dropped !== 44) await new Promise(resolve => setTimeout(resolve, 5));
+  // A read in the moment in which the file is replaced is refused: read again.
+  while ((await read().catch(() => undefined))?.dropped !== 44) await new Promise(resolve => setTimeout(resolve, 5));
   await tracer.shutdown();
   assert.equal(spans().length, 256);
   const status = await read();

@@ -69,7 +69,7 @@ const policy = (c: ResolvedConfig) =>
       c.hideErrorDetails,
     ]),
   );
-async function diagnostic(c: ResolvedConfig, code: string) {
+async function diagnostic(c: ResolvedConfig, code: string, keepReason = false) {
   await updateJson<Record<string, unknown>>(
     deliveryStatePath(c),
     (old) => ({
@@ -79,7 +79,7 @@ async function diagnostic(c: ResolvedConfig, code: string) {
       ...old,
       ...(c.deliveryBinding ? { binding: c.deliveryBinding } : {}),
       activatedAt: old?.activatedAt ?? new Date().toISOString(),
-      lastError: code,
+      lastError: (keepReason && old?.lastError) || code,
     }),
   ).catch(() => {});
 }
@@ -91,8 +91,10 @@ async function send(
   started: number,
 ) {
   const contentDeadline = started + CONTENT_BUDGET_MS;
+  // The export has written its own reason by now, or cleared an older one when spans arrived.
+  // A refused key or an unreachable server matters more than the missing text.
   if (await exportTurn(config, session, { ...state, contentDeadline }, rows))
-    await diagnostic(config, CONTENT_TIME_LIMIT);
+    await diagnostic(config, CONTENT_TIME_LIMIT, true);
 }
 export async function handleHook(event: Hook): Promise<void> {
   const started = Date.now();
