@@ -61,13 +61,17 @@ class _RequestAttributesExtractor:
         if not isinstance(request_parameters, Mapping):
             return
 
-        request_params_dict = dict(request_parameters)
-        request_params_dict.pop("contents", None)  # Remove LLM input contents
-        if config := request_params_dict.get("config", None):
+        # The response's model replaces this one; a failed request has only this one.
+        if model := request_parameters.get("model"):
+            yield SpanAttributes.GEN_AI_REQUEST_MODEL, model
+
+        if config := request_parameters.get("config"):
             # config can either be a TypedDict or a pydantic object so we need to handle both cases
             if isinstance(config, dict):
+                system_instruction = config.get("system_instruction") or config.get("systemInstruction")
                 config_json = safe_json_dumps(config)
             else:
+                system_instruction = getattr(config, "system_instruction", None)
                 config_json = self._serialize_config_safely(config)
             yield (
                 SpanAttributes.GEN_AI_REQUEST_PARAMETERS,
@@ -75,12 +79,9 @@ class _RequestAttributesExtractor:
             )
 
             # We push the system instruction to the first message for replay and consistency
-            system_instruction = getattr(config, "system_instruction", None)
             if system_instruction:
-                yield (
-                    f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{MessageAttributes.MESSAGE_CONTENT}",
-                    system_instruction,
-                )
+                for attr, value in self._get_attributes_from_system_instruction(system_instruction):
+                    yield f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}", value
                 yield (
                     f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{MessageAttributes.MESSAGE_ROLE}",
                     "system",
@@ -106,6 +107,30 @@ class _RequestAttributesExtractor:
                         f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{input_messages_index}.{attr}",
                         value,
                     )
+
+    def _get_attributes_from_system_instruction(self, instruction: Any) -> Iterator[Tuple[str, AttributeValue]]:
+        """The content of the system message, for every form the SDK accepts.
+
+        An instruction whose text cannot be read is recorded as JSON.
+        """
+        content = instruction
+        try:
+            if isinstance(content, (list, tuple)):
+                texts = (part if isinstance(part, str) else get_attribute(part, "text") for part in content)
+                content = "\n".join(text for text in texts if text)
+            elif isinstance(content, dict):
+                content = (Content if "parts" in content else Part).model_validate(content)
+            attributes = []
+            if content and isinstance(content, (str, Content, Part)):
+                attributes = [
+                    (attr, value)
+                    for attr, value in self._get_attributes_from_message_param(content)
+                    if attr != MessageAttributes.MESSAGE_ROLE
+                ]
+        except Exception as error:
+            logger.warning("Could not read the system instruction (%s)", type(error).__name__)
+            attributes = []
+        yield from attributes or [(MessageAttributes.MESSAGE_CONTENT, safe_json_dumps(instruction))]
 
     def _serialize_config_safely(self, config: Any) -> str:
         """
