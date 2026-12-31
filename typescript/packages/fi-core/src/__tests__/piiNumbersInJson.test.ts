@@ -72,6 +72,39 @@ describe("FI_PII_REDACTION=true", () => {
     }
   });
 
+  const PERSONAL = "Call Ann at 415-555-0144 or write to ann.lee@shop.example, please.";
+  const cut = (text: string, size: number) => text.match(new RegExp(`[\\s\\S]{1,${size}}`, "g"))!;
+  const every = (value: unknown): unknown[] => value && typeof value === "object" ? Object.values(value).flatMap(every) : [value];
+  it.each<[string, (text: string) => object]>([
+    ["reasoning_details, text", (text) => ({ reasoning: "", reasoning_details: [{ type: "reasoning.text", text, format: "x", index: 0 }] })],
+    ["reasoning_details, summary", (summary) => ({ reasoning_details: [{ type: "reasoning.summary", summary, index: 0 }] })],
+    ["thinking_blocks", (thinking) => ({ thinking_blocks: [{ type: "thinking", thinking }] })],
+    ["a field that nobody knows yet", (text) => ({ plan: { steps: [{ index: 3, notes: [{ parts: [[{ draft: text }]] }] }] } })],
+    ["a list of texts", (text) => ({ plan: { lines: [[text]] } })],
+  ])("a stream: every text of a delta is read as a whole, in %s", async (_name, delta) => {
+    for (const size of [1, 4, 25]) {
+      const raw = await sent(cut(PERSONAL, size).map((text) => chunk(delta(text))));
+      const texts = JSON.parse(raw).map((c: any) => every(c.choices[0].delta).filter((text) => !["", "x", "reasoning.text", "reasoning.summary", "thinking", 0, 3].includes(text as string)));
+      expect(texts).toEqual(texts.map(() => ["<redacted>"]));
+      const harmless = cut("The museum opens at nine and closes at five.", size).map((text) => chunk(delta(text)));
+      expect(await sent(harmless)).toBe(JSON.stringify(harmless));
+    }
+  });
+
+  it("a stream with two choices, and list items with and without an index: only the text with personal data goes", async () => {
+    const part = (choice: number, index: number | undefined, text: string) => chunk({ reasoning_details: [{ text, ...(index === undefined ? {} : { index }) }] }, { index: choice });
+    const stream = [part(0, 0, "to 415-"), part(1, 0, "in Par"), part(0, 1, "a fine "), part(0, 0, "555-01"), part(1, 0, "is, 9"), part(0, 1, "day"), part(0, 0, "44")];
+    expect(JSON.parse(await sent(stream)).map((c: any) => c.choices[0].delta.reasoning_details[0].text)).toEqual(["<redacted>", "in Par", "a fine ", "<redacted>", "is, 9", "day", "<redacted>"]);
+    const loose = [part(0, 0, "to 415-"), part(0, undefined, "555-01"), part(0, undefined, "44")];
+    expect(JSON.parse(await sent(loose)).map((c: any) => c.choices[0].delta.reasoning_details[0].text)).toEqual(["<redacted>", "<redacted>", "<redacted>"]);
+  });
+
+  it.each(["", "true"])("a long stream of a tool call keeps its fields, with the setting %j", async (setting) => {
+    process.env.FI_PII_REDACTION = setting;
+    const stream = Array.from({ length: 670 }, (_, i) => chunk({ tool_calls: [{ index: 0, function: { arguments: `w${i} ` } }] }));
+    expect(await sent(stream)).toBe(JSON.stringify(stream));
+  });
+
   it("a stream with two tool calls: only the pieces of the one with personal data go", async () => {
     const call = (index: number, text: string) => ({ tool_calls: [{ index, function: { arguments: text } }] });
     expect(await deltas({ content: "One mo" }, call(0, "to 415-"), call(1, "in Par"), call(0, "555-01"), { content: "ment." }, call(1, "is, 9"), call(0, "44")))

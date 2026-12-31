@@ -4879,29 +4879,38 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
     const clean = walkValue(textValue, secrets, "", 0, false, budget, noHints, true, false, incomplete, true);
     return clean !== textValue || textPolicy(clean) !== textValue || logicalText(textValue, secrets, budget) !== textValue;
   };
-  // Every text of a stream comes in pieces, and no rule finds a value in one of them. The pieces of a text, of one tool
-  // call of one choice, are read as a whole, and all of them go when a rule changes it.
+  // Every text of a stream comes in pieces, and no rule finds a value in one of them. The pieces of a text are read as a
+  // whole, and all of them go when a rule changes it. This holds for any field below a choice, also one that no format
+  // here knows: a text is told by its choice, its path and the index of each list item. An item without an index is read
+  // by its place in the list, and once more together with all that have none. The payload is parsed and has its size limit
+  // already, so this draws nothing from the budget of the walk below.
+  const labels = new Set(["id", "type", "index", "role", "name", "logprobs"]);
   const pieces = new Map<string, { text: string; at: { choice: object; parent: object; name: string }[] }>();
+  const indexOf = (item: unknown): string | undefined => { const index = own(item, "index"); return Number.isSafeInteger(index) ? String(index) : undefined; };
   const collect = (choice: object): void => {
-    const index = String(own(choice, "index")), body = own(choice, streaming ? "delta" : "message");
-    const add = (parent: unknown, name: string, key: string): void => {
-      const field = own(parent, name);
-      if (typeof field !== "string") return;
+    const add = (field: string, parent: object, name: string, key: string): void => {
       const all = pieces.get(key) ?? { text: "", at: [] };
-      if ((all.text += field).length > catalog.limits.max_text_chars) throw new Error("Privacy response text budget");
-      all.at.push({ choice, parent: parent as object, name }); pieces.set(key, all);
+      all.text += field; all.at.push({ choice, parent, name }); pieces.set(key, all);
     };
-    add(body, "refusal", `${index}.refusal`);
-    if (!streaming) return;
-    for (const name of ["content", "reasoning_content", "reasoning"]) add(body, name, `${index}.${name}`);
-    add(own(body, "function_call"), "arguments", `${index}.function_call`);
-    add(own(body, "audio"), "transcript", `${index}.audio`);
-    const calls = own(body, "tool_calls");
-    if (Array.isArray(calls)) for (const call of responseRoots(calls, budget)) {
-      charge(budget, 1);
-      add(own(call, "function"), "arguments", `${index}.function.${own(call, "index")}`);
-      add(own(call, "custom"), "input", `${index}.custom.${own(call, "index")}`);
+    if (!streaming) {
+      const message = own(choice, "message"), refusal = own(message, "refusal");
+      if (typeof refusal === "string") add(refusal, message, "refusal", `refusal ${pieces.size}`);
+      return;
     }
+    // A text that is itself a list item has no name: `parent` and `field` are the nearest named place, the list.
+    const visit = (node: object, parent: object, field: string, place: string, loose: string, depth: number): void => {
+      if (depth > catalog.limits.max_depth) return;
+      const list = Array.isArray(node);
+      for (const name of Object.keys(node)) {
+        if (!list && labels.has(name)) continue;
+        const item = own(node, name), index = list ? indexOf(item) : name;
+        const [holder, holderField] = list ? [parent, field] : [node, name];
+        const at = `${place}/${index ?? name}`, other = `${loose}/${index ?? "*"}`;
+        if (typeof item === "string") for (const key of new Set([at, other])) add(item, holder, holderField, key);
+        else if (item && typeof item === "object") visit(item, holder, holderField, at, other, depth + 1);
+      }
+    };
+    visit(choice, choice, "", indexOf(choice) ?? "0", indexOf(choice) ?? "*", 0);
   };
   for (const root of responseRoots(value, budget)) {
     const choices = own(root, "choices");
