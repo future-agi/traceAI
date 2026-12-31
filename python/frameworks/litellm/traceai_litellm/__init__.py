@@ -1,5 +1,6 @@
 import json
 import inspect
+import traceback
 import weakref
 from contextlib import contextmanager
 from enum import Enum
@@ -34,6 +35,7 @@ from fi_instrumentation import (
     get_attributes_from_context,
     safe_json_dumps,
 )
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 try:
     from fi_instrumentation.instrumentation.config import ChatInput
 except ImportError:
@@ -882,11 +884,13 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
                 result = original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__next__"):
-                return StreamingIteratorWrapper(result, span, config=self._config)
+                stream = StreamingIteratorWrapper(result, span, config=self._config)
+                stream._self_state.credentials = _credentials(kwargs)
+                return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
         except BaseException as error:
-            _record_error(span, error)
+            _record_error(span, error, _credentials(kwargs))
             span.end()
             raise
         span.end()
@@ -907,11 +911,13 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
                 result = await original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__anext__"):
-                return AsyncStreamingIteratorWrapper(result, span, config=self._config)
+                stream = AsyncStreamingIteratorWrapper(result, span, config=self._config)
+                stream._self_state.credentials = _credentials(kwargs)
+                return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
         except BaseException as error:
-            _record_error(span, error)
+            _record_error(span, error, _credentials(kwargs))
             span.end()
             raise
         span.end()
@@ -1006,9 +1012,48 @@ def _provider_context(span):
             context_api.detach(token)
 
 
-def _record_error(span, error):
-    span.set_status(trace_api.StatusCode.ERROR)
-    span.record_exception(error)
+# Arguments whose value a provider or gateway can repeat in its error text.
+_CREDENTIAL_ARGUMENTS = (
+    "api_key", "azure_ad_token", "aws_secret_access_key", "aws_session_token"
+)
+_MIN_CREDENTIAL_LENGTH = 8  # shorter values are placeholders such as "none"
+
+
+def _credentials(kwargs):
+    values = (kwargs.get(name) for name in _CREDENTIAL_ARGUMENTS)
+    return tuple(
+        value for value in values
+        if isinstance(value, str) and len(value) >= _MIN_CREDENTIAL_LENGTH
+    )
+
+
+def _record_error(span, error, credentials=()):
+    """Record the exception once and put its message in the status.
+
+    The span applies the hide settings and the redaction of TraceConfig to both.
+    """
+    def redact(text):
+        for value in credentials:
+            text = text.replace(value, REDACTED_VALUE)
+        return text
+
+    try:
+        original = str(error)
+    except Exception:
+        original = f"<unprintable {type(error).__name__}>"
+    message = redact(original)
+    if message == original:
+        span.record_exception(error)
+    else:
+        stacktrace = "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        )
+        span.record_exception(error, attributes={
+            "exception.message": message, "exception.stacktrace": redact(stacktrace)
+        })
+    # Some LiteLLM messages contain a traceback; the event has the stack already.
+    description = message.partition("Traceback (most recent call last)")[0].rstrip()
+    span.set_status(trace_api.StatusCode.ERROR, description or None)
 
 
 def _first_present(*values):
@@ -1061,6 +1106,7 @@ class _StreamState:
         self.span = span
         self.span_cm = span_cm
         self.config = config
+        self.credentials = ()
         self.processed_chunks = []
         self.content_by_choice = {}
         self.finish_reasons_by_choice = {}
@@ -1155,7 +1201,7 @@ class _StreamState:
             _set_response_messages(self.span, self.responses.messages(), self.config)
             _set_finish_reasons(self.span, self.finish_reasons_by_choice)
             if error is not None:
-                _record_error(self.span, error)
+                _record_error(self.span, error, self.credentials)
             elif self.responses.failed:
                 self.span.set_status(trace_api.StatusCode.ERROR)
             elif not abandoned:
