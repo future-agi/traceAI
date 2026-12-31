@@ -129,7 +129,11 @@ def _owner(kind: type, name: str) -> type:
 
 def _is_generated(owner: type, name: str) -> bool:
     """Whether ``@dataclass`` or attrs wrote the method."""
-    code = getattr(inspect.unwrap(vars(owner)[name]), "__code__", None)
+    method = vars(owner)[name]
+    # Only the wrapper of dataclasses itself: a decorator of the application can write another text.
+    if str(getattr(getattr(method, "__code__", None), "co_filename", "")).endswith(("dataclasses.py", "reprlib.py")):
+        method = inspect.unwrap(method)
+    code = getattr(method, "__code__", None)
     return str(getattr(code, "co_filename", "")).startswith(("<string>", "<attrs generated"))
 
 
@@ -197,13 +201,38 @@ def _held(record: Any, name: str) -> Any:
     return _NOT_HELD if hasattr(type(member), "__get__") else member
 
 
-def _is_written_by_its_class(container: Any) -> bool:
-    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
-    if type(container) in (dict, list, tuple):
+_STANDARD_LIBRARY = {
+    "builtins", "collections", "types", "typing", "decimal", "enum", "fractions", "pathlib", "uuid", "numpy", "pydantic", "dspy",
+}
+
+
+def _is_written_by_its_class(value: Any, name: str = "") -> bool:
+    """Whether a text, a number or a container is of a class with its own text, such as the URL of a database."""
+    if type(value) in (str, int, float, bool, dict, list, tuple):
         return False
-    owner = _owner(type(container), "__repr__")
-    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
-    return module.partition(".")[0] not in {"builtins", "collections", "types", "pydantic", "dspy"}
+    if not name:
+        return any(_is_written_by_its_class(value, method) for method in ("__repr__", "__str__"))
+    owner = _owner(type(value), name)
+    module = getattr(vars(owner).get(name), "__module__", None) or owner.__module__
+    return str(module).partition(".")[0] not in _STANDARD_LIBRARY
+
+
+def _own_text(value: Any) -> Any:
+    """The text of a text or number class that writes itself without its value, such as ``CardNumber('***')``.
+
+    ``None`` for other values, also when the text of the class shows the value.
+    """
+    if type(value) in (str, int, float, bool) or not _is_a(value, str, int, float, Decimal, PurePath, UUID):
+        return None
+    if _is_a(value, Enum):
+        return None
+    base = next((kind for kind in (str, int, float) if _is_a(value, kind)), None)
+    for name, write in (("__repr__", repr), ("__str__", str)):
+        if _is_written_by_its_class(value, name):
+            plain = base.__repr__(value).strip("'\"") if base else str(value)
+            if plain not in (text := write(value)):
+                return text
+    return None
 
 
 def _plain_text(record: Any) -> Any:
@@ -220,15 +249,17 @@ def _plain_text(record: Any) -> Any:
     if _module(kind) == "numpy" and not getattr(getattr(record, "dtype", None), "hasobject", True):
         return str(record)
     if _module(kind) in {"pydantic", "pydantic_core"} and hasattr(record, "unicode_string"):
-        # The type of a URL field. A URL with a login is left out.
-        return _OMITTED if record.username or record.password else str(record)
+        # The type of a URL field, also of a database with several hosts. A URL with a login is left out.
+        hosts = record.hosts() if hasattr(record, "hosts") else [{"username": record.username, "password": record.password}]
+        return _OMITTED if any(host["username"] or host["password"] for host in hosts) else str(record)
     return None
 
 
 def _json_key(key: Any) -> Any:
     """A key that JSON can have: dates, enums and tuples of plain values with their text."""
     if key is None or _is_a(key, str, int, float):
-        return key
+        text = _own_text(key)
+        return key if text is None else text
     if type(key) is tuple and all(_is_a(part, str, int, float) for part in key):
         return str(key)
     return _plain_text(key) or f"<{type(key).__name__}>"
@@ -237,6 +268,11 @@ def _json_key(key: Any) -> Any:
 def sanitize(value: Any) -> Any:
     """Copy payloads; credential configuration never depends on FI_HIDE_* flags."""
     if _is_a(value, dict, list, tuple) and _is_written_by_its_class(value):
+        return _OMITTED
+    try:
+        if (text := _own_text(value)) is not None:
+            return text
+    except Exception:  # noqa: BLE001 - a value without a text
         return _OMITTED
     if _is_open_mapping(value):
         try:

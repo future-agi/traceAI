@@ -1,6 +1,7 @@
 """Typed values are recorded; an object of the application is not opened."""
 
 import dataclasses
+import functools
 import json
 import sys
 from collections import OrderedDict, deque
@@ -16,7 +17,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, PostgresDsn
 
 from traceai_dspy import DSPyInstrumentor
 
@@ -26,6 +27,7 @@ from harness.application_objects import (  # noqa: E402
     CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Color, Holder, Query, Row as DatabaseRow, Store, assert_not_opened, dead_reference,
 )
 from harness.application_texts import SILENT, SPOKEN, SilentChild  # noqa: E402
+from harness.application_values import SHORTENED, Payment  # noqa: E402
 
 OMITTED = "[object omitted]"
 
@@ -81,6 +83,32 @@ def test_an_object_inside_a_model(record, item, text, inside):
 def test_a_container_with_its_own_text_is_not_opened(record, item, inside):
     shown = {"item": OMITTED, "list": [OMITTED], "holder": {"item": OMITTED}}
     assert record({"item": item, "list": [item], "holder": Holder(item=item)}) == shown
+
+
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_that_shortens_itself(record, item, inside, value):
+    @dataclasses.dataclass
+    class Order:
+        item: Any
+
+    shown = record({
+        "item": item, "list": [item, {"item": item}], "keys": {item: 1}, "payment": Payment(item=item),
+        "nested": Payment(item=[Payment(item=item)]), "order": Order(item),
+    })
+    assert shown == {
+        "item": inside, "list": [inside, {"item": inside}], "keys": {inside: 1}, "payment": {"amount": 5, "item": inside},
+        "nested": {"amount": 5, "item": [{"amount": 5, "item": inside}]}, "order": {"item": inside},
+    }
+
+
+class Markup(str):
+    def __repr__(self):
+        return f"Markup({super().__repr__()})"
+
+
+def test_a_text_class_that_shows_its_value_stays_a_value(record):
+    text = Markup("it's\na \"text\"")
+    assert record({"text": text, "holder": Holder(item=text)}) == {"text": str(text), "holder": {"item": str(text)}}
 
 
 def test_a_lazy_field_of_a_dataclass_is_not_read(record):
@@ -236,8 +264,8 @@ def test_typed_values_are_recorded(record):
         ({"a"}, ["a"]),
         (frozenset({1}), [1]),
         (b"abcd", "<bytes len=4>"),
-        (Count(3), 3),
-        (Name("Rome"), "Rome"),
+        (Count(3), "a count"),
+        (Name("Rome"), "a name"),
         (OrderedDict(a=1), {"a": 1}),
         (MappingProxyType({"a": 1}), {"a": 1}),
         (OwnText(), OMITTED),
@@ -252,9 +280,49 @@ def test_a_url_field_is_recorded_without_a_login(record):
     class Page(BaseModel):
         url: HttpUrl
 
-    assert record([Page(url="https://example.com/a"), Page(url="https://user:synthetic@example.com/a")]) == [
+    class Database(BaseModel):
+        url: PostgresDsn
+
+    pages = [Page(url="https://example.com/a"), Page(url="https://user:synthetic@example.com/a")]
+    addresses = ["postgresql://h:5432/db", "postgresql://user:synthetic@h/db", "postgresql://a:1,user:synthetic@b:2/db"]
+    assert record([*pages, *(Database(url=address) for address in addresses)]) == [
         {"url": "https://example.com/a"}, {"url": OMITTED},
+        {"url": "postgresql://h:5432/db"}, {"url": OMITTED}, {"url": OMITTED},
     ]
+
+
+def short(kind):
+    """A decorator of the application that writes a class without its fields."""
+    written = kind.__repr__
+
+    @functools.wraps(written)
+    def __repr__(self):
+        return f"{type(self).__name__}(...)"
+
+    kind.__repr__ = __repr__
+    return kind
+
+
+@short
+@dataclasses.dataclass
+class Account:
+    name: str = "Rome"
+    detail: str = NOT_IN_TEXT
+
+
+class Tags(set):
+    def __str__(self):
+        return "tags"
+
+
+class Queue(deque):
+    def __str__(self):
+        return "a queue"
+
+
+@pytest.mark.parametrize("item", [Account(), Tags({NOT_IN_TEXT}), Queue([NOT_IN_TEXT])], ids=["decorated", "set", "deque"])
+def test_an_object_that_the_application_writes_shortened(record, item):
+    assert record([item, Holder(item=item)]) == [OMITTED, {"item": OMITTED}]
 
 
 def test_numpy_values_are_recorded(record):
