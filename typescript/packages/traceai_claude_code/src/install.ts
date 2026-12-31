@@ -299,6 +299,7 @@ export async function inspectHooks(context: AdapterContext) {
     registered: registered && runtimeIntact,
     duplicate,
     hostVersion: host.version,
+    pluginVersion: /[\\/]claude-(\d+\.\d+\.\d+)-\w+[\\/]hook\.cjs$/.exec(registration?.runtime ?? "")?.[1],
     trust: "unknown" as const,
     detail:
       settings?.disableAllHooks === true

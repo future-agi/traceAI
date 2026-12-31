@@ -90,6 +90,7 @@ for (const removes of ["oldest", "newest"])
     assert.equal(result.registered, true);
     assert.equal(result.duplicate, false);
     assert.equal(result.trust, "confirmed");
+    assert.equal(result.pluginVersion, next.version);
   });
 
 test("without an approval the old copy stays, works and can be replaced later", async (t) => {
@@ -102,6 +103,7 @@ test("without an approval the old copy stays, works and can be replaced later", 
     const status = await next.inspect(f.context);
     assert.equal(status.registered, true);
     assert.equal(status.trust, "confirmed");
+    assert.equal(status.pluginVersion, released.version);
   }
   assert.equal((await f.run(afterNext, "y")).registered, true);
   assert.deepEqual(f.copies(), [f.root(afterNext)]);

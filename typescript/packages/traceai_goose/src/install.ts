@@ -200,6 +200,7 @@ export async function inspectGoose(c: AdapterContext) {
       hooks === old.hooks &&
       manifest === old.manifest,
     hostVersion: host.version,
+    pluginVersion: /[\\/]goose-(\d+\.\d+\.\d+)-\w+[\\/]hook\.cjs$/.exec(old?.runtime ?? "")?.[1],
     trust: "confirmed" as const,
     detail: conflict
       ? "NATIVE_TRACING_CONFLICT"

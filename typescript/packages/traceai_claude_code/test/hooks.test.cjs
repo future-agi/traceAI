@@ -1349,6 +1349,30 @@ test("setup and status name a Claude Code that is older than the first version t
   assert.match(adapter.claudeAdapter.diagnostics.HOST_VERSION_TOO_OLD, /2\.1\.300/);
 });
 
+test("status shows the version of the installed hook and names a newer one", async (t) => {
+  const f = await fixture(t);
+  await fs.writeFile(path.join(f.home, "claude"), '#!/bin/sh\necho "2.1.318 (Claude Code)"\n', { mode: 0o755 });
+  process.env.PATH = f.home + path.delimiter + process.env.PATH;
+  const status = () => core.inspectStatus({ agent: "claude", home: f.home, env: f.env, adapter: adapter.claudeAdapter });
+  await adapter.installHooks(f.context);
+  const current = await status();
+  assert.equal(current.adapterVersion, adapter.VERSION);
+  assert.equal(current.update, undefined);
+  // The hook of an earlier version: its own folder, registered with its own command.
+  const file = path.join(f.config.paths.configDir, "claude-hooks.json"), settings = path.join(f.home, ".claude/settings.json");
+  const { runtime } = await core.readJson(file), older = runtime.replace(`claude-${adapter.VERSION}-`, "claude-0.0.9-");
+  assert.notEqual(older, runtime);
+  await fs.rename(path.dirname(runtime), path.dirname(older));
+  for (const name of [file, settings])
+    await fs.writeFile(name, (await fs.readFile(name, "utf8")).replaceAll(runtime, older), { mode: 0o600 });
+  const before = await status();
+  assert.equal(before.registration, "REGISTERED");
+  assert.equal(before.adapterVersion, "0.0.9");
+  assert.equal(before.update, `Version ${adapter.VERSION} is available, run fi-agent update claude`);
+  await adapter.installHooks(f.context);
+  assert.equal((await status()).adapterVersion, adapter.VERSION);
+});
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");

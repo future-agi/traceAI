@@ -196,6 +196,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   return {
     registered: registered && !duplicate,
     hostVersion: /\bgrok\s+v?(\d+\.\d+\.\d+)/.exec(await grok(["--version"]))?.[1],
+    pluginVersion: /[\\/]grok-(\d+\.\d+\.\d+)$/.exec(plugin?.source ?? "")?.[1],
     duplicate,
     trust: registered ? "confirmed" : "required",
     detail: registered
