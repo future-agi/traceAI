@@ -1,8 +1,11 @@
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, fields as dataclass_fields
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum, Flag, IntFlag
 from json import JSONEncoder
+from pathlib import PurePath
 from types import ModuleType
 from typing import (
     TYPE_CHECKING,
@@ -15,6 +18,7 @@ from typing import (
     Tuple,
     Union,
 )
+from uuid import UUID
 
 from opentelemetry.util.types import AttributeValue
 from typing_extensions import TypeGuard
@@ -57,6 +61,17 @@ except ImportError:
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
+
+# A class of the application has one of these when it does not write a repr of its own.
+_PLAIN_REPRS = frozenset(
+    cls.__repr__
+    for cls in (
+        str, int, float, bool, type(None), Enum, Flag, IntFlag,
+        date, datetime, time, timedelta, UUID, Decimal, PurePath,
+    )
+)
+_SET_REPRS = frozenset({set.__repr__, frozenset.__repr__})
+_CONTAINER_REPRS = frozenset({tuple.__repr__, frozenset.__repr__})
 
 
 def get_reranker_attributes(
@@ -280,10 +295,39 @@ class IOValueJSONEncoder(JSONEncoder):
             if isinstance(obj, datetime):
                 return obj.isoformat()
             if isinstance(obj, (set, frozenset)):
-                return list(obj)
+                return _set_value(obj)
             return super().default(obj)
         except Exception:
             return _safe_str(obj)
+
+
+def _set_value(obj: Any) -> Any:
+    """A set as a list. A set class with a text of its own is written with that text."""
+    cls = type(obj)
+    if cls.__repr__ not in _SET_REPRS or cls.__str__ is not object.__str__:
+        return _safe_str(obj)
+    return [_set_item(item) for item in list(obj)]
+
+
+def _set_item(item: Any) -> Any:
+    """An item of a set: a plain value as it is, any other object as its repr.
+
+    That is what the text of a set shows. A class decides with its repr what is shown of an
+    object there, so neither its str() nor its fields take the place of the repr.
+    """
+    try:
+        written_by = type(item).__repr__
+        if written_by in _PLAIN_REPRS:
+            return item
+        if written_by in _CONTAINER_REPRS or (
+            # The repr that namedtuple() makes, not one of the application.
+            isinstance(item, tuple)
+            and getattr(written_by, "__module__", None) == "collections"
+        ):
+            return [_set_item(part) for part in item]
+        return repr(item)
+    except Exception:
+        return f"<unprintable {type(item).__name__}>"
 
 
 def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
@@ -303,7 +347,9 @@ def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
             return entries
         finally:
             _seen.discard(obj_id)
-    if isinstance(obj, (list, tuple, set, frozenset)):
+    if isinstance(obj, (set, frozenset)):
+        return _set_value(obj)
+    if isinstance(obj, (list, tuple)):
         obj_id = id(obj)
         if obj_id in _seen:
             return "<circular reference>"
