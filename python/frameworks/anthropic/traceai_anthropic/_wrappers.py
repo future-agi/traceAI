@@ -613,8 +613,16 @@ def _readable_messages(messages: Any) -> Any:
         return None
     if all(isinstance(message, Mapping) for message in messages):
         return messages
-    readable = [message if isinstance(message, Mapping) else _to_jsonable(message) for message in messages]
+    readable = [message if isinstance(message, Mapping) else _message_fields(message) for message in messages]
     return [message if isinstance(message, Mapping) else {} for message in readable]
+
+
+def _message_fields(message: Any) -> Any:
+    """A message that is an object. Of a model with its own text, the two fields that every message has."""
+    if isinstance(message, BaseModel) and _has_own_text(message):
+        held = vars(message)
+        return {name: _to_jsonable(held[name], _inside=True) for name in ("role", "content") if name in held}
+    return _to_jsonable(message)
 
 
 _MAX_JSON_DEPTH = 32
@@ -697,7 +705,11 @@ def _to_jsonable(
     try:
         if isinstance(obj, BaseModel) and not _has_own_text(obj):
             obj, _inside = _model_fields(obj), True
-        elif any(cls.__module__.startswith("anthropic.") for cls in type(obj).__mro__) and hasattr(obj, "to_dict"):
+        elif (
+            not isinstance(obj, BaseModel)
+            and any(cls.__module__.startswith("anthropic.") for cls in type(obj).__mro__)
+            and hasattr(obj, "to_dict")
+        ):
             # A tool of the SDK, also with a function of the application: the definition that is sent.
             with suppress(Exception):
                 obj = obj.to_dict()

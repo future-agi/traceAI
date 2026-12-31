@@ -10,6 +10,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import Field
 
 from traceai_anthropic import AnthropicInstrumentor
 
@@ -21,7 +22,9 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
-from harness.application_objects import CONTAINERS, OBJECTS, City, Holder, Report, assert_not_opened  # noqa: E402
+from harness.application_objects import (  # noqa: E402
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Turn, assert_not_opened,
+)
 
 MESSAGE = {
     "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [{"type": "text", "text": "hi"}],
@@ -76,10 +79,32 @@ def test_a_container_with_its_own_text_inside_a_model(call, item, inside):
     assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"holder": {"item": [inside]}}
 
 
-def test_a_class_of_a_module_with_a_similar_name_is_the_applications(call, monkeypatch):
-    monkeypatch.setattr(Report, "__module__", "anthropic_tools")
-    attributes = call(metadata={"item": Report()})
-    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"item": "a report"}
+class CustomBlock(anthropic.types.TextBlock):
+    """A block of the SDK, extended by the application."""
+
+    detail: str = Field(default=NOT_IN_TEXT, repr=False)
+
+    def __str__(self):
+        return "a block"
+
+    def __repr__(self):
+        return "CustomBlock(...)"
+
+
+def test_a_class_of_the_sdk_that_the_application_extends(call):
+    block = CustomBlock(type="text", text="hello")
+    content = [{"type": "text", "text": "question"}, {"type": "tool_result", "tool_use_id": "1", "content": [block]}]
+    attributes = call(metadata={"item": block, "holder": Holder(item=block)}, messages=[{"role": "user", "content": content}])
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata == {"item": "a block", "holder": {"item": "CustomBlock(...)"}}
+
+
+def test_a_message_with_its_own_text_is_read_as_a_message(call):
+    attributes = call(messages=[Turn(), Turn(role="assistant", content=[{"type": "text", "text": "hi"}])])
+    assert attributes["gen_ai.input.messages.0.message.role"] == "user"
+    assert attributes["gen_ai.input.messages.0.message.content"] == "hello"
+    assert attributes["gen_ai.input.messages.1.message.role"] == "assistant"
+    assert "hi" in str({key: value for key, value in attributes.items() if key.startswith("gen_ai.input.messages.1.")})
 
 
 def test_types_of_the_sdk_and_of_pydantic_stay_json(call):
