@@ -86,6 +86,50 @@ public class TraceAITests : IDisposable
     }
 
     [Fact]
+    public void ATracerWithoutAProviderWarnsOnceAndRunsTheApplicationsWork()
+    {
+        var error = Console.Error;
+        var errors = new StringWriter();
+        Console.SetError(errors);
+        try
+        {
+            ResetSetUpWarning();
+            var tracer = RegisterForSampling();
+            tracer.Trace("recorded", FISpanKind.Chain, _ => 1);
+            TraceAI.Shutdown();
+            Assert.DoesNotContain("No spans are recorded", errors.ToString());
+
+            Assert.Equal(5, tracer.Trace("late", FISpanKind.Chain, _ => 5));
+            using (var span = tracer.StartSpan("late", FISpanKind.Llm)) span.SetInput("private");
+            Assert.Single(errors.ToString().Split('\n'), line => line.Contains("[traceAI] No spans are recorded"));
+            Assert.DoesNotContain("private", errors.ToString());
+        }
+        finally { Console.SetError(error); ResetSetUpWarning(); }
+    }
+
+    [Fact]
+    public void SpansThatASamplerOrTheApplicationLeavesOutGiveNoWarning()
+    {
+        var error = Console.Error;
+        var errors = new StringWriter();
+        Console.SetError(errors);
+        try
+        {
+            ResetSetUpWarning();
+            var tracer = RegisterForSampling(options => options.Sampler = new AlwaysOffSampler());
+            tracer.Trace("dropped", FISpanKind.Chain, _ => tracer.Trace("child", FISpanKind.Chain, _ => 1));
+            using (new Context.SuppressTracing()) tracer.Trace("suppressed", FISpanKind.Chain, _ => 1);
+            TraceAI.Shutdown();
+            using (new Context.SuppressTracing()) tracer.Trace("suppressed", FISpanKind.Chain, _ => 1);
+            Assert.DoesNotContain("No spans are recorded", errors.ToString());
+        }
+        finally { Console.SetError(error); ResetSetUpWarning(); }
+    }
+
+    private static void ResetSetUpWarning() => typeof(FITracer)
+        .GetField("s_warnedNotSetUp", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)?.SetValue(null, 0);
+
+    [Fact]
     public void Register_WithCustomTraceConfig()
     {
         var tracer = TraceAI.Register(opts =>

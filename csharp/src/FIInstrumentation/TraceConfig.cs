@@ -70,10 +70,10 @@ public class TraceConfig
             key.EndsWith(".exception.message", StringComparison.Ordinal) ||
             key.EndsWith(".exception.stacktrace", StringComparison.Ordinal) ||
             key.EndsWith(".error_message", StringComparison.Ordinal))) ||
-        // Python drops (returns None for) every message key under the whole-direction and message flags;
-        // only the text and image flags redact a value.
-        ((HideInputs || HideInputMessages) && IsFamily(key, SemanticConventions.GenAiInputMessages)) ||
-        ((HideOutputs || HideOutputMessages) && IsFamily(key, SemanticConventions.GenAiOutputMessages));
+        // The keys of single messages are dropped under the whole-direction and message flags, as in Python.
+        // The two message lists themselves keep a mark, see ShouldHide; the text and image flags redact.
+        ((HideInputs || HideInputMessages) && key.StartsWith(SemanticConventions.GenAiInputMessages + ".", StringComparison.Ordinal)) ||
+        ((HideOutputs || HideOutputMessages) && key.StartsWith(SemanticConventions.GenAiOutputMessages + ".", StringComparison.Ordinal));
 
     // Mirrors the Python SDK (python/fi_instrumentation/instrumentation/config.py) for the content keys
     // listed here, not for everything Python does. InputContent is _INPUT_CONTENT_PREFIXES plus input.value,
@@ -81,8 +81,9 @@ public class TraceConfig
     // _OUTPUT_CONTENT_PREFIXES plus output.value and raw.output; MixedContent is _MIXED_CONTENT_PREFIXES.
     // InputValueKeys/OutputValueKeys (input.value, raw.input, template variables / output.value, raw.output)
     // follow Python's private_input / private_output: hidden by the whole-direction, message and text flags
-    // (and, for input, the image flag). Message keys are dropped, not redacted, under the whole-direction and
-    // message flags, as in Python; the text and image flags redact them. Differences that remain: C# matches
+    // (and, for input, the image flag). The keys of single messages are dropped, not redacted, under the
+    // whole-direction and message flags, as in Python; the text and image flags redact them. Differences that
+    // remain: gen_ai.input.messages and gen_ai.output.messages themselves are redacted, not dropped; C# matches
     // message, image and embedding keys by dotted family or field (Python uses a substring test), and Python's
     // ChatInput structure masking and PII redaction pass are not part of this class. ContentMaskParityTests
     // checks each key against its hide flag, so a key added to Python belongs in the test and here.
@@ -148,6 +149,10 @@ public class TraceConfig
         if (HideInputs && (key == SemanticConventions.InputMimeType || HasPrefix(key, InputContent)))
             return true;
         if (HideOutputs && (key == SemanticConventions.OutputMimeType || HasPrefix(key, OutputContent)))
+            return true;
+        // The mark shows a reader of the trace that there were messages.
+        if (((HideInputs || HideInputMessages) && key == SemanticConventions.GenAiInputMessages) ||
+            ((HideOutputs || HideOutputMessages) && key == SemanticConventions.GenAiOutputMessages))
             return true;
         // Python: the opaque value keys follow private_input / private_output, which include the message
         // and text flags (and, for input, the image flag), because they can duplicate the messages.
