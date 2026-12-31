@@ -2,6 +2,7 @@
 
 import inspect
 import json
+from collections import deque
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import fields, is_dataclass
@@ -10,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from numbers import Number
 from pathlib import PurePath
-from types import MemberDescriptorType
+from types import MemberDescriptorType, SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -93,6 +94,8 @@ def _is_credential_key(key: str) -> bool:
 _OMITTED = "[object omitted]"
 # Values whose text is the value.
 _VALUE_TYPES = (date, time, timedelta, Decimal, Enum, Number, PurePath, UUID)
+# Packages whose own classes are data frames and tensors, with a short text.
+_TABLES = {"pandas", "polars", "torch"}
 
 
 def _is_a(value: Any, *kinds: type) -> bool:
@@ -116,27 +119,47 @@ def _is_open_mapping(value: Any) -> bool:
     )
 
 
+# Packages whose models show their fields in their text. The openai package has the types of tool calls and logprobs.
+_LIBRARIES = {"pydantic", "sqlmodel", "openai", "litellm"}
+
+
+def _owner(kind: type, name: str) -> type:
+    return next((cls for cls in kind.__mro__ if name in vars(cls)), object)
+
+
+def _is_generated(owner: type, name: str) -> bool:
+    """Whether ``@dataclass`` or attrs wrote the method."""
+    code = getattr(inspect.unwrap(vars(owner)[name]), "__code__", None)
+    return str(getattr(code, "co_filename", "")).startswith(("<string>", "<attrs generated"))
+
+
 def _text_owner(record: Any) -> Any:
-    """The package whose class says how the record is written, or ``None`` when dataclasses or pydantic do."""
-    for name in ("__repr__", "__repr_str__", "__repr_args__"):
-        owner = next((kind for kind in type(record).__mro__ if name in vars(kind)), object)
-        if owner is object or _module(owner) == "pydantic":
-            continue
-        code = getattr(inspect.unwrap(vars(owner)[name]), "__code__", None)
-        if getattr(code, "co_filename", None) != "<string>":  # not written by @dataclass
+    """The package whose class says how the record is written, or ``None`` when its text is its fields."""
+    kind = type(record)
+    for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
+        owner = _owner(kind, name)
+        if owner is object:
+            if name == "__repr__" and _module(kind) != "dspy":  # @dataclass(repr=False): the text has no field
+                return "object"
+        elif _module(owner) not in _LIBRARIES and not _is_generated(owner, name):
             return _module(owner)
     return None
 
 
 def _record_fields(record: Any) -> Any:
-    """The fields of a dataclass or a pydantic model without those that it leaves out itself, else ``None``."""
+    """The fields of a model, a dataclass or a class of attrs that are in its text, else ``None``."""
     kind = type(record)
+    # The class that wrote the text: a child with repr=False has the text of its parent.
+    writer = _owner(kind, "__repr__")
+    writer = writer if writer is not object and _is_generated(writer, "__repr__") else kind
     if _is_a(record, BaseModel):
         described = kind.model_fields
     elif _is_old_model(record):
         described = {name: field.field_info for name, field in kind.__fields__.items()}
     elif is_dataclass(kind):
-        described = {field.name: field for field in fields(kind)}
+        described = {field.name: field for field in fields(writer)}
+    elif "__attrs_attrs__" in vars(writer):
+        described = {field.name: field for field in writer.__attrs_attrs__ if field.repr is True}
     else:
         return None
     shown = {}
@@ -178,7 +201,7 @@ def _is_written_by_its_class(container: Any) -> bool:
     """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
     if type(container) in (dict, list, tuple):
         return False
-    owner = next((kind for kind in type(container).__mro__ if "__repr__" in vars(kind)), object)
+    owner = _owner(type(container), "__repr__")
     module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
     return module.partition(".")[0] not in {"builtins", "collections", "types", "pydantic", "dspy"}
 
@@ -187,14 +210,28 @@ def _plain_text(record: Any) -> Any:
     """The text of a value that is plain data, else ``None``."""
     if _is_a(record, bytes, bytearray, memoryview):
         return f"<bytes len={len(record)}>"
-    if _is_a(record, *_VALUE_TYPES):
+    kind = type(record)
+    if _is_a(record, *_VALUE_TYPES) or kind is range or _module(kind) in _TABLES:
         return str(record)
-    if _module(type(record)) == "numpy" and not getattr(getattr(record, "dtype", None), "hasobject", True):
+    if _is_a(record, BaseException):
+        # The text of an exception of Python with plain arguments.
+        own = all(_module(_owner(kind, name)) == "builtins" for name in ("__str__", "__repr__"))
+        return repr(record) if own and all(_is_a(value, str, int, float) for value in record.args) else _OMITTED
+    if _module(kind) == "numpy" and not getattr(getattr(record, "dtype", None), "hasobject", True):
         return str(record)
-    if _module(type(record)) in {"pydantic", "pydantic_core"} and hasattr(record, "unicode_string"):
+    if _module(kind) in {"pydantic", "pydantic_core"} and hasattr(record, "unicode_string"):
         # The type of a URL field. A URL with a login is left out.
         return _OMITTED if record.username or record.password else str(record)
     return None
+
+
+def _json_key(key: Any) -> Any:
+    """A key that JSON can have: dates, enums and tuples of plain values with their text."""
+    if key is None or _is_a(key, str, int, float):
+        return key
+    if type(key) is tuple and all(_is_a(part, str, int, float) for part in key):
+        return str(key)
+    return _plain_text(key) or f"<{type(key).__name__}>"
 
 
 def sanitize(value: Any) -> Any:
@@ -206,8 +243,10 @@ def sanitize(value: Any) -> Any:
             entries = list(value.items())
         except Exception:  # noqa: BLE001 - for example a dict that another thread changes
             return _OMITTED
+        # The token of a logprob is a part of the answer.
+        is_logprob = any(key == "logprob" for key, _ in entries if isinstance(key, str))
         return {
-            key: REDACTED if isinstance(key, str) and _is_credential_key(key)
+            _json_key(key): REDACTED if isinstance(key, str) and _is_credential_key(key) and not (is_logprob and key == "token")
             else sanitize(item)
             for key, item in entries
         }
@@ -242,12 +281,16 @@ def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
                 return text
             if _is_open_mapping(record):
                 return json.loads(json.dumps(sanitize(record), cls=CaptureEncoder))
-            if _is_a(record, set, frozenset):
+            if _is_a(record, set, frozenset, deque) and not _is_written_by_its_class(record):
                 return json.loads(json.dumps(sanitize(list(record)), cls=CaptureEncoder))
+            if type(record) is SimpleNamespace:
+                return json.loads(json.dumps(sanitize(vars(record)), cls=CaptureEncoder))
             shown = _record_fields(record)
             if shown is not None:
                 owner = _text_owner(record)
                 if owner == "dspy" and _is_a(record, BaseModel):
+                    if any(kind.__name__ == "Reasoning" and _module(kind) == "dspy" for kind in type(record).__mro__):
+                        return str(record)  # a text of the model
                     return repr(record)  # an image or a file without its data
                 if owner not in (None, "dspy"):
                     return _OMITTED

@@ -3,11 +3,11 @@
 import dataclasses
 import json
 import sys
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Optional
 from uuid import UUID
 
@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from harness.application_objects import (  # noqa: E402
     CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Color, Holder, Query, Row as DatabaseRow, Store, assert_not_opened, dead_reference,
 )
+from harness.application_texts import SILENT, SPOKEN, SilentChild  # noqa: E402
 
 OMITTED = "[object omitted]"
 
@@ -114,6 +115,71 @@ def test_a_model_of_the_old_pydantic(record):
         owner: str = old.Field(NOT_IN_TEXT, exclude=True)
 
     assert record(OldCity()) == {"name": "Rome"}
+
+
+@pytest.mark.parametrize("item", [*SPOKEN, *SILENT])
+def test_a_class_that_says_only_in_one_place_how_it_is_written(record, item):
+    shown = {"region": "eu"} if type(item) is SilentChild else OMITTED
+    assert record({"item": item, "list": [item], "holder": Holder(item=item)}) == {
+        "item": shown, "list": [shown], "holder": {"item": shown},
+    }
+
+
+def test_reasoning_is_recorded_as_text(record):
+    if not hasattr(dspy, "Reasoning"):
+        pytest.skip("this release has no reasoning type")
+    assert record([dspy.Reasoning(content="It's in Italy.\nSo Rome.")]) == ["It's in Italy.\nSo Rome."]
+
+
+def test_the_token_of_a_logprob_is_recorded(record):
+    entry = {"token": "Rome", "logprob": -0.1, "top_logprobs": [{"token": "Oslo", "logprob": -2.0}]}
+    assert record({"content": [entry], "token": "synthetic"}) == {"content": [entry], "token": "__REDACTED__"}
+
+
+def test_data_of_python_is_recorded(record):
+    value = [deque([1, Store()]), range(3), SimpleNamespace(a=1, api_key="synthetic"), ValueError("no rows", 3), ValueError(Store())]
+    assert record(value) == [
+        [1, {"region": "eu"}], "range(0, 3)", {"a": 1, "api_key": "__REDACTED__"}, "ValueError('no rows', 3)", OMITTED,
+    ]
+
+
+def test_a_dict_with_other_keys_than_text(record):
+    value = {date(2026, 1, 2): 1, Color.RED: 2, (1, "a"): 3, None: 4, 5: 6, "api_key": "synthetic"}
+    assert record({"by": value}) == {
+        "by": {"2026-01-02": 1, "Color.RED": 2, "(1, 'a')": 3, "null": 4, "5": 6, "api_key": "__REDACTED__"},
+    }
+
+
+def test_a_data_frame_is_recorded_with_its_text(record):
+    pandas = pytest.importorskip("pandas")
+    (shown,) = record([pandas.DataFrame({"city": ["Rome"], "n": [3]})])
+    assert "city" in shown and "Rome" in shown
+
+
+def test_a_class_of_attrs_shows_the_fields_in_its_text(record):
+    attrs = pytest.importorskip("attrs")
+
+    @attrs.define
+    class Shop:
+        name: str = "Rome"
+        detail: str = attrs.field(default=NOT_IN_TEXT, repr=False)
+        masked: str = attrs.field(default=NOT_IN_TEXT, repr=lambda value: "***")
+
+    @attrs.define(repr=False)
+    class SilentShop:
+        detail: str = NOT_IN_TEXT
+
+    assert record([Shop(), SilentShop()]) == [{"name": "Rome"}, OMITTED]
+
+
+def test_a_database_model_is_recorded_as_json(record):
+    sqlmodel = pytest.importorskip("sqlmodel")
+
+    class Member(sqlmodel.SQLModel):
+        name: str = "Ann"
+        api_key: str = "synthetic"
+
+    assert record(Member()) == {"name": "Ann", "api_key": "__REDACTED__"}
 
 
 def test_a_dataclass_with_slots(record):
