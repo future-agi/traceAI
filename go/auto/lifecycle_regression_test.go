@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -129,29 +130,63 @@ func TestExporterExplicitCredentialsOverrideEnvironment(t *testing.T) {
 	}
 }
 
-// Ambient OTLP headers that carry a Future AGI key name are a configuration the agent refuses: Init fails, value-free.
-func TestInitRefusesAmbientOTLPHeadersCarryingFIKeys(t *testing.T) {
-	for _, variable := range []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"} {
-		t.Run(variable, func(t *testing.T) {
-			_ = Shutdown(context.Background())
-			t.Setenv("FI_BASE_URL", "http://127.0.0.1:1")
-			t.Setenv("FI_API_KEY", "environment-api")
-			t.Setenv("FI_SECRET_KEY", "environment-secret")
-			t.Setenv(variable, "X-Api-Key=otel-api,X-Secret-Key=otel-secret")
-			shutdown, err := InitForTest(context.Background(), WithCredentials("explicit-api-key", "explicit-secret-key"))
-			t.Cleanup(func() { _ = Shutdown(context.Background()) })
-			if !errors.Is(err, errKeyTransport) {
-				t.Fatalf("Init must refuse ambient FI key headers, got %v", err)
-			}
-			if shutdown == nil {
-				t.Fatal("a refused Init still returns a shutdown function")
-			}
-			for _, secret := range []string{"otel-api", "otel-secret", "explicit-api-key", "environment-api"} {
-				if strings.Contains(err.Error(), secret) {
-					t.Fatalf("error not value-free: %v", err)
+// OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS are for the application's other exporters. Whatever they
+// hold, tracing starts and the request carries exactly the headers it carries without them.
+func TestExportIsTheSameWhateverTheOTLPHeaderVariablesHold(t *testing.T) {
+	export := func(t *testing.T, variable, value string) http.Header {
+		ownedRegressionSetup(t)
+		clearAmbient(t)
+		headers := make(chan http.Header, 1)
+		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			headers <- r.Header.Clone()
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			w.WriteHeader(200)
+		}))
+		defer sink.Close()
+		t.Setenv("FI_BASE_URL", sink.URL)
+		if variable != "" {
+			t.Setenv(variable, value)
+		}
+		if _, err := InitForTest(context.Background(), WithCredentials(ambientAPI, ambientSecret)); err != nil {
+			t.Fatalf("tracing did not start: %v", err)
+		}
+		agent.Lock()
+		p := agent.current.provider
+		agent.Unlock()
+		_, span := p.Tracer("app").Start(context.Background(), "test-export", trace.WithAttributes(attribute.String("gen_ai.span.kind", "LLM")))
+		span.End()
+		if err := ForceFlush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_ = Shutdown(context.Background())
+		select {
+		case h := <-headers:
+			h.Del("Content-Length") // the body holds times and IDs
+			return h
+		case <-time.After(5 * time.Second):
+			t.Fatal("no export")
+			return nil
+		}
+	}
+	want := export(t, "", "")
+	if want.Get("X-Api-Key") != ambientAPI || want.Get("X-Secret-Key") != ambientSecret {
+		t.Fatalf("the configured keys were not sent: %v", want)
+	}
+	for name, value := range map[string]string{
+		"key headers of another tool":             "x-api-key=other-vendor,x-secret-key=other-secret",
+		"another tool's headers, percent-encoded": "X%2DApi%2DKey=other,authorization=Bearer%20other",
+		"the configured keys":                     "X-Api-Key=" + ambientAPI + ",X-Secret-Key=" + ambientSecret,
+		"a configured key under another name":     "x-trace-token=" + ambientSecret,
+		"typing mistakes":                         "authorization: Bearer abc, x-a=%zz,,=value",
+	} {
+		for _, variable := range []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"} {
+			t.Run(name+" in "+variable, func(t *testing.T) {
+				if got := export(t, variable, value); !reflect.DeepEqual(got, want) {
+					t.Fatalf("headers differ:\n got %v\nwant %v", got, want)
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
