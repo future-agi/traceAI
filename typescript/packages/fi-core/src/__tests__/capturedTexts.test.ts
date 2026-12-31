@@ -9,8 +9,9 @@ import { scrubAttribute } from "../privacy-runtime";
 import { textRule } from "../privacy-text-rule";
 import { tanStackOtelOptions } from "../tanstack";
 
-// The texts that the tool capture of @traceai/mcp and the TanStack AI wrapper record are read with the credential pair rule. A span of
-// the application next to them, with the same text, is exported as every other span. Read from what `register()` sends.
+// The texts that the tool capture of @traceai/mcp, @traceai/openrouter-agent and the TanStack AI wrapper record are read with the
+// credential pair rule. A span of the application next to them, with the same text, is exported as every other span. Read from what
+// `register()` sends.
 const R = "<redacted>", PASSWORD = "hunter2x9";
 const texts: [text: string, exported: string][] = [
   [`Account(user=ann, password=${PASSWORD})`, `Account(user=ann, password=${R}`],
@@ -62,6 +63,7 @@ async function sent(text: string, capture: (provider: Provider) => Tracer): Prom
 describe.each<[string, (provider: Provider) => Tracer]>([
   ["the tool capture of @traceai/mcp", provider => provider.getTracer("@traceai/mcp")],
   ["the tool capture of @traceai/mcp on an FITracer", provider => new FITracer({ tracer: provider.getTracer("@traceai/mcp") })],
+  ["the spans of @traceai/openrouter-agent", provider => new FITracer({ tracer: provider.getTracer("@traceai/openrouter-agent"), traceConfig: {} })],
   ["the TanStack AI wrapper", provider => tanStackOtelOptions(provider.getTracer("chat"), { captureContent: true }).tracer],
   ["the TanStack AI wrapper on an FITracer", provider => tanStackOtelOptions(new FITracer({ tracer: provider.getTracer("chat") }), { captureContent: true }).tracer],
 ])("%s", (_, capture) => {

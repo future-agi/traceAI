@@ -353,8 +353,9 @@ export function rememberSpanPrivacyFailure(context: object): void {
 export function rememberFITracerSpan(context: object): void {
   root(lineage(context)).fiAuthored = true;
 }
-/** Scopes whose spans keep the credential pair rule for their own texts: @traceai/mcp makes only the spans of `instrumentFastMCP`. */
-const TEXT_RULE_SCOPES: ReadonlySet<unknown> = new Set(["@traceai/mcp"]);
+/** Scopes whose spans keep the credential pair rule for their own texts. @traceai/mcp makes only the spans of `instrumentFastMCP`;
+ * @traceai/openrouter-agent has no release before this one. */
+const TEXT_RULE_SCOPES: ReadonlySet<unknown> = new Set(["@traceai/mcp", "@traceai/openrouter-agent"]);
 /** @internal The span keeps the credential pair rule for its attributes, status and events, on the write path and in the export filter.
  * Keyed by its native span context; an integration in this package calls it for the spans that its wrapper returns. */
 export function rememberTextRuleSpan(context: object): void {
