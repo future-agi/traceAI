@@ -112,6 +112,7 @@ class TracedPineconeIndexTest {
         filter.put("owner", Map.of("$eq", owner));
         filter.put("any", Map.of("$in", List.of(Tier.GOLD, day)));
         filter.put("set", Map.of("$in", java.util.Set.of(Tier.GOLD)));
+        filter.put("keys", Map.of(1, "x"));
         traced.query(List.of(1.0f), 3, null, filter);
         ArgumentCaptor<Struct> captured = ArgumentCaptor.forClass(Struct.class);
         verify(index).query(eq(3), any(), isNull(), isNull(), isNull(), isNull(), captured.capture(),
@@ -119,6 +120,7 @@ class TracedPineconeIndexTest {
         var fields = captured.getValue().getFieldsMap();
         assertThat(fields.get("tier").getStringValue()).isEqualTo("GOLD");
         assertThat(fields.get("day").getStringValue()).isEqualTo("2026-01-01");
+        assertThat(fields.get("keys").getStringValue()).isEqualTo("{1=x}");
         assertThat(fields.get("owner").getStructValue().getFieldsOrThrow("$eq").getStringValue()).isEqualTo(owner.toString());
         assertThat(fields.get("any").getStructValue().getFieldsOrThrow("$in").getListValue().getValuesList())
                 .extracting(Value::getStringValue).containsExactly("GOLD", "2026-01-01");
@@ -186,8 +188,8 @@ class TracedPineconeIndexTest {
     }
 
     @Test
-    void filtersThatNoServerAcceptsAreRejected() {
-        for (Object value : List.of(Double.NaN, Double.POSITIVE_INFINITY, Map.of(1, "bad-key"))) {
+    void numbersThatAreNotFiniteAreRejected() {
+        for (Object value : List.of(Double.NaN, Double.POSITIVE_INFINITY, List.of(Float.NEGATIVE_INFINITY))) {
             assertThat(catchThrowable(() -> traced.query(List.of(1.0f), 3, null, Map.of("bad", value))))
                     .hasMessage("Pinecone query failed").hasCauseInstanceOf(IllegalArgumentException.class);
         }

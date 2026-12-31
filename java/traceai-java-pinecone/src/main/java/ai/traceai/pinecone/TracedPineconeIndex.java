@@ -83,8 +83,8 @@ public class TracedPineconeIndex {
 
     /**
      * Queries with explicit response flags and a recursively converted filter.
-     * Nested maps require string keys. Maps, collections, strings, finite numbers, booleans and null
-     * keep their type; any other value, such as an enum, a date or a UUID, is sent as its text.
+     * Maps with string keys, collections, strings, finite numbers, booleans and null keep their type;
+     * any other value, such as an enum, a date or a UUID, is sent as its text.
      * @param queryVector the query vector
      * @param topK the number of results
      * @param namespace the namespace, or null for the default
@@ -293,7 +293,7 @@ public class TracedPineconeIndex {
             return builder.setNumberValue(number).build();
         } else if (obj instanceof Boolean) {
             return builder.setBoolValue((Boolean) obj).build();
-        } else if (obj instanceof Map) {
+        } else if (obj instanceof Map && ((Map<?, ?>) obj).keySet().stream().allMatch(String.class::isInstance)) {
             return builder.setStructValue(buildFilterStruct((Map<?, ?>) obj)).build();
         } else if (obj instanceof Collection) {
             ListValue.Builder list = ListValue.newBuilder();
