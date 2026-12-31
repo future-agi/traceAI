@@ -229,10 +229,15 @@ describe("FI_PII_REDACTION=true", () => {
     span.end();
     return exporter.getFinishedSpans()[0].attributes;
   };
-  it.each([[1, 3072], [2, 1536], [3, 1024]])("an embeddings call with %i x %i numbers keeps its fields, whatever its numbers look like", (texts, length) => {
-    let seed = 7;
-    const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 * 0.12 - 0.06; };
-    for (const write of [(value: number) => Number(value.toFixed(8)), Math.fround]) for (let call = 0; call < 5; call++) {
+  let seed = 7;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 * 0.12 - 0.06; };
+  const written = [(value: number) => Number(value.toFixed(8)), Math.fround];
+  it.each([[4, 1536], [100, 1536], [2, 3072]])("an embeddings call with %i x %i numbers has too many of them and is given up", (texts, length) => {
+    for (const write of written) expect(embedding(list(texts, () => list(length, () => write(random()))))).toEqual({});
+  });
+
+  it.each([[1, 3072], [2, 1536], [3, 1024], [3, 1536]])("an embeddings call with %i x %i numbers keeps its fields, whatever its numbers look like", (texts, length) => {
+    for (const write of written) for (let call = 0; call < 3; call++) {
       const attributes = embedding(list(texts, () => list(length, () => write(random()))));
       expect(attributes).toMatchObject({ "input.value": '["Hello"]', "gen_ai.request.model": "text-embedding-3-large", "gen_ai.usage.total_tokens": 4 });
       expect(JSON.parse(attributes["raw.output"] as string).data).toHaveLength(texts);
@@ -259,6 +264,17 @@ describe("FI_PII_REDACTION=true", () => {
     expect(clean(["0.5", "4155550142", "48151623", "0.<PHONE_NUMBER>", "-1"])).toEqual(["0.5", PHONE, "<redacted>", "0.<PHONE_NUMBER>", "-1"]);
     expect(clean([0.5, 4111111111111111, 2])).toEqual([0.5, "<CREDIT_CARD>", 2]);
     expect(clean([0.5, 2, Infinity])).toEqual([0.5, 2, "Infinity"]);
+  });
+
+  it("a list of a class of the application is read without its methods", () => {
+    const called: string[] = [];
+    class Vector extends Array<number> {
+      map(...args: any[]): any { called.push("map"); return (super.map as any)(...args); }
+      some(...args: any[]): any { called.push("some"); return (super.some as any)(...args); }
+    }
+    const attributes = privacyFilter({ piiRedaction: true }).admissionAttributes({ "embedding.embeddings.0.embedding.vector": Vector.from([0.5, 4155550142, 2]) as any });
+    expect(attributes["embedding.embeddings.0.embedding.vector"]).toEqual([0.5, PHONE, 2]);
+    expect(called).toEqual([]);
   });
 
   it("a known secret that spans two neighbours stays hidden in JSON", () => {

@@ -80,10 +80,14 @@ type InspectionBudget = {
   entries: WeakMap<object, [string, any][]>;
   refusedEntries: WeakSet<object>;
   suffixes: Map<string, boolean>;
-  /** Only where a list of numbers costs one node, see isNumberList; `left` is how many numbers such lists may still hold. */
+  /** Only where a list of numbers costs one node, see isNumberList. `left` is how many numbers such lists may still hold: the
+   * vectors of a span (VECTOR_NUMBERS) and once more the same numbers in the answer as JSON. */
   numberLists?: { known: WeakMap<object, boolean>; left: number };
 };
-const inspectionBudget = (numberLists = false): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map(), ...(numberLists ? { numberLists: { known: new WeakMap(), left: 16384 } } : {}) });
+/** So many numbers in the vectors of one span are read with PII redaction, for example of three texts with 1,536 each. Reading
+ * more would stop the application for too long: such a span is given up before that, and arrives without its fields. */
+const VECTOR_NUMBERS = 4608;
+const inspectionBudget = (numberLists = false): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map(), ...(numberLists ? { numberLists: { known: new WeakMap(), left: 2 * VECTOR_NUMBERS } } : {}) });
 // Synchronous and stack-restored: reentrant boundaries get their own ledger.
 let activeInspection: InspectionBudget | undefined;
 function chargeInspection(budget: InspectionBudget, characters = 0, nodes = 1): boolean {
@@ -98,20 +102,24 @@ function requireInspection(budget: InspectionBudget, characters = 0, nodes = 1):
 const NUMBER_TEXT = /^[-+.\deE]*(?:<[A-Z_]+>[-+.\deE]*)*$/;
 /** A list that holds nothing but numbers, such as an embedding; also as texts, in which a rule may have replaced a part.
  * With PII redaction it draws one node, however often it is read: the vector of one text stands in a span more than once,
- * and number by number it would use up the whole budget. A span with too many numbers is still given up early. */
+ * and number by number it would use up the whole budget. Any other list draws what it always did. */
 function isNumberList(value: unknown, budget: InspectionBudget): value is (number | string)[] {
   if (!budget.numberLists || !Array.isArray(value) || types.isProxy(value)) return false;
   const lists = budget.numberLists, known = lists.known.get(value);
   if (known !== undefined) return known;
-  requireInspection(budget);
-  let numbers = value.length > 0 && value.length <= lists.left && Reflect.ownKeys(value).length === value.length + 1;
-  for (let i = 0; numbers && i < value.length; i++) {
+  const isNumber = (i: number): boolean => {
     const item: unknown = Object.getOwnPropertyDescriptor(value, String(i))?.value;
-    numbers = typeof item === "number" || typeof item === "string" && item.length <= 60 && NUMBER_TEXT.test(item);
-  }
-  if (numbers) lists.left -= value.length;
+    return typeof item === "number" || typeof item === "string" && item.length <= 60 && NUMBER_TEXT.test(item);
+  };
+  let numbers = value.length > 0 && value.length <= lists.left && isNumber(0) && Reflect.ownKeys(value).length === value.length + 1;
+  for (let i = 1; numbers && i < value.length; i++) numbers = isNumber(i);
+  if (numbers) { requireInspection(budget); lists.left -= value.length; }
   lists.known.set(value, numbers);
   return numbers;
+}
+/** The items of a number list, read without a method of the list: it may be an instance of a class of the application. */
+function numbersOf(list: (number | string)[]): (number | string)[] {
+  return Array.from({ length: list.length }, (_, i) => Object.getOwnPropertyDescriptor(list, String(i))!.value);
 }
 function descriptor(value: object, key: PropertyKey, budget: InspectionBudget): PropertyDescriptor | undefined {
   if (!isNumberList(value, budget)) requireInspection(budget, typeof key === "string" ? key.length : 0);
@@ -190,7 +198,7 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
     return truncated;
   }
   if (!Array.isArray(value) || types.isProxy(value)) return false;
-  if (isNumberList(value, budget)) return value.some(item => typeof item === "string" && item.length >= limit);
+  if (isNumberList(value, budget)) return numbersOf(value).some(item => typeof item === "string" && item.length >= limit);
   const length = data(value, "length", budget);
   if (length > 16384 || length > budget.nodes) throw new Error("Privacy array budget");
   for (let i = 0; i < length; i++) if (truncatedValue(data(value, String(i), budget), limit, budget, depth + 1, reuseSuffix)) return true;
@@ -751,10 +759,12 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const one = items.find(item => typeof item === type);
         if (one !== undefined && mediaReplacement(one, `${key}.0`, hints, true, false, false, lostContext, ambiguousBase64) !== undefined) return undefined;
       }
+      const before = budget.remaining, known = new Set(secrets), clean = string(texts.join(",")).split(",");
+      if (clean.length !== texts.length) { budget.remaining = before; return undefined; }
       if ((budget.nodes -= items.length) < 0) throw new Error("Privacy value budget");
-      const known = new Set(secrets), clean = string(texts.join(",")).split(",");
-      if (clean.length !== texts.length) return undefined;
-      return items.map((item, i) => typeof item === "number" && known.has(texts[i]) ? "<redacted>" : clean[i] === texts[i] && Number.isFinite(item) ? item : clean[i]);
+      // A known value that is a whole item goes also where it is too short to be looked for inside a text.
+      return items.map((item, i) => known.has(texts[i]) && (typeof item === "number" || clean[i] === texts[i]) ? "<redacted>" : clean[i] === texts[i] ? item : clean[i])
+        .map(item => typeof item === "number" && !Number.isFinite(item) ? String(item) : item);
     };
     const value = (item: unknown, key: string, depth = 0, admitted = false, runtimeMatch = false): any => {
       if (!depth) runtimeMatch = !!runtime?.has(key) && sameAttribute(item, runtime.get(key));
@@ -973,7 +983,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     // exported only as its type and never read. Attribute MAPS are enumerated
     // by entries() directly and still refuse proxies without running a trap.
     if (value && typeof value === "object" && types.isProxy(value)) { requireInspection(budget); return []; }
-    if (isNumberList(value, budget)) return value.map((item, i) => [String(i), item]);
+    if (isNumberList(value, budget)) return numbersOf(value).map((item, i) => [String(i), item]);
     const pairs = entries(value, budget);
     for (const [key, item] of pairs) requireInspection(budget, key.length + (typeof item === "string" ? item.length : 0));
     return pairs;
@@ -1022,12 +1032,14 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   const discoverAttributes = (attrs: unknown, responseContext?: object, admission = false, depth = 0, scanBudget = activeInspection ?? inspectionBudget(tc.piiRedaction), _valueLimit = Infinity, withholdContent = false, queued?: unknown[]): void => {
     if (depth > 16) throw new Error("Privacy capsule budget");
     const sources = queued ?? [], ordinary: [string, unknown][] = [];
+    let vectorNumbers = 0;
     for (const [key, item] of entries(attrs, scanBudget)) {
       // Queue preparation visits a node, not the ordinary text a second time.
       // The queue owns its scalar roots / map values; branches bypassing that
       // queue must debit their source bytes before parsing or provider traversal.
       requireInspection(scanBudget);
       if (item === undefined) continue;
+      if (isNumberList(item, scanBudget) && (vectorNumbers += item.length) > VECTOR_NUMBERS) throw new Error("Privacy vector budget");
       if (!admission && withholdContent && !nonContent(key, item)) {
         // Q8b replaces this value: no marker probe or registered-secret match
         // runs on it. Credential discovery still does, debited once here (key
