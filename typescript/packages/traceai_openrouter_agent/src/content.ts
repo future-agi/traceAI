@@ -15,13 +15,59 @@ const CUT = "... (cut: too long)";
 /** What is left for a field. `cut` says that something did not fit. */
 interface Room { chars: number; values: number; cut?: boolean }
 
-/** The start of a plain text, up to a space or line break where one is near. */
+/** Where the bracket at `from` is closed, or -1. */
+function endOfJson(text: string, from: number): number {
+  const token = /["[\]{}]|\\[\s\S]/g;
+  token.lastIndex = from;
+  let depth = 0;
+  let inString = false;
+  for (let match = token.exec(text); match; match = token.exec(text)) {
+    if (match[0] === '"') inString = !inString;
+    else if (inString || match[0].length > 1) continue;
+    else if ("[{".includes(match[0])) depth++;
+    else if (--depth === 0) return token.lastIndex;
+  }
+  return -1;
+}
+
+/** The JSON inside a text that starts before `limit` and ends after it. A few brackets are tried, so that the work is bounded. */
+function jsonAcross(text: string, limit: number): { from: number; to: number; value: unknown } | undefined {
+  const opening = /\[(?=\s*["[\]{\d\-tfn])|\{(?=\s*["}])/g;
+  let tries = 0;
+  for (let match = opening.exec(text); match && match.index < limit && tries < 3; match = opening.exec(text)) {
+    const from = match.index;
+    const to = endOfJson(text, from);
+    if (to > 0 && to <= limit) { opening.lastIndex = to; continue; }
+    tries++;
+    if (to > 0) try { return { from, to, value: JSON.parse(text.slice(from, to)) }; } catch { /* Brackets of a plain text. */ }
+  }
+  return undefined;
+}
+
+/** The last place up to `limit` in front of a character of `kind`, or -1 when none is near. */
+function lastPlace(text: string, limit: number, kind: RegExp): number {
+  for (let at = limit; at >= Math.max(0, limit - (WINDOW - LIMIT)); at--) if (kind.test(text[at])) return at;
+  return -1;
+}
+
+/** The start of a plain text, up to white space or another separator where one is near. JSON inside it stays JSON. */
 function startOfText(text: string, room: Room): string {
   const limit = Math.max(0, room.chars);
   if (text.length <= limit) return text;
   room.cut = true;
-  const space = Math.max(text.lastIndexOf(" ", limit), text.lastIndexOf("\n", limit));
-  return text.slice(0, space > limit - (WINDOW - LIMIT) ? space : limit) + CUT;
+  const json = jsonAcross(text, limit);
+  if (json) {
+    const inner: Room = { chars: limit - json.from, values: room.values };
+    const kept = JSON.stringify(startOfValue(json.value, inner));
+    room.values = inner.values;
+    return text.slice(0, json.from) + kept + (json.to < text.length ? CUT : "");
+  }
+  let at = lastPlace(text, limit, /\s/);
+  if (at < 0) at = lastPlace(text, limit, /[,;"'<>(){}[\]|、。，；！？]/);
+  if (at < 0) at = limit;
+  // Half an emoji is no text.
+  if (/[\uD800-\uDBFF]/.test(text[at - 1] ?? "")) at--;
+  return text.slice(0, at) + CUT;
 }
 
 function startOfValue(value: unknown, room: Room): unknown {

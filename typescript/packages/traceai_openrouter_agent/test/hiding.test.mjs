@@ -91,7 +91,8 @@ test('ordinary content, names and the session arrive as they are', async t => {
 });
 
 const SENTENCE = 'The museum opens at nine and the guide waits at the door. ';
-const PROSE = `Start of the text. ${SENTENCE.repeat(600)}`;
+const CHINESE = '博物馆上午九点开门，下午五点关门。';
+const PROSE =`Start of the text. ${SENTENCE.repeat(600)}`;
 const ROWS = JSON.stringify({ title: 'Items', password: 'DicPw3H8j2k', rows: Array.from({ length: 900 }, (_, id) => ({ id, name: `Item ${id}`, city: 'Paris' })) });
 
 for (const [name, text, check] of [
@@ -105,6 +106,18 @@ for (const [name, text, check] of [
   }],
   // The credential begins before the limit and ends after it.
   ['a text with a credential on the limit', `${SENTENCE.repeat(700).slice(0, 31_985)} EnvPayQ7w3e9r5t1y ${PROSE}`, value => { assert.ok(value.startsWith(SENTENCE)); assert.ok(!value.includes('EnvPay')); }],
+  ['a text without spaces and with a credential on the limit', `${CHINESE.repeat(2_000).slice(0, 31_985)}，EnvPayQ7w3e9r5t1y，${CHINESE.repeat(700)}`, value => { assert.ok(value.startsWith(CHINESE)); assert.ok(value.length > 31_000); assert.ok(!value.includes('EnvPay')); }],
+  // The cut never goes through an emoji.
+  ['a list of texts without spaces that end with an emoji', JSON.stringify(Array(15).fill(`${'博'.repeat(2_998)}😀`)), value => {
+    const items = JSON.parse(value);
+    assert.equal(items[0], `${'博'.repeat(2_998)}😀`);
+    assert.ok(items.every(item => item.isWellFormed()));
+    assert.ok(value.length > 30_000);
+  }],
+  ['JSON inside a text', `Review this file: ${ROWS}${ROWS} Is it right?`, value => {
+    assert.match(value, /^Review this file: \{"title":"Items","password":"<redacted>","rows":\[\{"id":0,"name":"Item 0","city":"Paris"\},/);
+    assert.ok(JSON.parse(value.slice(value.indexOf('{'), value.lastIndexOf(']}') + 2)).rows.length > 200);
+  }],
 ]) test(`more than 32,000 characters: ${name} arrives with its start, and the span with its names`, async t => {
   const spans = await received(t, text);
   assert.equal(spans.length, 5);
