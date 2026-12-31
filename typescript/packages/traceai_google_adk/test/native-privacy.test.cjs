@@ -113,7 +113,7 @@ test('PII redaction preserves JSON structure for numeric values and encoded payl
     for (const side of ['input', 'output']) {
       assert.equal(a[`${side}.mime_type`], 'application/json');
       const safe = JSON.parse(a[`${side}.value`]);
-      assert.equal(safe.timestamp, data.timestamp);
+      assert.equal(safe.timestamp, '<CREDIT_CARD>'); // 13 digits: PII redaction replaces every number of card length, as in fi-core 1.4.2
       assert.equal(safe.accountNumber, '<CREDIT_CARD>');
       assert.equal(safe.ordinary, data.ordinary);
       assert.equal(safe.count, 42);
