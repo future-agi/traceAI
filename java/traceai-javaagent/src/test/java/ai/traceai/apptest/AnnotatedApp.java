@@ -56,7 +56,21 @@ public final class AnnotatedApp {
                 });
                 if (!answered.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("no answer");
             }
-            // These two return before the flush below: the spans are sent by the end of the program alone.
+            // These four return before the flush below: the spans are sent by the end of the program alone.
+            case "async_hook" -> {
+                var open = new java.util.ArrayList<CompletableFuture<String>>();
+                for (int i = 0; i < Integer.parseInt(args[1]); i++) open.add(service.neverCompletes("q" + i));
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> { for (var future : open) future.complete("late"); }));
+                System.out.println("DONE");
+                return;
+            }
+            case "async_one_by_one" -> {
+                var open = new java.util.ArrayDeque<CompletableFuture<String>>();
+                for (int i = 0; i < 5; i++) open.add(service.late());
+                service.asked(() -> { if (!open.isEmpty()) open.poll().complete("late"); });
+                System.out.println("DONE");
+                return;
+            }
             case "async_minimal" -> { service.minimal(); System.out.println("RESULT=" + service.count(1)); System.out.println("DONE"); return; }
             case "async_own_future" -> {
                 service.ownFuture();
@@ -256,6 +270,17 @@ public final class AnnotatedApp {
         }
         @Chain(name = "own_future")
         public OwnFuture ownFuture() { return new OwnFuture(); }
+
+        /** A future that is open whenever it is asked, and does something then. */
+        public static final class Asked extends CompletableFuture<String> {
+            private final Runnable then;
+            public Asked(Runnable then) { this.then = then; }
+            @Override public boolean isDone() { then.run(); return false; }
+        }
+        @Chain(name = "asked")
+        public CompletableFuture<String> asked(Runnable then) { return new Asked(then); }
+        @Chain(name = "late_answer")
+        public CompletableFuture<String> late() { return new Asked(() -> { }); }
 
         @Span(kind = " ")
         public String blank() { return "b"; }

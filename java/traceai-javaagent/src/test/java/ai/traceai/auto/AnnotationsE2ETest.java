@@ -196,6 +196,19 @@ class AnnotationsE2ETest {
         assertEquals("own", json(attrs(span("own_future")).get("output.value")));
         assertEquals(2, ((Number) json(attrs(span("count")).get("output.value"))).intValue());
     }
+    /** The application's own shutdown hook completes its open futures one after the other. */
+    @Test void theSpansOfFuturesThatAShutdownHookCompletesAreSent() throws Exception {
+        for (int futures : List.of(5, 20)) {
+            spans.clear();
+            run("agent", "async_hook", Map.of(), List.of(String.valueOf(futures)));
+            assertEquals(java.util.Collections.nCopies(futures, "never_completes"), names(spans));
+        }
+    }
+    /** Each time the end of the program looks at the futures it finds all of them open, and one more has completed since. */
+    @Test void theEndOfTheProgramGoesOnLookingWhileFuturesComplete() throws Exception {
+        run("agent", "async_one_by_one", Map.of());
+        assertEquals(java.util.Collections.nCopies(5, "late_answer"), names(spans));
+    }
     @Test void reactorMonoAndFluxSpansEndOnTermination() throws Exception {
         run("agent", "mono", Map.of());
         Map<String, Object> mono = span("mono");
