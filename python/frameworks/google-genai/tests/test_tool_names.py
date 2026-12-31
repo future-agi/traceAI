@@ -2,13 +2,12 @@
 
 import json
 
-import httpx
 import pytest
-from google import genai
 from google.genai import types
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from test_raw_output_request_content import _offline_client, httpx
 
 from traceai_google_genai import GoogleGenAIInstrumentor
 
@@ -45,8 +44,7 @@ def call():
 
     instrumentor = GoogleGenAIInstrumentor()
     instrumentor.instrument(tracer_provider=provider)
-    http = httpx.Client(transport=httpx.MockTransport(answer))
-    client = genai.Client(api_key="synthetic", http_options=types.HttpOptions(httpx_client=http))
+    client = _offline_client(answer)
 
     def generate(config):
         client.models.generate_content(model="gemini-test", contents="hello", config=config)
