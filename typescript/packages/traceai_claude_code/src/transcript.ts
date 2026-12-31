@@ -337,6 +337,10 @@ export interface TurnExport {
   exported: number;
   dropped: number;
 }
+/** Identifies an answer without its whitespace: Claude Code trims the answer that it hands to the
+ * Stop hook, while the transcript keeps it as the model wrote it. */
+export const answerHash = (text: string): string =>
+  contentHash(text.replace(/\s+/g, ""));
 export async function exportTranscriptTurn(
   config: ResolvedConfig,
   state: SessionState,
@@ -372,7 +376,7 @@ export async function exportTranscriptTurn(
   const expectedHash =
     options.terminalText === undefined
       ? state.terminalTextHash
-      : contentHash(options.terminalText);
+      : answerHash(options.terminalText);
   const terminalPresent = () => {
     if (expectedHash === undefined) return true;
     const scoped = read.rows.filter((r) => r.sessionId === sessionId);
@@ -411,17 +415,23 @@ export async function exportTranscriptTurn(
     );
     if (response.some((r) => blocks(r).some((b) => b.type === "tool_use")))
       return false;
-    const output = response
-      .map((r) =>
-        typeof r.message?.content === "string"
-          ? r.message.content
-          : blocks(r)
-              .filter((b) => b.type === "text")
-              .map((b) => b.text ?? "")
-              .join("\n"),
-      )
-      .join("\n");
-    return contentHash(output) === expectedHash;
+    const texts = response.flatMap((r) =>
+      typeof r.message?.content === "string"
+        ? [r.message.content]
+        : blocks(r)
+            .filter((b) => b.type === "text")
+            .map((b) => b.text ?? ""),
+    );
+    // With thinking between two texts, Claude Code hands over only the last one.
+    const lastText = texts.filter((text) => text.trim()).at(-1) ?? "";
+    // State that an earlier version saved has the hash of the text as the hook got it: trimmed.
+    return [texts.join("\n"), lastText].some((answer) =>
+      [
+        answerHash(answer),
+        contentHash(answer),
+        contentHash(answer.trim()),
+      ].includes(expectedHash),
+    );
   };
   for (let i = 0; (read.partial || !terminalPresent()) && i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));

@@ -1123,6 +1123,74 @@ for (const expires of [false, true])
     assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
   });
 
+for (const [name, change] of [
+  ["spaces and line breaks around it", (rows, last) => { last.message.content[0].text = `\n\n${last.message.content[0].text} \n`; }],
+  ["thinking in a row of its own", (rows, last) => {
+    const thinking = structuredClone(last);
+    thinking.uuid = "00000000-0000-4000-8000-0000000000aa";
+    thinking.message.content = [{ type: "thinking", thinking: "sample", signature: "c2FtcGxl" }];
+    rows.splice(-1, 0, thinking);
+  }],
+  ["another text before thinking", (rows, last) => {
+    const parts = [{ type: "text", text: "First part." }, { type: "thinking", thinking: "sample", signature: "c2FtcGxl" }];
+    rows.splice(-1, 0, ...parts.map((part, i) => {
+      const row = structuredClone(last);
+      row.uuid = `00000000-0000-4000-8000-0000000000b${i}`;
+      row.message.content = [part];
+      return row;
+    }));
+  }],
+])
+  test(`an answer is recognised with ${name}`, async (t) => {
+    const f = await fixture(t);
+    const rows = await readRows(f), last = rows.at(-1), answer = last.message.content[0].text;
+    change(rows, last);
+    await writeRows(f, rows);
+    await hooks(f, prompt, ["UserPromptSubmit"]);
+    await handleHook({
+      session_id: session,
+      prompt_id: prompt,
+      transcript_path: f.transcript,
+      cwd: f.home,
+      hook_event_name: "Stop",
+      last_assistant_message: answer,
+    });
+    await hooks(f, prompt, ["SessionEnd"]);
+    const roots = spans(f.received).filter((s) => !s.parentSpanId);
+    assert.equal(roots.length, 1);
+    assert.equal(attrs(roots[0])["fi.agent.outcome"], "success");
+    assert.match(attrs(roots[0])["output.value"], /read complete/);
+  });
+
+test("a session with a waiting turn of an earlier version goes on after the update", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), last = rows.at(-1), answer = last.message.content[0].text;
+  const thinking = structuredClone(last);
+  thinking.uuid = "00000000-0000-4000-8000-0000000000aa";
+  thinking.message.content = [{ type: "thinking", thinking: "sample", signature: "c2FtcGxl" }];
+  await writeRows(f, [...rows.slice(0, -1), thinking]);
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await handleHook({
+    session_id: session,
+    prompt_id: prompt,
+    transcript_path: f.transcript,
+    cwd: f.home,
+    hook_event_name: "Stop",
+    last_assistant_message: answer,
+  });
+  const state = JSON.parse(await fs.readFile(statePath(f), "utf8"));
+  assert.equal(state.ended, false);
+  // 0.1.0 saved the hash of the answer as Claude Code hands it over: trimmed.
+  state.terminalTextHash = state.terminals[prompt].textHash = core.contentHash(answer);
+  await fs.writeFile(statePath(f), JSON.stringify(state), { mode: 0o600 });
+  await writeRows(f, [...rows.slice(0, -1), thinking, last]);
+  await hooks(f, "next-prompt", ["UserPromptSubmit"]);
+  const roots = spans(f.received).filter((s) => !s.parentSpanId);
+  assert.equal(roots.length, 1);
+  assert.match(attrs(roots[0])["output.value"], /read complete/);
+  assert.equal(JSON.parse(await fs.readFile(statePath(f), "utf8")).promptId, "next-prompt");
+});
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");
