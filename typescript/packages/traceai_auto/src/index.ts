@@ -518,7 +518,10 @@ export function init(options: Options = {}): TracerProvider | undefined {
   } catch (error) {
     // A refusal of the Future AGI route (a plaintext base URL, an ambiguous host) names no value and says what to change: show it.
     const refusal = error as { name?: unknown; code?: unknown; message?: unknown } | null;
-    if (refusal?.name === "FiKeyRefusal" && typeof refusal.code === "string" && refusal.code.startsWith("FI_") && typeof refusal.message === "string") warn("fi-route", refusal.message);
+    if (refusal?.name === "FiKeyRefusal" && typeof refusal.code === "string" && refusal.code.startsWith("FI_") && typeof refusal.message === "string") {
+      const variable = state?.config.baseUrlSource !== "environment" ? undefined : process.env.FI_TRACES_URL?.trim() ? "FI_TRACES_URL" : "FI_BASE_URL";
+      warn("fi-route", variable ? `No traces are exported: the address in ${variable} cannot be used. ${refusal.message}` : refusal.message);
+    }
     warn("init", "Auto-instrumentation could not initialize; the application will continue.");
     const failed = state;
     if (failed) {

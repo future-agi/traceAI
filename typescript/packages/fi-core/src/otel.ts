@@ -538,13 +538,15 @@ function constructFullEndpoint(customEndpoint?: string): string {
 
   // FI_TRACES_URL names the trace collector separately from the platform API in
   // FI_BASE_URL (self-hosted Docker installs serve them on different ports). It
-  // is a base origin like FI_BASE_URL. Platform API calls keep using FI_BASE_URL.
-  const tracesUrl = getEnv("FI_TRACES_URL")?.trim();
+  // is a base URL like FI_BASE_URL, or the full address when it already ends in the
+  // collector path. Platform API calls keep using FI_BASE_URL.
+  const tracesUrl = getEnv("FI_TRACES_URL")?.trim().replace(/\/+$/, "");
   if (tracesUrl) {
-    return `${tracesUrl.replace(/\/$/, "")}${FI_COLLECTOR_PATH}`;
+    return tracesUrl.endsWith(FI_COLLECTOR_PATH) ? tracesUrl : `${tracesUrl}${FI_COLLECTOR_PATH}`;
   }
-  const baseUrl = getEnv("FI_BASE_URL");
-  const collectorEndpoint = getEnv("FI_COLLECTOR_ENDPOINT");
+  // A blank variable counts as not set.
+  const baseUrl = getEnv("FI_BASE_URL")?.trim() || undefined;
+  const collectorEndpoint = getEnv("FI_COLLECTOR_ENDPOINT")?.trim() || undefined;
   if (baseUrl === undefined && collectorEndpoint !== undefined) {
     return collectorEndpoint;
   }
@@ -1060,7 +1062,7 @@ export interface CheckCustomEvalTemplateExistsResponse {
 
 /** The Future AGI API base the FI environment (or the default) selects. */
 function fiApiBase(): string {
-  return getEnv("FI_BASE_URL") ?? getEnv("FI_COLLECTOR_ENDPOINT") ?? DEFAULT_FI_COLLECTOR_BASE_URL;
+  return getEnv("FI_BASE_URL")?.trim() || getEnv("FI_COLLECTOR_ENDPOINT")?.trim() || DEFAULT_FI_COLLECTOR_BASE_URL;
 }
 /**
  * The base URL an eval check is sent to. The check carries the FI keys, so it goes only to a Future AGI base:
