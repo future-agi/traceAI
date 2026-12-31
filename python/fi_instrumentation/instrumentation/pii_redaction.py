@@ -20,6 +20,7 @@ _SECRET_QUICK_CHECK = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
     r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
     r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
+    r"|(?:gsk_|xai-|r8_|tgp_v1_|pa-|hf_|fw_|csk-|pplx-)[A-Za-z0-9_-]{22}"  # Model provider keys
     r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
     r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
@@ -37,6 +38,7 @@ _QUICK_CHECK = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20}"  # GitHub fine-grained PAT
     r"|xox[abprs]-[A-Za-z0-9-]{10}"  # Slack token
     r"|AIza[0-9A-Za-z_-]{35}"  # Google API key
+    r"|(?:gsk_|xai-|r8_|tgp_v1_|pa-|hf_|fw_|csk-|pplx-)[A-Za-z0-9_-]{22}"  # Model provider keys
     r"|[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+[A-Za-z0-9._~+/=-]{16}"  # Opaque Bearer token
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS access key
     r"|eyJ[A-Za-z0-9_-]{10,4096}\."  # JWT (bounded to prevent ReDoS)
@@ -162,6 +164,30 @@ _IP_RE = re.compile(
     _JSON_ESCAPE_BOUNDARY + r"(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
 )
 
+# Model provider keys: Groq, xAI, Replicate, Together, Voyage, Hugging Face, Fireworks,
+# Cerebras and Perplexity. The prefixes are short and also start ordinary names, links and
+# file paths, so each key needs its full length, no further key character after it, and a
+# mix of characters that words do not have. TypeScript keeps the same rules in piiRedaction.ts.
+_KEY_CHAR = r"[A-Za-z0-9_-]"
+_MIXED_KEY = (
+    r"(?=" + _KEY_CHAR + r"{0,79}[A-Z])(?=" + _KEY_CHAR + r"{0,79}[a-z])"
+    r"(?=" + _KEY_CHAR + r"{0,77}[A-Za-z][0-9][A-Za-z])"
+)
+_MODEL_PROVIDER_KEY = (
+    r"(?:gsk_" + _MIXED_KEY + r"[A-Za-z0-9]{52}"
+    r"|xai-" + _MIXED_KEY + _KEY_CHAR + r"{80}"
+    r"|r8_" + _MIXED_KEY + _KEY_CHAR + r"{37}"
+    r"|tgp_v1_" + _MIXED_KEY + _KEY_CHAR + r"{43}"
+    # The "pa" of a link such as lancaster-pa-... is never the start of a key.
+    r"|(?<![/.\-])pa-" + _MIXED_KEY + _KEY_CHAR + r"{43}"
+    # AutoModelForSequenceClassification also has 34 letters; a key has neighbouring capitals.
+    r"|hf_(?=[A-Za-z0-9]{0,32}[A-Z]{2})(?=[A-Za-z0-9]{0,33}[a-z])[A-Za-z0-9]{34}"
+    r"|fw_(?=[A-Za-z]{0,23}[0-9])(?=[A-Z0-9]{0,23}[a-z])"
+    r"(?=[A-Za-z0-9]{0,22}(?:[A-Z]{2}|[0-9][a-z]))(?=[a-z0-9]{0,23}[A-Z])(?:[A-Za-z0-9]{24}|[A-Za-z0-9]{22})"
+    r"|(?:csk-|pplx-)(?=[A-Z0-9]{0,59}[a-z])(?=[A-Za-z]{0,59}[0-9])[A-Za-z0-9]{48,60}"
+    r")(?!" + _KEY_CHAR + r")"
+)
+
 _API_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z ]{0,32}PRIVATE KEY-----"
     r"|" + _JSON_ESCAPE_BOUNDARY + r"(?:"
@@ -174,6 +200,7 @@ _API_KEY_RE = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,256}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,256}"
     r"|AIza[0-9A-Za-z_-]{35}"
+    r"|" + _MODEL_PROVIDER_KEY +
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}"
     r")(?:\b|$|(?=[\\\"\'\s,}\].)]))",
