@@ -3,6 +3,7 @@
   "skip": {
     "traceai": "the PyPI name traceai belongs to another publisher; the package has no registry name yet",
     "futureagi-hermes-plugin": "Hermes plugin dependency manifest, explicitly not a buildable distribution",
+    "traceAI-DSPy": "its next release waits for its own review",
     "traceAI-agentspec": "its first release waits for its own review",
     "nuget:fi-instrumentation-otel": "the C# privacy changes wait for their own review",
     "nuget:TraceAI.AutoInstrumentation": "the C# privacy changes wait for their own review",
