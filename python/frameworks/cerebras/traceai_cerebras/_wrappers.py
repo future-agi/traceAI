@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Iterator as IteratorABC
 from contextlib import contextmanager
 from typing import Any
+from weakref import finalize
 
 from fi_instrumentation import safe_json_dumps
 from fi_instrumentation.fi_types import (
@@ -28,6 +29,7 @@ CEREBRAS_QUEUE_TIME = "cerebras.queue_time"
 CEREBRAS_PROMPT_TIME = "cerebras.prompt_time"
 CEREBRAS_COMPLETION_TIME = "cerebras.completion_time"
 CEREBRAS_TOTAL_TIME = "cerebras.total_time"
+CEREBRAS_STREAM_INCOMPLETE = "cerebras.stream.incomplete"
 
 # Only request-body options: never serialize transport headers or credentials.
 _PARAMETERS = (
@@ -317,11 +319,14 @@ class _StreamState:
     def __init__(self, span: Span) -> None:
         self.span = span
         self.chunks = []
+        self.exhausted = False
         self.ended = False
 
     def finish(self, error: BaseException | None = None) -> None:
         if not self.ended:
             self.ended = True
+            if not self.exhausted:
+                self.span.set_attribute(CEREBRAS_STREAM_INCOMPLETE, True)
             _finish(
                 self.span, lambda: _get_stream_output_attributes(self.chunks), error
             )
@@ -335,6 +340,7 @@ class _Stream(ObjectProxy):
         super().__init__(stream)
         self._self_state = _StreamState(span)
         self._self_iterator = iter(stream)
+        finalize(self, self._self_state.finish)
 
     def __iter__(self):
         return self
@@ -351,6 +357,7 @@ class _Stream(ObjectProxy):
             ):
                 chunk = next(self._self_iterator)
         except StopIteration:
+            self._self_state.exhausted = True
             self.close()
             raise
         except BaseException as error:
@@ -396,6 +403,7 @@ class _AsyncStream(ObjectProxy):
         super().__init__(stream)
         self._self_state = _StreamState(span)
         self._self_iterator = stream.__aiter__()
+        finalize(self, self._self_state.finish)
 
     def __aiter__(self):
         return self
@@ -412,6 +420,7 @@ class _AsyncStream(ObjectProxy):
             ):
                 chunk = await self._self_iterator.__anext__()
         except StopAsyncIteration:
+            self._self_state.exhausted = True
             await self.close()
             raise
         except BaseException as error:

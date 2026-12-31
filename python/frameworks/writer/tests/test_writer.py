@@ -470,16 +470,50 @@ def test_async_chat_stream_helper_left_early_ends_its_span_once(spans):
     assert attrs(span)["writer.stream.incomplete"] is True
 
 
-def test_abandoned_stream_is_not_exported_from_garbage_collection(spans):
-    """A finalizer must not export a span: it can run at any point, including interpreter exit."""
+def leave_early(stream):
+    for _ in stream:
+        return
+
+
+def test_dropped_stream_ends_its_span_when_it_is_cleaned_up(spans):
     import gc
 
-    stream = make_client(stream_handler()).chat.chat(messages=MESSAGES, model="m", stream=True)
-    next(iter(stream))
-    assert spans.get_finished_spans() == ()
-    del stream
+    leave_early(make_client(stream_handler()).chat.chat(messages=MESSAGES, model="m", stream=True))
+    gc.collect()
+    span = one(spans)
+    assert attrs(span)["writer.stream.incomplete"] is True
+    assert attrs(span)["output.value"] == "Tok"
+
+
+def test_unread_dropped_stream_ends_its_span_when_it_is_cleaned_up(spans):
+    import gc
+
+    make_client(stream_handler()).chat.chat(messages=MESSAGES, model="m", stream=True)
+    gc.collect()
+    assert attrs(one(spans))["writer.stream.incomplete"] is True
+
+
+def test_dropped_async_stream_ends_its_span_when_it_is_cleaned_up(spans):
+    import gc
+
+    async def go():
+        stream = await make_async_client(stream_handler()).chat.chat(messages=MESSAGES, model="m", stream=True)
+        async for _ in stream:
+            break
+
+    asyncio.run(go())
+    gc.collect()
+    assert attrs(one(spans))["writer.stream.incomplete"] is True
+
+
+def test_response_keeps_the_span_of_its_stream_open(spans):
+    import gc
+
+    response = make_client(stream_handler()).chat.chat(messages=MESSAGES, model="m", stream=True).response
     gc.collect()
     assert spans.get_finished_spans() == ()
+    response.close()
+    assert attrs(one(spans))["writer.stream.incomplete"] is True
 
 
 def test_abandoned_stream_exports_nothing_at_interpreter_exit():
