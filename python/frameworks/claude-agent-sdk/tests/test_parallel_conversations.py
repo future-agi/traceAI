@@ -295,6 +295,16 @@ def test_each_client_attributes_tools_to_its_own_mcp_servers(sdk):
     assert sources == {"with": "mcp", "without": "custom"}
 
 
+def test_mcp_servers_can_be_the_path_of_a_file(sdk):
+    steps = [("pre", "t", "mcp__files__read"), ("post", "t", "mcp__files__read"), ResultMessage()]
+
+    async def main():
+        return [m async for m in sdk.query(prompt=steps, options=Options(mcp_servers="servers.json"))]
+
+    assert asyncio.run(main())
+    assert tool_spans(sdk)["t"].status.status_code is StatusCode.OK
+
+
 def test_an_earlier_loop_that_closes_late_leaves_the_next_conversation_alone(sdk):
     async def main():
         async with sdk.ClaudeSDKClient(options=Options()) as client:
