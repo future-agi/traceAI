@@ -40,11 +40,14 @@ function tracesAddress(variable: string, value: string): string | undefined {
     return url.href;
   } catch { return undefined; }
 }
-/** A mistake in the environment must not end the test run: it is reported like any other failed export. */
+/** A mistake in the environment must not end the test run: it is only reported. */
 function unusableAddress(variable: string): SpanExporter {
   const error = new Error(`no traces are exported, the address in ${variable} cannot be used. Set it to an http or https URL.`);
-  return { export: (_spans, done) => done({ code: ExportResultCode.FAILED, error }), shutdown: async () => {} };
+  const exporter: SpanExporter = { export: (_spans, done) => done({ code: ExportResultCode.FAILED, error }), shutdown: async () => {} };
+  unusable.add(exporter);
+  return exporter;
 }
+const unusable = new WeakSet<SpanExporter>();
 // Future AGI files every span under its resource's project; a batch without project_name is refused.
 const DEFAULT_PROJECT = 'vitest-evals';
 function projectResource(projectName?: string) {
@@ -76,7 +79,10 @@ export type ReporterOptions = {
   apiKey?: string;
   secretKey?: string;
   projectName?: string;
-  /** When true, reject onTestRunEnd if trace export fails. Default false (warn only so CI test runs do not fail on collector errors). */
+  /**
+   * Whether the test run fails when its traces cannot be sent. Default true, except for an address in the environment
+   * that cannot be used. With false there is only a warning.
+   */
   failOnExportError?: boolean;
 };
 
@@ -172,8 +178,15 @@ export class VitestEvalsReporter {
   private exportFailureWarned = false;
   constructor(options: ReporterOptions = {}) {
     this.resource = projectResource(options.projectName);
-    this.failOnExportError = options.failOnExportError === true;
     this.exporter = options.exporter ?? collectorExporter(options);
+    this.failOnExportError = options.failOnExportError ?? !unusable.has(this.exporter);
+  }
+  /** Says once why the traces did not arrive. */
+  private warn(error: unknown): void {
+    if (this.exportFailureWarned) return;
+    this.exportFailureWarned = true;
+    const effect = this.failOnExportError ? 'The test run fails for this; failOnExportError: false turns that off.' : 'The test run is not affected.';
+    console.warn(`[@traceai/vitest-evals] Trace export failed: ${(error instanceof Error ? error.message : String(error)).replace(/\.?\s*$/, '.')} ${effect}`);
   }
   async onTestRunEnd(modules: ReadonlyArray<ModuleLike>): Promise<void> {
     const spans: ReadableSpan[] = [];
@@ -194,47 +207,23 @@ export class VitestEvalsReporter {
       }
     }
     if (!spans.length) return;
-    await new Promise<void>((resolve, reject) => {
-      try {
-        this.exporter.export(spans, result => {
-          if (result.code === ExportResultCode.SUCCESS) {
-            this.exportFailureWarned = false;
-            resolve();
-            return;
-          }
-          const err = result.error ?? new Error('OTLP trace export failed');
-          if (this.failOnExportError) {
-            reject(err);
-            return;
-          }
-          if (!this.exportFailureWarned) {
-            this.exportFailureWarned = true;
-            console.warn(`[@traceai/vitest-evals] Trace export failed (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
-          }
-          resolve();
-        });
-      } catch (err) {
-        if (this.failOnExportError) {
-          reject(err);
-          return;
-        }
-        if (!this.exportFailureWarned) {
-          this.exportFailureWarned = true;
-          console.warn(`[@traceai/vitest-evals] Trace export threw (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
-        }
-        resolve();
-      }
-    });
+    try {
+      await new Promise<void>((resolve, reject) => this.exporter.export(spans, result => {
+        if (result.code === ExportResultCode.SUCCESS) resolve();
+        else reject(result.error ?? new Error('OTLP trace export failed'));
+      }));
+      this.exportFailureWarned = false;
+    } catch (error) {
+      this.warn(error);
+      if (this.failOnExportError) throw error;
+    }
   }
   async onClose(): Promise<void> {
     try {
       await this.exporter.shutdown();
-    } catch (err) {
-      if (this.failOnExportError) throw err;
-      if (!this.exportFailureWarned) {
-        this.exportFailureWarned = true;
-        console.warn(`[@traceai/vitest-evals] Trace exporter shutdown failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    } catch (error) {
+      this.warn(error);
+      if (this.failOnExportError) throw error;
     }
   }
 }
