@@ -111,16 +111,19 @@ function shorten(value: unknown, budget: number, layers = 0, depth = 0): string 
   if (typeof value === "string") {
     let parsed: unknown;
     try { parsed = JSON.parse(value); } catch {
-      let remaining = budget - cost(marker, layers);
+      const remaining = budget - cost(marker, layers);
       if (remaining < 0) return undefined;
-      let prefix = "";
-      for (const char of value) {
-        const size = cost(JSON.stringify(char).slice(1, -1), layers);
-        if (size > remaining) break;
-        prefix += char;
-        remaining -= size;
+      // The longest prefix that fits, never ending inside a surrogate pair. The cost
+      // grows with the length, so halving finds it without measuring every character.
+      const prefix = (at: number): string =>
+        value.slice(0, at > 0 && value.codePointAt(at - 1)! > 0xffff ? at - 1 : at);
+      let low = 0, high = Math.min(value.length, remaining);
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (cost(JSON.stringify(prefix(middle)).slice(1, -1), layers) <= remaining) low = middle;
+        else high = middle - 1;
       }
-      return JSON.stringify(prefix + TRUNCATED);
+      return JSON.stringify(prefix(low) + TRUNCATED);
     }
     const inner = shorten(parsed, budget - cost('""', layers), layers + 1, depth + 1);
     return inner === undefined ? undefined : JSON.stringify(inner);

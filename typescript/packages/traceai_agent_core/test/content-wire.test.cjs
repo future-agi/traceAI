@@ -6,7 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const core = require('../dist/src/index.js');
 
-test('all five OTLP content surfaces retain readable JSON within 20,000 characters', async t => {
+async function fixture(t) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'fi-content-wire-'));
   const bodies = [];
   const server = http.createServer((req, res) => {
@@ -29,6 +29,12 @@ test('all five OTLP content surfaces retain readable JSON within 20,000 characte
     await new Promise(resolve => server.close(resolve));
     await fs.rm(home, { recursive: true, force: true });
   });
+  const spans = (at = 0) => bodies.slice(at).flatMap(b => b.resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans)));
+  return { bodies, tracer, spans };
+}
+
+test('all five OTLP content surfaces retain readable JSON within 20,000 characters', async t => {
+  const { bodies, tracer, spans: sent } = await fixture(t);
   for (const line of ['PUBLIC_RESULT ordinary stdout\n', 'PUBLIC_RESULT 漢字測試 😀\n']) {
     const text = JSON.stringify({ stdout: line.repeat(1100), exitCode: 0 });
     const at = bodies.length;
@@ -37,7 +43,7 @@ test('all five OTLP content surfaces retain readable JSON within 20,000 characte
     turn.child({ id: 'tool', kind: 'tool', name: 'read', input: text }).end({ output: text });
     turn.end({ output: text });
     await tracer.flush();
-    const spans = bodies.slice(at).flatMap(b => b.resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans)));
+    const spans = sent(at);
     const content = spans.flatMap(s => [...s.attributes, ...(s.events ?? []).flatMap(e => e.attributes)])
       .filter(a => a.key === 'input.value' || a.key === 'output.value').map(a => a.value.stringValue);
     assert.equal(spans.length, 2); assert.equal(content.length, 5);
@@ -49,4 +55,29 @@ test('all five OTLP content surfaces retain readable JSON within 20,000 characte
       assert.ok(value.length > 19000);
     }
   }
+});
+
+test('a long turn with full three-byte content is delivered whole, in requests of at most 4 MiB', async t => {
+  const { bodies, tracer, spans } = await fixture(t);
+  const text = JSON.stringify({ stdout: '这是一个很长的回答。'.repeat(2500) });
+  const turn = tracer.startTurn({ sessionId: 'long', turnId: 'long', input: text });
+  for (let i = 0; i < 60; i++)
+    turn.child({ id: 'tool' + i, kind: 'tool', name: 'read', input: text }).end({ output: text });
+  turn.end({ output: text });
+  await tracer.shutdown();
+  assert.equal(tracer.state.dropped, 0);
+  assert.equal(spans().length, 61);
+  assert.ok(bodies.length > 1);
+  for (const body of bodies) assert.ok(Buffer.byteLength(JSON.stringify(body)) <= 4 * 1024 * 1024);
+});
+
+test('a span with full three-byte input, output and ten events is delivered', async t => {
+  const { tracer, spans } = await fixture(t);
+  const text = '这是一个很长的回答。'.repeat(2500);
+  const turn = tracer.startTurn({ sessionId: 'events', turnId: 'events', input: text });
+  for (let i = 0; i < 10; i++) turn.event({ name: 'message', input: text });
+  turn.end({ output: text });
+  await tracer.shutdown();
+  assert.equal(tracer.state.dropped, 0);
+  assert.equal(spans()[0].events.length, 10);
 });
