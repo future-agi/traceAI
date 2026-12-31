@@ -288,6 +288,10 @@ def register(
 
     eval_tags = eval_tags or []
     metadata = metadata or {}
+    if trace_config is not None:
+        from fi_instrumentation.instrumentation.config import as_trace_config
+
+        trace_config = as_trace_config(trace_config, "trace_config")
 
     if eval_tags:
         for tag in eval_tags:

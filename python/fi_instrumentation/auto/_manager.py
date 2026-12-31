@@ -470,7 +470,7 @@ def auto_instrument(
             provider the application registered, the same AI-only, masked filter is put in front
             of its Future AGI export as ``init()`` puts there, and web servers stay off when that
             export cannot be filtered.
-        config: ``TraceConfig`` for masking. Defaults to one read from the environment
+        config: ``TraceConfig`` for masking, or a dict of its settings. Defaults to one read from the environment
             and ``futureagi.toml``.
         instrumentations: Only enable these integrations (names from ``report()``).
         disabled_instrumentations: Never enable these.
@@ -488,6 +488,7 @@ def auto_instrument(
         overrides["disabled_instrumentations"] = list(disabled_instrumentations)
     if settings is None:
         settings = resolve(overrides, trace_config=config)
+        config = settings.trace_config
     elif overrides:
         # An explicit configuration is the base, not permission to reread the
         # environment and discard its exclusions or credentials.
