@@ -179,6 +179,129 @@ test('all candidates and tool calls are captured; provider error messages stay o
   assert.doesNotMatch(JSON.stringify(exporter.getFinishedSpans().map(({ attributes, status, events }) => ({ attributes, status, events }))), /secret-provider-error/);
 });
 
+for (const preview of [false, true]) {
+  for (const method of ['generateContent', 'generateContentStream', 'sendMessage', 'sendMessageStream']) {
+    test(`${preview ? 'preview' : 'stable'} ${method} records the plain request and answer next to the messages`, async () => {
+      instrument();
+      streamBody = ['Hello ', 'wörld'].map(text => `data: ${JSON.stringify(response(text))}\n\n`).join('');
+      reply.candidates[0].content.parts = [{ text: 'Hello ' }, { text: 'wörld' }];
+      reply.candidates.push(response('second candidate').candidates[0]);
+      const target = method.startsWith('send') ? model(preview).startChat() : model(preview);
+      const result = await target[method]('question é');
+      await result.response; await settle();
+      const attributes = exporter.getFinishedSpans()[0].attributes;
+      assert.equal(attributes[S.INPUT_VALUE], '"question é"');
+      assert.equal(attributes[S.INPUT_MIME_TYPE], 'application/json');
+      assert.equal(attributes[S.OUTPUT_VALUE], 'Hello wörld');
+      assert.match(attributes[S.LLM_INPUT_MESSAGES], /question é/);
+    });
+  }
+}
+
+/** Base64 of a file that starts as real files of its type do. */
+const mediaFile = (header) => Buffer.concat([Buffer.from(header, 'latin1'), Buffer.alloc(3000 - header.length, 'MEDIA')]).toString('base64');
+const PNG = mediaFile('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0');
+const WAV = mediaFile('RIFF\xb0\x0b\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data');
+
+test('media in a request has the same text in the plain request in both spellings', async () => {
+  instrument();
+  const media = [
+    ['image/png', PNG], ['image/jpeg', mediaFile('\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01')], ['image/webp', mediaFile('RIFF\xb0\x0b\0\0WEBPVP8 ')],
+    ['audio/wav', WAV], ['audio/mpeg', mediaFile('ID3\x04\0\0\0\0\0\0\xff\xfb\x90\x64')],
+    ['application/pdf', mediaFile('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n')], ['video/mp4', mediaFile('\0\0\0\x18ftypmp42\0\0\0\0mp42isom')],
+  ];
+  const ask = (parts) => model().generateContent({ contents: [{ role: 'user', parts }] });
+  await ask(media.map(([mimeType, data]) => ({ inlineData: { mimeType, data } })));
+  await ask(media.map(([mime_type, data]) => ({ inline_data: { mime_type, data } })));
+  const [camel, snake] = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]).contents[0].parts);
+  const expected = media.map(([mimeType]) => mimeType.startsWith('image/') ? '[image-redacted]' : '<omitted: 4000 base64 chars>');
+  assert.deepEqual(camel.map(({ inlineData }) => inlineData.data), expected);
+  // The adapter leaves this spelling to fi-core.
+  assert.deepEqual(snake.map(({ inline_data }) => inline_data.data), expected);
+});
+
+test('the plain request keeps its members, without media, file addresses and retrieval resources', async () => {
+  instrument();
+  const contents = (image, audio, fileUri) => [{ role: 'user', parts: [
+    { text: 'x'.repeat(10000) },
+    { inlineData: { mimeType: 'image/png', data: image } },
+    { inlineData: { mimeType: 'audio/wav', data: audio } },
+    { fileData: { mimeType: 'application/pdf', fileUri } },
+    { functionResponse: { name: 'lookup', response: { tools: ['kept'] } } },
+  ] }];
+  const rest = { generationConfig: { temperature: 0.1 }, safetySettings: [{ category: 'a', threshold: 'b' }] };
+  const declarations = { functionDeclarations: [{ name: 'lookup' }] };
+  await model().generateContent({ contents: contents('MEDIA_SENTINEL', WAV, 'gs://URI_SENTINEL/x.pdf'), ...rest,
+    tools: [declarations, { retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }] });
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL.*DATASTORE_SENTINEL/);
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.deepEqual(JSON.parse(attributes[S.INPUT_VALUE]), { contents: contents('[image-redacted]', '<omitted: 4000 base64 chars>', '<omitted: media>'), ...rest,
+    tools: [declarations, { retrieval: { type: 'vertexAiSearch' } }] });
+  assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
+  assert.ok(!JSON.stringify(attributes).includes(WAV.slice(0, 40)));
+});
+
+test('functions and schemas may use the names of media parts for their own members', async () => {
+  instrument();
+  const named = { type: 'OBJECT', properties: { fileData: { type: 'STRING' }, inlineData: { type: 'STRING' } } };
+  const request = {
+    contents: [
+      { role: 'user', parts: [{ text: 'q' }] },
+      { role: 'model', parts: [{ functionCall: { name: 'save', args: { fileData: 'line one', inlineData: { rows: 3 } } } }] },
+      { role: 'function', parts: [{ functionResponse: { name: 'save', response: { inlineData: { rows: 3 }, fileData: 'line one' } } }] },
+    ],
+    tools: [{ functionDeclarations: [{ name: 'save', parameters: named }] }],
+    generationConfig: { responseSchema: named },
+    labels: { fileData: 'blue' },
+  };
+  await model().generateContent(request);
+  assert.deepEqual(JSON.parse(exporter.getFinishedSpans()[0].attributes[S.INPUT_VALUE]), request);
+});
+
+test('media is replaced in chat parts, system instructions and next to function results', async () => {
+  instrument();
+  const part = (data) => ({ inlineData: { mimeType: 'image/png', data } });
+  const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
+  const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
+  const message = (image, uri) => ['look', part(image), file(uri)];
+  const sent = ['MEDIA_SENTINEL', 'gs://MEDIA_SENTINEL'], recorded = ['[image-redacted]', '<omitted: media>'];
+  await model().startChat().sendMessage(message(...sent));
+  const generate = (image, uri) => ({
+    contents: [{ role: 'function', parts: [result([part(image)])] }],
+    systemInstruction: { role: 'system', parts: [part(image), file(uri)] },
+  });
+  await model().generateContent(generate(...sent));
+  const inputs = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]));
+  assert.deepEqual(inputs, [message(...recorded), generate(...recorded)]);
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL/);
+});
+
+test('countTokens records its plain request and result', async () => {
+  instrument();
+  await model().countTokens('count me');
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.equal(attributes[S.INPUT_VALUE], '"count me"');
+  assert.deepEqual(JSON.parse(attributes[S.OUTPUT_VALUE]), { totalTokens: 0 });
+});
+
+test('a tool call without text leaves the plain output out', async () => {
+  instrument();
+  reply.candidates[0].content.parts = [{ functionCall: { name: 'weather', args: {} } }];
+  await model().generateContent('question');
+  assert.equal(exporter.getFinishedSpans()[0].attributes[S.OUTPUT_VALUE], undefined);
+});
+
+for (const flag of ['hideInputs', 'hideInputMessages', 'hideInputText', 'hideOutputs', 'hideOutputMessages', 'hideOutputText']) {
+  test(`${flag} replaces the plain value of its side only`, async () => {
+    instrument({ traceConfig: { [flag]: true } });
+    await model().generateContent('question');
+    const { attributes } = exporter.getFinishedSpans()[0];
+    const input = flag.startsWith('hideInput');
+    assert.equal(attributes[S.INPUT_VALUE], input ? '__REDACTED__' : '"question"');
+    assert.equal(attributes[S.OUTPUT_VALUE], input ? 'hello' : '__REDACTED__');
+  });
+}
+
 test('raw binary media and URIs are never exported', async () => {
   instrument();
   await model().generateContent({ contents: [{ role: 'user', parts: [{ text: 'question' }, { inlineData: { mimeType: 'image/png', data: 'BINARY_SENTINEL' } }, { fileData: { mimeType: 'image/png', fileUri: 'gs://URI_SENTINEL' } }] }] });
