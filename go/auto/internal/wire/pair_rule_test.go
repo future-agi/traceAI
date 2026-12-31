@@ -15,7 +15,20 @@ type pairRuleCase struct {
 	secrets                     []string
 }
 
+// textRuleOn turns the credential pair rule and the vocabulary words on for one test.
+func textRuleOn(t *testing.T) {
+	t.Helper()
+	t.Cleanup(SetTextRule(true))
+}
+
 func runPairRuleCases(t *testing.T, cases []pairRuleCase) {
+	t.Helper()
+	textRuleOn(t)
+	runExportCases(t, cases)
+}
+
+// runExportCases runs the cases in the current state of the text rule.
+func runExportCases(t *testing.T, cases []pairRuleCase) {
 	t.Helper()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -127,6 +140,7 @@ func TestPairRuleStructuredRedump(t *testing.T) {
 
 // A query value with an invalid UTF-8 byte before a second '?' and a credential pair is cut at the right byte.
 func TestPairRuleSecondQuestionInvalidUTF8(t *testing.T) {
+	textRuleOn(t)
 	for _, value := range []string{"http://a/b?x=\xff?token=", "http://a/b?x=\xff\xfe?token=abc&y=1", "https://a/#x=\xff?pwd=abc"} {
 		got, _ := PrivacyValueWithMasker(map[string]any{"k": value}, "", nil, nil).(map[string]any)
 		text, _ := got["k"].(string)
@@ -261,6 +275,7 @@ func TestPairRuleEscapedSeparator(t *testing.T) {
 // Pin the bytes before and after emit independently of the fixture overrides.
 // In a document only the piece tail disappears, not the enclosing JSON syntax.
 func TestPairRuleEscapedSeparatorBaseFloor(t *testing.T) {
+	textRuleOn(t)
 	rows := escapedSeparatorRows(t)
 	q, r := testEscapedQut, CredentialRedacted
 	equals := "cfg " + q + "password=" + r
@@ -309,6 +324,7 @@ func TestPairRuleEscapedSeparatorBaseFloor(t *testing.T) {
 // Reconcile the decoded piece at emit, not by walking the document a second
 // time: keep the next pair, non-credential names, JSON keys and number spellings.
 func TestEmitDecodedPieceBoundaries(t *testing.T) {
+	textRuleOn(t)
 	const r = CredentialRedacted
 	control := `log "model=` + r + `" outside`
 	const member = `"token=<redacted>\" key"`
@@ -328,6 +344,7 @@ func TestEmitDecodedPieceBoundaries(t *testing.T) {
 // particular the capture step must not change which quotes the second
 // decoder pairs up. Check the value on the outgoing side of both walks.
 func TestPrivacyEscapedSeparatorTwoPasses(t *testing.T) {
+	textRuleOn(t)
 	type twoPassCase struct{ name, in string }
 	cases := []twoPassCase{
 		{
@@ -403,6 +420,7 @@ func TestEscapedSeparatorWidth(t *testing.T) {
 // A sweep that swallows a quote must not change the piece decoder's pairing:
 // it runs only after the decoder has hidden the escaped URL's user information.
 func TestPrivacyEscapedSeparatorAfterPieceDecoder(t *testing.T) {
+	textRuleOn(t)
 	in := `"a token` + testEscEquals + ` abc", b=1, "https:\/\/u:PWVALUE@h.invalid"`
 	for _, framed := range []bool{true, false} {
 		base := privacyWalk(in, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, framed).(string)
@@ -423,6 +441,7 @@ func TestPrivacyEscapedSeparatorAfterPieceDecoder(t *testing.T) {
 // and the spelling of a registered secret that spans two members. After those matches, the sweep hides the escaped
 // pair's value within its JSON string. The result is valid JSON and a second pass leaves it unchanged.
 func TestPrivacyEscapedSeparatorAfterSecretsAndShapes(t *testing.T) {
+	textRuleOn(t)
 	escaped := testBackslash + testBackslash + "u003d"
 	secret := `SEC12345", "y": "RET67890`
 	for _, c := range []struct {
@@ -463,6 +482,7 @@ func TestPrivacyEscapedSeparatorAfterSecretsAndShapes(t *testing.T) {
 // When no BASE leaf changes, keep the raw document spelling; sweep its
 // strings at emit rather than triggering a JSON re-dump during the walk.
 func TestPrivacyEscapedSeparatorInnerLeaf(t *testing.T) {
+	textRuleOn(t)
 	escaped := testBackslash + testBackslash + "u003d"
 	spaced := `{"b": "log password` + escaped + `X", "n": "keep"}`
 	for _, framed := range []bool{true, false} {
@@ -482,6 +502,7 @@ func TestPrivacyEscapedSeparatorInnerLeaf(t *testing.T) {
 // does. An omission marker is never written over or split: a value that starts at one writes nothing, and one that reaches one
 // stops right before it.
 func TestEscapedPairsPlaceholderAndMarkers(t *testing.T) {
+	textRuleOn(t)
 	r := CredentialRedacted
 	marker := "<omitted: 12 base64 chars>"
 	for _, c := range []struct{ in, want string }{
@@ -514,6 +535,7 @@ func TestEscapedPairsPlaceholderAndMarkers(t *testing.T) {
 // The document sweep: a value stops at the close quote of the JSON string it lies in, an object key is never written, a marker
 // that starts a value is kept, and the output is valid JSON with the same keys; a second sweep changes nothing.
 func TestEscapedPairsDocument(t *testing.T) {
+	textRuleOn(t)
 	escaped := testBackslash + testBackslash + "u003d"
 	for _, c := range []struct{ name, in, want string }{
 		{"member", `{"m":"log password` + escaped + `TAILV","n":"keep"}`, `{"m":"log password` + escaped + CredentialRedacted + `","n":"keep"}`},

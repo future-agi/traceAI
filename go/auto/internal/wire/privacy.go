@@ -159,8 +159,11 @@ func privacyStringToken(raw string, cut bool) (token string, ok bool) {
 }
 
 func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int) string {
-	var out strings.Builder
-	last := 0
+	registered := budget.registered
+	if registered == nil {
+		registered = orderedSecrets(secrets)
+	}
+	var writes []sourceEdit
 	for i := 0; i < len(s); i++ {
 		if s[i] != '"' {
 			continue
@@ -181,6 +184,12 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 				start++
 			}
 			if CredentialAttributeKey(key) {
+				if !textRule.Load() {
+					stop = partialValueEnd(s, start)
+					writes = append(writes, sourceEdit{start, stop, dump(CredentialRedacted)})
+					i = stop - 1
+					continue
+				}
 				// The pair rule reads a credential member's value to its end by
 				// the quoted-name ruling, over the whole text. It does not decode the
 				// escapes of a name, so the value of a member whose name is written
@@ -190,13 +199,12 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 				if nameEscaped {
 					if stop := partialValueEnd(s, start); stop > start {
 						if value := s[start:stop]; value != CredentialRedacted && value != dump(CredentialRedacted) {
-							out.WriteString(s[last:start])
+							written := CredentialRedacted
 							if value[0] == '"' {
-								out.WriteString(dump(CredentialRedacted))
-							} else {
-								out.WriteString(CredentialRedacted)
+								written = dump(CredentialRedacted)
 							}
-							last, i = stop, stop-1
+							writes = append(writes, sourceEdit{start, stop, written})
+							i = stop - 1
 						}
 					}
 				}
@@ -219,10 +227,6 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			// its privacy floor, but don't re-encode the whole piece just to
 			// replace userinfo (or manufacture a quote on an open piece).
 			if strings.Contains(raw, `\`) {
-				registered := budget.registered
-				if registered == nil {
-					registered = orderedSecrets(secrets)
-				}
 				edits := budget.spellingEdits(raw, registered)
 				if len(edits) > 0 {
 					mapped := applySourceEdits(raw, edits)
@@ -231,17 +235,39 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 					}
 				}
 			}
-			out.WriteString(s[last:start])
-			out.WriteString(written)
-			last = stop
+			writes = append(writes, sourceEdit{start, stop, written})
 		}
 		i = stop - 1
 	}
-	if last == 0 {
-		return s
+	if !textRule.Load() {
+		writes = budget.wholeSecrets(s, writes, registered)
 	}
-	out.WriteString(s[last:])
-	return out.String()
+	return applySourceEdits(s, writes)
+}
+
+// wholeSecrets widens each write on s that holds only a part of a registered secret, in its raw or an escaped spelling, to the
+// whole secret.
+func (b *privacyBudget) wholeSecrets(s string, writes []sourceEdit, registered []string) []sourceEdit {
+	if len(writes) == 0 || len(registered) == 0 {
+		return writes
+	}
+	var view *spellingView
+	if strings.Contains(s, `\`) {
+		b.chargeSpellings(len(s))
+		v := newSpellingView(s)
+		view = &v
+	}
+	var cut []sourceEdit
+	k := 0
+	for _, run := range secretOccurrences(s, registered, view) {
+		for k < len(writes) && writes[k].end <= run.start {
+			k++
+		}
+		if k < len(writes) && writes[k].start < run.end && (run.start < writes[k].start || writes[k].end < run.end) {
+			cut = append(cut, sourceEdit{run.start, run.end, dump(CredentialRedacted)})
+		}
+	}
+	return mergeSourceEdits(writes, cut)
 }
 
 // Only walk already-parsed JSON/native form values. Credential ancestry is kept

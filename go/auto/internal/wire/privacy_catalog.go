@@ -112,7 +112,10 @@ type compiledPrivacy struct {
 	fold       *strings.Replacer
 	exclusions []nameExclusion
 	contextual []*regexp.Regexp
-	shapes     []*regexp.Regexp
+	// catalogShapes are the value shapes as the catalog writes them; shapeRuns uses them while textRule is off. shapes reads
+	// them as the shared reference does and belongs to the text rule.
+	catalogShapes []*regexp.Regexp
+	shapes        []*regexp.Regexp
 	// wordShapes are the value shapes as read at a --name's value start: anchored there, with no leading word boundary.
 	wordShapes []*regexp.Regexp
 	// shapeBounds says, per shape, whether it starts and whether it ends with \b. RE2's \b is ASCII only; the reference's word
@@ -171,6 +174,7 @@ func loadPrivacyCatalog() *compiledPrivacy {
 		if flags != "" {
 			flags = "(?" + flags + ")"
 		}
+		p.catalogShapes = append(p.catalogShapes, regexp.MustCompile(flags+shape.Regex))
 		pattern := shapePattern(shape.Regex, strings.ContainsRune(shape.Flags, 'i'))
 		p.shapes = append(p.shapes, regexp.MustCompile(flags+pattern))
 		p.shapeBounds = append(p.shapeBounds, [2]bool{strings.HasPrefix(shape.Regex, `\b`),
@@ -368,9 +372,17 @@ func pyBoundary(s string, x int) bool {
 // finds each candidate (its ASCII \b holds wherever Python's does, so no Python match is skipped); a candidate whose leading or
 // trailing \b does not hold as Python reads it is dropped and the search goes on from the next character. The catalog shapes
 // that end with \b have one length per start, so no shorter match at the same start needs to be tried.
+//
+// While textRule is off, the spans are those of the catalog's expression itself (RE2, ASCII \s and \b).
 func shapeRuns(k int, s string) [][2]int {
-	shape, bounds := privacyRules.shapes[k], privacyRules.shapeBounds[k]
 	var runs [][2]int
+	if !textRule.Load() {
+		for _, loc := range privacyRules.catalogShapes[k].FindAllStringIndex(s, -1) {
+			runs = append(runs, [2]int{loc[0], loc[1]})
+		}
+		return runs
+	}
+	shape, bounds := privacyRules.shapes[k], privacyRules.shapeBounds[k]
 	for pos := 0; pos <= len(s); {
 		loc := shape.FindStringIndex(s[pos:])
 		if loc == nil {
@@ -1151,6 +1163,15 @@ func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, 
 			_, array := parsed.([]any)
 			return budget.text(x, secrets, framed, object || array)
 		}
+	}
+	if !textRule.Load() {
+		// JSON string tokens of unparseable (for example cut) JSON are decoded
+		// and walked on their own first, then the text with their results in it.
+		text := partialPrivacy(x, secrets, budget, depth+1)
+		if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
+			text = failClosedPartial(text, path, budget)
+		}
+		return budget.text(text, secrets, framed, false)
 	}
 	// The shared text rule reads the text as it is; JSON string tokens of
 	// unparseable (for example cut) JSON are then decoded and walked on their

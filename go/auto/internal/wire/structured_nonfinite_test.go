@@ -126,10 +126,15 @@ func TestStructuredJSONAcceptsNonFiniteNumbers(t *testing.T) {
 		{value: "\"{\\\"\\\\u0061pi_key\\\":\\\"S3KRET\\\",\\\"x\\\":{\\\"y\\\":Infinity}}\"", expected: "\"{\\\"api_key\\\":\\\"<redacted>\\\",\\\"x\\\":{\\\"y\\\":Infinity}}\"", framed: true},
 		{value: "\"{\\\"\\\\u0061pi_key\\\":\\\"S3KRET\\\",\\\"x\\\":{\\\"y\\\":Infinity}}\"", expected: "\"{\\\"api_key\\\":\\\"<redacted>\\\",\\\"x\\\":{\\\"y\\\":Infinity}}\"", framed: false},
 	}
-	var cases []pairRuleCase
+	var cases, patternNames []pairRuleCase
 	for i, r := range rows {
-		cases = append(cases, pairRuleCase{name: "case-" + itoa(i), value: r.value, expected: r.expected, framed: r.framed})
+		c := pairRuleCase{name: "case-" + itoa(i), value: r.value, expected: r.expected, framed: r.framed}
+		cases = append(cases, c)
+		if !strings.Contains(r.expected, "pwd") { // a vocabulary word
+			patternNames = append(patternNames, c)
+		}
 	}
+	t.Run("text rule off", func(t *testing.T) { runExportCases(t, patternNames) })
 	runPairRuleCases(t, cases)
 }
 
@@ -147,6 +152,7 @@ func itoa(n int) string {
 // The value of a credential-named member whose name is written with a JSON escape is replaced even when the text is no complete
 // JSON value, so no pair rule read the name; a stand-in for a bare literal is never mistaken for a number the text holds.
 func TestEscapedCredentialMemberInUnparsedJSON(t *testing.T) {
+	textRuleOn(t)
 	for i, value := range []string{
 		`{"\u0070wd":"S3KRET","x":`,
 		`{"\u0070assword":S3KRET,"y":1`,
@@ -165,6 +171,7 @@ func TestEscapedCredentialMemberInUnparsedJSON(t *testing.T) {
 }
 
 func TestStandInNumberInTheTextIsKept(t *testing.T) {
+	textRuleOn(t)
 	stand := "0.123456789012345678901234567890e1"
 	value := `{"x":NaN,"y":` + stand + `,"pwd":"S3KRET"}`
 	got, _ := privacyWalk(value, "", nil, newPrivacyBudget(), 0, mediaHint{}, nil, true).(string)
