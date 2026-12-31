@@ -64,6 +64,8 @@ func entryPoints(text string) map[string]func() any {
 		"PrivacyValueFailClosed": func() any {
 			return PrivacyValueFailClosed(map[string]any{"input.value": text}, "", nil, same, MediaRisk{})
 		},
+		"PrivacyPairRuleValue":  func() any { return PrivacyPairRuleValue(map[string]any{"input.value": text}, "", nil, same, nil) },
+		"PrivacyPairRuleString": func() any { return PrivacyPairRuleString("input.value", text, same, nil) },
 	}
 }
 
@@ -78,6 +80,10 @@ func filters(text string) map[string]func() any {
 		"PrivacyValueFailClosed": func() any {
 			return privacyValueFailClosed(map[string]any{"input.value": text}, "", nil, same, MediaRisk{})
 		},
+		"PrivacyPairRuleValue": func() any {
+			return IndexKnownValues(nil).PairRuleValue(map[string]any{"input.value": text}, "", nil, same, nil)
+		},
+		"PrivacyPairRuleString": func() any { return IndexKnownValues(nil).PairRuleString("input.value", text, same, nil) },
 	}
 }
 

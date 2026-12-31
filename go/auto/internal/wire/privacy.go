@@ -113,12 +113,22 @@ func privacyAttributeStringWithMasker(key, value string, mask func(string) strin
 
 // PrivacyPairRuleValue is PrivacyValueWithMasker, or with risk PrivacyValueFailClosed, for a value whose texts always follow the
 // credential pair rule with the vocabulary words (see KnownValues.PairRuleValue).
-func PrivacyPairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, registered ...string) any {
+func PrivacyPairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, registered ...string) (out any) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
 	return IndexKnownValues(registered).PairRuleValue(value, path, siblings, mask, risk)
 }
 
 // PrivacyPairRuleString is PrivacyPairRuleValue and the final emission of one text.
-func PrivacyPairRuleString(key, value string, mask func(string) string, risk *MediaRisk, registered ...string) string {
+func PrivacyPairRuleString(key, value string, mask func(string) string, risk *MediaRisk, registered ...string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
 	return IndexKnownValues(registered).PairRuleString(key, value, mask, risk)
 }
 
