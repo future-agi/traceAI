@@ -293,7 +293,7 @@ Run your application once with the settings on and look at a trace before you re
 - `register(trace_config=...)`: holds for the spans of the provider that `register()` returns. In a program started with `fi-instrument` or `FI_AUTO_INSTRUMENT` it holds for the automatic instrumentation too.
 - Without it, the `FI_HIDE_*` variables. A `TraceConfig` you pass to an instrumentor in code still decides about the spans of that instrumentor.
 - `init(config=...)`: the settings of the automatic instrumentation, whoever made the tracer provider. They replace the privacy settings of `futureagi.toml`.
-- `init(trace_config=...)`: hides what it names in addition to `config`, the variables and `futureagi.toml`. With several of them, everything that one of them hides is hidden.
+- `init(trace_config=...)`: hides what it names in addition to `config`, the variables and `futureagi.toml`. With several of them, everything that one of them hides is hidden. One exception: on the spans of the integrations, a `False` given in `config` wins over the variable, for example `config=TraceConfig(hide_inputs=False)` next to `FI_HIDE_INPUTS=true`.
 - A later `init()` or `auto_instrument()` adds the settings it is given and never turns one off. Where settings that you give cannot hold, one warning in the log says so, for example for `instrument(config=...)` of an integration that the automatic instrumentation has already turned on.
 - `traceai-cognee` and `traceai-agentscope` send through an exporter of their own. The variables hold there. The settings of `register()` hold with the versions after traceai-cognee 0.1.2 and traceai-agentscope 0.1.0.
 - `traceai-temporal`, `traceai-grafi`, `traceai-hermes-agent`, `traceai-harbor` and `traceai-openwebui` start a tracer provider of their own, so the settings of `register()` do not reach them. Their README files say how they treat content.
@@ -339,7 +339,7 @@ More about the settings:
 - Error text that a library puts into its output or message (LangChain, AutoGen, Claude Agent SDK) when only `hide_error_details` is on.
 - With the `FI_HIDE_*` variables alone, each traceAI package decides about the names that only it writes. Then `smolagents.additional_args` stays with traceai-smolagents 0.1.8, and `tool.description` and `agno.workflow.description` with traceai-agno 0.2.3. The settings of `register()` hide all three. traceai-claude-agent-sdk 0.1.2, traceai-langchain 0.1.12 and traceai-ag2 0.1.0 write some of these names without a check of their own; there the variables hide them too, for example `claude_agent.prompt`, `langgraph.state.input` and `ag2.response.text`.
 
-`pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`. On the spans that traceAI writes, `register(trace_config=...)` applies them as well.
+`pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`, nor spans that your own code makes with plain OpenTelemetry. On the spans that traceAI writes, `register(trace_config=...)` applies them as well.
 
 ## What's Always Captured
 
