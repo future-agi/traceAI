@@ -12,7 +12,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from functools import wraps
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import wrapt
 from opentelemetry import context as context_api
@@ -700,6 +700,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._ratio = TraceIdRatioBased(sample_rate) if sample_rate < 1.0 else None
         self.mappers: list = []
         self.span_mappers: list = []
+        # An integration whose mapper applied the settings says how they apply to its spans here.
+        self.settings_for: Optional[Callable[[Any], Any]] = None
         self.scopes: Tuple[str, ...] = AI_SCOPES
         self.server_scopes: Tuple[str, ...] = ()
         self._ai_traces: "OrderedDict[int, None]" = OrderedDict()
@@ -836,9 +838,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
                 # the numeric value still goes through the usual masking and privacy sanitizer.
                 attributes["fi.sampling.ratio"] = rate
         events, links, status = list(span.events), list(span.links), span.status
-        # Keys are replaced last: their marker would change what the catalog reads in an address, or
-        # take a part out of a known secret.
-        config = self._config._without_key_step() if self._config is not None else None
+        config = self._config if self.settings_for is None else self.settings_for(span)
         if config is not None and config.hide_error_details:
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]
