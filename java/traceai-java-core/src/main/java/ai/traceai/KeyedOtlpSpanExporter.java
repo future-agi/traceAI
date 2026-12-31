@@ -30,7 +30,13 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
     private final Map<String, String> headers = new LinkedHashMap<>();
 
     KeyedOtlpSpanExporter(KeyTransport.Target target, String apiKey, String secretKey, String projectName) {
-        this(target, apiKey, secretKey, projectName, Duration.ofSeconds(10));
+        this(target, apiKey, secretKey, headerText(projectName), Duration.ofSeconds(10));
+    }
+
+    /** A header holds ASCII only, so any other name is percent-encoded there; the resource of the spans has the name as it is. */
+    private static String headerText(String projectName) {
+        return projectName.chars().allMatch(c -> c >= 32 && c < 127) ? projectName
+            : java.net.URLEncoder.encode(projectName, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     KeyedOtlpSpanExporter(KeyTransport.Target target, String apiKey, String secretKey, String projectName, Duration waitLimit) {
