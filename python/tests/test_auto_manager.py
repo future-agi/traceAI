@@ -2140,6 +2140,23 @@ def test_credentials_behind_personal_data_in_an_address_are_replaced(fresh_state
     assert sent == expected
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_credentials_behind_personal_data_are_replaced_in_json_with_escaped_slashes(fresh_state, monkeypatch, wrapped):
+    import json
+
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    # As PHP writes it by default.
+    log = json.dumps({"url": "http://10.0.0.4:3000/clone?repo=http://git:hunterRED2024@gitlab/shop.git", "status": 500}).replace("/", "\\/")
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call") as span:
+        span.set_attribute("input.value", json.dumps([{"role": "tool", "content": log}]) if wrapped else log)
+    (span,) = exporter.get_finished_spans()
+    sent = json.loads(span.attributes["input.value"])
+    sent = json.loads(sent[0]["content"]) if wrapped else sent
+    assert sent == {"url": "http://<IP_ADDRESS>:3000/clone?repo=http://<redacted>@gitlab/shop.git", "status": 500}
+
+
 @pytest.mark.parametrize("text, expected", [
     ("Authorization: Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ.a7Xk2LmP9vRt4WzB8nYc3HdQ", "Authorization: <redacted>"),
     ("send Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ~a7Xk2LmP9.vRt4WzB8= to it", "send <redacted> to it"),

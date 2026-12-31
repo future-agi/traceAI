@@ -3354,6 +3354,8 @@ class _Catalog:
         if budget[1] < 0:
             raise _Budget("privacy text budget")
         cut = _cut and value != HIDDEN
+        if _depth:
+            value = self.behind_personal_markers(value, secrets)
         replacement = self.media_string(value, path, _media, _audio, hints, framed)
         if replacement is not None:
             return replacement
