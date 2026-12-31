@@ -158,8 +158,8 @@ export const TraceAIAttributes = {
   USAGE_BASELINE_UNKNOWN: "claude_agent.usage.baseline_unknown",
   /**
    * True when the query ended without a result for its last prompt, while an agent
-   * still worked in the background, or without a result that had the usage for an
-   * answer: counts and cost are missing or incomplete.
+   * or another task still ran in the background, or without a result that had the
+   * usage for an answer: counts and cost are missing or can be incomplete.
    */
   USAGE_UNKNOWN: "claude_agent.usage.unknown",
   /**

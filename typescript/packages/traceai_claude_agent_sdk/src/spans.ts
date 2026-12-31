@@ -276,6 +276,8 @@ export class QueryTracer {
   private messageSeen = false;
   /** No result came for the last prompt yet. */
   private promptOpen = true;
+  /** How many agents, shell commands, monitors and workflows run in the background. The model is called when they tell something. */
+  private backgroundTasks = 0;
   /** Background tasks of an earlier query that Claude Code told about and had no result for yet. */
   private earlierTasks = 0;
   /** The model answered since the last result with totals, so its spend was not reported. */
@@ -395,8 +397,10 @@ export class QueryTracer {
     try {
       // A query that failed before its first message did not get to the model.
       const stopped = this.promptOpen && (this.messageSeen || outcome.kind !== "error");
-      const agentWorks = [...this.subagents.values()].some((sub) => !sub.ended);
-      if (stopped || agentWorks || this.usageNotReported || this.usageMissing) {
+      const taskWorks = this.backgroundTasks > 0 || [...this.subagents.values()].some((sub) => !sub.ended);
+      // Claude Code was told after the result that a task ended, and goes on with another turn.
+      const goesOn = this.resultSeen && !this.idleAfterResult && outcome.kind !== "completed";
+      if (stopped || taskWorks || goesOn || this.usageNotReported || this.usageMissing) {
         this.conversation.setAttribute(T.USAGE_UNKNOWN, true);
       }
       if (this.promptOpen) this.leaveWithoutResult(this.sessionId);
@@ -702,6 +706,12 @@ export class QueryTracer {
         const sub = id ? this.subagents.get(id) : undefined;
         if (sub && !sub.ended && message.patch?.is_backgrounded === true) {
           sub.backgrounded = true;
+        }
+        break;
+      }
+      case "background_tasks_changed": {
+        if (Array.isArray(message.tasks)) {
+          this.backgroundTasks = message.tasks.filter((task) => task?.ambient !== true).length;
         }
         break;
       }

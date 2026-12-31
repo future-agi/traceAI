@@ -98,6 +98,8 @@ export interface SystemMessageLike {
   is_backgrounded?: boolean;
   /** task_updated: the TaskState fields that changed (sdk.d.ts SDKTaskUpdatedMessage). */
   patch?: { is_backgrounded?: boolean; status?: string };
+  /** background_tasks_changed: all background tasks that run now. An `ambient` one is housekeeping. */
+  tasks?: { ambient?: boolean }[];
 }
 
 export type SDKMessageLike =

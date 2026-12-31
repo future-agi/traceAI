@@ -930,6 +930,54 @@ describe("a stopped query is counted with the next one of its session in the sam
       expect(third["gen_ai.usage.input_tokens"]).toBe(60);
     });
 
+    /** What Claude Code says when a background task starts or ends: all that run. */
+    function running(id: string, ...tasks: { ambient?: boolean }[]): SDKMessage {
+      const all = tasks.map((task, i) => ({ task_id: `t${i}`, task_type: "local_bash", description: "make", ...task }));
+      return { type: "system", subtype: "background_tasks_changed", tasks: all, session_id: id } as unknown as SDKMessage;
+    }
+
+    it.each([
+      ["goes on", [[{}]], true],
+      ["goes on and another one ended", [[{}, {}], [{}]], true],
+      ["ended before", [[{}], []], undefined],
+      ["is housekeeping of Claude Code", [[{ ambient: true }]], undefined],
+    ])("a query that is ended at its result, when a background task %s", async (_name, changes, unknown) => {
+      const id = newSessionId();
+      const attributes = await ask(
+        { sessionId: id },
+        function* () {
+          yield init({ session_id: id });
+          for (const tasks of changes) yield running(id, ...tasks);
+          yield assistant("m", [text("It runs.")], null, { session_id: id });
+          yield result(id, ONE);
+        },
+        1,
+      );
+      expect(attributes["gen_ai.usage.input_tokens"]).toBe(20);
+      expect(attributes["claude_agent.usage.unknown"]).toBe(unknown);
+    });
+
+    it.each([
+      ["is ended there: Claude Code goes on with another turn", true, true],
+      ["goes on to its end: there was no other turn", false, undefined],
+    ])("a query that is told after its result that a background task ended, and %s", async (_name, stop, unknown) => {
+      const id = newSessionId();
+      const { provider, exporter } = memoryProvider();
+      const messages = [
+        ...sessionQuery(id, ONE).slice(0, 2),
+        running(id, {}),
+        result(id, ONE),
+        running(id),
+        { ...taskNotification("tool-shell"), session_id: id },
+      ];
+      const traced = wrapQuery(makeFakeQuery(messages).query, { tracerProvider: provider });
+      for await (const message of traced({ prompt: PROMPT, options: { sessionId: id } })) {
+        if (stop && message.type === "system" && message.subtype === "task_notification") break;
+      }
+      const { attributes } = one(exporter.getFinishedSpans(), "claude_agent.conversation");
+      expect(attributes["claude_agent.usage.unknown"]).toBe(unknown);
+    });
+
     it("the next query begins at the result, before the totals are written", async () => {
       const id = newSessionId();
       await runQuery(sessionQuery(id, ONE));
