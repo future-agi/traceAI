@@ -1,6 +1,7 @@
 """Capture policy shared by native callbacks and the pre-callback fallback."""
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from typing import Any
@@ -21,6 +22,45 @@ GENERATION_PARAMETERS = frozenset(
         "stop",
         "frequency_penalty",
         "presence_penalty",
+        "repetition_penalty",
+        "min_p",
+        "logit_bias",
+        "logprobs",
+        "top_logprobs",
+        "max_output_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "thinking",
+        "verbosity",
+        "response_format",
+        "modalities",
+        "prediction",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "functions",
+        "function_call",
+        "web_search_options",
+        "safety_settings",
+        "service_tier",
+        "store",
+        "metadata",
+        "user",
+        "safety_identifier",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "truncation",
+        "stream",
+        "stream_options",
+        "extra_body",
+        # Settings of LiteLLM and DSPy
+        "allowed_openai_params",
+        "additional_drop_params",
+        "drop_params",
+        "cache",
+        "num_retries",
+        "timeout",
+        "rollout_id",
     }
 )
 _CREDENTIAL_KEYS = frozenset(
@@ -49,8 +89,7 @@ _CREDENTIAL_KEYS = frozenset(
     }
 )
 # Provider-qualified variants retain the same credential meaning. Match the
-# normalized compound name (azure_api_key / azureApiKey), but require a word
-# boundary for bare key/token/secret so monkey and token_count stay visible.
+# normalized compound name (azure_api_key / azureApiKey).
 _CREDENTIAL_SUFFIXES = (
     "apikey",
     "apitoken",
@@ -64,9 +103,26 @@ _CREDENTIAL_SUFFIXES = (
     "credentials",
     "extraheaders",
     "defaultheaders",
-    "headers",
+    "requestheaders",
+    "httpheaders",
+    "customheaders",
     "cookie",
     "cookies",
+)
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+# A name that ends in "key" or "token" is mostly data, such as primary_key or
+# next_token. After one of these words it is a credential.
+_CREDENTIAL_OWNERS = frozenset(
+    """
+    access account admin auth authorization bearer bot client csrf encryption id
+    integration jwt license login master oauth personal private project provider
+    refresh secret security service session shared signing sso subscription
+    webhook
+    anthropic aws azure cohere databricks deepseek elevenlabs exa fireworks gcp
+    gemini github gitlab google groq hf huggingface langfuse langsmith litellm
+    mistral notion openai openrouter perplexity pinecone portkey qdrant replicate
+    slack stripe tavily telegram together twilio voyage weaviate xai
+    """.split()
 )
 
 
@@ -74,10 +130,12 @@ def _is_credential_key(key: str) -> bool:
     normalized = "".join(char for char in key.lower() if char.isalnum())
     if normalized in _CREDENTIAL_KEYS or normalized.endswith(_CREDENTIAL_SUFFIXES):
         return True
-    parts = key.replace("-", "_").replace(".", "_").split("_")
-    if len(parts) > 1 and parts[-1].lower() in {"key", "token", "secret"}:
-        return True
-    return key.endswith(("Key", "Token", "Secret"))
+    words = [word.lower() for word in _WORD.findall(key)]
+    if len(words) < 2:
+        return False
+    return words[-1] == "secret" or (
+        words[-1] in {"key", "token"} and words[-2] in _CREDENTIAL_OWNERS
+    )
 
 
 def sanitize(value: Any) -> Any:
