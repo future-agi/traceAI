@@ -831,6 +831,49 @@ func TestRequestCredentialsAreNeverExported(t *testing.T) {
 	}
 }
 
+// The values of settings that can hold credentials are left out of input.value
+// and of the tool definitions; messages, tool arguments, examples and schemas
+// stay as they are.
+func TestRequestSettingsThatCanHoldCredentialsAreLeftOut(t *testing.T) {
+	const token = "tok-SECRET-31c9"
+	const toolUse = `{"id":"toolu_1","input":{"headers":{"a":"b"},"password":"typed by the user"},"name":"call","type":"tool_use"}`
+	const tool = `{"input_examples":[{"headers":{"Accept":"text/html"}}],"input_schema":{"properties":{"api_key":{"type":"string"},"headers":{"type":"object"}},"type":"object"},"name":"call"}`
+	const output = `{"format":{"schema":{"properties":{"headers":{"type":"object"}},"type":"object"},"type":"json_schema"}}`
+	body := `{"model":"` + model + `","max_tokens":8,"messages":[{"role":"user","content":"hi ` + inMarker + `"},{"role":"assistant","content":[` + toolUse + `]}],` +
+		`"tools":[` + tool + `,{"type":"mcp","name":"ex","headers":{"X-Any":"` + token + `"},"authorization":"` + token + `"}],` +
+		`"mcp_servers":[{"type":"url","name":"ex","url":"https://me:` + token + `@mcp.example.com/sse?key=` + token + `"}],` +
+		`"output_config":` + output + `,"api_key":"` + token + `","extra_headers":{"X-Team":"` + token + `"}}`
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	mw := traceaianthropic.Middleware(traceaianthropic.WithTracerProvider(tp), traceaianthropic.WithTraceConfig(traceaianthropic.TraceConfig{}))
+	req, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
+	var sent []byte
+	_, err := mw(req, func(r *http.Request) (*http.Response, error) {
+		sent, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(fixture(t, "message_text.json")))}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sent) != body {
+		t.Error("the request sent to the API changed")
+	}
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("%d spans", len(spans))
+	}
+	all := allText(spans)
+	if strings.Contains(all, token) {
+		t.Errorf("token exported:\n%s", all)
+	}
+	for _, want := range []string{inMarker, toolUse, tool, output, `"url":"https://__REDACTED__@mcp.example.com/sse?key=__REDACTED__"`,
+		`"api_key":"__REDACTED__"`, `"X-Team":"__REDACTED__"`, `"X-Any":"__REDACTED__"`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %s in:\n%s", want, all)
+		}
+	}
+}
+
 func TestSDKContentModeWithHideFlagsWarns(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)

@@ -133,8 +133,13 @@ exports content that `FI_HIDE_*` does not remove. The middleware logs a warning
 when the variable is set together with a hide setting.
 
 Never exported, in any mode: the Anthropic API key and other request headers,
-the Future AGI keys, the `authorization_token` of an MCP server in a request
-body, error message text in the span status or `error.type`, and stack traces.
+the Future AGI keys, the values of request fields that can hold credentials,
+error message text in the span status or `error.type`, and stack traces. These
+request fields keep their name and show `__REDACTED__`: `authorization_token`,
+extra body fields such as `api_key`, each value in `extra_headers`, and in the
+URL of an MCP server the user info, the query values and a part of the path that
+looks like a key. Messages, tool schemas, tool examples and output schemas are
+recorded as they are.
 
 ## Live verification (2026-10-19, real Claude via an Anthropic-compatible proxy)
 
