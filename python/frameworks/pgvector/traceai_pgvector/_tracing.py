@@ -89,6 +89,7 @@ class CursorTracing:
                 "db.system": "postgresql",
                 **attributes,
             },
+            record_exception=False,
             set_status_on_exception=False,
         ) as span:
             try:
@@ -100,21 +101,18 @@ class CursorTracing:
 
 
 def _set_error(span: Span, error: BaseException) -> None:
-    """Set the status text ``<class>: <message>``.
+    """Record the exception and set the status text ``<class>: <message>``.
 
-    FITracer redacts the message, or leaves it out with hidden error details.
-    It also cuts the class name, which goes back in front here.
+    FITracer would cut the class name. The message gets the same redaction here,
+    and hidden error details leave out the whole text.
     """
-    name = type(error).__name__
     try:
-        text = f"{name}: {error}"
+        message = str(error)
     except Exception:  # noqa: BLE001 - an error without a text still fails the span
-        text = name
-    span.set_status(Status(StatusCode.ERROR, text))
+        message = ""
     config = getattr(span, "_self_config", None)
-    status = getattr(span, "status", None)  # a span that is not recorded has none
-    if config is None or status is None or getattr(config, "hide_error_details", False):
-        return
-    if not (status.description or "").startswith(name):
-        text = f"{name}: {status.description or ''}"
-        span.__wrapped__.set_status(Status(StatusCode.ERROR, text))
+    if config is not None:
+        message = config.mask("exception.message", message)
+    text = None if message is None else f"{type(error).__name__}: {message}"
+    getattr(span, "__wrapped__", span).set_status(Status(StatusCode.ERROR, text))
+    span.record_exception(error)

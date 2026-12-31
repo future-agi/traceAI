@@ -237,6 +237,7 @@ def test_error_text(telemetry, driver):
     (span,) = exporter.get_finished_spans()
     assert span.status.status_code == trace.StatusCode.ERROR
     assert span.status.description == "SyntheticDriverError: vector must have 3 dimensions"
+    assert span.attributes["error.type"].endswith("SyntheticDriverError")
     (event,) = span.events
     assert event.attributes["exception.message"] == "vector must have 3 dimensions"
 
