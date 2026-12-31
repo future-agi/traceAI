@@ -14,6 +14,7 @@ Example usage:
 import dataclasses
 import importlib
 import importlib.util
+import sys
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -204,7 +205,7 @@ def init(
         semantic_convention: Attribute naming convention - "fi", "otel_genai", "openinference", "openllmetry"
         transport: Transport protocol - "http" or "grpc"
         batch: Use batch span processor instead of simple (better for production)
-        verbose: Print configuration details
+        verbose: Print configuration details to stderr
         set_global_tracer_provider: Set as global OpenTelemetry tracer provider
         attachment_config: Attachment options for the manager the provider creates.
             Attachments are OFF unless enabled here or with FI_ATTACHMENTS_ENABLED=true.
@@ -314,7 +315,7 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
 
     Args:
         lib_name: Name of the library to instrument
-        verbose: Print status messages
+        verbose: Print status messages to stderr
 
     Returns:
         bool: True if instrumentation succeeded
@@ -323,7 +324,8 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
 
     if lib_name_lower not in _INSTRUMENTOR_REGISTRY:
         if verbose:
-            print(f"Warning: Unknown library '{lib_name}'. Available: {list(_INSTRUMENTOR_REGISTRY.keys())}")
+            print(f"Warning: Unknown library '{lib_name}'. Available: {list(_INSTRUMENTOR_REGISTRY.keys())}",
+                  file=sys.stderr)
         return False
 
     instrumentor_module = _INSTRUMENTOR_REGISTRY[lib_name_lower]
@@ -350,7 +352,7 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
                         break
             if instrumentor_class is None:
                 if verbose:
-                    print(f"Warning: Could not find Instrumentor class in {instrumentor_module}")
+                    print(f"Warning: Could not find Instrumentor class in {instrumentor_module}", file=sys.stderr)
                 return False
             instrumentor = instrumentor_class()
             provider = _tracer_provider
@@ -364,7 +366,7 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
                     if verbose:
                         print(f"Warning: {lib_name} cannot apply trace_config {', '.join(unreachable)} "
                               "set in code (it reads them only from FI_* environment variables); "
-                              "its media capture is off and its span text does not follow them")
+                              "its media capture is off and its span text does not follow them", file=sys.stderr)
             elif _ATTACHMENTS_SUPPORTED:
                 manager = get_attachment_manager()
                 if _capturing(manager):
@@ -380,25 +382,26 @@ def _instrument_library(lib_name: str, verbose: bool = True) -> bool:
                 # example pydantic-ai-slim for a "pydantic-ai" requirement): never report it registered.
                 _adapter_status[lib_name_lower] = "dependency_unavailable"
                 if verbose:
-                    print(f"Warning: {lib_name} was not instrumented (dependency check failed)")
+                    print(f"Warning: {lib_name} was not instrumented (dependency check failed)", file=sys.stderr)
                 return False
             _instrumented.add(instrumentor_module)
             _adapter_status[lib_name_lower] = status
 
         if verbose:
-            print(f"|  Auto-instrumented: {lib_name}")
+            print(f"|  Auto-instrumented: {lib_name}", file=sys.stderr)
 
         return True
 
     except ImportError:
         _adapter_status[lib_name_lower] = "dependency_unavailable"
         if verbose:
-            print(f"Warning: Could not import {instrumentor_module}. Install it with: pip install {instrumentor_module}")
+            print(f"Warning: Could not import {instrumentor_module}. Install it with: pip install {instrumentor_module}",
+                  file=sys.stderr)
         return False
     except Exception:
         _adapter_status[lib_name_lower] = "unsupported_version"
         if verbose:
-            print(f"Warning: Failed to instrument {lib_name}")
+            print(f"Warning: Failed to instrument {lib_name}", file=sys.stderr)
         return False
 
 
@@ -534,7 +537,7 @@ def instrument(*libraries: str, verbose: bool = True) -> None:
 
     Args:
         *libraries: Names of libraries to instrument
-        verbose: Print status messages
+        verbose: Print status messages to stderr
 
     Example:
         import traceai

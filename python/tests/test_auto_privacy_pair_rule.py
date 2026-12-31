@@ -829,9 +829,10 @@ _JOINED = (
     ('raw-escaped', 'ABCDEFGHIJKLMNO' + BS + 'u0050QRST z', ('ABCDEFGHIJ', 'HIJKLMNO', 'MNOPQRST'), R + ' z'),
     # Control: two occurrences that only touch stay two placeholders.
     ('control-raw-touching', 'ABCDEFGHIJK0123456 x', (_LONG, 'K0123456'), R + R + ' x'),
-    # A run that meets a URL token whose rewrite is not known by position (a URL path pair) makes the whole token one
-    # placeholder; in prose the pair rule first runs the path pair's value to the end of the text.
-    ('url-path-run', 'see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next', (_LONG, _SHORT), 'see ' + R),
+    # URL path-pair rewrites record source positions, so only the secret run is redacted; in prose the pair rule first runs
+    # the path pair's value to the end of the text.
+    ('url-path-run', 'see https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b next', (_LONG, _SHORT),
+     'see https://h.invalid/' + R + '/password=' + R),
 )
 _PATH_URL = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
 
@@ -843,8 +844,10 @@ _PATH_URL = 'https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b'
     for prose in (True, False)
 ] + [
     # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
-    pytest.param(_PATH_URL, False, (_LONG, _SHORT), R, id='escaped-spelling-joined-url-whole-value-run-prose'),
-    pytest.param({'url': _PATH_URL}, True, (_LONG, _SHORT), {'url': R}, id='escaped-spelling-joined-url-whole-value-run-json'),
+    pytest.param(_PATH_URL, False, (_LONG, _SHORT), 'https://h.invalid/' + R + '/password=' + R,
+                 id='escaped-spelling-joined-url-whole-value-run-prose'),
+    pytest.param({'url': _PATH_URL}, True, (_LONG, _SHORT), {'url': 'https://h.invalid/' + R + '/password=' + R + '/b'},
+                 id='escaped-spelling-joined-url-whole-value-run-json'),
     # Map keys go through the same text step, before the collision check.
     pytest.param({BS + 'u0041BCDEFGHIJ0123456 x': 'keep', 'model': 'keep'}, True, (_LONG, _SHORT),
                  {R + ' x': 'keep', 'model': 'keep'}, id='escaped-spelling-joined-map-key'),
@@ -947,3 +950,31 @@ def test_a_run_of_one_occurrence_is_not_charged(monkeypatch):
     monkeypatch.setattr(_privacy._catalog(), 'max_text', len(value))
     # The walk charges the string only: the overlap-union read of a run that holds one occurrence is not charged.
     assert _privacy.scrub(value, secrets=(_LONG, _SHORT), framed=False) == R + ' x'
+
+
+@pytest.mark.parametrize('value, framed, secrets, expected', [
+    ('password=TOPSECRET', False, ('password=',), R + R),
+    ('password=TOPSECRET', False, ('password',), R + '=' + R),
+    ('password = TOPSECRET', False, ('password =',), R + ' ' + R),
+    ('password = TOPSECRET', False, ('password',), R + ' = ' + R),
+    ('api_key_x=TOPSECRET', False, ('api_key_x=',), R + R),
+    ('api_key_ABCDEFGH=TOPSECRET', False, ('ABCDEFGH',), 'api_key_' + R + '=' + R),
+    ('cfg api_key: TOPSECRET', False, ('api_key:',), 'cfg ' + R + ' ' + R),
+    ('cfg "password"=TOPSECRET', False, ('"password"=',), 'cfg ' + R + R),
+    ('cfg "password": "TOPSECRET" end', False, ('"password":',), 'cfg ' + R + ' "' + R + '" end'),
+    ('cfg "password": "TOPSECRET" end', False, ('"password": "TOP',), 'cfg ' + R + ' end'),
+    ('cfg --password TOPSECRET end', False, ('--password',), 'cfg ' + R + ' ' + R + ' end'),
+    ('cfg api_key%3DTOPSECRET', False, ('api_key%3D',), 'cfg ' + R + R),
+    ('password=TOPSECRET', False, ('password=TOP',), R),
+    ('a=1 password=TOPSECRET', False, ('password=', 'd=TOPSEC'), 'a=1 ' + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password',), R + EQ + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password' + EQ,), R + R),
+    ('password' + EQ + 'TOPSECRET', False, ('password=',), R + R),
+    ('note ' + BS + 'u0078_password=TOPSECRET', False, ('x_password=', '_password='), 'note ' + R + R),
+    ('https://e.invalid/?q=password=TOPSECRET', True, ('password=',), 'https://e.invalid/?q=' + R + R),
+    ('api_key=SECRET1, token=SECRET2', False, ('SECRET1, token=',), 'api_key=' + R),
+    ('model_name=keepvalue', False, ('model_name=',), R + 'keepvalue'),
+])
+def test_secret_ending_at_pair_separator_never_exposes_value(value, framed, secrets, expected):
+    _check(value, '', framed, secrets, expected)
+    _check({'message': value}, '', True, secrets, {'message': expected})

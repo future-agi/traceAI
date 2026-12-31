@@ -6,7 +6,17 @@ import type { TracerProvider } from "@opentelemetry/api";
 import type { PrivacyOptions as TraceConfigOptions } from "./export-privacy";
 import { compileOutgoingPolicy, type OutgoingPolicy, type OutgoingPropagationMode } from "./outgoing-policy";
 
+export type Destination = "futureagi" | "omega";
+
 export interface Options {
+  /** Destination preset: "futureagi" (default) or "omega" (local/remote Omega OTLP/HTTP receiver; never sends FI keys). */
+  destination?: Destination;
+  /** Omega OTLP/HTTP endpoint URL (https://... or loopback http://...); defaults path to /v1/traces when omitted. */
+  omegaEndpoint?: string;
+  /** Authentication token for Omega OTLP ingest (OMEGA_OTLP_TOKEN / OMEGA_TRACE_TOKEN). */
+  omegaToken?: string;
+  /** Optional auth header name for Omega OTLP ingest (defaults to "authorization" with Bearer prefix; e.g. "x-bridge-trace-token"). */
+  omegaTokenHeader?: string;
   /** Allows FI keys in plaintext to any self-hosted base URL that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same; loopback and private hosts need no setting); outranks FI_ALLOW_INSECURE_HTTP=0; never through a proxy. */
   allowInsecureHttp?: boolean;
   /**
@@ -35,6 +45,10 @@ export interface Options {
   forwardApplicationSpans?: boolean;
 }
 export interface Config {
+  destination: Destination;
+  omegaEndpoint?: string;
+  omegaToken?: string;
+  omegaTokenHeader?: string;
   forwardApplicationSpans: boolean;
   propagateOutgoingAdapters: boolean;
   propagateOutgoing: OutgoingPropagationMode;
@@ -124,6 +138,9 @@ export function credentialsForConfig(config: Config): readonly unknown[] { retur
 // init() folds them into its single "disabled" warning. Names only, never values.
 const incompleteSources = new WeakMap<Config, readonly string[]>();
 export function incompleteCredentialSources(config: Config): readonly string[] { return incompleteSources.get(config) ?? []; }
+// Invalid destination or untrusted implicit-file Omega endpoint refusal (never falls back to Future AGI).
+const destinationProblems = new WeakMap<Config, string>();
+export function destinationProblemForConfig(config: Config): string | undefined { return destinationProblems.get(config); }
 function credentialPair(sources: { source: string; apiKey: unknown; secretKey: unknown }[]): { pair: { apiKey?: string; secretKey?: string }; incomplete: string[] } {
   const incomplete: string[] = [];
   for (const { source, apiKey, secretKey } of sources) {
@@ -191,9 +208,60 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     warnedOutgoingPolicy = true;
     try { console.warn("[traceai:auto] Invalid outgoing propagation policy; agent additions are disabled."); } catch { /* No raw values in diagnostics. */ }
   }
+  const rawDestination = options.destination ?? env.TRACEAI_DESTINATION ?? env.FI_DESTINATION ?? file.destination;
+  const normalizedDestination = typeof rawDestination === "string" ? rawDestination.trim().toLowerCase() : "";
+  let destination: Destination = "futureagi";
+  let destinationProblem: string | undefined;
+  if (normalizedDestination === "omega") {
+    destination = "omega";
+  } else if (normalizedDestination !== "" && normalizedDestination !== "futureagi") {
+    destinationProblem = "Unsupported destination; expected \"futureagi\" or \"omega\". Auto-instrumentation is disabled.";
+  }
+
+  const explicitConfigFile = Boolean(options.configFile ?? env.FI_CONFIG_FILE);
+  const pickString = (...candidates: Array<{ readonly val: unknown; readonly source: string }>): { readonly value?: string; readonly source?: string } => {
+    for (const candidate of candidates) {
+      if (typeof candidate.val === "string" && candidate.val.trim() !== "") {
+        return { value: candidate.val.trim(), source: candidate.source };
+      }
+    }
+    return {};
+  };
+  const omegaEndpointPicked = pickString(
+    { val: options.omegaEndpoint, source: "code" },
+    { val: env.OMEGA_OTLP_ENDPOINT, source: "env" },
+    { val: env.OMEGA_OTLP_TRACES_ENDPOINT, source: "env" },
+    { val: file.omega_endpoint, source: "file" }
+  );
+  const omegaTokenPicked = pickString(
+    { val: options.omegaToken, source: "code" },
+    { val: env.OMEGA_OTLP_TOKEN, source: "env" },
+    { val: env.OMEGA_TRACE_TOKEN, source: "env" },
+    { val: file.omega_token, source: "file" }
+  );
+  const omegaTokenHeaderPicked = pickString(
+    { val: options.omegaTokenHeader, source: "code" },
+    { val: env.OMEGA_OTLP_TOKEN_HEADER, source: "env" },
+    { val: file.omega_token_header, source: "file" }
+  );
+  if (
+    destination === "omega" &&
+    !destinationProblem &&
+    omegaEndpointPicked.source === "file" &&
+    !explicitConfigFile &&
+    omegaTokenPicked.value !== undefined &&
+    omegaTokenPicked.source !== "file"
+  ) {
+    destinationProblem = "Implicit futureagi.toml sets omega_endpoint while the Omega token comes from another source; refusing to redirect traces.";
+  }
+
   // Strict opt-in, separate from destination policy: "all" is not activation.
   const rawAdapters = value("propagateOutgoingAdapters", "propagate_outgoing_adapters", "TRACEAI_PROPAGATE_OUTGOING_ADAPTERS");
   const config: Config = {
+    destination,
+    ...(omegaEndpointPicked.value !== undefined ? { omegaEndpoint: omegaEndpointPicked.value } : {}),
+    ...(omegaTokenPicked.value !== undefined ? { omegaToken: omegaTokenPicked.value } : {}),
+    ...(omegaTokenHeaderPicked.value !== undefined ? { omegaTokenHeader: omegaTokenHeaderPicked.value } : {}),
     forwardApplicationSpans: flag(value("forwardApplicationSpans", "forward_app_spans", "FI_FORWARD_APP_SPANS")),
     propagateOutgoingAdapters: rawAdapters === true || rawAdapters === "true",
     propagateOutgoing: outgoing.mode,
@@ -212,8 +280,15 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     sdkDisabled: bool(env.OTEL_SDK_DISABLED, false), traceConfig,
   };
   outgoingPolicies.set(config, outgoing);
-  configCredentials.set(config, credentialSources.flatMap(source => [source.apiKey, source.secretKey]));
+  configCredentials.set(config, [
+    ...credentialSources.flatMap(source => [source.apiKey, source.secretKey]),
+    options.omegaToken,
+    env.OMEGA_OTLP_TOKEN,
+    env.OMEGA_TRACE_TOKEN,
+    file.omega_token
+  ]);
   if (incomplete.length) incompleteSources.set(config, incomplete);
+  if (destinationProblem) destinationProblems.set(config, destinationProblem);
   return config;
 }
 export function enabled(name: string, config: Config): boolean {
@@ -226,7 +301,13 @@ export function explicitlyEnabled(name: string, config: Config): boolean {
 export function maskConfig(config: Config): Record<string, unknown> {
   let baseUrl = config.baseUrl;
   try { const url = new URL(baseUrl); url.username = ""; url.password = ""; url.search = ""; url.hash = ""; baseUrl = url.toString(); } catch { baseUrl = "<invalid URL>"; }
+  let omegaEndpoint = config.omegaEndpoint;
+  if (omegaEndpoint !== undefined) {
+    try { const url = new URL(omegaEndpoint); url.username = ""; url.password = ""; url.search = ""; url.hash = ""; omegaEndpoint = url.toString(); } catch { omegaEndpoint = "<invalid URL>"; }
+  }
   const outgoing = outgoingPolicyForConfig(config);
-  return { ...config, baseUrl, apiKey: config.apiKey ? "***" : undefined, secretKey: config.secretKey ? "***" : undefined,
+  return { ...config, baseUrl, ...(omegaEndpoint !== undefined ? { omegaEndpoint } : {}),
+    apiKey: config.apiKey ? "***" : undefined, secretKey: config.secretKey ? "***" : undefined,
+    ...(config.omegaToken !== undefined ? { omegaToken: "***" } : {}),
     outgoingPropagation: { mode: outgoing.mode, valid: outgoing.valid, allowRules: outgoing.allowRules, denyRules: outgoing.denyRules } };
 }

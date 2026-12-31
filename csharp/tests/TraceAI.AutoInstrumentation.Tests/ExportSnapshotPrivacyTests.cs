@@ -343,13 +343,24 @@ public class ExportSnapshotPrivacyTests : InitIsolation
     {
         yield return new object[]
         {
-            new[] { "K7Q2X9WMapi_key", "Q7Q2X9WMmodel" },
+            new[] { "K7Q2X9WMregion", "Q7Q2X9WMmodel" },
             new KeyValuePair<string,object?>[]
             {
-                new("K7Q2X9WMapi_key=v", "first"),
+                new("K7Q2X9WMregion=v", "first"),
                 new("Q7Q2X9WMmodel=v", "second"),
             },
             "<redacted>=v",
+            WirePrivacy.Redacted,
+        };
+        yield return new object[]
+        {
+            new[] { "K7Q2X9WMapi_key", "Q7Q2X9WMtoken" },
+            new KeyValuePair<string,object?>[]
+            {
+                new("K7Q2X9WMapi_key=v", "first"),
+                new("Q7Q2X9WMtoken=v", "second"),
+            },
+            "<redacted>=<redacted>",
             WirePrivacy.Redacted,
         };
     }

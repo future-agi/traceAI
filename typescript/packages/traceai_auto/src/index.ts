@@ -14,7 +14,8 @@ function createFiRouteSpanExporter(options: Record<string, unknown>): SpanExport
   return factory(options);
 }
 import { autoModelResponsibility, autoModelWireAllowed, createAutoSpanDelivery, hasAutoSpanSink, rememberAutoSpanSink, type AutoSpanDelivery } from "@traceai/fi-core";
-import { Config, credentialsForConfig, enabled, explicitlyEnabled, incompleteCredentialSources, maskConfig, Options, resolveConfig, outgoingPolicyForConfig } from "./config";
+import { Config, credentialsForConfig, destinationProblemForConfig, enabled, explicitlyEnabled, incompleteCredentialSources, maskConfig, Options, resolveConfig, outgoingPolicyForConfig } from "./config";
+import { createOmegaOtlpSpanExporter, validateOmegaDestinationConfig } from "./omega-destination";
 import { createOutgoingPrivacy, noteOutgoingSpanStart } from "./outgoing-privacy";
 import { installOutgoingPropagation } from "./outgoing-node";
 import { enableLibraries, IntegrationStatus, inventory } from "./libraries";
@@ -38,7 +39,8 @@ export { registerSecret } from "@traceai/fi-core";
 export { runInContext as withContext, runWithSession as withSession, runWithUser as withUser,
   runWithMetadata as withMetadata, runWithTracingSuppressed as withTracingSuppressed } from "./agent-context";
 
-export type { Options } from "./config";
+export type { Destination, Options } from "./config";
+export { createOmegaOtlpSpanExporter, validateOmegaDestinationConfig, type OmegaDestinationConfig, type OmegaDestinationValidation } from "./omega-destination";
 interface AgentState {
   config: Config; statuses: IntegrationStatus[]; active: boolean; provider?: any; ownsProvider?: boolean;
   spanDelivery?: AutoSpanDelivery;
@@ -156,7 +158,7 @@ function guardedExporter(exporter: SpanExporter, agent: AgentState, options: Opt
   // Default FI constructors own S1 themselves. Unknown/supplied destinations
   // use the same boundary here. Explicit init hiding remains authoritative even
   // if a supplied FI exporter has its own, less restrictive constructor policy.
-  const privacy = options.exporter || !hasExportPrivacyBoundary(exporter) ? privacyFilter(options.traceConfig, [agent.config.apiKey, agent.config.secretKey].filter((v): v is string => !!v)) : undefined;
+  const privacy = options.exporter || !hasExportPrivacyBoundary(exporter) ? privacyFilter(options.traceConfig, [agent.config.apiKey, agent.config.secretKey, agent.config.omegaToken].filter((v): v is string => !!v)) : undefined;
   // Only with the forwarding switch do application spans reach this exporter.
   // FI_HIDE_* then also hides other AI tracers' prompt and response keys on them.
   const hiding = agent.config.forwardApplicationSpans ? forwardedHiding(options.traceConfig) : undefined;
@@ -283,8 +285,31 @@ export function init(options: Options = {}): TracerProvider | undefined {
     state = agent; (globalThis as any)[STATE_KEY] = agent;
     seedSecrets(process.env, credentialsForConfig(config));
     const fiCredentials = !!config.apiKey?.trim() && !!config.secretKey?.trim();
-    // The FI route: the Future AGI collector, or an exporter/processor given to init().
-    const route = fiCredentials || !!options.exporter || !!options.spanProcessor;
+    const destinationProblem = destinationProblemForConfig(config);
+    if (destinationProblem && !options.exporter && !options.spanProcessor && !options.provider) {
+      for (const status of agent.statuses) { status.status = "disabled"; status.reason = "Invalid destination"; }
+      agent.statuses.push({ name: "wire", status: "disabled" }, { name: "http", status: "disabled" }, { name: "outgoing-http", status: "disabled" });
+      warn("destination", destinationProblem);
+      if (config.debug) console.info(JSON.stringify(report(), null, 2));
+      return undefined;
+    }
+    const omegaPreset = config.destination === "omega" && !options.exporter && !options.spanProcessor;
+    const omegaValidation = omegaPreset
+      ? validateOmegaDestinationConfig({
+          endpoint: config.omegaEndpoint,
+          token: config.omegaToken,
+          tokenHeader: config.omegaTokenHeader
+        })
+      : undefined;
+    if (omegaValidation && !omegaValidation.ok && !options.provider) {
+      for (const status of agent.statuses) { status.status = "disabled"; status.reason = omegaValidation.code; }
+      agent.statuses.push({ name: "wire", status: "disabled" }, { name: "http", status: "disabled" }, { name: "outgoing-http", status: "disabled" });
+      warn("omega-destination", omegaValidation.message);
+      if (config.debug) console.info(JSON.stringify(report(), null, 2));
+      return undefined;
+    }
+    // The active export route: Omega preset, Future AGI collector, or an exporter/processor given to init().
+    const route = Boolean(omegaValidation?.ok) || (config.destination === "futureagi" && fiCredentials) || !!options.exporter || !!options.spanProcessor;
     // Without a route or a provider given to init(), install nothing: no provider,
     // hooks or globals. An application provider found on the API is not a destination.
     if (config.sdkDisabled || !route && !options.provider) {
@@ -303,7 +328,12 @@ export function init(options: Options = {}): TracerProvider | undefined {
         forceFlush: () => supplied.forceFlush(), shutdown: () => supplied.shutdown() };
       rememberAutoSpanSink(processor, supplied);
     }
-    else if (options.exporter || fiCredentials) {
+    else if (omegaValidation?.ok) {
+      const exporter = guardedExporter(createOmegaOtlpSpanExporter(omegaValidation.config), agent, options, failedCaptures);
+      processor = new BatchSpanProcessor(exporter);
+      agent.ownsSpanExporter = true;
+    }
+    else if (options.exporter || (config.destination === "futureagi" && fiCredentials)) {
       // The FI keys go to the resolved base URL. When a file or profile chose it, say which host, once.
       if (!options.exporter && (config.baseUrlSource === "config file" || config.baseUrlSource === "profile")) {
         // The host the exporter dials, resolved by the exporter's own rule (a base URL it cannot read falls back to the environment's route).
@@ -396,7 +426,7 @@ export function init(options: Options = {}): TracerProvider | undefined {
     const tracer = agent.provider.getTracer("@traceai/auto", VERSION);
     // Wire spans always pass their request's parent context explicitly.
     const wireTracer = new FITracer({ tracer: FITracer.autoProvider(agent.provider).getTracer("@traceai/auto", VERSION), traceConfig: options.traceConfig });
-    const admissionPrivacy = privacyFilter(options.traceConfig, [config.apiKey, config.secretKey].filter((v): v is string => !!v));
+    const admissionPrivacy = privacyFilter(options.traceConfig, [config.apiKey, config.secretKey, config.omegaToken].filter((v): v is string => !!v));
     const wirePipeline = (tracer as any)._spanProcessor;
     const wireDestinationReady = () => hasAutoSpanSink(wirePipeline, agent.processorIsObserver ? [processor] : []);
     const emit = (result: SpanResult, parent: Context, start: number, end: number) => {
@@ -474,7 +504,7 @@ export function init(options: Options = {}): TracerProvider | undefined {
       // A captured AI request marks its trace, so its SERVER span may pass the gate.
       // On the AI-only route the wire layer yields only to model spans the agent made:
       // an application's own model span never reaches Future AGI.
-      agent.fetch = patchFetch(config.wireMaxBodyBytes, emit, [config.apiKey, config.secretKey].filter((v): v is string => !!v),
+      agent.fetch = patchFetch(config.wireMaxBodyBytes, emit, [config.apiKey, config.secretKey, config.omegaToken].filter((v): v is string => !!v),
         gate ? parent => gate.note(trace.getSpanContext(parent)?.traceId) : undefined, route && !forwarding);
       agent.statuses.push({ name: "wire", status: "instrumented" });
     } else agent.statuses.push({ name: "wire", status: "disabled" });

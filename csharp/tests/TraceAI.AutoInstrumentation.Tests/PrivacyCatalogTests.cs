@@ -179,8 +179,8 @@ public class PrivacyCatalogTests : InitIsolation
         yield return ("pair-protect-2","note YXXBDC1api_key: TAILV43 tail","note "+Mask+" "+Mask,new[] { "api_key:","YXXBDC1ap" });
         yield return ("raw-escaped","ABCDEFGHIJKLMNO"+Bs+"u0050QRST z",Mask+" z",new[] { "ABCDEFGHIJ","HIJKLMNO","MNOPQRST" });
         yield return ("control-raw-touching","ABCDEFGHIJK0123456 x",Mask+Mask+" x",new[] { JoinedLong,"K0123456" });
-        // Fail closed: a run that meets a URL token rewritten without a position record (a path pair) takes the whole token.
-        yield return ("url-path-run","see "+PathUrl+" next","see "+Mask,new[] { JoinedLong,JoinedShort });
+        // Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
+        yield return ("url-path-run","see "+PathUrl+" next","see https://h.invalid/"+Mask+"/password="+Mask,new[] { JoinedLong,JoinedShort });
     }
     public static IEnumerable<object[]> JoinedRows()
     {
@@ -213,11 +213,11 @@ public class PrivacyCatalogTests : InitIsolation
         string[] secrets=[JoinedLong,JoinedShort];
         // escaped-spelling-joined-url-whole-value-run-prose: the URL is the whole text, one URL token in prose.
         string prose=ExportProse(PathUrl,secrets);
-        Assert.Equal(Mask,prose);
+        Assert.Equal("https://h.invalid/"+Mask+"/password="+Mask,prose);
         Assert.Equal(prose,ExportProse(prose,secrets));
         // escaped-spelling-joined-url-whole-value-run-json: a whole URL value at a framed site.
         string json=ExportJson(new JsonObject { ["url"]=PathUrl },secrets);
-        Assert.True(JsonNode.DeepEquals(new JsonObject { ["url"]=Mask },JsonNode.Parse(json)),json);
+        Assert.True(JsonNode.DeepEquals(new JsonObject { ["url"]="https://h.invalid/"+Mask+"/password="+Mask+"/b" },JsonNode.Parse(json)),json);
         Assert.Equal(json,ExportJson(JsonNode.Parse(json)!,secrets));
     }
     [Theory]
@@ -241,6 +241,24 @@ public class PrivacyCatalogTests : InitIsolation
         string twice=ExportProse(once,secrets);
         Assert.Equal(Mask+"key="+Mask,twice);
         Assert.Equal(twice,ExportProse(twice,secrets));
+    }
+    [Theory]
+    [InlineData("password=TOPSECRET",new[]{"password="},Mask+Mask)]
+    [InlineData("password=TOPSECRET",new[]{"password"},Mask+"="+Mask)]
+    [InlineData("password = TOPSECRET",new[]{"password ="},Mask+" "+Mask)]
+    [InlineData("api_key_ABCDEFGH=TOPSECRET",new[]{"ABCDEFGH"},"api_key_"+Mask+"="+Mask)]
+    [InlineData("cfg \"password\"=TOPSECRET",new[]{"\"password\"="},"cfg "+Mask+Mask)]
+    [InlineData("cfg api_key%3DTOPSECRET",new[]{"api_key%3D"},"cfg "+Mask+Mask)]
+    [InlineData("password=TOPSECRET",new[]{"password=TOP"},Mask)]
+    [InlineData("a=1 password=TOPSECRET",new[]{"password=","d=TOPSEC"},"a=1 "+Mask)]
+    [InlineData(@"password\u003dTOPSECRET",new[]{"password"},Mask+@"\u003d"+Mask)]
+    [InlineData(@"password\u003dTOPSECRET",new[]{@"password\u003d"},Mask+Mask)]
+    [InlineData("model_name=keepvalue",new[]{"model_name="},Mask+"keepvalue")]
+    public void SecretEndingAtPairSeparatorNeverExposesValue(string input,string[] secrets,string expected)
+    {
+        string once=ExportProse(input,secrets);
+        Assert.Equal(expected,once);
+        Assert.Equal(once,ExportProse(once,secrets));
     }
     [Fact]
     public void OverlapUnionIsChargedOnceWhenARunHoldsTwoOccurrences()

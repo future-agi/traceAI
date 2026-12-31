@@ -1313,6 +1313,84 @@ func (p *pairScan) scanSweep(document, pieces bool, pending []sourceEdit, valueE
 	}
 }
 
+// sweepPairsEdits collects the escaped-separator sweep edits on s (non-document, no decoded-piece markers).
+func sweepPairsEdits(s string) []sourceEdit {
+	if !strings.Contains(s, escapedSeparator) {
+		return nil
+	}
+	p := newPairScan(s, nil)
+	var sweep []sourceEdit
+	p.scanSweep(false, false, nil, p.sweepValueEnd, func(e sourceEdit) { sweep = append(sweep, e) })
+	return sweep
+}
+
+// pairNameEnd returns the byte offset of the end of the pair's name (the start of its pre-separator gap)
+// for a pair value starting at valStartByte in s.
+func pairNameEnd(s string, valStartByte int, escaped bool) int {
+	p := newPairScan(s, nil)
+	t := p.t
+	// Convert byte offset to rune offset via binary search on p.bytes.
+	pos := sort.Search(len(p.bytes), func(k int) bool { return p.bytes[k] >= valStartByte })
+	if pos > len(t) {
+		pos = len(t)
+	}
+	if escaped {
+		startPos := pos
+		for pos > 0 && startPos-pos < 8 && t[pos-1] == ' ' {
+			pos--
+		}
+		if pos >= 6 && t[pos-6] == '\\' && t[pos-5] == 'u' && t[pos-4] == '0' && t[pos-3] == '0' && t[pos-2] == '3' &&
+			(t[pos-1] == 'd' || t[pos-1] == 'D' || t[pos-1] == 'a' || t[pos-1] == 'A') {
+			pos -= 5
+			for pos > 0 && t[pos-1] == '\\' {
+				pos--
+			}
+			return p.bytes[gapStart(t, pos, 0)]
+		}
+		return p.bytes[pos]
+	}
+	for pos > 0 {
+		if pySpace(t[pos-1]) {
+			pos--
+			continue
+		}
+		w := encodedSpaceWidth(t, pos, 0)
+		if w == 0 {
+			break
+		}
+		pos -= w
+	}
+	if pos > 0 && (t[pos-1] == '=' || t[pos-1] == ':') {
+		return p.bytes[gapStart(t, pos-1, 0)]
+	}
+	if pos >= 3 && encodedEquals(t, pos-3) {
+		return p.bytes[gapStart(t, pos-3, 0)]
+	}
+	return p.bytes[pos]
+}
+
+// separatorTouchedPairs keeps pre-secret pair edits whose separator (or pre-separator gap / value) is ended at or crossed by a secret edit.
+func separatorTouchedPairs(s string, pairEdits []sourceEdit, secretSpans [][2]int, escaped bool) []sourceEdit {
+	if len(pairEdits) == 0 || len(secretSpans) == 0 {
+		return nil
+	}
+	var kept []sourceEdit
+	j, count := 0, len(secretSpans)
+	for _, e := range pairEdits {
+		if e.start >= e.end {
+			continue
+		}
+		nameEnd := pairNameEnd(s, e.start, escaped)
+		for j < count && secretSpans[j][1] < nameEnd {
+			j++
+		}
+		if j < count && secretSpans[j][0] < e.end {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
 // basePairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the
 // spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts inside one is left as the
 // catalog wrote it. An omission span shields nothing.

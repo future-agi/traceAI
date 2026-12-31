@@ -508,6 +508,58 @@ final class CredentialPairs {
         pass.run();
     }
 
+    /** Collect the sweep's writes as a list of source edits, in order. */
+    static java.util.List<EscapedSpellings.Edit> sweepEditsList(String text) {
+        java.util.List<EscapedSpellings.Edit> record = new java.util.ArrayList<>();
+        if (!enabled || text == null || text.indexOf('\\') < 0) return record;
+        Pass pass = new Pass(text, null, null, true, false);
+        pass.record = record;
+        pass.run();
+        return record;
+    }
+
+    /** The end of the pair's name (start of pre-separator gap) for a pair value starting at {@code valStart}. */
+    static int pairNameEnd(String text, int valStart, boolean escaped) {
+        int pos = valStart;
+        if (escaped) {
+            while (pos > 0 && valStart - pos < 8 && text.charAt(pos - 1) == ' ') pos--;
+            if (pos >= 6 && text.charAt(pos - 6) == '\\' && text.charAt(pos - 5) == 'u'
+                    && text.charAt(pos - 4) == '0' && text.charAt(pos - 3) == '0' && text.charAt(pos - 2) == '3') {
+                char last = text.charAt(pos - 1);
+                if (last == 'd' || last == 'D' || last == 'a' || last == 'A') {
+                    pos -= 5;
+                    while (pos > 0 && text.charAt(pos - 1) == '\\') pos--;
+                    return gapStart(text, pos, 0);
+                }
+            }
+            return pos;
+        }
+        while (pos > 0) {
+            if (pySpace(text.charAt(pos - 1))) { pos--; continue; }
+            int w = encodedSpaceWidth(text, pos, 0);
+            if (w == 0) break;
+            pos -= w;
+        }
+        if (pos > 0 && (text.charAt(pos - 1) == '=' || text.charAt(pos - 1) == ':')) return gapStart(text, pos - 1, 0);
+        if (pos >= 3 && text.charAt(pos - 3) == '%' && encodedEquals(text, pos - 2)) return gapStart(text, pos - 3, 0);
+        return pos;
+    }
+
+    /** Keep pre-secret pair edits whose separator (or pre-separator gap / value) is ended at or crossed by a secret span. */
+    static java.util.List<EscapedSpellings.Edit> separatorTouchedPairs(
+            String text, java.util.List<EscapedSpellings.Edit> pairEdits, java.util.List<int[]> secretSpans, boolean escaped) {
+        java.util.List<EscapedSpellings.Edit> kept = new java.util.ArrayList<>();
+        if (pairEdits == null || pairEdits.isEmpty() || secretSpans == null || secretSpans.isEmpty()) return kept;
+        int j = 0, count = secretSpans.size();
+        for (EscapedSpellings.Edit edit : pairEdits) {
+            if (edit.start() >= edit.end()) continue;
+            int nameEnd = pairNameEnd(text, edit.start(), escaped);
+            while (j < count && secretSpans.get(j)[1] < nameEnd) j++;
+            if (j < count && secretSpans.get(j)[0] < edit.end()) kept.add(edit);
+        }
+        return kept;
+    }
+
     /** The omission marker the sweep never writes over: "&lt;omitted", with no colon, so a bare "&lt;omitted&gt;" counts too. */
     private static final String OMITTED_MARK = "<omitted";
 

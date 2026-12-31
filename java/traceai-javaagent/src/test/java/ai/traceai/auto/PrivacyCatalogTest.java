@@ -122,8 +122,8 @@ class PrivacyCatalogTest {
             new Joined("pair-protect-2", "note YXXBDC1api_key: TAILV43 tail", "note " + R + " " + R, List.of("api_key:", "YXXBDC1ap")),
             new Joined("raw-escaped", "ABCDEFGHIJKLMNO" + bs + "u0050QRST z", R + " z", List.of("ABCDEFGHIJ", "HIJKLMNO", "MNOPQRST")),
             new Joined("control-raw-touching", "ABCDEFGHIJK0123456 x", R + R + " x", List.of(longSecret, "K0123456")),
-            // Fail closed: a run that meets a URL token whose rewrite is not recorded by position (a path pair) takes the whole token.
-            new Joined("url-path-run", "see " + pathUrl + " next", "see " + R, List.of(longSecret, shortSecret)))) {
+            // Exact-run mapping: URL path-pair rewrites record source positions, so only the secret run is redacted.
+            new Joined("url-path-run", "see " + pathUrl + " next", "see https://h.invalid/" + R + "/password=" + R, List.of(longSecret, shortSecret)))) {
             String name = "escaped-spelling-joined-" + row.label;
             tests.add(DynamicTest.dynamicTest(name + "-prose", () -> checkJoined(row.secrets, row.input, row.expected, false)));
             tests.add(DynamicTest.dynamicTest(name + "-json", () -> checkJoined(row.secrets, Map.of("message", row.input),
@@ -135,9 +135,9 @@ class PrivacyCatalogTest {
             Map.of("ABCDEFGHIJ0123456 x", "keep", "model", "keep"), Map.of(R + " x", "keep", "model", "keep"), true)));
         // The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site.
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-prose", () -> checkJoined(List.of(longSecret, shortSecret),
-            pathUrl, R, false)));
+            pathUrl, "https://h.invalid/" + R + "/password=" + R, false)));
         tests.add(DynamicTest.dynamicTest("escaped-spelling-joined-url-whole-value-run-json", () -> checkJoined(List.of(longSecret, shortSecret),
-            Map.of("url", pathUrl), Map.of("url", R), true)));
+            Map.of("url", pathUrl), Map.of("url", "https://h.invalid/" + R + "/password=" + R + "/b"), true)));
         return tests;
     }
 
@@ -172,6 +172,33 @@ class PrivacyCatalogTest {
         Object twice = export(secrets, once, false);
         assertEquals(R + "key=" + R, twice);
         assertEquals(twice, export(secrets, twice, false));
+    }
+
+    @Test void secretEndingAtPairSeparatorNeverExposesValue() {
+        String eq = "\\u003d";
+        Object[][] cases = {
+            {List.of("password="), "password=TOPSECRET", R + R, false},
+            {List.of("password"), "password=TOPSECRET", R + "=" + R, false},
+            {List.of("password ="), "password = TOPSECRET", R + " " + R, false},
+            {List.of("ABCDEFGH"), "api_key_ABCDEFGH=TOPSECRET", "api_key_" + R + "=" + R, false},
+            {List.of("\"password\"="), "cfg \"password\"=TOPSECRET", "cfg " + R + R, false},
+            {List.of("api_key%3D"), "cfg api_key%3DTOPSECRET", "cfg " + R + R, false},
+            {List.of("password=TOP"), "password=TOPSECRET", R, false},
+            {List.of("password=", "d=TOPSEC"), "a=1 password=TOPSECRET", "a=1 " + R, false},
+            {List.of("password"), "password" + eq + "TOPSECRET", R + eq + R, false},
+            {List.of("password" + eq), "password" + eq + "TOPSECRET", R + R, false},
+            {List.of("password="), "https://e.invalid/?q=password=TOPSECRET", "https://e.invalid/?q=" + R + R, true},
+            {List.of("model_name="), "model_name=keepvalue", R + "keepvalue", false},
+        };
+        for (Object[] tc : cases) {
+            @SuppressWarnings("unchecked")
+            List<String> secrets = (List<String>) tc[0];
+            String input = (String) tc[1], expected = (String) tc[2];
+            boolean framed = (Boolean) tc[3];
+            Object once = export(secrets, input, framed);
+            assertEquals(expected, once, input);
+            assertEquals(expected, export(secrets, once, framed), input);
+        }
     }
 
     @Test void shortEscapesAreExactAndMalformedEscapesAreNotSecretCharacters() {

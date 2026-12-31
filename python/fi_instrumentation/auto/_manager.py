@@ -1169,8 +1169,13 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
         # Not an SDK provider, so there is no processor chain to join: trace with it as given.
         return supplied, False
     selected = kwargs.get("span_exporter")
-    if selected is None and settings.has_credentials:
-        selected = _exporter(settings, kwargs)
+    if selected is None:
+        if settings.destination == "omega":
+            if settings.has_omega_destination:
+                from fi_instrumentation.auto._omega import create_omega_exporter
+                selected = create_omega_exporter(settings, kwargs)
+        elif settings.has_credentials:
+            selected = _exporter(settings, kwargs)
     if isinstance(existing, SdkTracerProvider) and (supplied is not None or kwargs.get("set_global_tracer_provider", True)):
         # The application configured OpenTelemetry: keep its sampler and exporters, and add
         # one Future AGI route next to them.
@@ -1312,6 +1317,10 @@ def _once(function: Any) -> Any:
 @_once
 def init(
     *,
+    destination: Optional[str] = None,
+    omega_endpoint: Optional[str] = None,
+    omega_token: Optional[str] = None,
+    omega_token_header: Optional[str] = None,
     project_name: Optional[str] = None,
     project_type: Optional[str] = None,
     project_version_name: Optional[str] = None,
@@ -1329,23 +1338,26 @@ def init(
     lazy: bool = True,
     **register_kwargs: Any,
 ) -> Any:
-    """Trace everything in one line: set up export to Future AGI and enable every installed integration.
+    """Trace everything in one line: set up export to Future AGI (or Omega) and enable every installed integration.
 
-    ``fi_instrumentation.init()`` reads ``FI_API_KEY``/``FI_SECRET_KEY`` and the rest of its
-    settings once, from arguments, then the environment, then ``futureagi.toml``. It defaults to
-    an ``observe`` project, enables every installed traceAI integration when its library is first
-    imported, leaves the application's signal handlers alone, and flushes spans at exit. Other
-    keyword arguments are passed to ``register()``. Only the first call in a process configures
-    anything; later calls return the same provider.
+    ``fi_instrumentation.init()`` reads ``FI_API_KEY``/``FI_SECRET_KEY`` (or ``OMEGA_OTLP_ENDPOINT``/
+    ``OMEGA_OTLP_TOKEN`` when ``destination="omega"``) and the rest of its settings once, from
+    arguments, then the environment, then ``futureagi.toml``. It defaults to an ``observe`` project,
+    enables every installed traceAI integration when its library is first imported, leaves the
+    application's signal handlers alone, and flushes spans at exit. Other keyword arguments are passed
+    to ``register()``. Only the first call in a process configures anything; later calls return the
+    same provider.
 
     Returns the tracer provider, or None when tracing is off (``OTEL_SDK_DISABLED=true``, or
-    no keys and no ``span_exporter``/``tracer_provider``).
+    no destination credentials and no ``span_exporter``/``tracer_provider``).
 
     Raises:
         ConfigError: an argument, variable or config-file value is invalid.
     """
     global _warned_credentials, _exit_hook_registered
     overrides = {
+        "destination": destination, "omega_endpoint": omega_endpoint,
+        "omega_token": omega_token, "omega_token_header": omega_token_header,
         "project_name": project_name, "project_type": project_type, "api_key": api_key,
         "secret_key": secret_key, "base_url": base_url, "traces_url": traces_url, "sample_rate": sample_rate, "debug": debug,
         "project_version_name": project_version_name,
@@ -1357,17 +1369,24 @@ def init(
         logger.info("traceAI: OTEL_SDK_DISABLED is set; tracing is off")
         _state.initialized = True
         return None
-    if tracer_provider is None and not settings.has_credentials and "span_exporter" not in register_kwargs:
+    has_active_route = settings.has_omega_destination if settings.destination == "omega" else settings.has_credentials
+    if tracer_provider is None and not has_active_route and "span_exporter" not in register_kwargs:
         if not _warned_credentials:
             _warned_credentials = True
             # An incomplete pair, or a config file that turned export off, was already reported
             # with its reason: warn once in all.
-            if not settings.incomplete_key_pair and not settings.export_off:
+            if settings.destination == "omega":
+                if not settings.export_off:
+                    logger.warning("traceAI: OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN are required when destination='omega'; tracing is off")
+            elif not settings.incomplete_key_pair and not settings.export_off:
                 logger.warning("traceAI: FI_API_KEY and FI_SECRET_KEY are not set; tracing is off")
         _state.initialized = True
         return None
-    # Before any span can reach Future AGI: its keys and credential-named environment values.
-    _privacy.seed_known_secrets(settings.api_key, settings.secret_key)
+    if settings.destination == "omega" and settings.has_omega_destination and "span_exporter" not in register_kwargs:
+        from fi_instrumentation.auto._omega import validate_omega_settings
+        validate_omega_settings(settings)
+    # Before any span can reach the destination: its keys/tokens and credential-named environment values.
+    _privacy.seed_known_secrets(settings.api_key, settings.secret_key, settings.omega_token)
     provider, owned = _build_provider(settings, register_kwargs, tracer_provider)
     _state.owned_provider = owned
     _state.initialized = True
@@ -1377,7 +1396,10 @@ def init(
     if hasattr(provider, "force_flush"):
         _flush_on_sigterm(provider)
     auto_instrument(tracer_provider=provider, config=settings.trace_config, settings=settings, lazy=lazy)
-    if settings.has_credentials and "span_exporter" not in register_kwargs:
+    if settings.destination == "omega" and settings.has_omega_destination and "span_exporter" not in register_kwargs:
+        from fi_instrumentation.auto._omega import validate_omega_endpoint
+        logger.info("traceAI: trace export endpoint: %s", validate_omega_endpoint(settings.omega_endpoint or ""))
+    elif settings.destination == "futureagi" and settings.has_credentials and "span_exporter" not in register_kwargs:
         from fi_instrumentation.otel import _normalized_endpoint as _norm_ep
         _, _resolved_ep = _norm_ep((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
         logger.info("traceAI: trace export endpoint: %s", _resolved_ep)

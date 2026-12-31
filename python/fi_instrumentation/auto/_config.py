@@ -23,7 +23,8 @@ from fi_instrumentation._configuration import (  # noqa: F401  (re-exported)
 logger = logging.getLogger("fi_instrumentation.auto")
 
 _SECRET_KEYS = ("api_key", "secret_key")
-_SETTINGS = ("api_key", "secret_key", "base_url", "traces_url", "project_name", "project_type", "project_version_name",
+_SETTINGS = ("destination", "api_key", "secret_key", "base_url", "traces_url", "omega_endpoint",
+             "omega_token", "omega_token_header", "project_name", "project_type", "project_version_name",
              "instrumentations", "disabled_instrumentations", "sample_rate", "debug", "config_file")
 
 
@@ -55,10 +56,14 @@ def _privacy_keys(trace_config: Any) -> List[str]:
 
 @dataclass
 class AutoConfig:
+    destination: str = "futureagi"
     api_key: Optional[str] = None
     secret_key: Optional[str] = None
     base_url: Optional[str] = None
     traces_url: Optional[str] = None
+    omega_endpoint: Optional[str] = None
+    omega_token: Optional[str] = None
+    omega_token_header: Optional[str] = None
     project_name: Optional[str] = None
     project_type: str = "observe"
     project_version_name: Optional[str] = None
@@ -93,6 +98,11 @@ class AutoConfig:
         """Both keys are set, and nothing turned export to Future AGI off."""
         return bool(self.api_key and self.secret_key) and not self.export_off
 
+    @property
+    def has_omega_destination(self) -> bool:
+        """Omega destination is selected with both endpoint and token, and export is not turned off."""
+        return self.destination == "omega" and bool(self.omega_endpoint and self.omega_token) and not self.export_off
+
     def is_selected(self, name: str, default: bool = True) -> bool:
         name = name.lower()
         if self.sdk_disabled or name in self.disabled_instrumentations:
@@ -109,10 +119,19 @@ class AutoConfig:
         out: Dict[str, Any] = {}
         for key in _SETTINGS:
             value = getattr(self, key)
-            if key == "secret_key" and value:
+            if key in ("secret_key", "omega_token") and value:
                 value = "set"
             elif key in _SECRET_KEYS and value:
                 value = value[:4] + "…" if len(value) > 8 else "…"
+            elif key == "omega_endpoint" and value:
+                from urllib.parse import urlsplit, urlunsplit
+                parsed = urlsplit(str(value))
+                if parsed.scheme and parsed.hostname:
+                    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+                    netloc = f"{host}:{parsed.port}" if parsed.port else host
+                    value = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+                else:
+                    value = "<invalid URL>"
             out[key] = {"value": value, "source": self.sources.get(key, "default")}
         for key in _privacy_keys(self.trace_config):
             out[key] = {"value": getattr(self.trace_config, key), "source": self.sources.get(key, "default")}
@@ -199,6 +218,14 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
         shadowed.update(_SECRET_KEYS)
     if environ.get("FI_AUTO_DEBUG"):
         shadowed.add("debug")
+    if environ.get("TRACEAI_DESTINATION") or environ.get("FI_DESTINATION"):
+        shadowed.add("destination")
+    if environ.get("OMEGA_OTLP_ENDPOINT") or environ.get("OMEGA_OTLP_TRACES_ENDPOINT"):
+        shadowed.add("omega_endpoint")
+    if environ.get("OMEGA_OTLP_TOKEN") or environ.get("OMEGA_TRACE_TOKEN"):
+        shadowed.add("omega_token")
+    if environ.get("OMEGA_OTLP_TOKEN_HEADER"):
+        shadowed.add("omega_token_header")
     path, file_values = load_config_file(config_file, environ, shadowed)
     config = AutoConfig(config_file=str(path) if path else None)
     if pair is None:
@@ -220,7 +247,42 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
             return file_values[key], f"file {path}"
         return None, "default"
 
+    def pick_env(key: str, *env_vars: str) -> Tuple[Any, str]:
+        if key in overrides:
+            return overrides[key], "argument"
+        for var in env_vars:
+            if environ.get(var) not in (None, ""):
+                return environ[var], f"env {var}"
+        if key in file_values:
+            return file_values[key], f"file {path}"
+        return None, "default"
+
     _, named = config_path(config_file, environ)
+    dest_val, dest_src = pick_env("destination", "TRACEAI_DESTINATION", "FI_DESTINATION")
+    if dest_val is not None:
+        dest_text = str(dest_val).strip().lower()
+        if dest_text not in ("futureagi", "omega"):
+            raise ConfigError(f"destination must be futureagi or omega ({dest_src})")
+        config.destination, config.sources["destination"] = dest_text, dest_src
+    omega_token_val, omega_token_src = pick_env("omega_token", "OMEGA_OTLP_TOKEN", "OMEGA_TRACE_TOKEN")
+    if omega_token_val is not None and str(omega_token_val).strip():
+        config.omega_token = str(omega_token_val).strip()
+        config.sources["omega_token"] = omega_token_src
+    omega_ep_val, omega_ep_src = pick_env("omega_endpoint", "OMEGA_OTLP_ENDPOINT", "OMEGA_OTLP_TRACES_ENDPOINT")
+    if omega_ep_val is not None and str(omega_ep_val).strip():
+        if (omega_ep_src == f"file {path}" and not named
+                and config.omega_token is not None and omega_token_src != omega_ep_src):
+            config.export_off = (
+                f"{path} sets omega_endpoint, but the Omega token does not come from that file, so traces "
+                "are sent nowhere. Set OMEGA_OTLP_ENDPOINT or name the file with FI_CONFIG_FILE.")
+            logger.warning("traceAI: export to Omega is off: %s", config.export_off)
+        else:
+            config.omega_endpoint = str(omega_ep_val).strip()
+            config.sources["omega_endpoint"] = omega_ep_src
+    omega_hdr_val, omega_hdr_src = pick_env("omega_token_header", "OMEGA_OTLP_TOKEN_HEADER")
+    if omega_hdr_val is not None and str(omega_hdr_val).strip():
+        config.omega_token_header = str(omega_hdr_val).strip()
+        config.sources["omega_token_header"] = omega_hdr_src
     for key in ("base_url", "traces_url", "project_name", "project_version_name"):
         value, source = pick(key)
         if (key in ("base_url", "traces_url") and source == f"file {path}" and not named

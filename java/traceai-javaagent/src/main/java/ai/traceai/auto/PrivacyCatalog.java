@@ -456,8 +456,110 @@ final class PrivacyCatalog {
     static final class Framed {
         final StringBuilder text = new StringBuilder();
         List<int[]> spans = new ArrayList<>();
-        void keep(CharSequence part) { text.append(part); }
-        void put(String part, boolean omission) { spans.add(new int[] {text.length(), text.length() + part.length(), omission ? 1 : 0}); text.append(part); }
+        int srcPos = 0;
+        final List<EscapedSpellings.Edit> edits = new ArrayList<>();
+        void keep(CharSequence part) { text.append(part); srcPos += part.length(); }
+        void put(String part, boolean omission) { putSpan(part, omission, 0); }
+        void putSpan(String part, boolean omission, int srcLen) {
+            spans.add(new int[] {text.length(), text.length() + part.length(), omission ? 1 : 0});
+            edits.add(new EscapedSpellings.Edit(srcPos, srcPos + srcLen, part));
+            text.append(part);
+            srcPos += srcLen;
+        }
+    }
+
+    private record DecodedPositions(String decoded, int[] starts, int[] ends) {}
+
+    private static DecodedPositions unquotePlusPositions(String raw) {
+        StringBuilder out = new StringBuilder(raw.length());
+        int[] starts = new int[raw.length()], ends = new int[raw.length()];
+        int count = 0;
+        byte[] buf = new byte[raw.length()];
+        int[] bStarts = new int[raw.length()], bEnds = new int[raw.length()];
+        int bLen = 0;
+        for (int i = 0; i < raw.length(); ) {
+            char c = raw.charAt(i);
+            if (c == '+') {
+                buf[bLen] = ' '; bStarts[bLen] = i; bEnds[bLen] = i + 1; bLen++; i++;
+                continue;
+            }
+            if (c == '%' && i + 2 < raw.length()) {
+                int hi = Character.digit(raw.charAt(i + 1), 16), lo = Character.digit(raw.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    buf[bLen] = (byte)((hi << 4) | lo); bStarts[bLen] = i; bEnds[bLen] = i + 3; bLen++; i += 3;
+                    continue;
+                }
+            }
+            if (bLen > 0) {
+                count = flushUtf8(buf, bStarts, bEnds, bLen, out, starts, ends, count);
+                bLen = 0;
+            }
+            out.append(c); starts[count] = i; ends[count] = i + 1; count++; i++;
+        }
+        if (bLen > 0) count = flushUtf8(buf, bStarts, bEnds, bLen, out, starts, ends, count);
+        return new DecodedPositions(out.toString(), Arrays.copyOf(starts, count), Arrays.copyOf(ends, count));
+    }
+
+    private static int flushUtf8(byte[] buf, int[] bStarts, int[] bEnds, int bLen, StringBuilder out, int[] starts, int[] ends, int count) {
+        for (int i = 0; i < bLen; ) {
+            int b0 = buf[i] & 0xFF, size = 1;
+            if (b0 < 0x80) size = 1;
+            else if (b0 >= 0xC2 && b0 <= 0xDF && i + 1 < bLen && (buf[i + 1] & 0xC0) == 0x80) size = 2;
+            else if (b0 >= 0xE0 && b0 <= 0xEF && i + 2 < bLen && (buf[i + 1] & 0xC0) == 0x80 && (buf[i + 2] & 0xC0) == 0x80) {
+                int cp = ((b0 & 0x0F) << 12) | ((buf[i + 1] & 0x3F) << 6) | (buf[i + 2] & 0x3F);
+                size = (cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF)) ? 3 : 1;
+            } else if (b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < bLen && (buf[i + 1] & 0xC0) == 0x80 && (buf[i + 2] & 0xC0) == 0x80 && (buf[i + 3] & 0xC0) == 0x80) {
+                int cp = ((b0 & 0x07) << 18) | ((buf[i + 1] & 0x3F) << 12) | ((buf[i + 2] & 0x3F) << 6) | (buf[i + 3] & 0x3F);
+                size = (cp >= 0x10000 && cp <= 0x10FFFF) ? 4 : 1;
+            }
+            String s = new String(buf, i, size, java.nio.charset.StandardCharsets.UTF_8);
+            int rs = bStarts[i], re = bEnds[i + size - 1];
+            for (int k = 0; k < s.length(); k++) { out.append(s.charAt(k)); starts[count] = rs; ends[count] = re; count++; }
+            i += size;
+        }
+        return count;
+    }
+
+    private void regionDecoded(Framed out, String rawValue) {
+        DecodedPositions dp = unquotePlusPositions(rawValue);
+        String text = dp.decoded();
+        List<Object[]> data = new ArrayList<>();
+        int length = text.length();
+        for (int position = 0; position <= length; ) {
+            int start = nextDataStart(text, position);
+            if (start < 0) break;
+            int end = dataUriEnd(text, start, dataMatchEnd(text, start));
+            String repl = dataUri(text.substring(start, end));
+            if (repl != null) data.add(new Object[] {start, end, repl});
+            position = end > start ? end : start + 1;
+        }
+        int base = out.srcPos, position = 0, d = 0;
+        while (position < length) {
+            while (d < data.size() && (int)data.get(d)[1] <= position) d++;
+            if (d < data.size() && (int)data.get(d)[0] <= position) {
+                int end = (int)data.get(d)[1];
+                int rStart = base + dp.starts()[position], rEnd = base + dp.ends()[end - 1];
+                String repl = (String)data.get(d)[2];
+                out.spans.add(new int[] {out.text.length(), out.text.length() + repl.length(), 1});
+                out.edits.add(new EscapedSpellings.Edit(rStart, rEnd, repl));
+                out.text.append(repl);
+                position = end;
+            } else {
+                int end = d < data.size() ? (int)data.get(d)[0] : length;
+                out.text.append(text, position, end);
+                for (int j = position; j < end; ) {
+                    int step = (j + 1 < end && Character.isHighSurrogate(text.charAt(j)) && Character.isLowSurrogate(text.charAt(j + 1))) ? 2 : 1;
+                    int rs = dp.starts()[j], re = dp.ends()[j + step - 1];
+                    String piece = text.substring(j, j + step);
+                    if (!rawValue.substring(rs, re).equals(piece)) {
+                        out.edits.add(new EscapedSpellings.Edit(base + rs, base + re, piece));
+                    }
+                    j += step;
+                }
+                position = end;
+            }
+        }
+        out.srcPos = base + rawValue.length();
     }
 
     /** Writes a part of a URL to {@code out}: each run {start, end} (sorted, disjoint; an empty run inserts the placeholder) becomes the
@@ -485,11 +587,23 @@ final class PrivacyCatalog {
             while (d < data.size() && (int)data.get(d)[1] <= position) d++;
             if (position >= length) break;
             if (r < runs.size() && runs.get(r)[0] <= position) {
-                if (!("run" + r).equals(last)) { out.put(replacement, false); last = "run" + r; }
+                int spanLen = runs.get(r)[1] - position;
+                if (!("run" + r).equals(last)) { out.putSpan(replacement, false, spanLen); last = "run" + r; }
+                else {
+                    EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
+                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
+                    out.srcPos += spanLen;
+                }
                 position = runs.get(r)[1];
             } else if (d < data.size() && (int)data.get(d)[0] <= position) {
                 int end = r < runs.size() ? Math.min((int)data.get(d)[1], runs.get(r)[0]) : (int)data.get(d)[1];
-                if (!("data" + d).equals(last)) { out.put((String)data.get(d)[2], true); last = "data" + d; }
+                int spanLen = end - position;
+                if (!("data" + d).equals(last)) { out.putSpan((String)data.get(d)[2], true, spanLen); last = "data" + d; }
+                else {
+                    EscapedSpellings.Edit prev = out.edits.get(out.edits.size() - 1);
+                    out.edits.set(out.edits.size() - 1, new EscapedSpellings.Edit(prev.start(), prev.end() + spanLen, prev.write()));
+                    out.srcPos += spanLen;
+                }
                 position = end;
             } else {
                 int end = length;
@@ -667,8 +781,9 @@ final class PrivacyCatalog {
         String base = question < 0 ? target : target.substring(0, question), query = question < 0 ? "" : target.substring(question + 1);
         int userinfo = userinfoEnd(base);
         if (userinfo >= 0) {
-            out.keep(base.substring(0, base.indexOf("://") + 3));
-            out.put(replacement, false);
+            int schemeEnd = base.indexOf("://") + 3;
+            out.keep(base.substring(0, schemeEnd));
+            out.putSpan(replacement, false, userinfo - 1 - schemeEnd);
             out.keep("@");
             base = base.substring(userinfo);
         }
@@ -682,8 +797,8 @@ final class PrivacyCatalog {
             out.keep(pair.name + pair.equals);
             if (pair.equals.isEmpty()) continue;
             QueryEdit edit = queryEdit(pair, hints);
-            if (edit != null) { out.keep(pair.value.substring(0, edit.cut)); out.put(edit.written, edit.omission); }
-            else if (!dataTextFramed(pair.decodedValue).equals(pair.decodedValue)) region(out, pair.decodedValue, List.of());
+            if (edit != null) { out.keep(pair.value.substring(0, edit.cut)); out.putSpan(edit.written, edit.omission, pair.value.length() - edit.cut); }
+            else if (!dataTextFramed(pair.decodedValue).equals(pair.decodedValue)) regionDecoded(out, pair.value);
             else out.keep(pair.value);
         }
         if (hash >= 0) { out.keep("#"); tailPairs(fragment, out); }

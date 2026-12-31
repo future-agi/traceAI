@@ -1491,22 +1491,98 @@ class Span(tuple):
         return span
 
 
+def unquote_plus_positions(raw_value):
+    """Decode a query value like unquote_plus, returning (decoded, raw_starts, raw_ends)
+    where [raw_starts[j], raw_ends[j]) is the exact slice of raw_value for decoded[j]."""
+    out, starts, ends = [], [], []
+    buf, b_starts, b_ends = bytearray(), [], []
+
+    def flush():
+        if not buf:
+            return
+        i, n = 0, len(buf)
+        while i < n:
+            b0 = buf[i]
+            if b0 < 0x80:
+                size = 1
+            elif 0xC2 <= b0 <= 0xDF and i + 1 < n and 0x80 <= buf[i + 1] <= 0xBF:
+                size = 2
+            elif 0xE0 <= b0 <= 0xEF and i + 2 < n:
+                try:
+                    bytes(buf[i:i + 3]).decode("utf-8")
+                    size = 3
+                except UnicodeDecodeError:
+                    size = 1
+            elif 0xF0 <= b0 <= 0xF4 and i + 3 < n:
+                try:
+                    bytes(buf[i:i + 4]).decode("utf-8")
+                    size = 4
+                except UnicodeDecodeError:
+                    size = 1
+            else:
+                size = 1
+            ch = bytes(buf[i:i + size]).decode("utf-8", "replace")
+            for c in ch:
+                out.append(c)
+                starts.append(b_starts[i])
+                ends.append(b_ends[i + size - 1])
+            i += size
+        buf.clear()
+        b_starts.clear()
+        b_ends.clear()
+
+    i, n = 0, len(raw_value)
+    while i < n:
+        ch = raw_value[i]
+        if ch == "+":
+            buf.append(0x20)
+            b_starts.append(i)
+            b_ends.append(i + 1)
+            i += 1
+        elif ch == "%" and i + 2 < n:
+            h1, h2 = raw_value[i + 1], raw_value[i + 2]
+            if h1 in "0123456789abcdefABCDEF" and h2 in "0123456789abcdefABCDEF":
+                buf.append(int(raw_value[i + 1:i + 3], 16))
+                b_starts.append(i)
+                b_ends.append(i + 3)
+                i += 3
+                continue
+            flush()
+            out.append(ch)
+            starts.append(i)
+            ends.append(i + 1)
+            i += 1
+        else:
+            flush()
+            out.append(ch)
+            starts.append(i)
+            ends.append(i + 1)
+            i += 1
+    flush()
+    return "".join(out), starts, ends
+
+
 class Rewrite:
     """An output text built from kept and replaced pieces, recording by position every span the catalog replaced (each placeholder
-    and each data URI omission it writes) and whether it is an omission."""
+    and each data URI omission it writes), whether it is an omission, and the exact source edits (start, end, replacement)."""
 
     def __init__(self, reference):
         self.reference, self.parts, self.spans, self.length = reference, [], [], 0
+        self.src_pos, self.edits = 0, []
 
     def keep(self, text):
         self.parts.append(text)
         self.length += len(text)
+        self.src_pos += len(text)
 
-    def put(self, text, omission=False):
+    def put(self, text, omission=False, src_len=0):
         self.spans.append(Span(self.length, self.length + len(text), omission))
-        self.keep(text)
+        self.edits.append((self.src_pos, self.src_pos + src_len, text))
+        self.parts.append(text)
+        self.length += len(text)
+        self.src_pos += src_len
 
-    def region(self, text, runs=()):
+    def region(self, text, runs=(), raw_value=None):
         """Write a part of a URL (the path, the fragment, a decoded query value): each run (start, end) of runs, sorted and disjoint
         (an empty run inserts the placeholder), becomes the placeholder, and each data URI in the original text its omission. Data
         URIs are read in the original text, so a placeholder never cuts one short: where a run and a data URI overlap, the run's
@@ -1516,12 +1592,39 @@ class Rewrite:
             replacement = self.reference.data_uri(text[start:end])
             if replacement is not None:
                 data.append((start, end, replacement))
+        if raw_value is not None:
+            dec, raw_starts, raw_ends = unquote_plus_positions(raw_value)
+            base = self.src_pos
+            position, length, d = 0, len(dec), 0
+            while position < length:
+                while d < len(data) and data[d][1] <= position:
+                    d += 1
+                if d < len(data) and data[d][0] <= position:
+                    end = data[d][1]
+                    r_start, r_end = base + raw_starts[position], base + raw_ends[end - 1]
+                    repl = data[d][2]
+                    self.spans.append(Span(self.length, self.length + len(repl), True))
+                    self.edits.append((r_start, r_end, repl))
+                    self.parts.append(repl)
+                    self.length += len(repl)
+                    position = end
+                else:
+                    end = data[d][0] if d < len(data) else length
+                    self.parts.append(dec[position:end])
+                    self.length += end - position
+                    for j in range(position, end):
+                        rs, re_ = raw_starts[j], raw_ends[j]
+                        if raw_value[rs:re_] != dec[j]:
+                            self.edits.append((base + rs, base + re_, dec[j]))
+                    position = end
+            self.src_pos = base + len(raw_value)
+            return
         placeholder, position, length, r, d, last = self.reference.credentials["replacement"], 0, len(text), 0, 0, None
         while True:
             while r < len(runs) and runs[r][1] <= position and not runs[r][0] == runs[r][1] == position:
                 r += 1
             if r < len(runs) and runs[r][0] == runs[r][1] == position:
-                self.put(placeholder)
+                self.put(placeholder, src_len=0)
                 last, r = ("run", r), r + 1
                 continue
             while d < len(data) and data[d][1] <= position:
@@ -1529,15 +1632,25 @@ class Rewrite:
             if position >= length:
                 break
             if r < len(runs) and runs[r][0] <= position:
+                span_len = runs[r][1] - position
                 if last != ("run", r):
-                    self.put(placeholder)
+                    self.put(placeholder, src_len=span_len)
                     last = ("run", r)
+                else:
+                    es, ee, et = self.edits[-1]
+                    self.edits[-1] = (es, ee + span_len, et)
+                    self.src_pos += span_len
                 position = runs[r][1]
             elif d < len(data) and data[d][0] <= position:
                 end = min(data[d][1], runs[r][0]) if r < len(runs) else data[d][1]
+                span_len = end - position
                 if last != ("data", d):
-                    self.put(data[d][2], omission=True)
+                    self.put(data[d][2], omission=True, src_len=span_len)
                     last = ("data", d)
+                else:
+                    es, ee, et = self.edits[-1]
+                    self.edits[-1] = (es, ee + span_len, et)
+                    self.src_pos += span_len
                 position = end
             else:
                 end = min([length] + ([runs[r][0]] if r < len(runs) else []) + ([data[d][0]] if d < len(data) else []))
@@ -1566,6 +1679,52 @@ def replace_runs(value, runs, spans, replacement="<redacted>"):
     moved.extend(Span(span[0] + shift, span[1] + shift, getattr(span, "omission", False)) for span in spans[k:])
     out.append(value[copied:])
     return "".join(out), moved
+
+
+def _pair_name_end(text, val_start, escaped):
+    """The end of the pair's name (the start of its pre-separator gap) for a pair value starting at val_start."""
+    pos = val_start
+    if escaped:
+        while pos > 0 and val_start - pos < 8 and text[pos - 1] == " ":
+            pos -= 1
+        if pos >= 6 and text[pos - 5:pos] in ("u003d", "u003D", "u003a", "u003A") and text[pos - 6] == "\\":
+            pos -= 5
+            while pos > 0 and text[pos - 1] == "\\":
+                pos -= 1
+            return gap_start(text, pos, 0)
+        return pos
+    while pos > 0:
+        if text[pos - 1].isspace():
+            pos -= 1
+            continue
+        width = encoded_space_width(text, pos, 0)
+        if not width:
+            break
+        pos -= width
+    if pos > 0 and text[pos - 1] in "=:":
+        return gap_start(text, pos - 1, 0)
+    if pos >= 3 and text[pos - 3] == "%" and text[pos - 2:pos] in ENCODED_EQUALS:
+        return gap_start(text, pos - 3, 0)
+    return pos
+
+
+def _separator_touched_pairs(text, pair_edits, secret_spans, escaped):
+    """Keep pre-secret pair edits whose separator (or pre-separator gap / value) is ended at or crossed by a secret edit.
+
+    Both pair_edits and secret_spans are sorted by start; a single forward cursor keeps this O(len(pair_edits) + len(secret_spans)).
+    """
+    if not pair_edits or not secret_spans:
+        return []
+    kept, j, count = [], 0, len(secret_spans)
+    for start, end, replacement in pair_edits:
+        if start >= end:
+            continue
+        name_end = _pair_name_end(text, start, escaped)
+        while j < count and secret_spans[j][1] < name_end:
+            j += 1
+        if j < count and secret_spans[j][0] < end:
+            kept.append((start, end, replacement))
+    return kept
 
 
 class Reference:
@@ -2481,15 +2640,15 @@ class Reference:
             k = j
         return end
 
-    def framed_url(self, original):
-        """Scrub one already-framed URL. Returns the text and the spans (start, end) the catalog itself replaced in it, by position."""
+    def framed_url_with_edits(self, original):
+        """Scrub one already-framed URL, returning (text, spans, source_edits)."""
         out = Rewrite(self)
         target, hashmark, fragment = original.partition("#")
         base, question, raw_query = target.partition("?")
         userinfo = USERINFO.match(base)
         if userinfo:
             out.keep(userinfo.group(1))
-            out.put(self.credentials["replacement"])
+            out.put(self.credentials["replacement"], src_len=userinfo.end() - 1 - len(userinfo.group(1)))
             out.keep("@")
             base = base[userinfo.end():]
         self.path_pairs(base, out)
@@ -2508,31 +2667,37 @@ class Reference:
             if not equals:
                 continue
             if self.query_name(name) or self.question_name(raw_name):
-                out.put(self.credentials["replacement"])
+                out.put(self.credentials["replacement"], src_len=len(raw_value))
                 continue
             replacement = self.media_string(decoded, name, hints=hints)
             if replacement is not None:
                 # The whole value is media: its omission covers a pair after a second '?' in it too.
-                out.put(replacement, omission=True)
+                out.put(replacement, omission=True, src_len=len(raw_value))
                 continue
             cut = self.second_question_cut(raw_value)
             if cut >= 0:
                 # A credential-named pair after a second '?' goes to the value's end.
                 out.keep(raw_value[:cut])
-                out.put(self.credentials["replacement"])
+                out.put(self.credentials["replacement"], src_len=len(raw_value) - cut)
             elif self.data_text(decoded, framed=True) != decoded:
                 # Do not recurse through text()/URL decoding: a query
                 # adds one serialization layer, not an unbounded scan
                 # of nested percent-encoded URLs. The decoded value is
                 # written with each data URI replaced; only those are spans.
-                out.region(decoded)
+                out.region(decoded, raw_value=raw_value)
             else:
                 out.keep(raw_value)
         # A credential-named pair after the '#' is replaced as a query pair is; so is one after a second '?' (above).
         out.keep(hashmark)
         if hashmark:
             self.tail_pairs(fragment, out)
-        return out.result()
+        text, spans = out.result()
+        return text, spans, out.edits
+
+    def framed_url(self, original):
+        """Scrub one already-framed URL. Returns the text and the spans (start, end) the catalog itself replaced in it, by position."""
+        text, spans, _ = self.framed_url_with_edits(original)
+        return text, spans
 
     def is_url_value(self, value):
         """Validate the whole URL, not just a URL prefix in captured prose.
@@ -2585,6 +2750,8 @@ class Reference:
         whole_url = framed and self.is_url_value(value)
         # The overlap union (close_overlaps) reads the text as this call receives it. Each step below records its edits on the
         # text it reads, only when that text holds a run of occurrences to close; no step reads anything else for it.
+        # Pair protection (close_pair_edits) runs when a registered secret actually changes the text: a secret ending at or crossing
+        # a credential pair's name or separator must never leave the pair's value visible to a post-secret pair pass.
         source, steps = value, []
         if not whole_url:
             joined = []
@@ -2594,33 +2761,65 @@ class Reference:
                 joined = self.joined_edits(value, secrets, budget)
                 value = apply_edits(value, joined)
             runs = self.overlap_runs(source, secrets, budget, escaped=not structured)
-            if runs:
+            joined_pairs = []
+            if joined and not structured:
+                url_spans = [Span(start, end) for start, end, _ in scan_text(TEXT, source)]
+                self._pairs(source, url_spans, False, False, joined_pairs)
+                joined_spans = [(start, end) for start, end, _ in joined]
+                joined_pairs = _separator_touched_pairs(source, joined_pairs, joined_spans, False)
+            record_all = bool(runs) or bool(joined_pairs)
+            if record_all:
                 steps.append((source, joined, (), value))
             before = value
-            value = substitute(TEXT, value, recorded if runs else token)
-            if runs:
+            value = substitute(TEXT, value, recorded if record_all else token)
+            if record_all:
                 steps.append((before,) + self.catalog_edits(before, written) + (value,))
             before = value
+            raw_spans = raw_secret_runs(before, secrets, "<redacted>")
+            pre_pairs, pre_sweep = [], []
+            if not structured and raw_spans:
+                self._pairs(before, (), False, False, pre_pairs)
+                pre_pairs = _separator_touched_pairs(before, pre_pairs, raw_spans, False)
+                if "\\" in before:
+                    self._pairs(before, (), True, False, pre_sweep)
+                    pre_sweep = _separator_touched_pairs(before, pre_sweep, raw_spans, True)
+            track = record_all or bool(pre_pairs) or bool(pre_sweep)
+            pair_step_start = len(steps)
             for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
                 value = "<redacted>".join(part.replace(secret, "<redacted>") for part in value.split("<redacted>"))
-            if runs:
-                raw = [(start, end, "<redacted>") for start, end in raw_secret_runs(before, secrets, "<redacted>")]
+            if track:
+                raw = [(start, end, "<redacted>") for start, end in raw_spans]
                 steps.append((before, raw, (), value))
             for shape in self.credentials["value_shapes"]:
                 before, flags = value, re.I if "i" in shape["flags"] else 0
                 value = re.sub(shape["regex"], "<redacted>", value, flags=flags)
-                if runs:
+                if track:
                     matched = [match.span() + ("<redacted>",) for match in re.finditer(shape["regex"], before, flags=flags)]
                     steps.append((before, matched, (), value))
             # The pair rule runs last, after known secrets and value shapes. Re-dumped JSON of a structured string is not read
             # again: each of its leaf strings went through the rule on its own.
             if structured:
                 return self.close_overlaps(value, runs, steps)
-            before, edits = value, ([] if runs else None)
+            before, edits = value, ([] if track else None)
             value = self._pairs(value, (), False, False, edits)   # credential_pairs(value), with its writes recorded
-            if runs:
+            if track:
                 steps.append((before, edits, (), value))
-            return self.close_overlaps(value, runs, steps)
+            value, close_writes = self._close_overlaps_edits(value, runs, steps)
+            if track and close_writes:
+                steps.append((before if not close_writes else "", close_writes, (), value))
+            if joined_pairs:
+                value, jp_writes = self._close_pair_edits(value, joined_pairs, steps)
+                if jp_writes:
+                    steps.append(("", jp_writes, (), value))
+            if pre_pairs:
+                value, pp_writes = self._close_pair_edits(value, pre_pairs, steps[pair_step_start:])
+                if pp_writes:
+                    steps.append(("", pp_writes, (), value))
+            if pre_sweep:
+                post_sweep = []
+                self._pairs(value, (), True, False, post_sweep)
+                value, _ = self._close_pair_edits(value, pre_sweep, steps[pair_step_start:], covered=post_sweep)
+            return value
         # A whole URL value at a framed site: the catalog pass records by position each span it replaced; known secrets and value
         # shapes move those spans (a span one of them overlaps is gone), and the pair rule then runs over the URL text, skipping
         # only the spans still recorded. The skip never looks at placeholder text.
@@ -2629,6 +2828,13 @@ class Reference:
         if runs:
             catalog = [] if value == source else [(0, source, "url", value)]
             steps.append((source,) + self.catalog_edits(source, catalog) + (value,))
+        raw_spans = raw_secret_runs(value, secrets, "<redacted>")
+        pre_pairs = []
+        if raw_spans:
+            self._pairs(value, spans, False, False, pre_pairs)
+            pre_pairs = _separator_touched_pairs(value, pre_pairs, raw_spans, False)
+        track = bool(runs) or bool(pre_pairs)
+        pair_step_start = len(steps)
         for secret in sorted({s for s in secrets if len(s) >= 8 and s != "<redacted>"}, key=lambda s: (-len(s), s)):
             found_runs, offset = [], 0
             for part in value.split("<redacted>"):
@@ -2639,19 +2845,24 @@ class Reference:
                 offset += len(part) + len("<redacted>")
             before = value
             value, spans = replace_runs(value, found_runs, spans)
-            if runs:
+            if track:
                 steps.append((before, [(start, end, "<redacted>") for start, end in found_runs], (), value))
         for shape in self.credentials["value_shapes"]:
             shape_runs = [match.span() for match in re.finditer(shape["regex"], value, flags=re.I if "i" in shape["flags"] else 0)]
             before = value
             value, spans = replace_runs(value, shape_runs, spans)
-            if runs:
+            if track:
                 steps.append((before, [(start, end, "<redacted>") for start, end in shape_runs], (), value))
-        before, edits = value, ([] if runs else None)
+        before, edits = value, ([] if track else None)
         value = self._pairs(value, spans, False, False, edits)   # credential_pairs(value, spans), with its writes recorded
-        if runs:
+        if track:
             steps.append((before, edits, (), value))
-        return self.close_overlaps(value, runs, steps)
+        value, close_writes = self._close_overlaps_edits(value, runs, steps)
+        if track and close_writes:
+            steps.append(("", close_writes, (), value))
+        if pre_pairs:
+            value, _ = self._close_pair_edits(value, pre_pairs, steps[pair_step_start:])
+        return value
 
     def overlap_runs(self, text, secrets, budget=None, escaped=True):
         """The runs of overlapping registered-secret occurrences in text (as text() receives it) that the overlap union closes: the
@@ -2696,8 +2907,8 @@ class Reference:
             replacement = replacement[:len(replacement) - len(closing)]
             if group == "url":
                 core = original[:len(original) - len(closing)]
-                fine = merge_edits(sorted(edit for edit in self.escaped_url_edits(core) if edit[0] < edit[1]), redacted)
-                if apply_edits(core, fine) == replacement:
+                rewritten, _, fine = self.framed_url_with_edits(core)
+                if rewritten == replacement and apply_edits(core, fine) == replacement:
                     edits.extend((start + first, start + last, written_text) for first, last, written_text in fine)
                     continue
             edits.append((start, end, replacement))
@@ -2721,8 +2932,11 @@ class Reference:
         the edit's written start or end, so the run's image then holds the whole written token (the URL token, or the whole URL
         value), and the token becomes one placeholder together with the rest of the run.
         Images that overlap are written as one placeholder; images that touch stay apart. With no run, value is returned as is."""
+        return self._close_overlaps_edits(value, runs, steps)[0]
+
+    def _close_overlaps_edits(self, value, runs, steps):
         if not runs:
-            return value
+            return value, []
         redacted = self.credentials["replacement"]
         spans = [(start, end) for start, end, _, _ in runs]
         keep = [False] * len(spans)
@@ -2734,7 +2948,12 @@ class Reference:
                     # The image widens to the whole written token below; the token is replaced whole.
                     continue
                 k = bisect.bisect_right(starts, start) - 1
-                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                if (
+                    k >= 0
+                    and edits[k][0] <= start
+                    and end <= edits[k][1]
+                    and (MARKERS.fullmatch(edits[k][2]) or (len(edits[k][2]) >= 2 and edits[k][2][0] == edits[k][2][-1] in ('"', "'") and MARKERS.fullmatch(edits[k][2][1:-1])))
+                ):
                     keep[i] = True
             spans = map_spans(spans, edits)
         writes = []
@@ -2745,7 +2964,61 @@ class Reference:
                 writes[-1][1] = max(writes[-1][1], end)
             else:
                 writes.append([start, end])
-        return apply_edits(value, [(start, end, redacted) for start, end in writes if value[start:end] != redacted])
+        edits = [(start, end, redacted) for start, end in writes if value[start:end] != redacted]
+        return apply_edits(value, edits), edits
+
+    def _close_pair_edits(self, value, pair_edits, steps, covered=None):
+        """Close any credential-pair value that existed before known-secret replacement but was left exposed because a secret
+        consumed or altered the pair's name, separator ('=', ':', '%3D', or escaped separator) or value prefix.
+
+        Each (start, end, replacement) from the pre-secret pair pass is mapped through the subsequent steps (known secrets, value
+        shapes, post-secret pair pass, overlap union). If some edit already contained the span whole (or `covered`, e.g. a post-secret
+        escaped-separator sweep, already covers its final image), it is left untouched. Otherwise its mapped image is replaced."""
+        if not pair_edits:
+            return value, []
+        redacted = self.credentials["replacement"]
+        spans = [(start, end) for start, end, _ in pair_edits]
+        replacements = [replacement for _, _, replacement in pair_edits]
+        keep = [False] * len(spans)
+        touched = [False] * len(spans)
+        for _, edits, opaque, _ in steps:
+            if not edits:
+                continue
+            starts = [edit[0] for edit in edits]
+            for i, (start, end) in enumerate(spans):
+                if keep[i]:
+                    continue
+                if opaque and any(first < end and start < last for first, last in opaque):
+                    touched[i] = True
+                    continue
+                k = bisect.bisect_right(starts, start) - 1
+                if k >= 0 and edits[k][0] <= start and end <= edits[k][1]:
+                    keep[i] = True
+                    continue
+                # Check if any edit overlaps [start, end) (partial overlap collapses replacement to bare placeholder).
+                if (k >= 0 and edits[k][1] > start) or (k + 1 < len(edits) and edits[k + 1][0] < end):
+                    touched[i] = True
+            spans = map_spans(spans, edits)
+        if covered:
+            cov_starts = [edit[0] for edit in covered]
+            for i, (start, end) in enumerate(spans):
+                if keep[i]:
+                    continue
+                k = bisect.bisect_right(cov_starts, start) - 1
+                if k >= 0 and covered[k][0] <= start and end <= covered[k][1]:
+                    keep[i] = True
+        writes = []
+        for (start, end), kept, was_touched, rep in zip(spans, keep, touched, replacements):
+            if kept or start >= end:
+                continue
+            written = redacted if was_touched else rep
+            if writes and start < writes[-1][1]:
+                writes[-1][1] = max(writes[-1][1], end)
+                writes[-1][2] = redacted
+            else:
+                writes.append([start, end, written])
+        edits = [(start, end, written) for start, end, written in writes if value[start:end] != written]
+        return apply_edits(value, edits), edits
 
     def escaped_url_edits(self, token):
         """The URL catalog's edits on one decoded URL token, as (start, end, replacement) positions in the token, never its rendered
@@ -4231,22 +4504,67 @@ def golden_cases(catalog):
             covers=union_covers, secrets=secrets)
     add("escaped-spelling-joined-raw-overlap-map-key", "response_body", {"ABCDEFGHIJ0123456 x": "keep", "model": "keep"},
         {redacted + " x": "keep", "model": "keep"}, covers=union_covers + ["map-keys"], secrets=(long_secret, short_secret))
-    # Fail closed: a run that meets a URL token whose rewrite is not known by position (here a URL path pair) makes that whole
-    # token ONE placeholder, together with the rest of the run; a whole URL value with such a rewrite becomes the placeholder as a
-    # whole value. Over-redaction is accepted; no character of a registered-secret occurrence survives (without the rule, the
-    # "0123456" tail of J0123456 would be left after the raw replacement of ABCDEFGHIJ). In prose the pair rule runs the path
-    # pair's value to the end of the text first, as for pair-rule-1b-path-mid.
+    # Exact-run mapping: URL rewrites record source positions for path pairs, fragment pairs, and decoded query values with data
+    # URIs, so an overlapping secret run is redacted in place without over-redacting the surrounding URL token. In prose the pair
+    # rule runs the path pair's value to the end of the text first, as for pair-rule-1b-path-mid.
     path_url = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
     path_covers = union_covers + ["url-path-pairs"]
-    add("escaped-spelling-joined-url-path-run-prose", "free_text_urls", "see " + path_url + " next", "see " + redacted,
+    add("escaped-spelling-joined-url-path-run-prose", "free_text_urls", "see " + path_url + " next",
+        "see https://h.invalid/" + redacted + "/password=" + redacted,
         covers=path_covers, secrets=(long_secret, short_secret))
     add("escaped-spelling-joined-url-path-run-json", "response_body", {"message": "see " + path_url + " next"},
-        {"message": "see " + redacted}, covers=path_covers, secrets=(long_secret, short_secret))
+        {"message": "see https://h.invalid/" + redacted + "/password=" + redacted},
+        covers=path_covers, secrets=(long_secret, short_secret))
     # The same URL as the whole text in prose (one URL token) and as a whole URL value at a JSON site (framed_url over the value).
-    add("escaped-spelling-joined-url-whole-value-run-prose", "free_text_urls", path_url, redacted, covers=path_covers,
+    add("escaped-spelling-joined-url-whole-value-run-prose", "free_text_urls", path_url,
+        "https://h.invalid/" + redacted + "/password=" + redacted, covers=path_covers,
         secrets=(long_secret, short_secret))
-    add("escaped-spelling-joined-url-whole-value-run-json", "response_body", {"url": path_url}, {"url": redacted},
+    add("escaped-spelling-joined-url-whole-value-run-json", "response_body", {"url": path_url},
+        {"url": "https://h.invalid/" + redacted + "/password=" + redacted + "/b"},
         covers=path_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
+    frag_url = "https://h.invalid/p/ABCDEFGHIJ0123456#token=TAILP&keep=ok"
+    frag_covers = union_covers + ["url-fragment-pairs"]
+    add("escaped-spelling-joined-url-fragment-run-prose", "free_text_urls", "see " + frag_url + " next",
+        "see https://h.invalid/p/" + redacted + "#token=" + redacted,
+        covers=frag_covers, secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-fragment-run-json", "response_body", {"url": frag_url},
+        {"url": "https://h.invalid/p/" + redacted + "#token=" + redacted + "&keep=ok"},
+        covers=frag_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
+    data_omitted = catalog["media"]["data_uri"]["other_replacement"]
+    data_url = "https://h.invalid/?note=ABCDEFGHIJ0123456%20data:text/plain,abc%20keep"
+    data_covers = union_covers + ["data-uri-query"]
+    add("escaped-spelling-joined-url-query-data-uri-run-prose", "free_text_urls", "see " + data_url + " next",
+        "see https://h.invalid/?note=" + redacted + " " + data_omitted + " keep next",
+        covers=data_covers, secrets=(long_secret, short_secret))
+    add("escaped-spelling-joined-url-query-data-uri-run-json", "response_body", {"url": data_url},
+        {"url": "https://h.invalid/?note=" + redacted + " " + data_omitted + " keep"},
+        covers=data_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
+    data_url_after = "https://h.invalid/?note=keep%20data:text/plain,abc%20ABCDEFGHIJ0123456"
+    add("escaped-spelling-joined-url-query-data-uri-after-run-json", "response_body", {"url": data_url_after},
+        {"url": "https://h.invalid/?note=keep " + data_omitted + " " + redacted},
+        covers=data_covers + ["whole-url-pair-rule"], secrets=(long_secret, short_secret))
+    # A registered secret that ends at or crosses a credential pair's separator ('=', '%3D', or escaped '\\u003d') must not
+    # leave the pair's value visible to the pair rule or escaped-separator sweep.
+    sep_covers = ["credential-pair-rule", "escaped-spellings-joined"]
+    for label, text, clean, secrets in (
+            ("equals-included", "password=TOPSECRET", redacted + redacted, ("password=",)),
+            ("equals-before", "password=TOPSECRET", redacted + "=" + redacted, ("password",)),
+            ("equals-prefixed-name", "api_key_x=TOPSECRET", redacted + redacted, ("api_key_x=",)),
+            ("equals-suffix-name", "api_key_ABCDEFGH=TOPSECRET", "api_key_" + redacted + "=" + redacted, ("ABCDEFGH",)),
+            ("equals-quoted-name", 'cfg "password"=TOPSECRET', "cfg " + redacted + redacted, ('"password"=',)),
+            ("equals-percent", "cfg api_key%3DTOPSECRET", "cfg " + redacted + redacted, ("api_key%3D",)),
+            ("equals-crossing-value", "password=TOPSECRET", redacted, ("password=TOP",)),
+            ("equals-overlap-crossing", "a=1 password=TOPSECRET", "a=1 " + redacted, ("password=", "d=TOPSEC")),
+            ("equals-escaped-before", "password" + eq + "TOPSECRET", redacted + eq + redacted, ("password",)),
+            ("equals-escaped-included", "password" + eq + "TOPSECRET", redacted + redacted, ("password" + eq,)),
+            ("control-non-credential", "model_name=keepvalue", redacted + "keepvalue", ("model_name=",))):
+        add("secret-ending-at-separator-" + label + "-prose", "free_text_urls", text, clean, covers=sep_covers, secrets=secrets)
+        add("secret-ending-at-separator-" + label + "-json", "response_body", {"message": text}, {"message": clean},
+            covers=sep_covers, secrets=secrets)
+    add("secret-ending-at-separator-whole-url-json", "response_body",
+        {"url": "https://e.invalid/?q=password=TOPSECRET"},
+        {"url": "https://e.invalid/?q=" + redacted + redacted},
+        covers=sep_covers + ["whole-url-pair-rule"], secrets=("password=",))
     return cases
 
 

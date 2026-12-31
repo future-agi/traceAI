@@ -1,7 +1,7 @@
 """Apply FI's content policy without changing Pydantic's exported field names."""
 
 import wrapt
-from fi_instrumentation.fi_types import SpanAttributes
+from fi_instrumentation.fi_types import SpanAttributes, ToolCallAttributes
 
 from ._attributes import PydanticAIAttributes as A
 
@@ -13,6 +13,7 @@ _CONTENT_ALIASES = {
     A.RUN_PROMPT: SpanAttributes.INPUT_VALUE,
     A.AGENT_INSTRUCTIONS: SpanAttributes.INPUT_VALUE,
     A.GEN_AI_TOOL_DESCRIPTION: SpanAttributes.INPUT_VALUE,
+    SpanAttributes.GEN_AI_TOOL_DESCRIPTION: SpanAttributes.INPUT_VALUE,
     A.TOOL_ARGS: SpanAttributes.INPUT_VALUE,
     A.RUN_RESULT: SpanAttributes.OUTPUT_VALUE,
     A.TOOL_RESULT: SpanAttributes.OUTPUT_VALUE,
@@ -22,6 +23,7 @@ _CONTENT_ALIASES = {
     A.VALIDATION_ERROR: "error.message",
 }
 _MIXED_CONTENT = (A.MESSAGE_CONTENT, A.MESSAGE_TOOL_CALLS)
+_TOOL_CALL_ARGS_SUFFIX = f".{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
 
 
 def _matches(key, prefix):
@@ -44,6 +46,17 @@ class _PydanticTraceConfig(wrapt.ObjectProxy):
             if value is None:
                 return None
             return config.mask(SpanAttributes.OUTPUT_VALUE, value)
+        if key.endswith(_TOOL_CALL_ARGS_SUFFIX):
+            if _matches(key, SpanAttributes.GEN_AI_INPUT_MESSAGES):
+                if config.hide_inputs or config.hide_input_messages:
+                    return None
+                if config.hide_input_text:
+                    return config.mask(SpanAttributes.INPUT_VALUE, value)
+            elif _matches(key, SpanAttributes.GEN_AI_OUTPUT_MESSAGES):
+                if config.hide_outputs or config.hide_output_messages:
+                    return None
+                if config.hide_output_text:
+                    return config.mask(SpanAttributes.OUTPUT_VALUE, value)
         for alias, canonical in _CONTENT_ALIASES.items():
             if _matches(key, alias):
                 return config.mask(canonical, value)

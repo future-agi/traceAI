@@ -10,6 +10,10 @@ Unless noted, precedence is **code option → environment → `futureagi.toml` �
 
 | Environment | `init()` option | Default and behavior |
 | --- | --- | --- |
+| `TRACEAI_DESTINATION` / `FI_DESTINATION` | `destination` | `futureagi`; set to `omega` for the opt-in Omega OTLP/HTTP JSON trace preset (no FI credentials required; FI keys are never sent to Omega). Unsupported values disable initialization rather than falling back to Future AGI. File key: `destination` |
+| `OMEGA_OTLP_ENDPOINT` / `OMEGA_OTLP_TRACES_ENDPOINT` | `omegaEndpoint` | Unset; required when `destination` is `omega`. Accepts `https://` or literal loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`) without embedded credentials, queries or fragments; defaults an empty or `/` path to `/v1/traces`. An implicit `futureagi.toml` cannot redirect a token supplied from code or environment. File key: `omega_endpoint` |
+| `OMEGA_OTLP_TOKEN` / `OMEGA_TRACE_TOKEN` | `omegaToken` | Unset; required non-empty single-line auth token when `destination` is `omega` (masked in reports and registered for secret redaction). File key: `omega_token` |
+| `OMEGA_OTLP_TOKEN_HEADER` | `omegaTokenHeader` | `authorization` (sent as `Bearer <token>`); optional single-token header name (for example `x-bridge-trace-token`) when `destination` is `omega`. Forbidden headers such as `x-api-key` and `x-secret-key` are rejected. File key: `omega_token_header` |
 | `FI_API_KEY` | `apiKey` | Unset; resolved as a pair with the secret key |
 | `FI_SECRET_KEY` | `secretKey` | Unset; required with API key only for the default FI route |
 | `FI_BASE_URL` | `baseUrl` | `https://api.futureagi.com`; base or full collector endpoint. Falls back to the selected project/user profile's `base_url` before the default |
@@ -91,7 +95,7 @@ hide_outputs = true
 hide_error_details = true
 ```
 
-Keys use snake_case: `base_url`, `project_name`, `project_type`, `instrumentations`, `disabled_instrumentations`, `wire_capture`, `wire_max_body_bytes`, `sample_rate`, `debug`, `mastra_span_producer`, `propagate_outgoing_adapters`, `propagate_outgoing`, `propagate_hosts`, and the privacy keys below. File `debug` maps to `FI_AUTO_DEBUG`. `configFile` and `profile` are selected by code/environment, not by this file.
+Keys use snake_case: `destination`, `omega_endpoint`, `omega_token`, `omega_token_header`, `base_url`, `project_name`, `project_type`, `instrumentations`, `disabled_instrumentations`, `wire_capture`, `wire_max_body_bytes`, `sample_rate`, `debug`, `mastra_span_producer`, `propagate_outgoing_adapters`, `propagate_outgoing`, `propagate_hosts`, and the privacy keys below. File `debug` maps to `FI_AUTO_DEBUG`. `configFile` and `profile` are selected by code/environment, not by this file.
 
 This parser supports flat strings (single- or double-quoted), booleans, numbers and single-line string arrays, not full TOML. Comments outside quoted strings are supported. Unknown/unsupported values are ignored, except malformed outgoing propagation keys fail closed rather than silently dropping a deny or enabling an adapter. A section header ends flat configuration; only `[profiles.name]` sections in the FI profile files are selected by profile name. Do not put app settings under arbitrary TOML tables.
 
