@@ -94,3 +94,59 @@ def test_a_failing_mask_leaves_the_attributes_out(tracer_provider, in_memory_spa
     attributes = upsert(tracer_provider, in_memory_span_exporter, config=Broken())
     assert "session.id" not in attributes and "metadata" not in attributes
     assert attributes["db.vector.upsert.count"] == 1
+
+
+def search(provider, exporter, **settings):
+    """The db.vector.query attributes of a query with a filter and with chosen names."""
+    instrumentor = QdrantInstrumentor()
+    instrumentor.instrument(tracer_provider=provider, config=TraceConfig(**settings))
+    client = QdrantClient(":memory:")
+    body = models.VectorParams(size=2, distance=models.Distance.COSINE)
+    owner = models.FieldCondition(key="owner", match=models.MatchValue(value=EMAIL))
+    try:
+        client.create_collection("documents", vectors_config={"body": body})
+        exporter.clear()
+        client.query_points(
+            "documents",
+            query=[1.0, 0.0],
+            using="body",
+            query_filter=models.Filter(must=[owner]),
+            with_payload=["topic"],
+            with_vectors=["body"],
+        )
+    finally:
+        client.close()
+        instrumentor.uninstrument()
+    (span,) = exporter.get_finished_spans()
+    return {
+        key.rpartition(".")[2]: value
+        for key, value in span.attributes.items()
+        if key.startswith("db.vector.query.")
+    }
+
+
+needs_query_points = pytest.mark.skipif(
+    not hasattr(QdrantClient, "query_points"), reason="this client has no query_points"
+)
+
+
+@needs_query_points
+def test_filter_and_names_are_recorded(tracer_provider, in_memory_span_exporter):
+    attributes = search(tracer_provider, in_memory_span_exporter)
+    assert attributes["has_filter"] is True
+    assert "owner" in attributes["filter"] and EMAIL in attributes["filter"]
+    assert attributes["with_payload"] == ("topic",)
+    assert attributes["with_vectors"] == ("body",)
+    redacted = search(tracer_provider, in_memory_span_exporter, pii_redaction=True)
+    assert "owner" in redacted["filter"] and EMAIL not in redacted["filter"]
+
+
+@needs_query_points
+@pytest.mark.parametrize(
+    "setting", ["hide_inputs", "hide_input_text", "hide_input_messages", "hide_input_images"]
+)
+def test_hidden_inputs_leave_out_filter_and_names(
+    tracer_provider, in_memory_span_exporter, setting
+):
+    attributes = search(tracer_provider, in_memory_span_exporter, **{setting: True})
+    assert attributes == {"top_k": 10, "has_filter": True}

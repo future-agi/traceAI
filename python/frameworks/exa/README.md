@@ -70,7 +70,9 @@ under it.
 | `exa.result_count` | successful calls | `results` for `search` and `get_contents`, `citations` for `answer`, and the citations summed over every chunk of a fully read stream. Absent when the count is unknown (an error or a cancellation), never 0 for unknown. |
 | `exa.cancelled` | cancelled calls and streams | `true`; see [Errors and cancellation](#errors-and-cancellation). |
 
-Response content is off by default. The instrumentor never invents a model
+By default, the spans never carry response content: no result titles, text,
+highlights or summaries, and no answer or stream text. Only
+`capture_outputs=True` adds them. The instrumentor never invents a model
 name or token usage. The client's Exa key is replaced by `[redacted]` wherever
 it appears verbatim in recorded text.
 

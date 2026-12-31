@@ -555,13 +555,13 @@ def test_a_failing_tool_whose_output_is_a_traceback_has_no_status_text(harness):
     assert tool.attributes.get(_ERROR_TYPE) == "_OTHER"
 
 
-def test_a_stream_error_status_is_its_message_and_its_event_is_recorded(harness):
+def test_a_stream_error_status_has_class_and_message_and_its_event_is_recorded(harness):
     _instrument(harness)
     spans, error = _converse_until_error(harness)
     assert Counter(span.name for span in spans) == _STREAM_SPANS
     conversation = _by_place(spans)[_CONVERSATION]
     assert conversation.status.status_code is StatusCode.ERROR
-    assert conversation.status.description == str(error)
+    assert conversation.status.description == f"ValueError: {error}"
     # A builtin exception's error.type is its bare class name.
     assert conversation.attributes.get(_ERROR_TYPE) == "ValueError"
     plain = _plain_exception_attributes(error)

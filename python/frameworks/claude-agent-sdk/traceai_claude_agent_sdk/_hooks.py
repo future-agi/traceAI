@@ -58,6 +58,9 @@ class ToolDeferrals:
 # Tools that launch a subagent: "Task" in older Claude Code releases, "Agent" in current ones
 SUBAGENT_TOOLS = ("Task", "Agent")
 
+#: What the core makes of a text that ends in the middle of a picture above its size limit
+_WHOLE_TEXT_REMOVED = "[image-redacted]"
+
 
 class ToolScope:
     """The open tool spans of one client, or of one ``query()``, and where they belong.
@@ -520,11 +523,17 @@ def create_post_tool_use_hook(
                 "TRACEAI_CLAUDE_AGENT_KEEP_INLINE_TOOL_MEDIA", ""
             ).strip().lower() in ("1", "true", "yes")
             if failure is None:
-                serialized_output = (
-                    safe_json_serialize(tool_response)
-                    if keep_inline_media
-                    else safe_json_serialize(media_safe(tool_response))
+                serialized_output = safe_json_serialize(
+                    tool_response if keep_inline_media else media_safe(tool_response)
                 )
+                if (
+                    keep_inline_media
+                    and config is not None
+                    and config.mask(ClaudeAgentAttributes.TOOL_OUTPUT, serialized_output)
+                    == _WHOLE_TEXT_REMOVED
+                ):
+                    # Keep the text next to a picture that may not be recorded.
+                    serialized_output = safe_json_serialize(media_safe(tool_response))
                 span.set_attribute(
                     ClaudeAgentAttributes.TOOL_OUTPUT,
                     serialized_output,

@@ -67,13 +67,15 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
             else:
                 proc.span_exporter = mapped
             mapped_any = True
+            name = "HTTP" if transport == Transport.HTTP else "gRPC"
+            logger.info("Replaced %s exporter with mapped %s exporter", name, name)
         except Exception as exc:
             # Custom processors may not support replacement. Do not include
             # exception text, which can contain exporter credentials/options.
             logger.warning("Failed to wrap exporter (%s)", type(exc).__name__)
 
     if not mapped_any:
-        logger.warning("No %s exporters found to map", transport.value)
+        logger.warning("No %s exporters found to replace", transport.value)
     return mapped_any
 
 

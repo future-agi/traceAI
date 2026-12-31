@@ -111,7 +111,9 @@ Collection administration, uploads, payload updates and search-matrix operations
 
 ## Captured data
 
-Spans record operation metadata, not query text, embedding vectors, point payloads, point IDs or filter values. A filter is recorded only as `db.vector.query.has_filter`; the previous raw `db.vector.query.filter` attribute is no longer emitted. Payload and vector flags are recorded only when supplied as booleans, not as field selectors.
+Spans record operation metadata, not query text, embedding vectors, point payloads or point IDs.
+
+A query with a filter has `db.vector.query.has_filter` and the filter with its values in `db.vector.query.filter`. `db.vector.query.with_payload` and `db.vector.query.with_vectors` hold the boolean or the list of names that you passed. Any hide setting for inputs (`FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES` or `FI_HIDE_INPUT_IMAGES`) leaves out the filter and the names. The redaction settings apply to both. On Python 3.9 they are not recorded.
 
 On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values. `register()` may come before or after `instrument()`.
 
