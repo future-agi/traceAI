@@ -81,7 +81,15 @@ const tracing = configure({
 
 Set a flag to `true` to enable it. Credential-bearing fields (including nested API keys, authorization headers, passwords and access tokens) and Bearer/Basic authorization values are redacted even when no hide flag is set. This is not a guarantee that arbitrary secrets embedded in prose will be recognized; keep content capture disabled when payloads must remain private. Token counts remain available when ADK reports them. The legacy instrumentor's `traceConfig` object does not configure the native route.
 
-ADK normally captures message content in its in-process spans. This adapter removes it before sending those spans through its exporter. Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before running ADK if content must not enter in-process spans at all. In that mode, content opt-in cannot recover payloads; ADK's native counters omit provider-side tool-use prompts from input and thinking tokens from output.
+ADK 2.5 and later write no message content to their spans by default. To use `captureContent` with these versions, also set ADK's own switch before running your agent:
+
+```sh
+export OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY
+```
+
+Model input is then recorded as `messages`, `system_instructions` and `tool_definitions`, and model output as a list of messages. These versions report no overall token total and no audio or image token breakdown.
+
+ADK 2.4 captures message content in its in-process spans by default. This adapter removes it before sending those spans through its exporter. Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before running ADK if content must not enter in-process spans at all. In that mode, content opt-in cannot recover payloads; ADK's native counters omit provider-side tool-use prompts from input and thinking tokens from output.
 
 When native response usage metadata is available, `gen_ai.usage.input_tokens` includes `promptTokenCount` plus any reported `toolUsePromptTokenCount`. For example, 100 prompt tokens and 300 provider-side tool-use prompt tokens produce 400 input tokens. Cached input (`gen_ai.usage.cache_read_tokens`) and modality breakdowns are subsets, not extra tokens to add or subtract. Repeated streaming usage summaries are not accumulated. Output includes thinking tokens, and the reported overall total is preserved. Zero counts remain zero; invalid, incomplete or overflowing reported input components do not produce a complete input count. The adapter does not invent missing usage or prices, including tool-use and cached counts when native content capture is disabled.
 

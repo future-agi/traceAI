@@ -59,6 +59,10 @@ function sanitize(value: unknown, config: TraceConfig, hideText: boolean, input:
       typeof envelope.errorCode === "number" && envelope.errorCode !== 0)) {
       return errorSummary(value, config, hideText);
     }
+    // ADK 2.5+ message parts carry media as {type: "blob" | "file_data"}.
+    if (input && config.hideInputImages && (envelope.type === "blob" || envelope.type === "file_data")) {
+      return REDACTED_VALUE;
+    }
     return Object.fromEntries(Object.entries(value).map(([key, child]) => {
       const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
       const hiddenImage = input && config.hideInputImages && (normalized === "inlinedata" || normalized === "filedata");

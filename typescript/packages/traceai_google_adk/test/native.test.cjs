@@ -400,3 +400,70 @@ test('reported cache reads are independent of content capture and never subtract
     } finally { await c.provider.shutdown(); }
   }
 });
+
+// The attributes ADK 2.7.0 writes with OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY.
+const inputMessages = [{role: 'user', parts: [{content: 'PRIVATE_INPUT', type: 'text'}]}];
+const systemInstructions = [{content: 'PRIVATE_SYSTEM', type: 'text'}];
+const toolDefinitions = [{name: 'lookup', description: 'PRIVATE_TOOL', parameters: null, type: 'function'}];
+const outputMessages = [{role: 'assistant', parts: [{content: 'PRIVATE_OUTPUT', type: 'text'}], finish_reason: 'stop'}];
+const messageSpan = {
+  'gen_ai.operation.name': 'generate_content',
+  'gen_ai.request.model': 'gemini-test',
+  'gen_ai.provider.name': 'gcp.gemini',
+  'gen_ai.usage.input_tokens': 100,
+  'gen_ai.usage.output_tokens': 12,
+  'gen_ai.usage.reasoning.output_tokens': 5,
+  'gen_ai.usage.cache_read.input_tokens': 60,
+  'gen_ai.input.messages': JSON.stringify(inputMessages),
+  'gen_ai.system_instructions': JSON.stringify(systemInstructions),
+  'gen_ai.tool.definitions': JSON.stringify(toolDefinitions),
+  'gen_ai.output.messages': JSON.stringify(outputMessages),
+};
+const toolSpan = {
+  'gen_ai.operation.name': 'execute_tool',
+  'gen_ai.tool.name': 'lookup',
+  'gen_ai.tool.call.arguments': '{"city":"PRIVATE_CITY"}',
+  'gen_ai.tool.call.result': '{"weather":"PRIVATE_WEATHER"}',
+};
+
+test('ADK message attributes map to input and output only with content opt-in', async () => {
+  for (const captureContent of [false, true]) {
+    const c = collect({captureContent});
+    try {
+      c.tracer.startSpan('generate_content gemini-test', {attributes: messageSpan}).end();
+      c.tracer.startSpan('execute_tool lookup', {attributes: toolSpan}).end();
+      await c.provider.forceFlush();
+      const [model, tool] = c.spans.map(s => s.attributes);
+      assert.equal(model['fi.span.kind'], 'LLM');
+      assert.equal(model['gen_ai.provider.name'], 'gcp.gemini');
+      assert.equal(model['gen_ai.usage.input_tokens'], 100);
+      assert.equal(model['gen_ai.usage.output_tokens'], 12);
+      assert.equal(model['gen_ai.usage.output_tokens.reasoning'], 5);
+      assert.equal(model['gen_ai.usage.cache_read_tokens'], 60);
+      assert.equal(model['gen_ai.usage.total_tokens'], undefined);
+      if (!captureContent) {
+        assert(!JSON.stringify([model, tool]).includes('PRIVATE_'));
+        continue;
+      }
+      assert.deepEqual(JSON.parse(model['input.value']), {
+        messages: inputMessages, system_instructions: systemInstructions, tool_definitions: toolDefinitions,
+      });
+      assert.deepEqual(JSON.parse(model['output.value']), outputMessages);
+      assert.equal(model['input.mime_type'], 'application/json');
+      assert.equal(model['gen_ai.input.messages'], undefined);
+      assert.equal(tool['input.value'], toolSpan['gen_ai.tool.call.arguments']);
+      assert.equal(tool['output.value'], toolSpan['gen_ai.tool.call.result']);
+    } finally { await c.provider.shutdown(); }
+  }
+});
+
+test('tool definitions without messages are not reported as model input', async () => {
+  const c = collect({captureContent: true});
+  try {
+    c.tracer.startSpan('generate_content gemini-test', {attributes: {
+      'gen_ai.request.model': 'gemini-test', 'gen_ai.tool.definitions': JSON.stringify(toolDefinitions),
+    }}).end();
+    await c.provider.forceFlush();
+    assert.equal(c.spans[0].attributes['input.value'], undefined);
+  } finally { await c.provider.shutdown(); }
+});
