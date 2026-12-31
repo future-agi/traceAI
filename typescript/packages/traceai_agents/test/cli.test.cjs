@@ -573,3 +573,32 @@ test('setup honors FI_TRACES_URL when FI_OTLP_ENDPOINT is unset', async t => {
   const saved = Object.values(JSON.parse(await fs.readFile(path.join(f.env.FI_AGENT_CONFIG_DIR, 'credentials.json'))).profiles)[0];
   assert.equal(saved.endpoint, tracesUrl);
 });
+
+test('setup shows and uses one address: FI_TRACES_URL counts until an address is approved', async t => {
+  const f = await fixture(t);
+  const posted = [];
+  const server = http.createServer((q, r) => {
+    posted.push(q.headers.host + q.url);
+    q.resume(); q.on('end', () => { r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address();
+  const keys = { FI_API_KEY: 'synthetic-traces-api', FI_SECRET_KEY: 'synthetic-traces-secret' };
+  const setup = async (agent, vars, ...options) => {
+    posted.length = 0;
+    const res = await f.run(['setup', agent, '--project', 'demo', '--configure-only', ...options], { ...keys, ...vars });
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.stderr.match(/^Destination: (.*)$/m)[1], `http://${posted[0]}`);
+    return posted[0];
+  };
+  const collector = `http://127.0.0.1:${port}`, api = `http://localhost:${port}`;
+  const approved = `127.0.0.1:${port}/tracer/v1/traces`;
+  // A server address gets the usual path, and wins over the address of the API.
+  assert.equal(await setup('pi', { FI_TRACES_URL: collector, FI_BASE_URL: api }), approved);
+  // The next agent on this machine keeps it, whatever FI_TRACES_URL says by then.
+  assert.equal(await setup('codex', { FI_TRACES_URL: collector, FI_BASE_URL: api }), approved);
+  assert.equal(await setup('codex', { FI_TRACES_URL: `${api}/other` }), approved);
+  // An option still chooses another one.
+  assert.equal(await setup('codex', { FI_TRACES_URL: collector }, '--base-url', api), `localhost:${port}/tracer/v1/traces`);
+});

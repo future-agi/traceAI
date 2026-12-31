@@ -238,6 +238,81 @@ test("FI_OTLP_ENDPOINT is exact; FI_BASE_URL must be an origin; stricter error/i
   ])
     assert.throws(() => c.endpoint(url));
 });
+test("after setup the approved address wins over FI_TRACES_URL, with and without keys in the shell", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const origin = new URL(f.endpoint).origin;
+  const keys = { FI_API_KEY: "env-api", FI_SECRET_KEY: "env-secret" };
+  for (const env of [
+    { FI_TRACES_URL: "https://other.invalid" },
+    { FI_TRACES_URL: "http://collector.invalid:4318" },
+    { FI_TRACES_URL: "not an address" },
+    { FI_TRACES_URL: "" },
+    { FI_TRACES_URL: "https://other.invalid", FI_BASE_URL: origin },
+    { FI_TRACES_URL: origin, FI_BASE_URL: "https://api.invalid" },
+    { FI_TRACES_URL: ` ${origin}/ `, FI_BASE_URL: "https://api.invalid" },
+    { FI_TRACES_URL: f.endpoint, FI_BASE_URL: "https://api.invalid" },
+  ])
+    for (const shell of [env, { ...env, ...keys }]) {
+      const config = await c.resolveConfig({ ...f.options, env: shell });
+      assert.equal(config.endpoint, f.endpoint, JSON.stringify(shell));
+      assert.equal(config.enabled, true, JSON.stringify(shell));
+      assert.deepEqual(config.issues, [], JSON.stringify(shell));
+    }
+});
+test("a project keeps its own approved address while FI_TRACES_URL names the user's", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const projectDir = path.join(f.home, "project");
+  await fs.mkdir(projectDir);
+  const endpoint = f.endpoint.replace("/tracer/", "/team/tracer/");
+  const scoped = { projectDir, scope: "project" };
+  await f.setup({ ...scoped, otlpEndpoint: endpoint });
+  const env = { FI_TRACES_URL: f.endpoint };
+  const config = await c.resolveConfig({ ...f.options, projectDir, env });
+  assert.equal(config.endpoint, endpoint);
+  assert.equal(config.enabled, true);
+});
+test("setup uses the address it was given, FI_TRACES_URL needs the caller", async (t) => {
+  const f = await fixture(t);
+  const env = {
+    FI_TRACES_URL: "https://other.invalid",
+    FI_BASE_URL: new URL(f.endpoint).origin,
+  };
+  const result = await f.setup({ env, otlpEndpoint: undefined });
+  assert.equal(result.code, "CONFIGURED_NOT_REGISTERED");
+  assert.equal(f.requests[0].url, "/tracer/v1/traces");
+});
+test("Cursor Cloud accepts the address of FI_TRACES_URL in setup and in the hosted run", async (t) => {
+  const f = await fixture(t);
+  const projectDir = path.join(f.home, "cloud");
+  await fs.mkdir(projectDir);
+  const cloud = {
+    home: f.home,
+    agent: "cursor-cloud",
+    projectDir,
+    env: {
+      FI_API_KEY: "env-api",
+      FI_SECRET_KEY: "env-secret",
+      FI_TRACES_URL: new URL(f.endpoint).origin,
+      FI_BASE_URL: "https://api.invalid",
+    },
+  };
+  await f.setup({ ...cloud, scope: "project", credentials: undefined });
+  const config = await c.resolveConfig({ ...cloud, flags: { projectName: "unit-project" } });
+  assert.equal(config.endpoint, f.endpoint);
+  assert.equal(config.enabled, true);
+});
+test("FI_TRACES_URL is a server address or the full traces address, as in fi-core", () => {
+  const full = "https://traces.example/tracer/v1/traces";
+  for (const value of ["https://traces.example", " https://traces.example// ", full, `${full}/`])
+    assert.equal(c.endpointFromTracesUrl(value), full);
+  assert.equal(
+    c.endpointFromTracesUrl("https://traces.example/team"),
+    "https://traces.example/team/tracer/v1/traces",
+  );
+  assert.throws(() => c.endpointFromTracesUrl("http://traces.example"), /UNSAFE_ENDPOINT/);
+});
 test("host overrides are honored; unknown host directories require discovery", async (t) => {
   const f = await fixture(t);
   const p = await c.configPaths({
