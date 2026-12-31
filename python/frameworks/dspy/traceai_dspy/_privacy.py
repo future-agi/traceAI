@@ -1,12 +1,20 @@
 """Capture policy shared by native callbacks and the pre-callback fallback."""
 
+import inspect
 import json
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from numbers import Number
+from pathlib import PurePath
 from typing import Any
+from uuid import UUID
 
 from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import SpanAttributes
+from pydantic import BaseModel
 
 REDACTED = "__REDACTED__"
 GENERATION_PARAMETERS = frozenset(
@@ -80,9 +88,70 @@ def _is_credential_key(key: str) -> bool:
     return key.endswith(("Key", "Token", "Secret"))
 
 
+_OMITTED = "[object omitted]"
+# Values whose text is the value.
+_VALUE_TYPES = (date, time, timedelta, Decimal, Enum, Number, PurePath, UUID)
+
+
+def _module(kind: type) -> str:
+    return (getattr(kind, "__module__", None) or "").partition(".")[0]
+
+
+def _is_open_mapping(value: Any) -> bool:
+    """A dict, or a mapping of Python or DSPy; a mapping class of the application is an object."""
+    return isinstance(value, dict) or (
+        isinstance(value, Mapping) and _module(type(value)) in {"builtins", "collections", "types", "dspy"}
+    )
+
+
+def _text_owner(record: Any) -> Any:
+    """The package whose class says how the record is written, or ``None`` when dataclasses or pydantic do."""
+    for name in ("__repr__", "__repr_str__", "__repr_args__"):
+        owner = next((kind for kind in type(record).__mro__ if name in vars(kind)), object)
+        if owner is object or _module(owner) == "pydantic":
+            continue
+        code = getattr(inspect.unwrap(vars(owner)[name]), "__code__", None)
+        if getattr(code, "co_filename", None) != "<string>":  # not written by @dataclass
+            return _module(owner)
+    return None
+
+
+def _record_fields(record: Any) -> Any:
+    """The fields of a dataclass or a pydantic model without those that it leaves out itself, else ``None``."""
+    if isinstance(record, type):
+        return None
+    if isinstance(record, BaseModel):
+        described = {**type(record).model_fields, **type(record).model_computed_fields}
+        extra = record.model_extra or {}
+    elif is_dataclass(record):
+        described, extra = {field.name: field for field in fields(record)}, {}
+    else:
+        return None
+    shown = {
+        name: getattr(record, name, None)
+        for name, field in described.items()
+        if field.repr is not False and getattr(field, "exclude", None) is not True
+    }
+    return {**shown, **extra}
+
+
+def _plain_text(record: Any) -> Any:
+    """The text of a value that is plain data, else ``None``."""
+    if isinstance(record, (bytes, bytearray, memoryview)):
+        return f"<bytes len={len(record)}>"
+    if isinstance(record, _VALUE_TYPES):
+        return str(record)
+    if _module(type(record)) == "numpy" and not getattr(getattr(record, "dtype", None), "hasobject", True):
+        return str(record)
+    if _module(type(record)) in {"pydantic", "pydantic_core"} and hasattr(record, "unicode_string"):
+        # The type of a URL field. A URL with a login is left out.
+        return _OMITTED if record.username or record.password else str(record)
+    return None
+
+
 def sanitize(value: Any) -> Any:
     """Copy payloads; credential configuration never depends on FI_HIDE_* flags."""
-    if isinstance(value, Mapping):
+    if _is_open_mapping(value):
         return {
             key: REDACTED if isinstance(key, str) and _is_credential_key(key)
             else sanitize(item)
@@ -96,20 +165,44 @@ def sanitize(value: Any) -> Any:
 def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
     # The DSPy encoder exposes Example/Prediction and namedtuple fields, but
     # falls back to repr for other objects. Reprs can contain credentials with
-    # no field boundaries left to sanitize. Preserve the structured cases,
-    # expand dataclasses, and omit everything else instead of exporting repr.
+    # no field boundaries left to sanitize. Preserve the structured cases, plain
+    # values and the fields that models and dataclasses show themselves, and
+    # omit everything else instead of exporting repr.
+    active = set()
+
     class CaptureEncoder(encoder):
         def default(self, record: Any) -> Any:
-            if is_dataclass(record) and not isinstance(record, type):
-                try:
-                    return {field.name: getattr(record, field.name) for field in fields(record)}
-                except Exception:
-                    return "[object omitted]"
+            if id(record) in active:
+                return _OMITTED
+            active.add(id(record))
+            try:
+                return self._capture(record)
+            except Exception:
+                return _OMITTED
+            finally:
+                active.discard(id(record))
+
+        def _capture(self, record: Any) -> Any:
+            text = _plain_text(record)
+            if text is not None:
+                return text
+            if _is_open_mapping(record):
+                return json.loads(json.dumps(sanitize(record), cls=CaptureEncoder))
+            if isinstance(record, (set, frozenset)):
+                return json.loads(json.dumps(list(record), cls=CaptureEncoder))
+            shown = _record_fields(record)
+            if shown is not None:
+                owner = _text_owner(record)
+                if owner == "dspy" and isinstance(record, BaseModel):
+                    return repr(record)  # an image or a file without its data
+                if owner not in (None, "dspy"):
+                    return _OMITTED
+                return json.loads(json.dumps(sanitize(shown), cls=CaptureEncoder))
             from dspy.primitives.example import Example
 
             if isinstance(record, Example) or hasattr(record, "_asdict"):
                 return super().default(record)
-            return "[object omitted]"
+            return _OMITTED
 
     return safe_json_dumps(
         sanitize(json.loads(json.dumps(sanitize(value), cls=CaptureEncoder)))
