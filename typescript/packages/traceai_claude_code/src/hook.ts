@@ -288,13 +288,22 @@ export async function handleHook(event: HookEvent): Promise<void> {
         const candidates = [
           ...new Set([state.promptId, ...(state.pendingPrompts ?? [])]),
         ];
-        const targets = candidates.filter((id) => {
+        const written = candidates.filter((id) => {
           if (state.completed.includes(id)) return false;
           const row = source.rows.find(
             (row) => row.promptId === id && row.type === "user",
           );
-          return row ? isHumanPrompt(row) : id === state.promptId;
+          return row && isHumanPrompt(row);
         });
+        // A prompt that the user stopped before Claude Code wrote it never gets a row. It must
+        // not hold up the prompts after it.
+        const waiting =
+          !state.completed.includes(state.promptId) &&
+          !source.rows.some(
+            (row) => row.promptId === state.promptId && row.type === "user",
+          );
+        const targets =
+          written.length || !waiting ? written : [state.promptId];
         for (const [index, promptId] of targets.entries()) {
           const last = index === targets.length - 1;
           const finalize = final || !last;
@@ -403,7 +412,24 @@ export async function handleHook(event: HookEvent): Promise<void> {
         }
       }
     }
-    if (name === "UserPromptSubmit") {
+    // Claude Code submits a prompt that was typed while it still worked under the ID of the
+    // earlier prompt. The next hook has the right one, and the transcript has its row.
+    const queuedPrompt =
+      ["PreToolUse", "Stop", "StopFailure"].includes(name!) &&
+      validId(state.promptId) &&
+      validId(event.prompt_id) &&
+      event.prompt_id !== state.promptId &&
+      !state.pendingPrompts?.includes(event.prompt_id) &&
+      typeof event.transcript_path === "string" &&
+      (
+        await readPendingTranscript(event.transcript_path, config, state.offset)
+      ).rows.some(
+        (row) =>
+          row.promptId === event.prompt_id &&
+          row.sessionId === event.session_id &&
+          isHumanPrompt(row),
+      );
+    if (name === "UserPromptSubmit" || queuedPrompt) {
       if (
         !validId(event.prompt_id) ||
         state.completed.includes(event.prompt_id) ||
@@ -454,7 +480,9 @@ export async function handleHook(event: HookEvent): Promise<void> {
           gap: undefined,
         };
       }
-    } else {
+    }
+    if (name !== "UserPromptSubmit") {
+      state.childCursors ??= {};
       if (
         !validId(state.promptId) ||
         state.ended ||

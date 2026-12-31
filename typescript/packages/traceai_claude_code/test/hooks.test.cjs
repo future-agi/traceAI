@@ -1230,6 +1230,39 @@ test("/exit finishes the last turn although the end of the session names the com
   assert.equal(all.filter((s) => !s.parentSpanId).length, 1);
 });
 
+test("a prompt that was typed while the earlier turn still ran is its own turn", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), queued = structuredClone(rows).map((row, i) => ({
+    ...row,
+    uuid: `00000000-0000-4000-8000-0000000000${10 + i}`,
+    ...(row.promptId ? { promptId: "queued-prompt" } : {}),
+    ...(row.requestRef ? { requestRef: `queued-${row.requestRef}` } : {}),
+    message: { ...row.message, ...(row.message.id ? { id: `queued-${row.message.id}` } : {}) },
+  }));
+  queued[0].message.content = "the queued question";
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await hooks(f, prompt, ["UserPromptSubmit", "Stop"]); // submitted, with the ID of the earlier prompt
+  await writeRows(f, [...rows, ...queued]);
+  await hooks(f, "queued-prompt", ["Stop"]);
+  await hooks(f, "queued-prompt", ["SessionEnd"]);
+  const all = spans(f.received), roots = all.filter((s) => !s.parentSpanId);
+  assert.equal(all.length, 8);
+  assert.equal(new Set(all.map((s) => s.spanId)).size, 8);
+  assert.equal(roots.length, 2);
+  assert.match(attrs(roots[1])["input.value"], /the queued question/);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 44);
+});
+
+test("a prompt that was stopped before it was written does not hold up the next one", async (t) => {
+  const f = await fixture(t);
+  await hooks(f, "stopped-prompt", ["UserPromptSubmit"]);
+  await hooks(f, prompt, ["UserPromptSubmit", "Stop", "SessionEnd"]);
+  const all = spans(f.received);
+  assert.equal(all.length, 4);
+  assert.equal(all.filter((s) => !s.parentSpanId).length, 1);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
+});
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");
