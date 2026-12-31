@@ -261,8 +261,14 @@ const (
 	einoScope  = "github.com/future-agi/traceAI/go/eino"
 )
 
-// capture is captureString under this module's rule.
-func (m moduleMask) capture(s string) string {
+// capture is captureString under this module's rule. It runs in the application's own calls: a text that the privacy filter
+// cannot finish becomes the marker.
+func (m moduleMask) capture(s string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = wire.CredentialRedacted
+		}
+	}()
 	if !m.pairs {
 		return captureString(s, m.cfg)
 	}

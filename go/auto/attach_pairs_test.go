@@ -64,6 +64,24 @@ func TestEinoModuleSpansFollowTheCredentialPairRule(t *testing.T) {
 	}
 }
 
+// A text that the privacy filter cannot finish does not stop the program that writes it, and the span arrives without it.
+func TestModuleSpansWithAnUncheckableTextArrive(t *testing.T) {
+	for _, module := range []string{einoModule, "genai"} {
+		for i, text := range uncheckableTexts() {
+			t.Run(fmt.Sprintf("%s text%d", module, i), func(t *testing.T) {
+				app, fi := both(t, nil)
+				tracer := Attach(module).TracerProvider().Tracer(einoScope)
+				within(t, "the span", func() { pairSpan(tracer, text) })
+				for name, span := range map[string]sdktrace.ReadOnlySpan{"application": one(t, app), "export": one(t, fi)} {
+					if strings.Contains(fmt.Sprint(span.Attributes()), "sk-live-0123456789abcdef") {
+						t.Errorf("%s: the text is on the span", name)
+					}
+				}
+			})
+		}
+	}
+}
+
 // Ordinary sentences on those spans stay whole.
 func TestEinoModuleSpansKeepOrdinaryTexts(t *testing.T) {
 	for _, text := range []string{
