@@ -452,6 +452,35 @@ def test_interleaved_async_generators_isolate_each_resume(tracing, ending, stack
     assert all(context is prior for context in contexts)
 
 
+def test_async_generator_shutdown_closes_once_in_session(tracing):
+    tracer, exporter = tracing
+    session_id = str(uuid4())
+    errors = []
+
+    @using_session(session_id)
+    async def stream():
+        try:
+            yield get_current()
+        finally:
+            await asyncio.sleep(0)
+            with tracer.start_as_current_span("cleanup"):
+                pass
+
+    async def consume():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _, context: errors.append(context))
+        iterator = stream()
+        await anext(iterator)
+        # Keep the iterator alive so loop shutdown owns the cleanup.
+        return iterator
+
+    retained = asyncio.run(consume())
+    assert not errors
+    assert retained.ag_frame is None
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes[SpanAttributes.SESSION_ID] == session_id
+
+
 def test_async_generator_asend_preserves_body_context_and_restores_each_caller(tracing):
     tracer, exporter = tracing
     received = []
