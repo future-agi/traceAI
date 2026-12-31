@@ -5,19 +5,20 @@ const { registerSecret } = require('@traceai/fi-core');
 
 for (const shape of ['text', 'json', 'encoded', 'double']) {
   for (const source of ['configured', 'registered', 'environment']) {
-    test(`complete ${source} secret before PII and UTF-8 cut: ${shape}`, () => {
+    test(`complete ${source} secret before PII and the 20,000 character cut: ${shape}`, () => {
       const secret = `SYNTHETIC_OVERLAP-${source}-${shape}-123-45-6789-PRIVATE_SUFFIX`;
       const old = process.env.TEST_PRIVATE_KEY;
       if (source === 'environment') process.env.TEST_PRIVATE_KEY = secret;
       if (source === 'registered') registerSecret(secret);
       try {
         const sanitize = createContentSanitizer(source === 'configured' ? [secret] : [], { piiRedaction: true });
-        let value = 'PUBLIC ' + '😀'.repeat(4980) + secret + ' trailing public';
+        // An emoji counts as two characters, so the secret crosses the cut.
+        let value = 'PUBLIC ' + '😀'.repeat(9960) + secret + ' trailing public';
         if (shape === 'json') value = JSON.stringify({ stdout: value });
         if (shape === 'encoded') value = JSON.stringify({ encoded: JSON.stringify({ stdout: value }) });
         if (shape === 'double') value = JSON.stringify(JSON.stringify({ stdout: value }));
         const clean = sanitize(value);
-        assert.ok(Buffer.byteLength(clean) <= 20000);
+        assert.ok(clean.length <= 20000);
         assert.match(clean, /PUBLIC/);
         assert.doesNotMatch(clean, /SYNTHETIC_OVERLAP|PRIVATE_SUFFIX|123-45-6|�/);
         if (shape !== 'text') assert.doesNotThrow(() => JSON.parse(clean));
@@ -31,12 +32,12 @@ for (const shape of ['text', 'json', 'encoded', 'double']) {
 
 for (const text of ['PUBLIC_TOOL_RESULT file contents\n', 'PUBLIC_TOOL_RESULT 漢字測試 😀\n', 'PUBLIC_TOOL_RESULT "quote" \\slash\n']) {
   for (let layers = 0; layers <= 3; layers++) {
-    test(`readable byte-bounded JSON at ${layers} encoded layers: ${text.slice(-10)}`, () => {
+    test(`readable bounded JSON at ${layers} encoded layers: ${text.slice(-10)}`, () => {
       let value = JSON.stringify({ stdout: text.repeat(1100), exitCode: 0 });
       for (let i = 0; i < layers; i++) value = JSON.stringify(value);
       const clean = createContentSanitizer()(value);
-      assert.ok(Buffer.byteLength(clean) <= 20000);
-      assert.ok(Buffer.byteLength(clean) > 19000);
+      assert.ok(clean.length <= 20000);
+      assert.ok(clean.length > 19000);
       assert.match(clean, /PUBLIC_TOOL_RESULT/);
       let decoded = clean;
       for (let i = 0; i <= layers; i++) decoded = JSON.parse(decoded);
@@ -44,6 +45,26 @@ for (const text of ['PUBLIC_TOOL_RESULT file contents\n', 'PUBLIC_TOOL_RESULT �
     });
   }
 }
+
+for (const [script, text] of Object.entries({ Hindi: 'यह एक लंबा उत्तर है। ', Chinese: '这是一个很长的回答。', Japanese: 'これはとても長い回答です。', English: 'This is a long answer. ' })) {
+  test(`${script} text keeps 20,000 characters`, () => {
+    const sanitize = createContentSanitizer();
+    const whole = text.repeat(2000).slice(0, 15000), long = text.repeat(3000).slice(0, 25000);
+    assert.equal(sanitize(whole), whole);
+    assert.equal(sanitize(JSON.stringify({ stdout: whole })), JSON.stringify({ stdout: whole }));
+    assert.equal(sanitize(long), long.slice(0, 20000));
+    const json = sanitize(JSON.stringify({ stdout: long }));
+    assert.ok(json.length <= 20000);
+    assert.ok(JSON.parse(json).stdout.startsWith(long.slice(0, 19900)));
+  });
+}
+
+test('the cut never splits an emoji', () => {
+  for (const start of ['', 'x']) {
+    const clean = createContentSanitizer()(start + '😀'.repeat(10001));
+    assert.equal(clean, start + '😀'.repeat(start ? 9999 : 10000));
+  }
+});
 
 test('65 and 100 item public arrays are not replaced with a size marker', () => {
   for (const length of [65, 100]) {

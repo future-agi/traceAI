@@ -83,17 +83,17 @@ export function createContentSanitizer(
 }
 
 /** Internal: the input MUST already have passed complete-value privacy.
- * Retain valid JSON at every encoded layer for downstream FI privacy checks. */
+ * Retain valid JSON at every encoded layer for downstream FI privacy checks.
+ * The limit counts characters (string length), not bytes: Hindi, Chinese or
+ * Japanese text needs three bytes each and keeps as much as English text. */
 export function truncateContent(text: string, limit = 20_000): string {
   if (!Number.isSafeInteger(limit) || limit < 64)
-    throw new RangeError("Content limit must be at least 64 bytes");
-  if (bytes(text) <= limit) return text;
+    throw new RangeError("Content limit must be at least 64 characters");
+  if (text.length <= limit) return text;
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch {
-    const buffer = Buffer.from(text);
-    let end = limit;
-    while ((buffer[end] & 0xc0) === 0x80) end--;
-    return buffer.subarray(0, end).toString("utf8");
+    // Never cut between the two halves of a surrogate pair, such as an emoji.
+    return text.slice(0, text.codePointAt(limit - 1)! > 0xffff ? limit - 1 : limit);
   }
   return shorten(parsed, limit) ?? JSON.stringify(TRUNCATED);
 }
@@ -101,7 +101,7 @@ export function truncateContent(text: string, limit = 20_000): string {
 // Cost after escaping inside each enclosing JSON string, excluding its quotes.
 function cost(text: string, layers: number): number {
   for (let i = 0; i < layers; i++) text = JSON.stringify(text).slice(1, -1);
-  return bytes(text);
+  return text.length;
 }
 function shorten(value: unknown, budget: number, layers = 0, depth = 0): string | undefined {
   const full = JSON.stringify(value);
@@ -111,16 +111,19 @@ function shorten(value: unknown, budget: number, layers = 0, depth = 0): string 
   if (typeof value === "string") {
     let parsed: unknown;
     try { parsed = JSON.parse(value); } catch {
-      let remaining = budget - cost(marker, layers);
+      const remaining = budget - cost(marker, layers);
       if (remaining < 0) return undefined;
-      let prefix = "";
-      for (const char of value) {
-        const size = cost(JSON.stringify(char).slice(1, -1), layers);
-        if (size > remaining) break;
-        prefix += char;
-        remaining -= size;
+      // The longest prefix that fits, never ending inside a surrogate pair. The cost
+      // grows with the length, so halving finds it without measuring every character.
+      const prefix = (at: number): string =>
+        value.slice(0, at > 0 && value.codePointAt(at - 1)! > 0xffff ? at - 1 : at);
+      let low = 0, high = Math.min(value.length, remaining);
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (cost(JSON.stringify(prefix(middle)).slice(1, -1), layers) <= remaining) low = middle;
+        else high = middle - 1;
       }
-      return JSON.stringify(prefix + TRUNCATED);
+      return JSON.stringify(prefix(low) + TRUNCATED);
     }
     const inner = shorten(parsed, budget - cost('""', layers), layers + 1, depth + 1);
     return inner === undefined ? undefined : JSON.stringify(inner);
