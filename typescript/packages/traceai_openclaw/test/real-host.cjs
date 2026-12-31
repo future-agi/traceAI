@@ -246,7 +246,7 @@ const server = http.createServer(async(req,res)=>{
   evidence.scenarios.push({name:'nonconflicting-node-options',modelRequests:requests.length,spans:captured.length});
   evidence.spans.push(...captured);captured=[];requests=[];
   const sharedProject='/work/shared-project';
-  await fs.mkdir(sharedProject,{mode:0o775}); await fs.chmod(sharedProject,0o775);
+  await fs.mkdir(sharedProject,{mode:0o777}); await fs.chmod(sharedProject,0o777);
   await run(process.execPath,[cli,'run','openclaw','--project-dir',sharedProject,...invocation.slice(2).map(s=>s==='e2b-conversation'?'shared-volume-conversation':s)]);
   assert.equal(requests.length,1);
   assert.ok(captured.some(s=>attrs(s)['fi.span.kind']==='LLM'));
