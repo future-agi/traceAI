@@ -67,10 +67,20 @@ final class KnownSecrets {
     void observeBody(Object value) {
         try { observeBody(value, "", 0, new int[]{8192}); } catch (Throwable ignored) { failClosed(); }
     }
+    /** As {@link #observeBody(Object)}, for the parsed request of a library that holds it whole in memory. No body limit came before it, so
+     *  all of it is read, and a value that cannot be read is left out: a closed registry would take the content of every later span. */
+    void observeWhole(Object value) {
+        try { observeBody(value, "", 0, null); } catch (Throwable ignored) { }
+    }
+    private static boolean readable(String path, String text) {
+        try { PrivacyCatalog.path(path, false); return text.length() <= MAX_CHARACTERS; } catch (IllegalStateException tooDeep) { return false; }
+    }
+    /** {@code remaining}: how many values may still be read, or null for {@link #observeWhole}. */
     private void observeBody(Object value, String path, int depth, int[] remaining) {
         // An unseen suffix may contain a credential echoed by any later span. Budget
         // exhaustion is a privacy failure, not a successful partial observation.
-        if (depth > 32 || --remaining[0] < 0) throw new IllegalStateException("Credential observation budget exceeded");
+        if (remaining == null) { if (value instanceof String text && !readable(path, text)) return; }
+        else if (depth > 32 || --remaining[0] < 0) throw new IllegalStateException("Credential observation budget exceeded");
         // Called only on the agent's parsed JSON/multipart data, never SDK/application objects.
         if (value instanceof Map<?, ?> map) for (var entry : map.entrySet()) {
             if (entry.getKey() instanceof String name) observeBody(entry.getValue(), path.isEmpty() ? name : path + "." + name, depth + 1, remaining);

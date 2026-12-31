@@ -7,12 +7,14 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Credential name=value pairs in free text are replaced on the shared export path, whichever integration produced the text.
  * Each case builds the attributes an integration emits, exports them, and looks for the secret value anywhere in the output.
  */
+@ExtendWith(PairRuleOn.class)
 class SharedPairRuleTest {
     static String export(Map<String, String> attributes) {
         var memory = InMemorySpanExporter.create();

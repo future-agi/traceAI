@@ -2,12 +2,14 @@ package ai.traceai.auto;
 
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The credential pair rule on the annotation path and on wire free text: a credential-named pair is replaced to the end of its
  * value wherever it sits, the JSON of a structured string is not read a second time, and the rule is linear in the text.
  */
+@ExtendWith(PairRuleOn.class)
 class SharedPairRuleRegressionTest {
     /** Each text holds one credential value that is no part of the text around it. */
     static final Map<String, String> SECRET_TEXTS = new LinkedHashMap<>();

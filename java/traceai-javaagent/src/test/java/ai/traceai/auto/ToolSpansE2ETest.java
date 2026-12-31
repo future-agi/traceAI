@@ -107,6 +107,56 @@ class ToolSpansE2ETest {
             assertTrue(WireCore.dump(span.get("events")).contains("exception"), span.toString());
         }
     }
+    /** The six spans of the login tools, of the ToolApp scenario "logins" (three LangChain4j and three Spring AI calls) or "caught". */
+    private List<Map<String, Object>> logins(String scenario, Map<String, String> options) throws Exception {
+        String log = run(scenario, options);
+        assertEquals(Collections.nCopies(6, "UNCHANGED=true"), log.lines().filter(l -> l.startsWith("UNCHANGED=")).toList(), "the application's own result and exception: " + log);
+        assertEquals(6, spans.size(), spans.toString());
+        String everything = WireCore.dump(spans);
+        assertFalse(everything.contains("55Qx"), everything);
+        assertFalse(everything.contains("stacktrace"), "the stack trace carries the messages of the causes and is not exported: " + everything);
+        return tools();
+    }
+    @Test void theTextsOfAToolSpanGoThroughTheCredentialPairRule() throws Exception {
+        List<Map<String, Object>> calls = logins("logins", Map.of());
+        for (int i = 0; i < 6; i++) {
+            Map<String, Object> attrs = attributes(calls.get(i));
+            assertEquals("execute_tool " + List.of("printed", "orders", "direct").get(i / 2), calls.get(i).get("name"));
+            assertEquals("{\"note\":\"log in with password=<redacted>\"}", attrs.get("input.value"));
+            if (i % 2 == 0) assertEquals("call password=<redacted>", attrs.get("gen_ai.tool.call.id"));
+            else assertEquals("Reads orders with password=<redacted>", attrs.get("gen_ai.tool.description"));
+            if (i < 2) { assertEquals("Account(user=ann, password=<redacted>", attrs.get("output.value")); assertNull(attrs.get("error.message")); continue; }
+            String message = i < 4 ? "Failed to obtain JDBC Connection" : NO_DRIVER, type = i < 4 ? "java.lang.IllegalStateException" : "java.sql.SQLException";
+            assertEquals(message, WireCore.get(calls.get(i).get("status"), "message")); assertEquals(message, attrs.get("error.message"));
+            assertEquals(type, attrs.get("error.type"));
+            List<Object> events = WireCore.list(calls.get(i).get("events"));
+            assertEquals(1, events.size(), events.toString()); assertEquals("exception", WireCore.get(events.get(0), "name"));
+            assertEquals(Map.of("exception.type", type, "exception.message", message), attributes(WireCore.map(events.get(0))));
+        }
+    }
+    private static final String NO_DRIVER = "No suitable driver found for jdbc:mysql://db.example.com/shop?user=ann&password=<redacted>";
+    @Test void hideErrorDetailsKeepsOnlyTheTypeOfAToolFailure() throws Exception {
+        List<Map<String, Object>> calls = logins("logins", Map.of("FI_HIDE_ERROR_DETAILS", "true"));
+        for (Map<String, Object> call : calls.subList(2, 6)) {
+            assertFalse(call.toString().contains("Failed to obtain") || call.toString().contains("No suitable driver"), call.toString());
+            assertTrue(String.valueOf(attributes(call).get("error.type")).startsWith("java."), call.toString());
+            assertEquals(2, ((Number)WireCore.get(call.get("status"), "code")).intValue());
+        }
+    }
+    /** LangChain4j makes the message of a tool's exception the tool's result: that result is an error text and follows its switch. */
+    @Test void theResultOfAFailedToolIsAnErrorText() throws Exception {
+        for (boolean hide : new boolean[] {false, true}) {
+            spans.clear();
+            List<Map<String, Object>> calls = logins("caught", hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of());
+            for (int i = 0; i < 6; i++) {
+                Map<String, Object> attrs = attributes(calls.get(i));
+                assertEquals("execute_tool " + (i < 3 ? "printed" : "direct"), calls.get(i).get("name"));
+                if (i < 3) assertEquals("Account(user=ann, password=<redacted>", attrs.get("output.value"));
+                else assertEquals(hide ? null : NO_DRIVER, attrs.get("output.value"), "call " + i);
+                if (hide) assertFalse(calls.get(i).toString().contains("No suitable driver"), calls.get(i).toString());
+            }
+        }
+    }
     @Test void aLibraryToolSpanThatIsAlreadyCurrentIsNotTracedAgain() throws Exception {
         run("library_span", Map.of());
         assertTrue(spans.isEmpty(), spans.toString());

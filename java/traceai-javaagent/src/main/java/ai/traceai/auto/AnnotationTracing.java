@@ -45,7 +45,7 @@ final class AnnotationTracing {
         final Span span; final Scope scope; final AutoConfig config; final boolean returnsVoid; final Class<?> returnType; final int limit;
         final AtomicBoolean ended = new AtomicBoolean();
         /** Characters of text one captured input or output may hold: the configured body limit, and never more than 64 KiB. */
-        int chars() { return limit > 0 ? Math.min(limit, MAX_CAPTURE) : MAX_CAPTURE; }
+        int chars() { return AnnotationTracing.chars(limit); }
         Started(Span span, Scope scope, AutoConfig config, Class<?> returnType) {
             this.span = span; this.scope = scope; this.config = config; this.returnType = returnType; this.returnsVoid = returnType == void.class; this.limit = config.maxBodyBytes;
         }
@@ -53,6 +53,7 @@ final class AnnotationTracing {
     /** The annotated method's span kind and names, from its annotations. */
     private record Meta(String kind, String name, String description) {}
 
+    static int chars(int bodyLimit) { return bodyLimit > 0 ? Math.min(bodyLimit, MAX_CAPTURE) : MAX_CAPTURE; }
     static boolean annotationName(String type) { return type.startsWith(PACKAGE) && KINDS.containsKey(type.substring(PACKAGE.length())); }
 
     static Object enter(Method method, Object[] arguments) {
@@ -123,7 +124,7 @@ final class AnnotationTracing {
             if (started.span.isRecording()) {
                 if (cancelled) started.span.setAttribute(AttributeKey.booleanKey("traceai.cancelled"), true);
                 Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
-                if (cause != null) fail(started, cause);
+                if (cause != null) fail(started.span, started.config, started.chars(), cause);
                 else {
                     if (!started.returnsVoid && hasOutput) output(started, value);
                     started.span.setStatus(StatusCode.OK);
@@ -138,7 +139,7 @@ final class AnnotationTracing {
         Map<String, Object> values = inputValues(method, arguments);
         if (values.isEmpty()) return;
         // One walk over all the arguments, so the depth, item, node and character bounds hold for the whole input.
-        set(started, "input.value", render(values, started.chars())); set(started, "input.mime_type", "application/json");
+        setCaptured(started, "input.value", render(values, started.chars())); set(started, "input.mime_type", "application/json");
     }
 
     private static final AtomicBoolean NAMES_WARNED = new AtomicBoolean();
@@ -177,10 +178,10 @@ final class AnnotationTracing {
     }
     private static void output(Started started, Object value) {
         if (TraceAIAuto.hidden("output.value", "v", null, started.config)) return;
-        set(started, "output.value", render(value, started.chars())); set(started, "output.mime_type", "application/json");
+        setCaptured(started, "output.value", render(value, started.chars())); set(started, "output.mime_type", "application/json");
     }
-    private static void fail(Started started, Throwable error) {
-        Span span = started.span; AutoConfig config = started.config;
+    /** Records a failure on a span of an annotated method or of a tool call ({@link ToolSpans}); the message is at most {@code chars} long. */
+    static void fail(Span span, AutoConfig config, int chars, Throwable error) {
         String type = error.getClass().getName();
         span.setAttribute(AttributeKey.stringKey("error.type"), type);
         if (TraceAIAuto.hidesErrorText(config)) {
@@ -189,17 +190,22 @@ final class AnnotationTracing {
         } else {
             // The message of an exception whose getMessage the application overrides is never asked for (the class name stands in), the text
             // goes through the same replacement as any captured string, and the stack trace is not exported: it prints the message.
-            String message = guardedMessage(started, error);
+            String message = guardedMessage(config, chars, error);
             span.setStatus(StatusCode.ERROR, message);
             span.addEvent("exception", io.opentelemetry.api.common.Attributes.of(
                 AttributeKey.stringKey("exception.type"), type, AttributeKey.stringKey("exception.message"), message));
             span.setAttribute(AttributeKey.stringKey("error.message"), message);
         }
     }
-    private static String guardedMessage(Started started, Throwable error) {
+    private static String guardedMessage(AutoConfig config, int chars, Throwable error) {
         String message = WireCore.exceptionMessage(error);
-        try { return String.valueOf(CapturedValue.of(message, Math.min(started.chars(), 4096))); }
+        try { return CredentialPairs.cleanCaptured("error.message", String.valueOf(CapturedValue.of(message, Math.min(chars, 4096))), config); }
         catch (Throwable unavailable) { return error.getClass().getName(); }
+    }
+
+    /** Sets a captured argument or result: the credential pair rule always runs on it, before the span holds it. */
+    private static void setCaptured(Started started, String key, String value) {
+        set(started, key, CredentialPairs.cleanCaptured(key, value, started.config));
     }
 
     private static void set(Started started, String key, String value) {

@@ -217,6 +217,16 @@ final class EscapedSpellings {
         return runs;
     }
 
+    /** The spans {start, end} of {@code text} that hold a registered secret, raw or (with {@code view}) escaped, or one of
+     *  {@code others}: overlapping spans as one, sorted. The caller checks the scan budget first. */
+    static List<int[]> heldSpans(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view, List<int[]> others) {
+        Spans spans = new Spans();
+        if (secrets != null) secrets.everyRawMatch(text, (start, end) -> spans.add(start, end, true));
+        if (secrets != null && view != null) view.escapedOccurrences(secrets, (start, end) -> spans.add(start, end, false));
+        for (int[] other : others) spans.add(other[0], other[1], true);
+        return spans.runs();
+    }
+
     /** The joined edits of a text before its raw steps (a text value or key that is not a whole URL value and not a JSON document), on
      *  this same text, as sorted, disjoint placeholder edits. An escaped spelling of a registered secret that a raw replacement overlaps
      *  is replaced whole, together with that replacement, as ONE placeholder. Three sets are read: the escaped occurrences of this view,
@@ -258,7 +268,7 @@ final class EscapedSpellings {
         return edits;
     }
     /** Whether a run of the sorted, disjoint runs overlaps [start, end). */
-    private static boolean overlaps(List<int[]> runs, int start, int end) {
+    static boolean overlaps(List<int[]> runs, int start, int end) {
         int low = 0, high = runs.size();
         while (low < high) { int mid = (low + high) >>> 1; if (runs.get(mid)[1] <= start) low = mid + 1; else high = mid; }
         return low < runs.size() && runs.get(low)[0] < end;
