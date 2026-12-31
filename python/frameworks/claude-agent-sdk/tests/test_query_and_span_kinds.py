@@ -324,9 +324,82 @@ def test_repeated_query_calls_do_not_duplicate_tracing_hooks():
             inject_tracing_hooks(opts, tracer)
         assert len(opts.hooks["PreToolUse"]) == 2  # 1 tracing hook + 1 user hook
         assert len(opts.hooks["PostToolUse"]) == 1
+        assert len(opts.hooks["PostToolUseFailure"]) == 1
         assert len(opts.hooks["SubagentStart"]) == 1
     finally:
         if prev is None:
             sys.modules.pop("claude_agent_sdk", None)
         else:
             sys.modules["claude_agent_sdk"] = prev
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["query", "client"])
+@pytest.mark.parametrize("settings, shown", [
+    ({}, True),
+    ({"hide_error_details": True}, False),
+    ({"hide_outputs": True}, False),
+    ({"hide_outputs": True, "hide_error_details": False}, False),
+])
+async def test_a_failed_tool_records_its_error(monkeypatch, entry, settings, shown):
+    """The SDK reports a tool that raised through PostToolUseFailure, not PostToolUse."""
+    from fi_instrumentation import TraceConfig
+
+    call = {"tool_name": "mcp__srv__lookup", "tool_input": {"id": 1}}
+
+    async def run_tool(options):
+        for event, data in (("PreToolUse", call),
+                            ("PostToolUseFailure", {**call, "error": "lookup broke"})):
+            for matcher in options.hooks[event]:
+                for hook in matcher.hooks:
+                    await hook(data, "tu-1", None)
+
+    class FakeClient:
+        def __init__(self, options=None):
+            self.options = options
+
+        async def query(self, prompt):
+            pass
+
+        async def receive_response(self):
+            await run_tool(self.options)
+            yield ResultMessage()
+
+    async def fake_query(prompt, options=None):
+        await run_tool(options)
+        yield ResultMessage()
+
+    fake_mod = types.ModuleType("claude_agent_sdk")
+    fake_mod.query, fake_mod.ClaudeSDKClient = fake_query, FakeClient
+    fake_mod.HookMatcher = HookMatcher
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake_mod)
+    monkeypatch.setattr(ClaudeAgentInstrumentor, "_instance", None)
+    monkeypatch.setattr(ClaudeAgentInstrumentor, "_is_instrumented", False)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = ClaudeAgentInstrumentor()
+    instrumentor.instrument(
+        tracer_provider=provider, config=TraceConfig(**settings), skip_dep_check=True
+    )
+    try:
+        if entry == "query":
+            messages = fake_mod.query(prompt="hi", options=FakeOptions())
+        else:
+            client = fake_mod.ClaudeSDKClient(options=FakeOptions())
+            await client.query("hi")
+            messages = client.receive_response()
+        assert len([m async for m in messages]) == 1
+    finally:
+        instrumentor.uninstrument()
+
+    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("tool.")]
+    assert span.status.status_code.name == "ERROR"
+    assert span.attributes[ClaudeAgentAttributes.TOOL_IS_ERROR] is True
+    assert ClaudeAgentAttributes.TOOL_OUTPUT not in span.attributes
+    assert ClaudeAgentAttributes.OUTPUT_VALUE not in span.attributes
+    if shown:
+        assert span.status.description == "lookup broke"
+        assert span.attributes[ClaudeAgentAttributes.TOOL_ERROR_MESSAGE] == "lookup broke"
+    else:
+        assert "lookup broke" not in span.to_json()

@@ -209,6 +209,8 @@ def inject_tracing_hooks(
 
         pre_list = options.hooks["PreToolUse"]
         post_list = options.hooks["PostToolUse"]
+        # A tool that raises is reported here; PostToolUse does not run for it.
+        failure_list = options.hooks.setdefault("PostToolUseFailure", [])
         subagent_list = options.hooks.setdefault("SubagentStart", [])
 
         if not _has_tracing_hook(pre_list):
@@ -216,14 +218,16 @@ def inject_tracing_hooks(
             setattr(pre_hook, _TRACEAI_HOOK_MARKER, True)
             pre_list.insert(0, HookMatcher(matcher=None, hooks=[pre_hook]))
 
-        if not _has_tracing_hook(post_list):
+        for completed_list in (post_list, failure_list):
+            if _has_tracing_hook(completed_list):
+                continue
             post_hook = (
                 create_post_tool_use_hook(tracer, config=config, deferrals=deferrals)
                 if deferrals is not None
                 else create_post_tool_use_hook(tracer, config=config)
             )
             setattr(post_hook, _TRACEAI_HOOK_MARKER, True)
-            post_list.insert(0, HookMatcher(matcher=None, hooks=[post_hook]))
+            completed_list.insert(0, HookMatcher(matcher=None, hooks=[post_hook]))
 
         if not _has_tracing_hook(subagent_list):
             start_hook = create_subagent_start_hook(tracer)
@@ -606,8 +610,13 @@ def _set_conversation_result_attributes(span: Span, msg: Any, run: RunUsage) -> 
     span.set_attribute(ClaudeAgentAttributes.IS_ERROR, is_error)
 
 
-def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
-    """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing."""
+def wrap_claude_query(
+    original_query: Any, tracer: trace_api.Tracer, config: TraceConfig | None = None
+) -> Any:
+    """Wrap top-level ``claude_agent_sdk.query()`` with conversation and turn tracing.
+
+    ``config`` is passed on to the tool hooks, as for ClaudeSDKClient.
+    """
 
     async def traced_query(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
         start_time = time.time()
@@ -616,7 +625,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
         options = kwargs.get("options") if "options" in kwargs else (args[1] if len(args) > 1 else None)
 
         if options is not None:
-            inject_tracing_hooks(options, tracer)
+            inject_tracing_hooks(options, tracer, config=config)
             mcp_servers = getattr(options, "mcp_servers", None)
             if mcp_servers:
                 set_mcp_servers(mcp_servers)
