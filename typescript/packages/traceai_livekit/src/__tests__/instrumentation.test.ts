@@ -72,7 +72,7 @@ test('later wrappers survive disable and retained old wrappers stay inert after 
 test('sync throws preserve identity and redact error details using constructor config', () => {
   const error = new Error('private audio payload');
   class VideoSource { captureFrame(_frame: any) { throw error; } }
-  const inst = create({ traceConfig: { hideErrorDetails: true } });
+  const inst = create({ traceConfig: { hideErrorDetails: true }, captureFrames: true });
   inst.manuallyInstrument({ VideoSource });
   expect(() => new VideoSource().captureFrame({ width: 16, height: 16 })).toThrow(error);
   const [span] = exporter.getFinishedSpans();
@@ -113,7 +113,7 @@ test('concurrent rooms with equal names and repeated connects export each operat
 test('async rejected and successful captures finish with the original result', async () => {
   const failure = { message: 'synthetic failure' };
   class AudioSource { async captureFrame(frame: any) { if (!frame) throw failure; return frame; } }
-  const inst = create();
+  const inst = create({ captureFrames: true });
   inst.manuallyInstrument({ AudioSource });
   const source = new AudioSource();
   const frame = { samplesPerChannel: 480, sampleRate: 48000, channels: 1 };

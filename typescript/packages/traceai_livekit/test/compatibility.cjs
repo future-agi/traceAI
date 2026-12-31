@@ -36,7 +36,7 @@ test('real SDK methods export one span each through loopback OTLP', { timeout: 3
   });
   const manager = new AsyncLocalStorageContextManager().enable();
   context.setGlobalContextManager(manager);
-  const instrumentation = new LiveKitInstrumentation();
+  const instrumentation = new LiveKitInstrumentation({ captureFrames: true });
   instrumentation.setTracerProvider(provider);
   const semver = createRequire(packageRequire.resolve('@opentelemetry/instrumentation'))('semver');
   for (const definition of instrumentation.init()) {
