@@ -431,9 +431,9 @@ numeric values even though their names contain `audio`.
 In text that holds JSON, such as JSON lines, JSON inside a sentence or a body cut
 short, the value after a credential name in double quotes is replaced with
 `<redacted>` too. In URLs, credential-named pairs after `#`, after a second `?` in a query
-value, and in a path segment (`/password=value/`, `%3D` included) are replaced as
-query pairs are, and so is the `user:password` before the `@` of an `http` or
-`https` address. Map and attribute keys go through the same text rules; keys that
+value, and, in an `http` or `https` address, in a path segment
+(`https://example.com/password=value/`, `%3D` included) are replaced as query pairs
+are, and so is the `user:password` before the `@` of such an address. Map and attribute keys go through the same text rules; keys that
 become equal keep one key whose value is `<redacted>`. A path or key of more than
 32 components (`.`, `[` and `]` separate them) makes its whole value `<redacted>`.
 A JSON string is scrubbed leaf by leaf and written back compactly with its members
