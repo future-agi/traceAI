@@ -641,12 +641,11 @@ const JSON_ESCAPE = /^\\(?:["\\/bfnrt]|u[\da-fA-F]{4})$/;
 const NUMBER_CHARACTERS = "0123456789.eE+-";
 
 /**
- * {@link redactPiiInString}, and JSON stays JSON. The rules read JSON like any other text: they put a bare token in
- * place of a number, and take the `n` of a line break `\n` for the first letter of an email address. The number then
- * becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. What the rules replaced stays replaced.
+ * `result` is `text` after the rules, and JSON stays JSON. The rules read JSON like any other text: they put a bare
+ * token in place of a number, and take the `n` of a line break `\n` for the first letter of an email address. The number
+ * then becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. What the rules replaced stays replaced.
  */
-function redactPiiInText(text: string): string {
-  const result = redactPiiInString(text);
+function keepJson(text: string, result: string): string {
   if (result === text || !/^\s*[\[{]/.test(text) || isJson(result) || !isJson(text)) return result;
   const parts: string[] = [];
   let copiedUntil = 0;
@@ -679,7 +678,7 @@ function redactPiiInText(text: string): string {
  */
 export function redactPiiInValue<T>(value: T, seen?: Set<object>): T {
   if (typeof value === "string") {
-    return redactPiiInText(value) as T;
+    return keepJson(value, redactPiiInString(value)) as T;
   }
   if (Array.isArray(value)) {
     const visited = seen ?? new Set<object>();

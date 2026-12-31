@@ -4879,6 +4879,30 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
     const clean = walkValue(textValue, secrets, "", 0, false, budget, noHints, true, false, incomplete, true);
     return clean !== textValue || textPolicy(clean) !== textValue || logicalText(textValue, secrets, budget) !== textValue;
   };
+  // Every text of a stream comes in pieces, and no rule finds a value in one of them. The pieces of a text, of one tool
+  // call of one choice, are read as a whole, and all of them go when a rule changes it.
+  const pieces = new Map<string, { text: string; at: { choice: object; parent: object; name: string }[] }>();
+  const collect = (choice: object): void => {
+    const index = String(own(choice, "index")), body = own(choice, streaming ? "delta" : "message");
+    const add = (parent: unknown, name: string, key: string): void => {
+      const field = own(parent, name);
+      if (typeof field !== "string") return;
+      const all = pieces.get(key) ?? { text: "", at: [] };
+      if ((all.text += field).length > catalog.limits.max_text_chars) throw new Error("Privacy response text budget");
+      all.at.push({ choice, parent: parent as object, name }); pieces.set(key, all);
+    };
+    add(body, "refusal", `${index}.refusal`);
+    if (!streaming) return;
+    for (const name of ["content", "reasoning_content", "reasoning"]) add(body, name, `${index}.${name}`);
+    add(own(body, "function_call"), "arguments", `${index}.function_call`);
+    add(own(body, "audio"), "transcript", `${index}.audio`);
+    const calls = own(body, "tool_calls");
+    if (Array.isArray(calls)) for (const call of responseRoots(calls, budget)) {
+      charge(budget, 1);
+      add(own(call, "function"), "arguments", `${index}.function.${own(call, "index")}`);
+      add(own(call, "custom"), "input", `${index}.custom.${own(call, "index")}`);
+    }
+  };
   for (const root of responseRoots(value, budget)) {
     const choices = own(root, "choices");
     if (!Array.isArray(choices)) continue;
@@ -4888,6 +4912,7 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
       charge(budget, 1);
       const choice = own(choices, String(i));
       if (!choice || typeof choice !== "object") continue;
+      collect(choice);
       const rawIndex = own(choice, "index"), validIndex = Number.isSafeInteger(rawIndex) && rawIndex >= 0;
       // Missing stream indexes cannot be joined to another delta safely.
       if (streaming && !validIndex) { policy.maskedChoices.add(choice); continue; }
@@ -4924,6 +4949,11 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
         names.add(field.name); policy.maskedText.set(field.parent, names);
       }
     }
+  }
+  for (const { text, at } of pieces.values()) if (textPolicy(text) !== text) for (const { choice, parent, name } of at) {
+    // The tokens of a refusal repeat its text.
+    if (name === "refusal") policy.maskedChoices.add(choice);
+    if (streaming) policy.maskedText.set(parent, (policy.maskedText.get(parent) ?? new Set<string>()).add(name));
   }
   return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, incomplete, true, policy);
 }

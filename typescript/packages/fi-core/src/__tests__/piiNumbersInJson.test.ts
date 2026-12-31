@@ -2,7 +2,11 @@
 // the text stays JSON: the export step parses the answer of a provider again, and refuses a span when it cannot.
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { withExportPrivacy } from "../otel";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { ProjectType } from "../fi_types";
+import { register, withExportPrivacy } from "../otel";
 import { rememberProviderResponse } from "../privacy-runtime";
 import { FITracer } from "../trace";
 import { redactPiiInString, redactPiiInValue } from "../trace/trace-config/piiRedaction";
@@ -47,9 +51,78 @@ describe("FI_PII_REDACTION=true", () => {
     expect(JSON.parse(await sent(answer({ created: 17, ...more })))).toEqual(answer({ created: 17, ...clean }));
   });
 
+  const chunk = (delta: object, more: object = { index: 0 }) => ({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 17, model: "gpt-4o", choices: [{ ...more, delta, finish_reason: null }] });
+  const deltas = async (...sentDeltas: object[]) => JSON.parse(await sent(sentDeltas.map((delta) => chunk(delta)))).map((c: any) => c.choices[0].delta);
+
+  it.each<[string, (text: string) => object]>([
+    ["content", (content) => ({ content })],
+    ["refusal", (refusal) => ({ refusal })],
+    ["reasoning_content", (reasoning_content) => ({ reasoning_content })],
+    ["reasoning", (reasoning) => ({ reasoning })],
+    ["function_call", (text) => ({ function_call: { arguments: text } })],
+    ["audio", (transcript) => ({ audio: { transcript } })],
+    ["a tool", (text) => ({ tool_calls: [{ index: 0, function: { arguments: text } }] })],
+    ["a custom tool", (input) => ({ tool_calls: [{ index: 0, custom: { input } }] })],
+  ])("a stream: personal data that comes in pieces, in %s", async (_name, delta) => {
+    for (const pieces of [["Call 415-", "555-", "0144 now"], ["Write to jo.mil", "ler@sho", "p.example"], ['{"phone": 41', "55550", "143}"]]) {
+      expect(await deltas(...pieces.map(delta))).toEqual(pieces.map(() => delta("<redacted>")));
+      expect(await deltas(...["The mus", "eum opens ", "at 9."].map(delta))).toEqual(["The mus", "eum opens ", "at 9."].map(delta));
+      const raw = await sent(pieces.map((text) => chunk(delta(text), {})));
+      expect(JSON.parse(raw).map((c: any) => c.choices[0].delta)).toEqual(pieces.map(() => delta("<redacted>")));
+    }
+  });
+
+  it("a stream with two tool calls: only the pieces of the one with personal data go", async () => {
+    const call = (index: number, text: string) => ({ tool_calls: [{ index, function: { arguments: text } }] });
+    expect(await deltas({ content: "One mo" }, call(0, "to 415-"), call(1, "in Par"), call(0, "555-01"), { content: "ment." }, call(1, "is, 9"), call(0, "44")))
+      .toEqual([{ content: "One mo" }, call(0, "<redacted>"), call(1, "in Par"), call(0, "<redacted>"), { content: "ment." }, call(1, "is, 9"), call(0, "<redacted>")]);
+  });
+
+  it("the tokens of a refusal go with its text", async () => {
+    const tokens = ["415", "-555", "-0144"].map((token) => ({ token, bytes: [...Buffer.from(token)], logprob: -0.1, top_logprobs: [] }));
+    const whole = answer({ created: 17 }, { content: null, refusal: "415-555-0144" });
+    whole.choices[0] = { ...whole.choices[0], logprobs: { content: null, refusal: tokens } } as any;
+    expect(JSON.parse(await sent(whole)).choices[0]).toMatchObject({ logprobs: "<redacted>", message: { refusal: PHONE } });
+    const stream = tokens.map((token) => chunk({ refusal: token.token }, { index: 0, logprobs: { content: null, refusal: [token] } }));
+    expect(JSON.parse(await sent(stream)).map((c: any) => c.choices[0].logprobs)).toEqual(["<redacted>", "<redacted>", "<redacted>"]);
+  });
+
+  it("without the setting a stream stays as it is", async () => {
+    delete process.env.FI_PII_REDACTION;
+    const stream = [chunk({ tool_calls: [{ index: 0, function: { arguments: "to 415-" } }] }), chunk({ tool_calls: [{ index: 0, function: { arguments: "555-0144" } }] }), chunk({ refusal: "415-" }), chunk({ refusal: "555-0144" })];
+    expect(await sent(stream)).toBe(JSON.stringify(stream));
+  });
+
   it("an email address at the start of a line", async () => {
     const raw = await sent(answer({ created: 17 }, { content: "Write to:\njo@shop.example" }));
     expect(JSON.parse(raw)).toEqual(answer({ created: 17 }, { content: "Write to: <EMAIL_ADDRESS>" }));
+  });
+
+  it("through register(): a prompt with an address after a line break and with numbers stays JSON", async () => {
+    const saved = { ...process.env }, bodies: string[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (part) => { body += part; }).on("end", () => { bodies.push(body); response.setHeader("content-type", "application/json").end("{}"); });
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      Object.assign(process.env, { FI_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, FI_API_KEY: "made-up-api", FI_SECRET_KEY: "made-up-secret" });
+      const provider = register({ projectName: "shop", projectType: ProjectType.OBSERVE, batch: false, setGlobalTracerProvider: false });
+      const prompt = (phone: unknown, mail: string, at: unknown) => ({ messages: [{ role: "user", content: `Write to:${mail}` }], phone, at });
+      const text = JSON.stringify(prompt(4155550142, "\njo@shop.example", 1798690616));
+      const span = new FITracer({ tracer: provider.getTracer("test") }).startSpan("chat", { attributes: { "input.value": text } });
+      span.setAttribute("output.value", text);
+      span.end();
+      await provider.forceFlush();
+      await provider.shutdown();
+      const { attributes } = JSON.parse(bodies.join("")).resourceSpans[0].scopeSpans[0].spans[0];
+      for (const key of ["input.value", "output.value"]) {
+        expect(JSON.parse(attributes.find((attribute: any) => attribute.key === key).value.stringValue)).toEqual(prompt(PHONE, " <EMAIL_ADDRESS>", PHONE));
+      }
+    } finally {
+      process.env = saved;
+      server.close();
+    }
   });
 
   it("a phone number stays hidden in the answer and in the arguments of a tool, as text and as a number", async () => {
