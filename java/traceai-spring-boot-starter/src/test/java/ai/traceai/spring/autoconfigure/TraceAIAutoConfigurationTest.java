@@ -11,15 +11,20 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@ExtendWith(OutputCaptureExtension.class)
 class TraceAIAutoConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(TraceAIAutoConfiguration.class));
+    private final ApplicationContextRunner borrowing = runner.withPropertyValues("traceai.use-application-opentelemetry=true");
 
     @AfterEach
     void reset() {
@@ -28,12 +33,38 @@ class TraceAIAutoConfigurationTest {
     }
 
     @Test
+    void applicationOpenTelemetryGetsNothingUnlessAskedFor(CapturedOutput output) {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        try (SdkTracerProvider provider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
+            runner.withBean(OpenTelemetry.class, () -> sdk).withBean("two", OpenTelemetry.class, OpenTelemetry::noop)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    context.getBean(FITracer.class).startSpan("private", FISpanKind.LLM).end();
+                });
+            assertThat(exporter.getFinishedSpanItems()).isEmpty();
+        }
+        assertThat(output.getOut().lines().filter(line -> line.contains("TraceAI sends no traces"))).hasSize(1);
+    }
+
+    @Test
+    void aContextThatClosesItsOwnOpenTelemetryStopsTheBorrowedTracer() {
+        borrowing.withBean(OpenTelemetry.class, OpenTelemetry::noop).run(owner -> {
+            FITracer shared = owner.getBean(FITracer.class);
+            runner.run(other -> assertThat(other.getBean(FITracer.class)).isSameAs(shared));
+            assertThat(TraceAI.getTracer()).isSameAs(shared);
+        });
+        assertThat(TraceAI.isInitialized()).isFalse();
+    }
+
+    @Test
     void borrowsApplicationOpenTelemetryWithoutDuplicatePipeline() {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         try (SdkTracerProvider provider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
-            runner.withBean(OpenTelemetry.class, () -> sdk,
+            borrowing.withBean(OpenTelemetry.class, () -> sdk,
                     definition -> ((AbstractBeanDefinition) definition).setDestroyMethodName(""))
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(FITracer.class);
@@ -52,7 +83,7 @@ class TraceAIAutoConfigurationTest {
     void existingGlobalAndApplicationBeanDoNotCollide() {
         try (SdkTracerProvider provider = SdkTracerProvider.builder().build()) {
             OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).buildAndRegisterGlobal();
-            runner.withBean(OpenTelemetry.class, () -> sdk,
+            borrowing.withBean(OpenTelemetry.class, () -> sdk,
                     definition -> ((AbstractBeanDefinition) definition).setDestroyMethodName(""))
                 .run(context -> assertThat(context).hasNotFailed().hasSingleBean(FITracer.class));
         }
@@ -63,7 +94,7 @@ class TraceAIAutoConfigurationTest {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         try (SdkTracerProvider provider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
-            runner.withBean(SdkTracerProvider.class, () -> provider,
+            borrowing.withBean(SdkTracerProvider.class, () -> provider,
                     definition -> ((AbstractBeanDefinition) definition).setDestroyMethodName(""))
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -119,7 +150,7 @@ class TraceAIAutoConfigurationTest {
 
     @Test
     void ambiguousApplicationSdksFailInsteadOfSilentlyCreatingAnotherProvider() {
-        runner.withBean("one", OpenTelemetry.class, OpenTelemetry::noop)
+        borrowing.withBean("one", OpenTelemetry.class, OpenTelemetry::noop)
             .withBean("two", OpenTelemetry.class, OpenTelemetry::noop)
             .run(context -> {
                 assertThat(context).hasFailed();
@@ -133,7 +164,7 @@ class TraceAIAutoConfigurationTest {
         try (SdkTracerProvider provider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
-            runner.withBean("unused", OpenTelemetry.class, OpenTelemetry::noop)
+            borrowing.withBean("unused", OpenTelemetry.class, OpenTelemetry::noop)
                 .withBean("primary", OpenTelemetry.class, () -> sdk, definition -> {
                     definition.setPrimary(true);
                     ((AbstractBeanDefinition) definition).setDestroyMethodName("");
@@ -151,7 +182,7 @@ class TraceAIAutoConfigurationTest {
         try (SdkTracerProvider provider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
-            runner.withPropertyValues("traceai.enable-console-exporter=true")
+            borrowing.withPropertyValues("traceai.enable-console-exporter=true")
                 .withBean(OpenTelemetry.class, () -> sdk,
                     definition -> ((AbstractBeanDefinition) definition).setDestroyMethodName(""))
                 .run(context -> context.getBean(FITracer.class).startSpan("console", FISpanKind.CHAIN).end());
@@ -160,9 +191,9 @@ class TraceAIAutoConfigurationTest {
     }
 
     @Test
-    void doesNotPullInSpringAi() {
+    void bringsTheSpringAiWrappersButNotSpringAi() {
         assertThat(getClass().getClassLoader().getResource("ai/traceai/spring/TracedChatModel.class"))
-            .isNull();
+            .isNotNull();
         assertThat(getClass().getClassLoader().getResource("org/springframework/ai/chat/model/ChatModel.class"))
             .isNull();
     }

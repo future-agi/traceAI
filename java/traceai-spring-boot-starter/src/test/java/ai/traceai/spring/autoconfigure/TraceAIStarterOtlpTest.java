@@ -98,6 +98,43 @@ class TraceAIStarterOtlpTest {
     }
 
     @Test
+    void closingOneOfTwoContextsSendsWhatIsWaitingAndKeepsTheOtherTraced() {
+        runner().run(second -> {
+            runner().run(first -> {
+                assertThat(first.getBean(FITracer.class)).isSameAs(second.getBean(FITracer.class));
+                first.getBean(FITracer.class).startSpan("first", FISpanKind.CHAIN).end();
+                assertThat(requests).isEmpty();
+            });
+            assertThat(spanNames()).containsExactly("first");
+            assertThat(TraceAI.getTracer()).isSameAs(second.getBean(FITracer.class));
+            second.getBean(FITracer.class).startSpan("second, after the first closed", FISpanKind.CHAIN).end();
+        });
+        assertThat(spanNames()).containsExactly("first", "second, after the first closed");
+        assertThat(TraceAI.isInitialized()).isFalse();
+    }
+
+    @Test
+    void theContextThatStartedTraceAiCanCloseFirst() {
+        var first = new org.springframework.context.annotation.AnnotationConfigApplicationContext();
+        org.springframework.boot.test.util.TestPropertyValues.of("traceai.base-url=" + baseUrl(), "traceai.api-key=synthetic-key",
+            "traceai.secret-key=synthetic-secret", "traceai.export-interval-ms=86400000").applyTo(first);
+        first.register(TraceAIAutoConfiguration.class);
+        first.refresh();
+        runner().run(second -> {
+            first.close();
+            second.getBean(FITracer.class).startSpan("second, after the first closed", FISpanKind.CHAIN).end();
+        });
+        assertThat(spanNames()).containsExactly("second, after the first closed");
+        assertThat(TraceAI.isInitialized()).isFalse();
+    }
+
+    private List<String> spanNames() {
+        return requests.stream().flatMap(request -> request.body().getResourceSpansList().stream())
+            .flatMap(resource -> resource.getScopeSpansList().stream()).flatMap(scope -> scope.getSpansList().stream())
+            .map(io.opentelemetry.proto.trace.v1.Span::getName).toList();
+    }
+
+    @Test
     void borrowedSdkOwnsRoutingBatchingAndLifecycleWhilePrivacyAndParentageArePreserved() {
         var exporter = OtlpHttpSpanExporter.builder().setEndpoint(baseUrl() + "/native/v1/traces")
             .addHeader("X-Api-Key", "native-key").build();
@@ -107,7 +144,7 @@ class TraceAIStarterOtlpTest {
                 .build()) {
             OpenTelemetry sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
             Span parent = sdk.getTracer("application").spanBuilder("parent").startSpan();
-            privacyOnlyRunner().withPropertyValues("traceai.project-name=must-not-override")
+            privacyOnlyRunner().withPropertyValues("traceai.project-name=must-not-override", "traceai.use-application-opentelemetry=true")
                 .withBean(OpenTelemetry.class, () -> sdk,
                     definition -> ((AbstractBeanDefinition) definition).setDestroyMethodName(""))
                 .run(context -> {

@@ -13,7 +13,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The agent refuses, at startup and without installing an exporter, a target or ambient OTLP headers that may not receive the keys. */
+/** The agent refuses, at startup and without installing an exporter, a target that may not receive the keys. The OTLP header variables change nothing. */
 class KeyTransportAgentAmbientTest {
     static final String API = "agent-api-value-0001", SECRET = "agent-secret-value-0002";
     PrintStream originalErr; ByteArrayOutputStream err;
@@ -31,20 +31,41 @@ class KeyTransportAgentAmbientTest {
         for (String value : List.of(API, SECRET)) assertFalse(refusal.getMessage().contains(value), refusal.getMessage());
     }
 
-    @Test void ambientKeyHeaderNamesAndValuesAreRefused() {
+    /** The variables are for the application's other exporters: the agent starts, says nothing, and sends exactly the headers it sends without them. */
+    @Test void theExportIsTheSameWhateverTheOtlpHeaderVariablesHold() throws Exception {
+        Map<String, List<String>> without = exportHeaders(Map.of());
+        assertEquals(List.of(API), without.get("X-api-key"));
+        assertEquals(List.of(SECRET), without.get("X-secret-key"));
         for (String variable : List.of("OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS")) {
-            for (String value : List.of("X-Api-Key=other", "x-ok=1 , X-Secret-Key = other", "X%2DApi%2DKey=other", "x-trace=" + SECRET, "x-trace=" + API.replace("-", "%2D"), "x-t=prefix-" + API + "-suffix"))
-                refused(config("https://api.futureagi.com", Map.of(), Map.of(variable, value)));
+            for (String value : List.of("x-api-key=other-vendor,x-secret-key=other-secret", "X%2DApi%2DKey=other", "X-Api-Key=" + API + ",X-Secret-Key=" + SECRET, "x-trace=" + SECRET, "authorization: Bearer abc", "x-a=%zz"))
+                assertEquals(without, exportHeaders(Map.of(variable, value)), variable + "=" + value);
         }
+        assertEquals("", err.toString());
     }
 
-    @Test void aKeyValueFromAnIgnoredSourceIsStillJudged() {
-        // The environment pair differs from the explicit pair that wins; its values are Future AGI keys too.
-        refused(config("https://api.futureagi.com", Map.of(), Map.of("FI_API_KEY", "environment-api-0003", "FI_SECRET_KEY", "environment-secret-0004", "OTEL_EXPORTER_OTLP_HEADERS", "x-trace=environment-secret-0004")));
-    }
-
-    @Test void anotherVendorsAmbientHeadersAreAllowed() {
-        assertDoesNotThrow(() -> config("https://api.futureagi.com", Map.of(), Map.of("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor=vendor-secret-value-0099,authorization=Bearer%20vendor", "VENDOR_API_TOKEN", "vendor-secret-value-0099")).checkKeyTransport());
+    /** Starts the agent with {@code env} and gives the request headers of one export, without the length of the body, which holds times and IDs. */
+    static Map<String, List<String>> exportHeaders(Map<String, String> env) throws Exception {
+        List<Map<String, List<String>>> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                Map<String, List<String>> headers = new java.util.TreeMap<>(exchange.getRequestHeaders());
+                headers.keySet().removeAll(List.of("Content-length", "Host"));
+                seen.add(headers);
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        server.start();
+        try {
+            Map<String, String> options = Map.of("api_key", API, "secret_key", SECRET, "base_url", "http://127.0.0.1:" + server.getAddress().getPort());
+            TraceAIAuto.resetForTest();
+            TraceAIAuto.start(options, noInstrumentation(), env);
+            assertTrue(TraceAIAuto.runtimeInstalled(), "the agent is off with " + env);
+            assertTrue(new OtlpJsonExporter(AutoConfig.resolve(options, env)).export(KeyTransportAgentTest.spans()).isSuccess());
+        } finally { TraceAIAuto.resetForTest(); server.stop(0); }
+        assertEquals(1, seen.size());
+        return seen.get(0);
     }
 
     @Test void theTargetIsCheckedAtStartup() {
@@ -65,7 +86,7 @@ class KeyTransportAgentAmbientTest {
     @Test void aRefusedStartupInstallsNoExporterAndWarnsWithoutValues() {
         TraceAIAuto.resetForTest(); // the agent state is static: start from none, whatever ran before
         assertFalse(TraceAIAuto.runtimeInstalled());
-        TraceAIAuto.start(Map.of("api_key", API, "secret_key", SECRET, "base_url", "https://api.futureagi.com"), null, Map.of("OTEL_EXPORTER_OTLP_HEADERS", "X-Api-Key=other"));
+        TraceAIAuto.start(Map.of("api_key", API, "secret_key", SECRET, "base_url", "http://api.futureagi.com:8080/other"), null, Map.of());
         assertFalse(TraceAIAuto.runtimeInstalled(), "an exporter was installed for a refused configuration");
         assertEquals("disabled (key transport refused)", TraceAIAuto.statusOf("wire"), "the startup reached the key-transport gate, so the absence of an exporter is the refusal's");
         for (String value : List.of(API, SECRET, "other")) assertFalse(err.toString().contains(value));

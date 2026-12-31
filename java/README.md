@@ -53,7 +53,7 @@ For Spring Boot auto-configuration, **add** `traceai-spring-boot-starter` alongs
 </dependency>
 ```
 
-The starter only creates the `FITracer` bean from Spring Boot properties; it does not instrument Spring AI, the OpenAI SDK, or any other library, and it no longer brings in `traceai-spring-ai` or `spring-ai-core` transitively. Keep both traceAI dependencies when calling `TracedOpenAIClient`. If you are upgrading from `1.4.x` with Spring AI wrappers, add `com.futureagi:traceai-spring-ai` explicitly (or see [`traceai-spring-ai`](traceai-spring-ai/README.md) for native observation).
+The starter creates the `FITracer` bean from Spring Boot properties and brings the Spring AI wrappers of [`traceai-spring-ai`](traceai-spring-ai/README.md), such as `TracedChatModel`; your application chooses its own Spring AI version. It does not include the direct OpenAI SDK wrapper used in the quickstart. Keep both traceAI dependencies when calling `TracedOpenAIClient`.
 
 ### Gradle
 
@@ -178,7 +178,7 @@ A user name and password in the address are left out: they are neither sent nor 
 A batch that gets no answer, or HTTP 408, 429, 502, 503 or 504, is sent again: up to five tries within 30 seconds.
 Console export can include request and response content; enable it only when that is appropriate.
 
-When the trace collector has a different address than the platform API, as on self-hosted Docker installs, set `FI_TRACES_URL`: it is used in place of `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. A base URL set in code comes first, and `.baseUrl(System.getenv("FI_BASE_URL"))` and the Spring Boot property `traceai.base-url` count as set in code. Leave them out when you use `FI_TRACES_URL`; the address then comes from the environment.
+When the trace collector has a different address than the platform API, as on self-hosted Docker installs, set `FI_TRACES_URL`: it is used in place of `FI_BASE_URL`, with or without the path. A `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`; a path in front of it and a query stay. An error about the address names `FI_TRACES_URL`. A base URL set in code comes first, and `.baseUrl(System.getenv("FI_BASE_URL"))` and the Spring Boot property `traceai.base-url` count as set in code. Leave them out when you use `FI_TRACES_URL`; the address then comes from the environment.
 
 ### Provider ownership and shutdown
 
@@ -273,12 +273,15 @@ traceai:
   hide-input-messages: false
   hide-output-messages: false
   allow-insecure-http: false      # the explicit form of FI_ALLOW_INSECURE_HTTP=1
-  fail-on-refused-transport: true # false: log one value-free warning and disable export instead of failing the startup
+  fail-on-refused-transport: false # true: fail the startup instead of logging one value-free warning and disabling export
+  use-application-opentelemetry: false # true: without base-url and api-key, send traces to the application's own OpenTelemetry
 ```
 
-`allow-insecure-http: true` says that a plaintext `http://` collector is intended and hides the warning about it. When the target, or `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, may not receive the keys, the starter fails the application context with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason). With `fail-on-refused-transport: false` the context starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either.
+`allow-insecure-http: true` says that a plaintext `http://` collector is intended and hides the warning about it. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other OpenTelemetry exporters: traceAI neither reads nor sends them. When the target may not receive the keys, the application starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either. With `fail-on-refused-transport: true` the starter fails the application context instead, with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason).
 
-When neither `(traceai.base-url` + `traceai.api-key)` nor `traceai.enable-console-exporter` is configured and an application `OpenTelemetry` or `TracerProvider` bean is present (such as Spring Boot's native tracing), `TraceAIAutoConfiguration` borrows that pipeline via `TraceAI.init(config, applicationSdk)` without creating or owning a second exporter or shutting down the application's SDK on context close.
+Without `base-url` and `api-key` (or `FI_BASE_URL` and `FI_API_KEY`) the starter sends nothing and logs one warning. To send these traces, with prompts and answers, to the `OpenTelemetry` or `TracerProvider` bean of your application (such as Spring Boot's native tracing), set `use-application-opentelemetry: true`: the starter then borrows that pipeline via `TraceAI.init(config, applicationSdk)` and never flushes or closes it. The setting has no effect when `base-url` and `api-key` are set.
+
+All Spring contexts of one JVM share one traceAI. Closing a context sends the spans that are waiting; closing the last one also stops traceAI, and a new context starts it again.
 
 ## Instrumentation modules
 
