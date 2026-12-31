@@ -7,6 +7,7 @@ from opentelemetry.util.types import AttributeValue
 from fi_instrumentation import safe_json_dumps
 from traceai_google_genai._utils import (
     _as_output_attributes,
+    _as_output_token_attributes,
     _io_value_and_type,
 )
 from fi_instrumentation.fi_types import MessageAttributes, SpanAttributes, ToolCallAttributes
@@ -161,14 +162,9 @@ class _ResponseAttributesExtractor:
                     SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_AUDIO,
                     completion_details_audio,
                 )
-        completion = 0
-        if candidates := obj.candidates_token_count:
-            completion += candidates
-        if thoughts := obj.thoughts_token_count:
-            yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, thoughts
-            completion += thoughts
-        if completion:
-            yield SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, completion
+        yield from _as_output_token_attributes(
+            obj.candidates_token_count, obj.thoughts_token_count
+        )
 
     def _get_attributes_from_automatic_function_calling_history(
         self,
