@@ -73,6 +73,17 @@ def attrs(exporter):
     return dict(spans[0].attributes)
 
 
+def conversation_of(actual, config):
+    """The recorded messages, or None: cores 1.3 to 1.5.2 hide all of them while images are hidden."""
+    value = actual["input.value"]
+    if value == "__REDACTED__" and config.hide_input_images:
+        from fi_instrumentation.instrumentation.config import ChatInput
+
+        assert ChatInput([]).masked(TraceConfig()) is None, "this core can hide each item"
+        return None
+    return json.loads(value)
+
+
 def image_messages(marker, with_tool):
     messages = [
         {
@@ -145,11 +156,11 @@ async def test_hide_input_images_with_tool_history(
     # Core's default base64 cap depends on the installed version (32000 in
     # 1.2.2; 0, which redacts every base64 image, in later releases).
     cap = config.base64_image_max_length
-    image_key = "gen_ai.input.messages.0.message.contents.1.message_content.image.image.url"
+    image_key = "gen_ai.input.messages.0.message.contents.1.message_content.image"
     visible = not hide and bool(cap) and len(marker) <= cap
     assert (marker in json.dumps(actual)) is visible
-    if with_tool:
-        conversation = json.loads(actual["input.value"])["messages"]
+    conversation = conversation_of(actual, config)
+    if with_tool and conversation is not None:
         # Content-bearing keys (tool call arguments can embed image blobs) are
         # redacted by core whenever images or text are hidden.
         expected = copy.deepcopy(messages[1:])
@@ -164,7 +175,7 @@ async def test_hide_input_images_with_tool_history(
     if hide:
         assert "gen_ai.input.images" not in actual
     else:
-        expected_image = marker if visible else config.mask(image_key, marker)
+        expected_image = marker if visible else config.mask(f"{image_key}.image.url", marker)
         assert json.loads(actual["gen_ai.input.images"]) == [expected_image]
         assert actual[image_key] == expected_image
 
@@ -264,7 +275,7 @@ def test_base64_image_size_limit(with_tool, limit, image_kind):
     redacted = image_kind != "remote" and (image_kind == "oversized" or not max_length)
     if image_kind == "remote":
         marker = "https://example.invalid/" + "x" * 100 + ".png"
-    image_key = "gen_ai.input.messages.0.message.contents.1.message_content.image.image.url"
+    image_key = "gen_ai.input.messages.0.message.contents.1.message_content.image"
     messages = image_messages(marker, with_tool)
     original = copy.deepcopy(messages)
     with capture(config) as exporter:
@@ -277,7 +288,7 @@ def test_base64_image_size_limit(with_tool, limit, image_kind):
     assert result.choices[0].message.content == "hello"
     assert messages == original
     actual = attrs(exporter)
-    expected = config.mask(image_key, marker) if redacted else marker
+    expected = config.mask(f"{image_key}.image.url", marker) if redacted else marker
     if redacted:
         assert expected != marker
     assert actual[image_key] == expected
@@ -286,7 +297,7 @@ def test_base64_image_size_limit(with_tool, limit, image_kind):
     if redacted:
         assert marker not in json.dumps(actual)
     if with_tool:
-        assert json.loads(actual["input.value"])["messages"][1:] == messages[1:]
+        assert json.loads(actual["input.value"])[1:] == messages[1:]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -407,13 +418,7 @@ async def test_multiple_completion_choices_are_preserved(streaming, asynchronous
                     actual[f"gen_ai.output.messages.{index}.message.role"]
                     == roles[index]
                 )
-        output = json.loads(actual["output.value"])
-        choices = (
-            [choice for chunk in output for choice in chunk["choices"]]
-            if streaming
-            else output["choices"]
-        )
-        assert {choice["index"] for choice in choices} == {0, 1}
+        assert actual["output.value"] == texts[0]
     assert actual["gen_ai.usage.total_tokens"] == 6
 
 
@@ -452,17 +457,15 @@ AUDIO_PART = {
 }
 
 
-@requires_input_audio_core
-@pytest.mark.parametrize("settings,recorded", [
-    ({}, True),
-    ({"hide_outputs": True}, True),
-    ({"hide_input_images": True}, False),
-    ({"pii_redaction": True}, False),
-    ({"hide_input_text": True}, False),
+@pytest.mark.parametrize("settings", [
+    {}, {"hide_outputs": True}, {"hide_input_images": True}, {"pii_redaction": True}, {"hide_input_text": True},
 ])
-def test_audio_follows_the_input_settings(settings, recorded):
+@pytest.mark.parametrize("audio", [
+    AUDIO_PART, {"type": "input_audio", "input_audio": {"data": "synthetic-audio"}},
+], ids=["wav", "no format"])
+def test_the_text_next_to_a_recording_is_recorded(settings, audio):
     messages = [{"role": "user", "content": [
-        {"type": "text", "text": "what is said here"}, AUDIO_PART,
+        {"type": "text", "text": "what is said here"}, audio,
     ]}]
     original = copy.deepcopy(messages)
     with capture(TraceConfig(**settings)) as exporter:
@@ -473,9 +476,22 @@ def test_audio_follows_the_input_settings(settings, recorded):
             api_key="synthetic-key",
         )
     actual = attrs(exporter)
-    assert ("synthetic-audio" in json.dumps(actual)) is recorded
+    assert "synthetic-audio" not in json.dumps(actual)
     assert ("what is said here" in json.dumps(actual)) is not settings.get("hide_input_text", False)
     assert messages == original
+
+
+@requires_input_audio_core
+def test_a_recording_leaves_its_kind_and_format():
+    with capture() as exporter:
+        litellm.completion(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": [AUDIO_PART]}],
+            mock_response="hello",
+            api_key="synthetic-key",
+        )
+    part = {"type": "input_audio", "input_audio": {"data": "__REDACTED__", "format": "wav"}}
+    assert json.loads(attrs(exporter)["input.value"]) == [{"role": "user", "content": [part]}]
 
 
 RECORDING_URL = "data:audio/wav;base64,synthetic-audio"
@@ -502,18 +518,16 @@ def test_a_part_of_another_type_leaves_a_marker(part, settings, container):
             api_key="synthetic-key",
         )
     actual = attrs(exporter)
-    assert json.loads(actual["input.value"])["messages"][0]["content"] == [text, "__REDACTED__"]
+    conversation = conversation_of(actual, TraceConfig(**settings))
+    assert conversation is None or conversation[0]["content"] == [text, "__REDACTED__"]
     assert "synthetic-audio" not in json.dumps(actual)
     assert messages == original
 
 
-@pytest.mark.parametrize("settings,recorded", [
-    ({}, True),
-    ({"hide_input_images": True}, False),
-    ({"pii_redaction": True}, False),
-    ({"hide_input_text": True}, False),
+@pytest.mark.parametrize("settings", [
+    {}, {"hide_input_images": True}, {"pii_redaction": True}, {"hide_input_text": True},
 ])
-def test_a_spoken_answer_in_the_history_follows_the_input_settings(settings, recorded):
+def test_a_spoken_answer_in_the_history_follows_the_input_settings(settings):
     spoken = {"id": "audio_1", "data": "synthetic-audio", "expires_at": 1, "transcript": "hi"}
     messages = [
         {"role": "user", "content": "say hello"},
@@ -529,11 +543,14 @@ def test_a_spoken_answer_in_the_history_follows_the_input_settings(settings, rec
             api_key="synthetic-key",
         )
     actual = attrs(exporter)
-    assert ("synthetic-audio" in json.dumps(actual)) is recorded
-    if "hide_input_text" not in settings:
-        conversation = json.loads(actual["input.value"])["messages"]
+    assert "synthetic-audio" not in json.dumps(actual)
+    if "hide_input_text" not in settings and (
+        conversation := conversation_of(actual, TraceConfig(**settings))
+    ):
         assert [message["content"] for message in conversation] == ["say hello", None, "and again"]
-        assert conversation[1]["audio"] == (spoken if recorded else "__REDACTED__")
+        assert conversation[1]["audio"] == (
+            "__REDACTED__" if settings else {**spoken, "data": "__REDACTED__"}
+        )
     assert messages == original
 
 
@@ -551,7 +568,11 @@ def test_image_sanitization_preserves_other_tool_conversation_content():
             api_key="synthetic-key",
         )
     actual = attrs(exporter)
-    conversation = json.loads(actual["input.value"])["messages"]
+    assert marker not in json.dumps(actual)
+    assert messages == original
+    conversation = conversation_of(actual, TraceConfig(hide_input_images=True))
+    if conversation is None:
+        return
     assert conversation[0]["content"] == [
         {"type": "text", "text": "{{gen_ai.input.images.0}}"}, "__REDACTED__",
     ]
@@ -563,5 +584,3 @@ def test_image_sanitization_preserves_other_tool_conversation_content():
             if key in message:
                 message[key] = "__REDACTED__"
     assert conversation[1:] == expected
-    assert marker not in json.dumps(actual)
-    assert messages == original

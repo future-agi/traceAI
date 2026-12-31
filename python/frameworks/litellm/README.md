@@ -58,7 +58,11 @@ from traceai_litellm import LiteLLMInstrumentor
 LiteLLMInstrumentor().instrument(tracer_provider=trace_provider)
 ```
 
+`input.value` is the list of messages and `output.value` the text of the first answer, or the whole answer as JSON when it has no text. Every answer and tool call is under `gen_ai.output.messages`. The data of a voice recording in a message is not recorded. An embedding step has the reply in `output.value`, its vectors in `embedding.embeddings`, and the text and vector of the first 48 inputs in fields of their own. A reply of more than about 1 MB is shortened or replaced by a marker in the first two fields.
+
 Use one tracing integration for each LiteLLM call. Do not also enable LiteLLM's native OpenTelemetry callback for calls traced by this instrumentor. With `traceAI-openai` enabled too, a request that LiteLLM sends through the OpenAI client is recorded once, as the LiteLLM span.
+
+A model request that your own callback or your own `CustomLLM` class makes has a span of its own.
 
 Other OpenTelemetry instrumentation goes on during the call: spans of web clients and of your callbacks are children of the LiteLLM span, and an instrumented web client sends the `traceparent` header to your gateway.
 

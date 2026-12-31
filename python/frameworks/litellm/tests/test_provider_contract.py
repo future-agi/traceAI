@@ -204,8 +204,12 @@ def test_embedding_vectors_only_use_privacy_filtered_attributes(
     assert result is response
     assert result.data == data
     attrs = attributes(exporter)
-    assert SpanAttributes.OUTPUT_VALUE not in attrs
-    assert SpanAttributes.EMBEDDING_EMBEDDINGS not in attrs
+    if hide:
+        assert SpanAttributes.OUTPUT_VALUE not in attrs
+        assert SpanAttributes.EMBEDDING_EMBEDDINGS not in attrs
+    else:
+        assert json.loads(attrs[SpanAttributes.OUTPUT_VALUE])["data"] == data
+        assert json.loads(attrs[SpanAttributes.EMBEDDING_EMBEDDINGS]) == data
     for index, item in enumerate(data):
         key = f"embedding.embeddings.{index}.embedding.vector"
         if hide:
@@ -252,10 +256,8 @@ def test_tool_calls_preserved(capture, monkeypatch):
         assert litellm.completion(model="gpt-4o-mini", messages=messages) is response
     assert messages == original_messages
     attrs = attributes(exporter)
-    assert json.loads(attrs[SpanAttributes.INPUT_VALUE])["messages"] == messages
-    output = json.loads(attrs[SpanAttributes.OUTPUT_VALUE])["choices"][0]["message"]
-    assert output["content"] == "Calling a tool"
-    assert output["tool_calls"][0]["function"]["name"] == "lookup_out"
+    assert json.loads(attrs[SpanAttributes.INPUT_VALUE]) == messages
+    assert attrs[SpanAttributes.OUTPUT_VALUE] == "Calling a tool"
     for direction, index, suffix, arguments in (
         ("input", 1, "in", '{"x":1}'),
         ("output", 0, "out", '{"x":2}'),
@@ -319,4 +321,7 @@ async def test_stream_mixed_text_and_tools_preserved(capture, monkeypatch, async
                 )
                 == chunks
             )
-    assert json.loads(attributes(exporter)[SpanAttributes.OUTPUT_VALUE]) == chunks
+    recorded = attributes(exporter)
+    assert recorded[SpanAttributes.OUTPUT_VALUE] == "Calling a tool"
+    prefix = "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function"
+    assert recorded[f"{prefix}.arguments"] == '{"x":2}'
