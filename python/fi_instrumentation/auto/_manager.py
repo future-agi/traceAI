@@ -692,6 +692,9 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._delegate = delegate
         self._resource = resource
         self._config = config
+        # Keys are replaced last: their marker would change what the catalog reads in an address, or
+        # take a part out of a known secret. Made once, because the content settings are kept for it.
+        self._without_keys = config._without_key_step() if config is not None else None
         self._content_settings: Optional[ContentSettings] = None
         # Only the sampler we installed on our own provider can restore export metadata.
         self._metadata_sampler = metadata_sampler
@@ -840,7 +843,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
                 # the numeric value still goes through the usual masking and privacy sanitizer.
                 attributes["fi.sampling.ratio"] = rate
         events, links, status = list(span.events), list(span.links), span.status
-        config = self._config if self.settings_for is None else self.settings_for(span)
+        config = self._without_keys if self.settings_for is None else self.settings_for(span)
         if config is not None and config.hide_error_details:
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]
