@@ -26,7 +26,9 @@ from opentelemetry.sdk.trace.sampling import (
 from opentelemetry.trace import Link, Status
 
 from fi_instrumentation.instrumentation import pii_redaction
-from fi_instrumentation.instrumentation.config import without_key_step
+from fi_instrumentation.instrumentation.config import (
+    error_details_are_hidden, error_texts_are_hidden, keys_are_replaced, without_key_step,
+)
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
@@ -722,7 +724,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
     def replaces_keys(self, processors: Tuple[Any, ...]) -> bool:
         """Whether the tracers of the provider leave the replacement of keys to this route: it replaces them, and none
         of the provider's other ``processors`` sends the same spans to Future AGI past it."""
-        if not self.enabled or self._config is None or not self._config.secret_redaction:
+        if not self.enabled or self._config is None or not keys_are_replaced(self._config):
             return False
         seen, only = self._only_export
         if seen is not processors:
@@ -855,7 +857,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
         # Keys are replaced last: their marker would change what the catalog reads in an address, or
         # take a part out of a known secret.
         config = without_key_step(self._config) if self._config is not None else None
-        if config is not None and config.hide_error_details:
+        if config is not None and error_details_are_hidden(config):
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]
         # Decided before the hide settings change a value's length: a text as long as the provider's
@@ -866,7 +868,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
                                tuple(_privacy.cut_keys(link.attributes, other_limit) for link in links))
         if config is not None:
             attributes = _masked(attributes, config)
-            if config.hide_error_details:
+            if error_texts_are_hidden(config):
                 if status.description is not None:
                     status = Status(status.status_code)
             elif status.description is not None:
@@ -906,7 +908,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
             if not self._forwards(span):
                 return
             routed = self._future_agi_copy(span, session)
-            if routed is not None and self._config is not None and self._config.secret_redaction:
+            if routed is not None and self._config is not None and keys_are_replaced(self._config):
                 _replace_keys(routed)
         except Exception as error:
             # Never fail the application's span.end(); a copy that cannot be prepared is not sent.

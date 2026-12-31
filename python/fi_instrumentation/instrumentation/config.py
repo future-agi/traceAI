@@ -628,6 +628,30 @@ class TraceConfig:
             return cast_to(value)
 
 
+# Settings of an application's own class can lack a name that a TraceConfig has. A span asks for them here.
+def keys_are_replaced(config: Any) -> bool:
+    """Whether the settings ask for the replacement of keys; the environment decides (FI_SECRET_REDACTION, on by
+    default) where they do not say."""
+    replaced = getattr(config, "secret_redaction", None)
+    return bool(TraceConfig().secret_redaction if replaced is None else replaced)
+
+
+def error_details_are_hidden(config: Any) -> bool:
+    """Whether the details of errors stay out of a span; with settings that do not say so they do."""
+    return bool(getattr(config, "hide_error_details", True))
+
+
+def error_texts_are_hidden(config: Any) -> bool:
+    """The same for the texts that only ``redact_value`` reads: settings without it cannot let them through."""
+    return error_details_are_hidden(config) or getattr(config, "redact_value", None) is None
+
+
+def redacted_value(config: Any, value: Any) -> Any:
+    """``value`` as the settings redact it, or as those of the environment do where they cannot."""
+    redact = getattr(config, "redact_value", None)
+    return (TraceConfig().redact_value if redact is None else redact)(value)
+
+
 def without_key_step(config: TraceConfig) -> TraceConfig:
     """The settings without the replacement of keys: on a span that the zero-code agent sends on, the
     agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``). Settings of
