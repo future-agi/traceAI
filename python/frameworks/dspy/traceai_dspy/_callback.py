@@ -1,9 +1,9 @@
 """DSPy's lifecycle callbacks adapted to FITracer (no provider calls or patches)."""
 
+import inspect
 import sys
 from asyncio import CancelledError
 from dataclasses import dataclass
-from inspect import Parameter, signature
 from threading import RLock
 from typing import Any
 
@@ -56,10 +56,10 @@ def _named_inputs(module: Any, inputs: dict[str, Any]) -> dict[str, Any]:
         # From the class: DSPy warns when forward is read from the module itself.
         cls = type(module)
         method = getattr(cls, "forward", None) or cls.aforward
-        bound = signature(method).bind(module, *inputs["args"], **inputs["kwargs"])
+        bound = inspect.signature(method).bind(module, *inputs["args"], **inputs["kwargs"])
         named = dict(list(bound.arguments.items())[1:])  # without self
         for parameter in bound.signature.parameters.values():
-            if parameter.kind is Parameter.VAR_KEYWORD:
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
                 named.update(named.pop(parameter.name, {}))
         return named
     except Exception:  # e.g. inputs that forward() does not accept

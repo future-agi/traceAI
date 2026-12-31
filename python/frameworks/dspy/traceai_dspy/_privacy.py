@@ -1,7 +1,6 @@
 """Capture policy shared by native callbacks and the pre-callback fallback."""
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from typing import Any
@@ -109,7 +108,6 @@ _CREDENTIAL_SUFFIXES = (
     "cookie",
     "cookies",
 )
-_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 # A name that ends in "key" or "token" is mostly data, such as primary_key or
 # next_token. After one of these words it is a credential.
 _CREDENTIAL_OWNERS = frozenset(
@@ -130,7 +128,10 @@ def _is_credential_key(key: str) -> bool:
     normalized = "".join(char for char in key.lower() if char.isalnum())
     if normalized in _CREDENTIAL_KEYS or normalized.endswith(_CREDENTIAL_SUFFIXES):
         return True
-    words = [word.lower() for word in _WORD.findall(key)]
+    words = "".join(
+        f"_{char}" if char.isupper() and before.islower() else char if char.isalnum() else "_"
+        for before, char in zip(" " + key, key)
+    ).lower().split("_")
     if len(words) < 2:
         return False
     return words[-1] == "secret" or (
