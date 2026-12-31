@@ -134,7 +134,7 @@ const provider = register({
 });
 ```
 
-Install the OpenTelemetry packages you import directly in your application. With explicit `spanProcessors`, `batch`, `endpoint`, `headers` and `transport` do not configure those processors; configure each exporter and processor yourself.
+Install the OpenTelemetry packages you import directly in your application. Your application and this package must load the same copy of `@opentelemetry/api`, or your own spans are not recorded: with npm ask for `^1.9.0`, not for 1.10, because the OpenTelemetry SDK packages accept only versions below 1.10. With explicit `spanProcessors`, `batch`, `endpoint`, `headers` and `transport` do not configure those processors; configure each exporter and processor yourself.
 
 The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. One line on the console says so. To send every span both to Future AGI and to your processor, pass `keepDefaultProcessor: true` to `register()`; pass `false` to replace it without the line. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
 
