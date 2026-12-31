@@ -1116,6 +1116,42 @@ describe("sessions in a session store", () => {
     expect((await ask(store, id, 2, true, true))["claude_agent.usage.unknown"]).toBe(true);
     expect((await ask(store, id, 3, true))["gen_ai.usage.input_tokens"]).toBe(40);
   });
+
+  it.each([
+    ["the SDK reads them", 3],
+    ["the SDK does not read them", 2],
+  ])("the totals of the query before come into the store's own list after load(), and %s", async (_name, turns) => {
+    const id = newSessionId();
+    const state = (n: number) => ({
+      type: "cost-state",
+      totalCostUSD: n * TURN.cost,
+      modelUsage: { [MODEL]: modelUsage(n * TURN.input, n * TURN.output, n * TURN.cost) },
+    });
+    const entries: unknown[] = [state(1)];
+    const store = { append: async () => undefined, load: async (_key: { sessionId: string }) => entries };
+    const askAfter = async (total: number, loaded: () => void) => {
+      const { provider, exporter } = memoryProvider();
+      const messages = sessionQuery(id, { cost: total * TURN.cost, input: total * TURN.input, output: total * TURN.output });
+      let timestamp = "";
+      const query = async function* (params: { options: { sessionStore: typeof store } }) {
+        await params.options.sessionStore.load({ sessionId: id });
+        loaded();
+        timestamp = new Date().toISOString();
+        yield* messages;
+      };
+      const options = { sessionStore: store, resume: id } as never;
+      await drain(wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider })({ prompt: PROMPT, options }));
+      const answer = messages[1] as { uuid: string };
+      entries.push({ type: "user", uuid: `u${total}`, promptId: `p${total}`, timestamp });
+      entries.push({ type: "assistant", uuid: answer.uuid, parentUuid: `u${total}`, message: { model: MODEL } });
+      return one(exporter.getFinishedSpans(), "claude_agent.conversation").attributes;
+    };
+    // The entries of the first query are in the store when it has ended, but not its totals.
+    expect((await askAfter(2, () => undefined))["gen_ai.usage.input_tokens"]).toBe(20);
+    const next = await askAfter(turns, () => entries.push(state(2)));
+    expect(next["gen_ai.usage.input_tokens"]).toBe(20);
+    expect(next["claude_agent.usage.baseline_unknown"]).toBe(false);
+  });
 });
 
 describe("SessionStart", () => {
