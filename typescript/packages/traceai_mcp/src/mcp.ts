@@ -1,4 +1,12 @@
-import { context, diag, propagation } from "@opentelemetry/api";
+import {
+  context,
+  defaultTextMapGetter,
+  defaultTextMapSetter,
+  diag,
+  propagation,
+  TextMapPropagator,
+} from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import {
   InstrumentationBase,
   InstrumentationConfig,
@@ -112,6 +120,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isRequest(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && typeof value.method === "string" && "id" in value;
+}
+
+const w3c = new W3CTraceContextPropagator();
+// Where @opentelemetry/api 1.x keeps what an application registered. Its propagation
+// API does not tell a missing propagator from one that sends nothing on purpose.
+const OTEL_API = Symbol.for("opentelemetry.js.api.1");
+
+/** The application's propagator, or W3C trace context for MCP requests only when it registered none. */
+function mcpPropagator(): TextMapPropagator {
+  const registered = Reflect.get(globalThis, OTEL_API)?.propagation;
+  return registered ? propagation : w3c;
 }
 
 const MIN_PRUNE_AT = 64;
@@ -387,7 +406,11 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
               return Reflect.apply(original, this, args);
             const meta = isRecord(params._meta) ? params._meta : {};
             const carrier = { ...meta };
-            propagation.inject(context.active(), carrier);
+            mcpPropagator().inject(
+              context.active(),
+              carrier,
+              defaultTextMapSetter,
+            );
             // Do not mutate reusable/frozen requests or user-owned metadata.
             args[0] = { ...message, params: { ...params, _meta: carrier } };
           }
@@ -424,7 +447,11 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
           if (!isRequest(message)) return receive();
           const params = isRecord(message.params) ? message.params : undefined;
           const carrier = isRecord(params?._meta) ? params._meta : {};
-          const parent = propagation.extract(context.active(), carrier);
+          const parent = mcpPropagator().extract(
+            context.active(),
+            carrier,
+            defaultTextMapGetter,
+          );
           return context.with(parent, receive);
         },
     );

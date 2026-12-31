@@ -81,7 +81,9 @@ const tracerProvider = register({
 
 ### Async spans and shutdown
 
-`register()` installs the global tracer provider, a Node.js async context manager and W3C trace-context propagation when they are not already configured. Parent spans, session context and tracing suppression then survive `await`; incoming `traceparent` headers can be extracted. Existing application context managers and propagators are preserved.
+`register()` installs the global tracer provider and a Node.js async context manager when you do not already have one. Parent spans, session context and tracing suppression then survive `await`. An existing application context manager is reused.
+
+`register()` installs no propagator, so outgoing requests carry no new header and you can set the format your services use (W3C, B3, Jaeger) before or after it with `propagation.setGlobalPropagator()`. Pass `propagateTraceContext: true` to install W3C trace context for the whole program when it has no propagator yet: instrumented HTTP clients then send `traceparent` to every server they call, and incoming `traceparent` headers are read.
 
 ```typescript
 import { register, ProjectType } from '@traceai/fi-core';
@@ -134,7 +136,7 @@ const provider = register({
 
 Install the OpenTelemetry packages you import directly in your application. With explicit `spanProcessors`, `batch`, `endpoint`, `headers` and `transport` do not configure those processors; configure each exporter and processor yourself.
 
-The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
+The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. One line on the console says so. To send every span both to Future AGI and to your processor, pass `keepDefaultProcessor: true` to `register()`; pass `false` to replace it without the line. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
 
 ### Sample by contact or session
 
