@@ -7,17 +7,18 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 
 // Same rule as @traceai/fi-core: FI_TRACES_URL (a collector apart from the platform API) wins over
-// FI_BASE_URL. Both are base URLs, so the collector path is appended; FI_TRACES_URL may already end in it.
+// FI_BASE_URL. Both are base URLs, so the collector path is appended; FI_TRACES_URL may also be the full
+// address of a collector, `/v1/traces` or `/tracer/v1/traces`.
 // An explicit endpoint is a full URL and wins over the environment. A blank or null value counts as not given.
 const DEFAULT_URL = 'https://api.futureagi.com/tracer/v1/traces';
 const COLLECTOR_PATH = '/tracer/v1/traces';
 function collectorExporter({ endpoint, apiKey, secretKey }: ReporterOptions): SpanExporter {
   let url = endpoint?.trim() ? endpoint : undefined;
   for (const variable of url ? [] : ['FI_TRACES_URL', 'FI_BASE_URL']) {
-    const base = process.env[variable]?.trim().replace(/\/+$/, '');
-    if (!base) continue;
-    url = variable === 'FI_TRACES_URL' && base.endsWith(COLLECTOR_PATH) ? base : `${base}${COLLECTOR_PATH}`;
-    if (!isHttpUrl(url)) return unusableAddress(variable);
+    const value = process.env[variable]?.trim();
+    if (!value) continue;
+    url = tracesAddress(variable, value);
+    if (!url) return unusableAddress(variable);
     break;
   }
   return new OTLPTraceExporter({
@@ -28,8 +29,16 @@ function collectorExporter({ endpoint, apiKey, secretKey }: ReporterOptions): Sp
     },
   });
 }
-function isHttpUrl(url: string): boolean {
-  try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; }
+/** The traces address for a value in the environment, or undefined when it is not an http(s) URL with a host. A query stays. */
+function tracesAddress(variable: string, value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || /^\w+:\/{3}/.test(value)) return undefined;
+    const path = variable === 'FI_TRACES_URL' ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, '') : url.pathname;
+    url.pathname = path.replace(/\/+$/, '') + COLLECTOR_PATH;
+    url.hash = '';
+    return url.href;
+  } catch { return undefined; }
 }
 /** A mistake in the environment must not end the test run: it is reported like any other failed export. */
 function unusableAddress(variable: string): SpanExporter {

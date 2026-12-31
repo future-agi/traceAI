@@ -171,7 +171,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL', async () => {
   const saved = process.env.FI_TRACES_URL;
   try {
     for (const [suffix, expected] of [['/traces-host/', '/traces-host/tracer/v1/traces'],
-      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/traces-host/tracer/v1/traces/', '/traces-host/tracer/v1/traces']]) {
+      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/traces-host/tracer/v1/traces/', '/traces-host/tracer/v1/traces'],
+      ['/v1/traces', '/tracer/v1/traces'], ['/otel/v1/traces/?tenant=a', '/otel/tracer/v1/traces?tenant=a']]) {
       const requests = await withCollector(origin => {
         process.env.FI_TRACES_URL = `${origin}${suffix}`;
         return exportWithBaseUrl({}, `${origin}/api-host`);
@@ -194,7 +195,8 @@ test('FI_TRACES_URL names the collector before FI_BASE_URL', async () => {
 test('an unusable address in the environment gives one warning and does not end the test run', async t => {
   const saved = process.env.FI_TRACES_URL;
   try {
-    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'], ['FI_BASE_URL', 'collector']]) {
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
       if (name === 'FI_TRACES_URL') process.env.FI_TRACES_URL = address; else delete process.env.FI_TRACES_URL;
       const warnings = t.mock.method(console, 'warn', () => {});
       const requests = await withCollector(origin => exportWithBaseUrl({}, name === 'FI_BASE_URL' ? address : origin));

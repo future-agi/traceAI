@@ -226,19 +226,17 @@ function explicitExporter(endpoint: string, headers: Record<string, string>): Sp
   return new OTLPTraceExporter({ url: url.href, headers });
 }
 
-/** The variable that names the collector, in the order of fi-core's `register()`. A blank one counts as not set. */
-function environmentEndpoint(): { variable: string; endpoint: string } {
-  const read = (name: string) => process.env[name]?.trim() || undefined;
-  for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
-    const base = read(variable)?.replace(/\/+$/, "");
-    if (!base) continue;
-    // FI_TRACES_URL may already be the full address.
-    const full = variable === "FI_TRACES_URL" && base.endsWith("/tracer/v1/traces");
-    return { variable, endpoint: full ? base : `${base}/tracer/v1/traces` };
-  }
-  const collector = read("FI_COLLECTOR_ENDPOINT");
-  if (collector) return { variable: "FI_COLLECTOR_ENDPOINT", endpoint: collector };
-  return { variable: "FI_BASE_URL", endpoint: "https://api.futureagi.com/tracer/v1/traces" };
+/** The traces address a variable names. Throws when the value is not an HTTP(S) URL with a host and without credentials. */
+function environmentAddress(variable: string, value: string): URL {
+  const url = new URL(value);
+  if (!["https:", "http:"].includes(url.protocol) || /^\w+:\/{3}/.test(value)) throw new Error("It is not an http or https URL.");
+  if (url.username || url.password) throw new Error("It must not contain a user name or password.");
+  // The full address already; FI_TRACES_URL may also be one, `/v1/traces` or `/tracer/v1/traces`.
+  if (variable === "FI_COLLECTOR_ENDPOINT") return url;
+  const path = variable === "FI_TRACES_URL" ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, "") : url.pathname;
+  url.pathname = `${path.replace(/\/+$/, "")}/tracer/v1/traces`;
+  url.hash = "";
+  return url;
 }
 
 /**
@@ -248,12 +246,11 @@ function environmentEndpoint(): { variable: string; endpoint: string } {
  * another host.
  */
 function environmentExporter(headers: Record<string, string>): SpanExporter | undefined {
-  const { variable, endpoint } = environmentEndpoint();
+  // The order of fi-core's `register()`. A blank variable counts as not set.
+  const read = (name: string) => process.env[name]?.trim();
+  const variable = ["FI_TRACES_URL", "FI_BASE_URL", "FI_COLLECTOR_ENDPOINT"].find(read) ?? "FI_BASE_URL";
   try {
-    const url = new URL(endpoint);
-    if (!["https:", "http:"].includes(url.protocol)) throw new Error("It is not an http or https URL.");
-    url.username = "";
-    url.password = "";
+    const url = environmentAddress(variable, read(variable) || "https://api.futureagi.com");
     // Creating fi-core's exporter does no I/O and throws when keys may not go to this address.
     void createSpanExporter({ endpoint: url.href, headers }).shutdown();
     return new OTLPTraceExporter({ url: url.href, headers });
@@ -276,8 +273,10 @@ export function configure(options: GoogleADKConfigureOptions): NodeTracerProvide
   if (!apiKey || !secretKey) throw new Error("FI_API_KEY and FI_SECRET_KEY are required");
   const headers = { "x-api-key": apiKey, "x-secret-key": secretKey };
   // null and a blank text count as not given, for example from an unset variable.
-  const exporter = options.endpoint?.trim()
-    ? explicitExporter(options.endpoint, headers)
+  // JavaScript applications may pass a URL object.
+  const endpoint = String(options.endpoint ?? "").trim();
+  const exporter = endpoint
+    ? explicitExporter(endpoint, headers)
     : environmentExporter(headers);
   const provider = new NodeTracerProvider({
     resource: resourceFromAttributes({

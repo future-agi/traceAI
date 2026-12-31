@@ -53,6 +53,11 @@ test.each([
   ["/behind/a/path/", "/behind/a/path/tracer/v1/traces"],
   ["/tracer/v1/traces", "/tracer/v1/traces"],
   ["/behind/a/path/tracer/v1/traces/", "/behind/a/path/tracer/v1/traces"],
+  ["/v1/traces", "/tracer/v1/traces"],
+  ["/otel/v1/traces/", "/otel/tracer/v1/traces"],
+  ["/v1/traces?tenant=a/v1/traces", "/tracer/v1/traces?tenant=a/v1/traces"],
+  ["?tenant=a", "/tracer/v1/traces?tenant=a"],
+  ["/my-v1/traces", "/my-v1/traces/tracer/v1/traces"],
 ])("FI_TRACES_URL with the path %p posts to %p", async (suffix, expected) => {
   const collector = await server();
   try {
@@ -62,6 +67,34 @@ test.each([
   } finally {
     await collector.close();
   }
+});
+
+test("a collector host named tracer stays, and so does the query of a full address in code", () => {
+  process.env.FI_TRACES_URL = "http://tracer/v1/traces";
+  expect(resolveTraceEndpoint()).toBe("http://tracer/tracer/v1/traces");
+  expect(resolveTraceEndpoint("http://127.0.0.1:4318/tracer/v1/traces?tenant=a")).toBe("http://127.0.0.1:4318/tracer/v1/traces?tenant=a");
+});
+
+test.each([["FI_TRACES_URL", "https://"], ["FI_TRACES_URL", "localhost:4318"], ["FI_BASE_URL", "https://"]])(
+  "an address in %s without an http(s) host (%s) gives a warning, and nothing is sent", async (variable, address) => {
+    process.env[variable] = address;
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const exporter = createSpanExporter();
+      expect(warn.mock.calls).toEqual([[`[@traceai/fi-core] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`]]);
+      expect(await new Promise(done => exporter.export([], done))).toEqual({ code: 0 });
+      await exporter.shutdown();
+      warn.mockClear();
+      await createSpanExporter({ endpoint: "http://127.0.0.1:4318" }).shutdown();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+test("an error about FI_TRACES_URL names the variable and not its value", () => {
+  process.env.FI_TRACES_URL = "made-up-value";
+  expect(() => createSpanExporter()).toThrow("No traces are exported: the address in FI_TRACES_URL cannot be used. Set it to an http or https URL.");
 });
 
 test.each(["", " "])("a blank FI_BASE_URL (%p) counts as not set", async (blank) => {

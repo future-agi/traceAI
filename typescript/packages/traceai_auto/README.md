@@ -205,7 +205,7 @@ The most-used settings are below. Set them **before** loading the agent; later `
 | `FI_API_KEY` + `FI_SECRET_KEY` | Unset | Complete pair for the default Future AGI destination |
 | `FI_PROJECT_NAME` | See full reference | Project in Observe; set explicitly for stable routing |
 | `FI_BASE_URL` | `https://api.futureagi.com` | Collector base URL or full traces endpoint, including a self-hosted one. The FI keys are sent only to this endpoint; an application-owned destination uses only the headers configured for it |
-| `FI_TRACES_URL` | Unset | Trace collector address when it differs from the platform API in `FI_BASE_URL`, as on self-hosted Docker installs. Wins over `FI_BASE_URL`; `baseUrl` in code wins over both. `/tracer/v1/traces` is appended unless the value already ends in it. When it is not a usable address, a warning names the variable and no traces are sent |
+| `FI_TRACES_URL` | Unset | Trace collector address when it differs from the platform API in `FI_BASE_URL`, as on self-hosted Docker installs. Wins over `FI_BASE_URL`; `baseUrl` in code wins over both. A base URL, or the full address of the collector ending in `/v1/traces` or `/tracer/v1/traces`; traces go to `/tracer/v1/traces` in each case. When it is not a usable address, a warning names the variable and no traces are sent |
 | `FI_INSTRUMENTATIONS` | All eligible integrations, except `http` | Comma-separated allowlist, e.g. `openai,wire`; incoming HTTP spans need `http` listed here |
 | `FI_DISABLED_INSTRUMENTATIONS` | Empty | Denylist; takes precedence over the allowlist |
 | `FI_WIRE_CAPTURE` | `true` | Enable global-fetch capture and transport credential observation |

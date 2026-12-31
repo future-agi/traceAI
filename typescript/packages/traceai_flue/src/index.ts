@@ -81,18 +81,18 @@ const TRACES_PATH = '/tracer/v1/traces';
 /** Stands in when there is no usable address. It reports success, so flush() and shutdown() resolve. */
 const noExport: SpanExporter = { export: (_spans, done) => done({ code: 0 }), shutdown: async () => {} };
 
-function httpUrl(address: string): URL | undefined {
+function httpUrl(address: string, query = false): URL | undefined {
   try {
     const url = new URL(address);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url : undefined;
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && (query || !url.search) && !url.hash ? url : undefined;
   } catch { return undefined; }
 }
 
 /**
  * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the platform API,
- * with or without the traces path), then FI_BASE_URL. null and a blank text count as not given. An unusable
- * address in code is an error; one in the environment turns export off, so that it neither stops the
- * application nor sends the spans elsewhere.
+ * as a base URL or as the full address, `/v1/traces` or `/tracer/v1/traces`, with its query), then FI_BASE_URL.
+ * null and a blank text count as not given. An unusable address in code is an error; one in the environment
+ * turns export off, so that it neither stops the application nor sends the spans elsewhere.
  */
 function tracesEndpoint(baseUrl: string | undefined): { url?: string; unusable?: string } {
   if (baseUrl?.trim()) {
@@ -103,10 +103,12 @@ function tracesEndpoint(baseUrl: string | undefined): { url?: string; unusable?:
   for (const variable of ['FI_TRACES_URL', 'FI_BASE_URL']) {
     const address = process.env[variable]?.trim();
     if (!address) continue;
-    const url = httpUrl(address);
-    if (!url) return { unusable: variable };
-    const base = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
-    return { url: variable === 'FI_TRACES_URL' && base.endsWith(TRACES_PATH) ? base : `${base}${TRACES_PATH}` };
+    const collector = variable === 'FI_TRACES_URL';
+    const url = httpUrl(address, collector);
+    // `https:///path` has no host, but the URL parser takes the path for one.
+    if (!url || /^\w+:\/{3}/.test(address)) return { unusable: variable };
+    const path = collector ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, '') : url.pathname;
+    return { url: `${url.origin}${path.replace(/\/+$/, '')}${TRACES_PATH}${url.search}` };
   }
   return { url: `https://api.futureagi.com${TRACES_PATH}` };
 }
