@@ -236,7 +236,7 @@ In Python, with `fi-instrumentation-otel` newer than 1.5.2, the hide settings ar
 
 ### Which spans are covered
 
-The settings know content by the name of its attribute. The names come from the packages in this table, and each was run in the versions shown. With `hide_inputs` and `hide_outputs` on, no text of the user, the model or a tool left the program, apart from what "What stays" lists.
+The settings know content by the name of its attribute. The names come from the packages in this table, and each was run in the versions shown. With `hide_inputs` and `hide_outputs` on, no text of the user, the model or a tool left the program in these runs, apart from what "What stays" lists. The runs were agent and model calls with tools, streams, images and refused requests, where the package has them. They also used the embedder, image generator, transcriber and decision models of Pydantic AI, the memory and decision models of Strands Agents, and the search grounding and auto-tracing plugin of Google ADK. Google ADK 2.17.1 writes content only when you turn it on; it was run with its earlier and its current names. Sessions with a realtime voice model were not run.
 
 | Spans written by | Tested versions |
 |------------------|-----------------|
@@ -249,7 +249,7 @@ Your own spans are covered for `input.value`, `output.value` and the names of Op
 
 ### Other libraries and other names
 
-An attribute whose name is not known stays on the span as the library wrote it. This is so for libraries that are not in the table, for later versions that write new names, and for names of your own. To keep such an attribute out of your traces, turn off the recording of content in the library, or leave the attribute out in an exporter of your own:
+An attribute whose name is not known stays on the span as the library wrote it. This is so for libraries that are not in the table, for later versions that write new names, for parts of a library that were not run, and for names of your own. To keep such an attribute out of your traces, turn off the recording of content in the library, or leave the attribute out in an exporter of your own:
 
 ```python
 from fi_instrumentation import register
@@ -301,20 +301,20 @@ What each setting takes when it is the only one that is on (Python). "Absent" me
 | `hide_output_text` | `output.value`, the text in the output messages. The role and the tool call with its name and arguments stay | as with `hide_outputs` |
 | `hide_error_details` | Absent: the status description, `exception.message`, `exception.stacktrace` | the same |
 | `hide_llm_invocation_parameters` | Absent: `gen_ai.request.parameters` | Absent: `llm.invocation_parameters` |
-| `hide_embedding_vectors` | Absent: the vectors | Absent: the vectors. Vectors in `output.value` stay (OpenInference OpenAI writes the whole answer there); add `hide_outputs` |
+| `hide_embedding_vectors` | Absent: the vectors | Absent: the vectors. All vectors in one attribute, such as `embeddings` of Pydantic AI, become `__REDACTED__`. Vectors in `output.value` stay (OpenInference OpenAI writes the whole answer there); add `hide_outputs` |
 
 Some names go with these settings on both kinds of spans:
 
 - `input.mime_type` is absent with `hide_inputs`, and `output.mime_type` with `hide_outputs`.
 - `llm.prompt_template.variables` and `gen_ai.prompt.template.variables` become `__REDACTED__` with each setting for the input and with `hide_input_images`, stop sequences with `hide_inputs`, and retrieved documents with `hide_outputs`.
-- What the user said is input, also where the speech-to-text span of LiveKit or Pipecat shows it as its output.
+- What the user said is input, also where the speech-to-text span of LiveKit or Pipecat shows it as its output, and in the `transcript` of Pydantic AI.
 
 Agent Framework and Semantic Kernel write their spans themselves, and the traceAI packages add to them. The second column holds for these spans: with a text or message setting `input.value` or `output.value`, `gen_ai.system_instructions`, the definitions, arguments and results of tools become `__REDACTED__`, and a list of messages in one attribute is absent.
 
 More about the settings:
 
 - `hide_error_details` is on by itself with every setting for inputs or outputs except `hide_input_images`, unless you set it to `false`.
-- An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages`, the state of a LangGraph node before and after its run, and AutoGen's `message`.
+- An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages`, the state of a LangGraph node before and after its run, AutoGen's `message`, and the search queries and traced functions of Google ADK (`adk.experimental.grounding.web_search_queries`, `adk.fn.arg.*`, `adk.fn.return`).
 - With one side hidden, a text can still be on the other side. An earlier answer is part of the input of the next model call and of speech synthesis, a graph or a chain can return the messages it was given, and a tool can return what a person typed. Hide both sides to keep a text out of your traces.
 - A copy of a hidden attribute in the JSON of `metadata` is removed from it.
 - `register(trace_config=...)` with an instrumentor that has weaker settings gives the spans of the first column, and hides the names that only that package writes, for example `pydantic_ai.run.prompt`, `autogen.task.result` or `claude_agent.tool.input`. A list of messages in one attribute is then absent with the text settings. A message in parts (`gen_ai.input.messages.0.message.role`) follows the first column on every span. On spans of traceai-crewai and traceai-pydantic-ai the text and message settings hide a little more, as in these packages: tool descriptions of Pydantic AI, and prompts, request parameters, tool arguments and results of CrewAI.
@@ -325,7 +325,7 @@ More about the settings:
 - The prompt template in your code: `llm.prompt_template.template` of OpenInference and `gen_ai.prompt.template.name` of traceai-langchain.
 - The filter of a vector search and the metadata of the documents it finds, for example `db.chroma.query.where` and `db.query.result.metadata` of Traceloop's Chroma instrumentation.
 - Error text that a library puts into its output or message (LangChain, AutoGen, Claude Agent SDK) when only `hide_error_details` is on.
-- With the `FI_HIDE_*` variables alone, each traceAI package decides about the names that only it writes. Then `smolagents.additional_args` stays with traceai-smolagents 0.1.8, and `tool.description` and `agno.workflow.description` with traceai-agno 0.2.3. The settings of `register()` hide all three.
+- With the `FI_HIDE_*` variables alone, each traceAI package decides about the names that only it writes. Then `smolagents.additional_args` stays with traceai-smolagents 0.1.8, and `tool.description` and `agno.workflow.description` with traceai-agno 0.2.3. The settings of `register()` hide all three. traceai-claude-agent-sdk 0.1.2, traceai-langchain 0.1.12 and traceai-ag2 0.1.0 write some of these names without a check of their own; there the variables hide them too, for example `claude_agent.prompt`, `langgraph.state.input` and `ag2.response.text`.
 
 `pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`.
 
