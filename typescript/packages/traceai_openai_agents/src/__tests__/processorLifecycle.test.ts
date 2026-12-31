@@ -259,6 +259,56 @@ describe("processor semantics and lifecycle", () => {
       expect(fixture.exporter.getFinishedSpans().find(s => s.name === ROOT.name)?.status).toEqual(status);
     });
 
+    describe("with real runs", () => {
+      const model = (fail: boolean) => ({
+        async getResponse() {
+          if (fail) throw new Error("model failed");
+          return { usage: new agents.Usage(), output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "fine" }] }] };
+        },
+        async *getStreamedResponse() {
+          const { output } = await this.getResponse();
+          yield { type: "response_done", response: { id: "r", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, output } };
+        },
+      }) as any;
+      const agent = (fail: boolean) => new agents.Agent({ name: "assistant", model: model(fail) });
+      const good = () => agents.run(agent(false), "hi");
+      const bad = () => agents.run(agent(true), "hi");
+      const stream = async (fail: boolean) => agents.run(agent(fail), "hi", { stream: true });
+      const read = async (result: any) => { for await (const event of result) void event; await result.completed; };
+      const own = () => "own answer";
+      const { run: original } = agents.Runner.prototype;
+      beforeEach(() => { agents.setTracingDisabled(false); fixture.instrumentation.manuallyInstrument(agents); });
+      afterEach(() => { fixture.instrumentation.disable(); agents.setTraceProcessors([]); expect(agents.Runner.prototype.run).toBe(original); });
+
+      it.each<[string, () => Promise<unknown>, number]>([
+        ["catches the error and gives an answer of its own", () => agents.withTrace("wf", () => bad().catch(own)), 1],
+        ["catches the error of a second run", () => agents.withTrace("wf", async () => { await good(); return bad().catch(own); }), 1],
+        ["waits for two runs, the failed one last", () => agents.withTrace("wf", () => Promise.allSettled([good(), new Promise(z => setTimeout(z, 20)).then(bad)])), 1],
+        ["catches the error of a stream", () => agents.withTrace("wf", () => stream(true).then(read).catch(own)), 1],
+        ["succeeds", () => agents.withTrace("wf", good), 1],
+        ["streams its own trace and fails", () => stream(true).then(read).catch(own), 2],
+        ["streams its own trace and succeeds", () => stream(false).then(read), 1],
+      ])("a workflow that %s", async (_name, workflow, code) => {
+        await workflow();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const roots = fixture.exporter.getFinishedSpans().filter(span => !span.parentSpanId);
+        expect(roots.map(span => span.status.code)).toEqual([code]);
+      });
+
+      it("two streams at the same time, one fails", async () => {
+        await Promise.allSettled([stream(true).then(read), stream(false).then(read)]);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const roots = fixture.exporter.getFinishedSpans().filter(span => !span.parentSpanId);
+        expect(roots.map(span => span.status.code).sort()).toEqual([1, 2]);
+      });
+
+      it("a run that fails and is not caught keeps its error", async () => {
+        await expect(agents.withTrace("wf", bad)).rejects.toThrow("model failed");
+        fixture.instrumentation.disable();
+        expect(fixture.exporter.getFinishedSpans().find(span => span.name === "wf")?.status.code).toBe(2);
+      });
+    });
+
     it("keeps the error on the root when the trace does not end, also after another run succeeded", () => {
       fixture.processor.onTraceStart(ROOT);
       const other = agentSpan("other");

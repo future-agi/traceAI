@@ -5,6 +5,7 @@
  * a TracingProcessor that captures agent runs, tool calls, and handoffs.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import {
   InstrumentationBase,
   InstrumentationNodeModuleDefinition,
@@ -103,17 +104,28 @@ interface WorkflowContext {
   active?: unknown;
 }
 
-function runningWorkflow(agentTrace: AgentTrace): WorkflowContext | undefined {
+function currentWorkflow(): WorkflowContext | undefined {
   try {
     const storage = (globalThis as unknown as Record<symbol, { getStore?(): WorkflowContext | undefined } | undefined>)[
       Symbol.for("openai.agents.core.asyncLocalStorage")
     ];
     const context = storage?.getStore?.();
-    return context?.trace === agentTrace && context.active === true ? context : undefined;
+    return context?.trace && context.active === true ? context : undefined;
   } catch {
     return undefined;
   }
 }
+
+function runningWorkflow(agentTrace: AgentTrace): WorkflowContext | undefined {
+  const context = currentWorkflow();
+  return context?.trace === agentTrace ? context : undefined;
+}
+
+/**
+ * Set while a streamed run without a workflow around it starts, with the id of the trace that it opens. The SDK ends
+ * that trace also when the run fails, just as it ends the trace of a workflow that has caught an error.
+ */
+const streamedRun = new AsyncLocalStorage<{ traceId?: string }>();
 
 interface TracingProcessor {
   onTraceStart(trace: AgentTrace): Promise<void>;
@@ -164,7 +176,7 @@ export class FITracingProcessor implements TracingProcessor {
   private _recoveredTraces: Set<string> = new Set();
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private _openSpans: Map<string, number> = new Map();
-  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext }> = new Map();
+  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext; ofStreamedRun?: boolean }> = new Map();
   /** Open traces without an open span, the longest quiet one first; see `_endFinishedWorkflows`. */
   private _quietTraces: Map<string, { lastEnd: Date; endedSince?: number }> = new Map();
   private _workflowCheck?: NodeJS.Timeout;
@@ -200,7 +212,11 @@ export class FITracingProcessor implements TracingProcessor {
       },
     }, parent && trace.setSpan(context.active(), parent));
     this._rootSpans.set(agentTrace.traceId, span);
-    this._traces.set(agentTrace.traceId, { trace: agentTrace, workflow: runningWorkflow(agentTrace) });
+    const run = streamedRun.getStore();
+    if (run) run.traceId ??= agentTrace.traceId;
+    this._traces.set(agentTrace.traceId, {
+      trace: agentTrace, workflow: runningWorkflow(agentTrace), ofStreamedRun: run?.traceId === agentTrace.traceId,
+    });
     return span;
   }
 
@@ -318,9 +334,11 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    // A workflow that went on after the error and ended regularly has succeeded.
+    // A workflow function that has returned has dealt with the errors of its runs: the SDK reports no end for one that throws.
+    const { workflow, ofStreamedRun } = this._traces.get(traceId) ?? {};
+    const returned = workflow !== undefined && !ofStreamedRun;
     const rootError = endTime !== undefined ? this._errorOf(traceId) ?? UNFINISHED_WORKFLOW
-      : this._recoveredTraces.has(traceId) ? undefined : this._errorOf(traceId);
+      : returned || this._recoveredTraces.has(traceId) ? undefined : this._errorOf(traceId);
     if (rootError !== undefined) {
       rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
     } else {
@@ -611,6 +629,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   private _exclusiveProcessor: boolean;
   private _traceMetadataKeys: readonly string[];
   private _patchedModule?: typeof import("@openai/agents") & { _fiPatched?: boolean };
+  private _markedRunner?: { run: (...args: any[]) => any };
 
   constructor(config: OpenAIAgentsInstrumentationConfig = {}) {
     super(
@@ -697,10 +716,26 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
       return agentsModule;
     }
 
+    this._markStreamedRuns(agentsModule);
     this._patchedModule = agentsModule;
     markModulePatched(agentsModule, true);
     _isFIPatched = true;
     return agentsModule;
+  }
+
+  /** Lets the processor tell the trace of a streamed run from the one of a workflow. `run()` of the SDK uses the same method. */
+  private _markStreamedRuns(agentsModule: typeof import("@openai/agents")): void {
+    try {
+      const runner = (agentsModule as { Runner?: { prototype?: { run: (...args: any[]) => any } } }).Runner?.prototype;
+      if (typeof runner?.run !== "function") return;
+      this._wrap(runner, "run", original => function (this: unknown, ...args: any[]) {
+        if (!args[2]?.stream || currentWorkflow()) return original.apply(this, args);
+        return streamedRun.run({}, () => original.apply(this, args));
+      });
+      this._markedRunner = runner;
+    } catch (error) {
+      this._diag.warn("A failed streamed run of @openai/agents can be reported as OK", error);
+    }
   }
 
   private unpatch(
@@ -708,6 +743,8 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   ): void {
     // Another instrumentation instance may own this module's registration.
     if (this._patchedModule !== agentsModule) return;
+    if (this._markedRunner) this._unwrap(this._markedRunner, "run");
+    this._markedRunner = undefined;
     this._processor?.stop();
     this._processor = undefined;
     this._patchedModule = undefined;
