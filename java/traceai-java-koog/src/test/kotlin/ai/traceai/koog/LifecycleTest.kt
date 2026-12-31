@@ -2,6 +2,7 @@ package ai.traceai.koog
 
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetryConfig
 import io.opentelemetry.kotlin.ExperimentalApi
+import io.opentelemetry.kotlin.export.TelemetryCloseable
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SpanExporter
@@ -101,6 +102,29 @@ class LifecycleTest {
         }
         assertFalse(FutureAgiSpanExporter(throwing, false).export(emptyList()).isSuccess)
         assertFailsWith<IllegalArgumentException> { FutureAgiSpanExporter(pending, false, 0) }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `a flush waits for the spans that the periodic export has already taken`() {
+        // The periodic export takes the spans out of the queue. A flush that only looks at the queue would return
+        // now, and shutdown() would close the exporter before these spans are sent.
+        val delegate = PendingExporter()
+        val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), delegate)
+        telemetry.sdk.tracerProvider.getTracer("test").startSpan("taken").end()
+        assertTrue(delegate.entered.await(30, TimeUnit.SECONDS), "the periodic export has the span")
+        val flushed = CountDownLatch(1)
+        val flush = thread { runBlocking { (telemetry.sdk as TelemetryCloseable).forceFlush() }; flushed.countDown() }
+        try {
+            // The export is held until the latch below, so with a flush that waits this can never become true.
+            assertFalse(flushed.await(2, TimeUnit.SECONDS), "the flush returned while the spans were not sent")
+        } finally {
+            delegate.pending.succeed()
+        }
+        flush.join(30_000)
+        assertEquals(0, flushed.count)
+        runBlocking { telemetry.shutdown() }
+        assertEquals(1, delegate.shutdownCalls)
     }
 
     @OptIn(ExperimentalApi::class)
