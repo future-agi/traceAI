@@ -2261,10 +2261,11 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         if resolved == "fi":
             _pin_grpc_headers(self, _with_fi_auth_headers(caller_headers, add_env_keys=True), caller_headers)
 
-    def export(self, spans: Any) -> SpanExportResult:
+    def export(self, spans: Any, *args: Any, **kwargs: Any) -> SpanExportResult:
+        """Export ``spans``, with the hide settings applied to those a library wrote itself."""
         if self._fi_off:
             return SpanExportResult.FAILURE
-        return super().export(spans)
+        return super().export(apply_settings(spans), *args, **kwargs)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return True if self._fi_off else super().force_flush(timeout_millis)
@@ -2280,10 +2281,6 @@ class GRPCSpanExporter(_GRPCSpanExporter):
             logger.error("Error during gRPC exporter shutdown: %s", e)
         finally:
             super().shutdown()
-
-    def export(self, spans: Any, *args: Any, **kwargs: Any) -> Any:
-        """Export ``spans``, with the hide settings applied to those a library wrote itself."""
-        return super().export(apply_settings(spans), *args, **kwargs)
 
 
 # The collector refuses OTLP/HTTP bodies over 16 MiB after decompression; 15 MiB leaves headroom.
