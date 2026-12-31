@@ -1,9 +1,12 @@
 """Offline contracts using the SDK's real trace/processor lifecycle, not mocks."""
 import json
 
+import pytest
+from agents import set_trace_processors, set_tracing_disabled
 from agents.tracing import agent_span, function_span, generation_span, response_span, trace
 from openai.types.responses import Response
 from opentelemetry.trace import StatusCode
+from traceai_openai_agents import OpenAIAgentsInstrumentor
 
 
 def test_generation_and_function_lifecycle(instrument, in_memory_span_exporter):
@@ -63,6 +66,31 @@ def test_response_output_propagates_to_agent_and_root(instrument, in_memory_span
         assert span.attributes["output.value"] == "hello back"
         assert span.attributes["gen_ai.request.model"] == "gpt-4"
         assert "raw.output" not in span.attributes
+
+
+@pytest.mark.parametrize("exclusive", [True, False])
+def test_uninstrument_stops_new_spans(tracer_provider, in_memory_span_exporter, exclusive):
+    set_tracing_disabled(False)
+    set_trace_processors([])
+    instrumentor = OpenAIAgentsInstrumentor()
+    instrumentor.instrument(tracer_provider=tracer_provider, exclusive_processor=exclusive)
+    try:
+        with trace("open while uninstrumenting"):
+            instrumentor.uninstrument()
+            with function_span("not recorded"):
+                pass
+        with trace("not recorded"):
+            pass
+        assert [s.name for s in in_memory_span_exporter.get_finished_spans()] == ["open while uninstrumenting"]
+
+        in_memory_span_exporter.clear()
+        instrumentor.instrument(tracer_provider=tracer_provider, exclusive_processor=exclusive)
+        with trace("instrumented again"):
+            pass
+        assert [s.name for s in in_memory_span_exporter.get_finished_spans()] == ["instrumented again"]
+    finally:
+        instrumentor.uninstrument()
+        set_trace_processors([])
 
 
 def test_sdk_error_is_exported(instrument, in_memory_span_exporter):

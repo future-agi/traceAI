@@ -95,6 +95,11 @@ class FiTracingProcessor(TracingProcessor):
         self._span_inputs: dict[str, dict[str, AttributeValue]] = {}
         self._span_outputs: dict[str, dict[str, AttributeValue]] = {}
         self._reverse_handoffs_dict: OrderedDict[str, str] = OrderedDict()
+        self._stopped = False
+
+    def stop(self) -> None:
+        """Start no more spans. Spans that are already open still end with their run."""
+        self._stopped = True
 
     def on_trace_start(self, trace: Trace) -> None:
         """Called when a trace is started.
@@ -102,6 +107,8 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             trace: The trace that started.
         """
+        if self._stopped:
+            return
         export_fn = getattr(trace, "export", None)
         trace_data = (export_fn() if callable(export_fn) else None) or {}
         attributes = {GEN_AI_SPAN_KIND: FiSpanKindValues.AGENT.value}
@@ -155,7 +162,7 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             span: The span that started.
         """
-        if not span.started_at:
+        if self._stopped or not span.started_at:
             return
         start_time = datetime.fromisoformat(span.started_at)
         parent_span = (
