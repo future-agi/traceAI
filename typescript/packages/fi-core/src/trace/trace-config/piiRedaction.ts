@@ -632,12 +632,54 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function isJson(text: string): boolean {
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
+const JSON_TOKEN = /"|\\(?:u[\da-fA-F]{0,4}|[^u])|<[A-Z_]+>/g;
+const JSON_ESCAPE = /^\\(?:["\\/bfnrt]|u[\da-fA-F]{4})$/;
+const NUMBER_CHARACTERS = "0123456789.eE+-";
+
+/**
+ * {@link redactPiiInString}, and JSON stays JSON. The rules read JSON like any other text: they put a bare token in
+ * place of a number, and take the `n` of a line break `\n` for the first letter of an email address. The number then
+ * becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. What the rules replaced stays replaced.
+ */
+function redactPiiInText(text: string): string {
+  const result = redactPiiInString(text);
+  if (result === text || !/^\s*[\[{]/.test(text) || isJson(result) || !isJson(text)) return result;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  let inString = false;
+  for (const { 0: token, index } of result.matchAll(JSON_TOKEN)) {
+    let start = index!;
+    let end = start + token.length;
+    if (token === '"') inString = !inString;
+    if (token === '"' || start < copiedUntil) continue;
+    if (token.startsWith("\\")) {
+      if (JSON_ESCAPE.test(token)) continue;
+      parts.push(result.slice(copiedUntil, start), token.endsWith("<") ? " <" : " ");
+    } else {
+      if (inString) continue;
+      while (start > copiedUntil && NUMBER_CHARACTERS.includes(result[start - 1])) start--;
+      const rest = /[-+.\deE]*(?:<[A-Z_]+>[-+.\deE]*)*/y;
+      rest.lastIndex = end;
+      end += rest.exec(result)![0].length;
+      parts.push(result.slice(copiedUntil, start), JSON.stringify(result.slice(start, end)));
+    }
+    copiedUntil = end;
+  }
+  parts.push(result.slice(copiedUntil));
+  const clean = parts.join("");
+  return isJson(clean) ? clean : result;
+}
+
 /**
  * Apply PII redaction to `value` recursively.
  */
 export function redactPiiInValue<T>(value: T, seen?: Set<object>): T {
   if (typeof value === "string") {
-    return redactPiiInString(value) as T;
+    return redactPiiInText(value) as T;
   }
   if (Array.isArray(value)) {
     const visited = seen ?? new Set<object>();
