@@ -428,8 +428,9 @@ public final class GoogleAdk {
                 }
                 if (fails) {
                     boolean hide = TraceAIAuto.hidesErrorText(config);
+                    // The error text goes through the credential pair rule before the span holds it, as for an annotated method.
                     String text = failure != null ? failure : errorText;
-                    shadow.setStatus(StatusCode.ERROR, hide || text == null ? "" : text);
+                    shadow.setStatus(StatusCode.ERROR, hide || text == null ? "" : CredentialPairs.cleanCaptured("error.message", text, config));
                     if (thrown != null) shadow.setAttribute("error.type", thrown.getClass().getName());
                 } else shadow.setStatus(StatusCode.OK);
             } finally { WireResourceProcessor.end(shadow, endEpochNanos, resource, limit); }

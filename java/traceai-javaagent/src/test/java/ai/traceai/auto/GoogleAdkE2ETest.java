@@ -231,6 +231,25 @@ class GoogleAdkE2ETest {
         assertFalse(everything.contains("SEED-FAILED-OUTPUT"), everything);
     }
 
+    /** The credential pair rule reads the error text ADK reports; the application gets the exception as it is. */
+    @Test void theErrorTextOfAFailedModelCallGoesThroughTheCredentialPairRule() throws Exception {
+        extraClasspath = Path.of("target", "test-classes").toAbsolutePath(); appClass = "ai.traceai.apptest.FailingAdkApp";
+        for (Map<String, String> options : List.of(Map.<String, String>of(), Map.of("FI_HIDE_ERROR_DETAILS", "true"))) {
+            spans.clear(); exported.clear();
+            String log = run("plain", PROMPT, options);
+            assertTrue(log.contains("FAILED=") && log.contains("password=SeedAdk55Qx"), "the application's own exception: " + log);
+            String everything = String.join("\n", exported);
+            assertFalse(everything.contains("55Qx"), everything);
+            assertFalse(everything.contains("stacktrace"), everything);
+            Map<String, Object> llm = named("call_llm").get(0);
+            Map<?, ?> status = (Map<?, ?>) llm.get("status");
+            assertEquals(2, ((Number) status.get("code")).intValue(), llm.toString());
+            String message = String.valueOf(status.get("message"));
+            if (options.isEmpty()) assertTrue(message.contains("Illegal character") && message.endsWith("login with password=<redacted>"), message);
+            else assertEquals("", message);
+        }
+    }
+
     @Test void theResultOfAFailedToolCallIsRecordedOnlyWhileErrorDetailsAreShown() throws Exception {
         run("plain", PROMPT, Map.of(), "subscribe", "tool-error");
         assertTrue(String.valueOf(attributes(tool()).get("gen_ai.tool.call.result")).contains("SEED-TOOL-ERROR"), "control: " + spans);

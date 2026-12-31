@@ -7,7 +7,8 @@ import java.util.regex.Pattern;
 
 /**
  * The credential pair rule. A captured value of an annotated method always passes it ({@link #scrub}): known-secret replacement, then the
- * value shapes, then this rule. On the export path it runs only while {@link #active} says so, after the same two steps.
+ * value shapes, then this rule. So do the texts of the {@code execute_tool} spans ({@link ToolSpans}) and the error text of Google ADK
+ * spans. On the export path it runs only while {@link #active} says so, after the same two steps.
  *
  * <p>The rule follows the shared spec's executable reference ({@code spec/auto-instrumentation/generate_privacy_fixtures.py},
  * {@code Reference.credential_pairs}). Space is read three ways, as there: {@link #pySpace} (Python's {@code str.isspace}) for name gaps,
@@ -23,16 +24,21 @@ final class CredentialPairs {
     static String scrub(KnownSecrets.Snapshot secrets, String text) {
         return redactCredentialPairs(PrivacyCatalog.INSTANCE.scrubCapturedShapes(secrets.scrub(text)));
     }
-    /** The finished text of a captured method value for the attribute {@code key}, cleaned as the export cleans a text while the pair rule
-     *  runs there (JSON inside a string and JSON-escaped separators included), so that it is clean before the span holds it. A value that
-     *  is one JSON string is cleaned as the string it stands for, and written as JSON again. */
+    /** The finished text of a captured value (of an annotated method or a tool call, or an error text of Google ADK) for the attribute
+     *  {@code key}, cleaned as the export cleans a text while the pair rule runs there (JSON inside a string and JSON-escaped separators
+     *  included), so that it is clean before the span holds it. A value that is one JSON string is cleaned as the string it stands for,
+     *  and written as JSON again. The context API's session id stays the identifier it is on every span. A text that cannot be cleaned
+     *  is the placeholder. */
     static String cleanCaptured(String key, String text, AutoConfig config) {
-        if (enabled) return text; // the export does it
-        Object string = text.startsWith("\"") && text.endsWith("\"") ? WireCore.parse(text) : null;
+        if (enabled || text == null) return text; // enabled: the export does it
         CAPTURED.set(Boolean.TRUE);
         try {
-            Object clean = ExportPrivacy.privacy(config).clean(key, string instanceof String ? string : text);
+            WirePrivacy privacy = ExportPrivacy.privacy(config);
+            if (WirePrivacy.SESSION_ID.equals(key)) return privacy.sessionValue(text);
+            Object string = text.startsWith("\"") && text.endsWith("\"") ? WireCore.parse(text) : null;
+            Object clean = privacy.clean(key, string instanceof String ? string : text);
             return string instanceof String ? WireCore.dump(clean) : String.valueOf(clean);
+        } catch (Throwable unavailable) { return REDACTED;
         } finally { CAPTURED.remove(); }
     }
     /** Set on a thread while it runs {@link #cleanCaptured}, which runs no application code. */
@@ -42,7 +48,7 @@ final class CredentialPairs {
     /** Only tests call this, to run the export path with the pair rule; nothing in the agent does. */
     static void setEnabledForTests(boolean value) { enabled = value; }
     /** Whether the pair rule, its vocabulary and its reading of spaces, letters and case run on the text at hand: not on exported texts,
-     *  but on captured method values. Read at each use. */
+     *  but on captured values. Read at each use. */
     static boolean active() { return enabled || CAPTURED.get() != null; }
 
     /**
