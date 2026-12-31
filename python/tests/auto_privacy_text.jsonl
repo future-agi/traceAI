@@ -1,0 +1,216 @@
+{"key": "input.value", "value": "Assigned to: Maria", "expected": "Assigned to: Maria"}
+{"key": "input.value", "value": "Key takeaways: sleep more, drink water", "expected": "Key takeaways: sleep more, drink water"}
+{"key": "input.value", "value": "{\"tests_pass\": 12, \"fail\": 2}", "expected": "{\"tests_pass\": 12, \"fail\": 2}"}
+{"key": "input.value", "value": "summary {\"tests_pass\": \"most of them\"} end", "expected": "summary {\"tests_pass\": \"most of them\"} end"}
+{"key": "input.value", "value": "{\"by\": \"created_at\", \"order\": \"desc\"}", "expected": "{\"by\": \"created_at\", \"order\": \"desc\"}"}
+{"key": "input.value", "value": "{\"name\": \"sort_rows\", \"arguments\": {\"by\": \"created_at\", \"order\": \"desc\"}}", "expected": "{\"name\": \"sort_rows\", \"arguments\": {\"by\": \"created_at\", \"order\": \"desc\"}}"}
+{"key": "input.value", "value": "token count: 812", "expected": "token count: 812"}
+{"key": "input.value", "value": "2026-12-30T10:15:05Z INFO  token count: 812", "expected": "2026-12-30T10:15:05Z INFO  token count: 812"}
+{"key": "input.value", "value": "const [password, setPassword] = useState(\"\");", "expected": "const [password, setPassword] = useState(\"\");"}
+{"key": "input.value", "value": "const { password, ...rest } = user;", "expected": "const { password, ...rest } = user;"}
+{"key": "input.value", "value": "theme: dark", "expected": "theme: dark"}
+{"key": "input.value", "value": "ssl_certificate_key /etc/nginx/server.key;", "expected": "ssl_certificate_key /etc/nginx/server.key;"}
+{"key": "input.value", "value": "https://example.com/", "expected": "https://example.com/"}
+{"key": "input.value", "value": "https://example.com/a/b", "expected": "https://example.com/a/b"}
+{"key": "input.value", "value": "Content-Type: application/json", "expected": "Content-Type: application/json"}
+{"key": "input.value", "value": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}", "expected": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"}
+{"key": "input.value", "value": "{\"user\": \"bob\", \"password\": \"hunter2\", \"n\": 1}", "expected": "{\"user\":\"bob\",\"password\":\"<redacted>\",\"n\":1}"}
+{"key": "input.value", "value": "{\"a\":{\"b\":[{\"password\":\"hunter2\"}]}}", "expected": "{\"a\":{\"b\":[{\"password\":\"<redacted>\"}]}}"}
+{"key": "input.value", "value": "{'user': 'bob', 'password': 'hunter2'}", "expected": "{'user': 'bob', 'password': '<redacted>'}"}
+{"key": "input.value", "value": "{\"user\":\"bob\",\"password\":\"hunter2\",\"n\":[1,", "expected": "{\"user\":\"bob\",\"password\":\"<redacted>\",\"n\":[1,"}
+{"key": "input.value", "value": "{\"arguments\": \"{\\\"password\\\": \\\"hunter2\\\"}\"}", "expected": "{\"arguments\":\"{\\\"password\\\":\\\"<redacted>\\\"}\"}"}
+{"key": "input.value", "value": "https://api.example.com/v1?password=hunter2&model=x", "expected": "https://api.example.com/v1?password=<redacted>&model=x"}
+{"key": "input.value", "value": "{\"user\": \"bob\", \"password\": \"Tr0ub4dor&3\", \"n\": 1}", "expected": "{\"user\":\"bob\",\"password\":\"<redacted>\",\"n\":1}"}
+{"key": "input.value", "value": "https://api.example.com/v1?password=q7Xk2LmP9vRt4WzB8nYc&model=x", "expected": "https://api.example.com/v1?password=<redacted>&model=x"}
+{"key": "input.value", "value": "https://api.example.com/v1?password=9f3c71d08be24a56c1f7e0d9b8a3426f&model=x", "expected": "https://api.example.com/v1?password=<redacted>&model=x"}
+{"key": "input.value", "value": "my key sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp ok", "expected": "my key <redacted> ok"}
+{"key": "input.value", "value": "sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp", "expected": "<redacted>"}
+{"key": "input.value", "value": "(sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp)", "expected": "(<redacted>)"}
+{"key": "input.value", "value": "{\"token\":\"q7Xk2LmP9vRt4WzB8nYc\"}", "expected": "{\"token\":\"<redacted>\"}"}
+{"key": "input.value", "value": "https://x.example.com/a?token=q7Xk2LmP9vRt4WzB8nYc", "expected": "https://x.example.com/a?token=<redacted>"}
+{"key": "input.value", "value": "{\"token\":\"9f3c71d08be24a56c1f7e0d9b8a3426f\"}", "expected": "{\"token\":\"<redacted>\"}"}
+{"key": "input.value", "value": "Authorization: Bearer q7Xk2LmP9vRt4WzB8nYc", "expected": "Authorization: <redacted>"}
+{"key": "input.value", "value": "POST /v1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer q7Xk2LmP9vRt4WzB8nYc\r\nAccept: */*", "expected": "POST /v1 HTTP/1.1\r\nHost: x\r\nAuthorization: <redacted>\r\nAccept: */*"}
+{"key": "input.value", "value": "{\"headers\": {\"Authorization\": \"Bearer q7Xk2LmP9vRt4WzB8nYc\"}}", "expected": "{\"headers\":{\"Authorization\":\"<redacted>\"}}"}
+{"key": "input.value", "value": "https://bob:hunter2@example.com/a", "expected": "https://<redacted>@example.com/a"}
+{"key": "input.value", "value": "https://bob:p%40ss@example.com/a", "expected": "https://<redacted>@example.com/a"}
+{"key": "input.value", "value": "https://bob:q7Xk2LmP9vRt4WzB8nYc@example.com/a", "expected": "https://<redacted>@example.com/a"}
+{"key": "password", "value": "hunter2", "expected": "<redacted>"}
+{"key": "password", "value": "q7Xk2LmP9vRt4WzB8nYc", "expected": "<redacted>"}
+{"key": "password", "value": "swordfish", "expected": "<redacted>"}
+{"key": "pass", "value": "yes", "expected": "yes"}
+{"key": "pass", "value": "steel", "expected": "steel"}
+{"key": "input.value", "value": "{\"password\": \"secret\"}", "expected": "{\"password\":\"<redacted>\"}"}
+{"key": "input.value", "value": "{\"password\": \"admin\"}", "expected": "{\"password\":\"<redacted>\"}"}
+{"key": "input.value", "value": "{\"password\": \"changeme\"}", "expected": "{\"password\":\"<redacted>\"}"}
+{"key": "input.value", "value": "The auth team meets on Tuesday, token of appreciation included.", "expected": "The auth team meets on Tuesday, token of appreciation included."}
+{"key": "input.value", "value": "Question 4: Which key opens the door? A) red B) blue", "expected": "Question 4: Which key opens the door? A) red B) blue"}
+{"key": "input.value", "value": "{\"refresh_token\": \"1//0gAbCdEf\", \"x\": 1}", "expected": "{\"refresh_token\":\"<redacted>\",\"x\":1}"}
+{"key": "input.value", "value": "https://app:s3cr3t@git.example.com/a.git", "expected": "https://<redacted>@git.example.com/a.git"}
+{"key": "input.value", "value": "authorization=Bearer abcdef12", "expected": "authorization=<redacted>"}
+{"key": "input.value", "value": "headers[\"Authorization\"] = \"Bearer pinelem71\"", "expected": "headers[\"Authorization\"] = \"<redacted>\""}
+{"key": "input.value", "value": "request.setHeader(\"Authorization\", \"Bearer sebinum51\");", "expected": "request.setHeader(\"Authorization\", \"<redacted>\");"}
+{"key": "input.value", "value": "requests.get(url, headers={\"Authorization\": \"Bearer rosafigam\"})", "expected": "requests.get(url, headers={\"Authorization\": \"<redacted>\"})"}
+{"key": "input.value", "value": "map[Authorization:[Bearer pepubug14] Accept:[*/*]]", "expected": "map[Authorization:[<redacted>] Accept:[*/*]]"}
+{"key": "input.value", "value": "git remote set-url origin https://bob:zolanagut@git.example.com/x", "expected": "git remote set-url origin https://<redacted>@git.example.com/x"}
+{"key": "input.value", "value": "{\"db\": {\"passwords\": [\"vanedamag\"]}}", "expected": "{\"db\":{\"passwords\":\"<redacted>\"}}"}
+{"key": "input.value", "value": "{\"keystorePass\": \"pelevukom\"}", "expected": "{\"keystorePass\":\"<redacted>\"}"}
+{"key": "input.value", "value": "Authorization: Bearer lilodiril", "expected": "Authorization: <redacted>"}
+{"key": "input.value", "value": "Authorization: Basic Ym9iOmxhZG9rYW0=", "expected": "Authorization: <redacted>"}
+{"key": "input.value", "value": "Authorization:Bearer zefapalet", "expected": "Authorization:<redacted>"}
+{"key": "input.value", "value": "https://x.example.com/v1?token=tamunak22", "expected": "https://x.example.com/v1?token=<redacted>"}
+{"key": "input.value", "value": "https://x.example.com/v1?a=1&amp;token=vukekop19", "expected": "https://x.example.com/v1?a=1&amp;token=<redacted>"}
+{"key": "input.value", "value": "https://sidalid72:x-oauth-basic@git.example.com/a", "expected": "https://<redacted>@git.example.com/a"}
+{"key": "smtp.auth.pass", "value": "gapabesim", "expected": "<redacted>"}
+{"key": "keystore_pass", "value": "ralorosud", "expected": "<redacted>"}
+{"key": "tool.arguments.token", "value": "fanemas39", "expected": "<redacted>"}
+{"key": "input.value", "value": "https://bob:govizarap@x.example.com/a", "expected": "https://<redacted>@x.example.com/a"}
+{"key": "input.value", "value": "HTTPS://bob:vabiladon@x.example.com/a", "expected": "HTTPS://<redacted>@x.example.com/a"}
+{"key": "input.value", "value": "https://bob:ab'sazigif42@x.example.com/a", "expected": "https://<redacted>@x.example.com/a"}
+{"key": "input.value", "value": "https://x.example.com/a?api%5Fkey=mapavunin", "expected": "https://x.example.com/a?api%5Fkey=<redacted>"}
+{"key": "input.value", "value": "https://x.example.com/a?%61pi_key=zutokotub", "expected": "https://x.example.com/a?%61pi_key=<redacted>"}
+{"key": "input.value", "value": "https://x.example.com/a?api+key=karipigel", "expected": "https://x.example.com/a?api+key=<redacted>"}
+{"key": "input.value", "value": "{\"api\\u005fkey\": \"ziguvisik\"}", "expected": "{\"api_key\":\"<redacted>\"}"}
+{"key": "input.value", "value": "{\"api\\u005fkey\": \"natovisif\", \"n\": [1,", "expected": "{\"api\\u005fkey\": \"<redacted>\", \"n\": [1,"}
+{"key": "input.value", "value": "{\"api key\": \"repitodan\"}", "expected": "{\"api key\":\"<redacted>\"}"}
+{"key": "input.value", "value": "Bearer pamasadaz", "expected": "<redacted>"}
+{"key": "input.value", "value": "bearer lonevonif.zomasasog.vukukorit", "expected": "<redacted>.zomasasog.vukukorit"}
+{"key": "input.value", "value": "Bearer\nfusilomit", "expected": "<redacted>"}
+{"key": "input.value", "value": "Key finding: BRCA1c.68_69delAG!Het2", "expected": "Key finding: BRCA1c.68_69delAG!Het2"}
+{"key": "input.value", "value": "service_pass=14 service_fault=3", "expected": "service_pass=14 service_fault=3"}
+{"key": "input.value", "value": "Key player: Marta, 10", "expected": "Key player: Marta, 10"}
+{"key": "input.value", "value": "Token contract: 0xdAC17F958D2ee523a2206206994597C13D831ec7", "expected": "Token contract: 0xdAC17F958D2ee523a2206206994597C13D831ec7"}
+{"key": "input.value", "value": "Key rate: 3.75 percent", "expected": "Key rate: 3.75 percent"}
+{"key": "input.value", "value": "{\"basic_pass\": 199, \"premium_pass\": 349, \"vip_pass\": 599}", "expected": "{\"basic_pass\": 199, \"premium_pass\": 349, \"vip_pass\": 599}"}
+{"key": "input.value", "value": "basic_pass: 1990", "expected": "basic_pass: 1990"}
+{"key": "input.value", "value": "{\"db_pass\": 12, \"db_fail\": 0}", "expected": "{\"db_pass\": 12, \"db_fail\": 0}"}
+{"key": "input.value", "value": "{\"http_pass\": 120, \"http_fail\": 3}", "expected": "{\"http_pass\": 120, \"http_fail\": 3}"}
+{"key": "input.value", "value": "{\"fields\": [{\"name\": \"password\", \"label\": \"Password\", \"type\": \"password\"}]}", "expected": "{\"fields\": [{\"name\": \"password\", \"label\": \"Password\", \"type\": \"password\"}]}"}
+{"key": "input.value", "value": "{\"selector\": \"#password\", \"text\": \"Forgot password?\"}", "expected": "{\"selector\": \"#password\", \"text\": \"Forgot password?\"}"}
+{"key": "input.value", "value": "Key fingerprint = 4AEE 18F8 3AFD EB23", "expected": "Key fingerprint = 4AEE 18F8 3AFD EB23"}
+{"key": "input.value", "value": "Started POST \"/password\" for 127.0.0.1", "expected": "Started POST \"/password\" for 127.0.0.1"}
+{"key": "input.value", "value": "usage: tool [--password PW] [--host HOST]", "expected": "usage: tool [--password PW] [--host HOST]"}
+{"key": "input.value", "value": "usage: tool --api-key KEY --model MODEL", "expected": "usage: tool --api-key KEY --model MODEL"}
+{"key": "input.value", "value": "IdentityFile ~/.ssh/deploy", "expected": "IdentityFile ~/.ssh/deploy"}
+{"key": "input.value", "value": "label.password=Mot de passe", "expected": "label.password=Mot de passe"}
+{"key": "input.value", "value": "password += char", "expected": "password += char"}
+{"key": "input.value", "value": "validates :password, length: { minimum: 8 }", "expected": "validates :password, length: { minimum: 8 }"}
+{"key": "input.value", "value": "Password baru: minimal 8 karakter", "expected": "Password baru: minimal 8 karakter"}
+{"key": "input.value", "value": "Password\uff1a\u8bf7\u8f93\u5165\u516b\u4f4d\u4ee5\u4e0a", "expected": "Password\uff1a\u8bf7\u8f93\u5165\u516b\u4f4d\u4ee5\u4e0a"}
+{"key": "process.env.PWD", "value": "/srv/app", "expected": "/srv/app"}
+{"key": "pwd", "value": "packages/core", "expected": "packages/core"}
+{"key": "input.value", "value": "user_pass = '%s:%s' % (user, pw)", "expected": "user_pass = '%s:%s' % (user, pw)"}
+{"key": "input.value", "value": "bin/console app:user:password --id 42", "expected": "bin/console app:user:password --id 42"}
+{"key": "input.value", "value": "Mit --api-key angeben.", "expected": "Mit --api-key angeben."}
+{"key": "input.value", "value": "Established session 0x14ede63a5a70002 with negotiated timeout 10000", "expected": "Established session 0x14ede63a5a70002 with negotiated timeout 10000"}
+{"key": "input.value", "value": "{\"event\": \"reset_password\", \"count\": 1204}", "expected": "{\"event\": \"reset_password\", \"count\": 1204}"}
+{"key": "input.value", "value": "Signature algorithm: SHA256withRSAandMGF1", "expected": "Signature algorithm: SHA256withRSAandMGF1"}
+{"key": "input.value", "value": "Key chord: F#m7b5/E", "expected": "Key chord: F#m7b5/E"}
+{"key": "input.value", "value": "Score card\n- service_pass: 1450\n- service_fail: 12\n- email_pass=88\n- user_pass=partly", "expected": "Score card\n- service_pass: 1450\n- service_fail: 12\n- email_pass=88\n- user_pass=partly"}
+{"key": "input.value", "value": "Can you help me pick a password manager for a team of 12?", "expected": "Can you help me pick a password manager for a team of 12?"}
+{"key": "input.value", "value": "Your password must have 12 characters, for example three random words and a number.", "expected": "Your password must have 12 characters, for example three random words and a number."}
+{"key": "input.value", "value": "if token.type == \"NAME\" and token.value == \"async\":", "expected": "if token.type == \"NAME\" and token.value == \"async\":"}
+{"key": "input.value", "value": "for key in sorted(config): print(key, \"=\", config[key])", "expected": "for key in sorted(config): print(key, \"=\", config[key])"}
+{"key": "input.value", "value": "passwordPolicy.minimumLength=12", "expected": "passwordPolicy.minimumLength=12"}
+{"key": "input.value", "value": "10:15:02 INFO session opened for user ann(uid=1000)", "expected": "10:15:02 INFO session opened for user ann(uid=1000)"}
+{"key": "input.value", "value": "10:15:02 WARN password for ann expires in 3 days", "expected": "10:15:02 WARN password for ann expires in 3 days"}
+{"key": "input.value", "value": "{\"user_pass_rate\": 0.93, \"db_pass_rate\": 1.0}", "expected": "{\"user_pass_rate\": 0.93, \"db_pass_rate\": 1.0}"}
+{"key": "input.value", "value": "http_pass: 412, email_pass: 96, sms_pass: 12", "expected": "http_pass: 412, email_pass: 96, sms_pass: 12"}
+{"key": "input.value", "value": "Mot de passe : modifi\u00e9 avec succ\u00e8s", "expected": "Mot de passe : modifi\u00e9 avec succ\u00e8s"}
+{"key": "input.value", "value": "Contrase\u00f1a: cambiada correctamente", "expected": "Contrase\u00f1a: cambiada correctamente"}
+{"key": "eval.http.pass", "value": "412", "expected": "412"}
+{"key": "eval.login.pass", "value": "All three steps were done.", "expected": "All three steps were done."}
+{"key": "input.value", "value": "{\"username\": \"ann\", \"password\": \"orangetiger\", \"remember\": true}", "expected": "{\"username\":\"ann\",\"password\":\"<redacted>\",\"remember\":true}"}
+{"key": "input.value", "value": "Password rules: at least 12 characters, one digit, no names. Password expires after 90 days.", "expected": "Password rules: at least 12 characters, one digit, no names. Password expires after 90 days."}
+{"key": "input.value", "value": "How do I reset my password? I click \"Forgot password\" and get: Password reset email sent to a***@example.com.", "expected": "How do I reset my password? I click \"Forgot password\" and get: Password reset email sent to a***@example.com."}
+{"key": "input.value", "value": "SELECT u.id, u.password_hash, s.token FROM users u JOIN sessions s ON s.user_id = u.id WHERE s.expires_at > now();", "expected": "SELECT u.id, u.password_hash, s.token FROM users u JOIN sessions s ON s.user_id = u.id WHERE s.expires_at > now();"}
+{"key": "input.value", "value": "CREATE TABLE sessions (id uuid PRIMARY KEY, token text NOT NULL, user_id bigint, UNIQUE (token));", "expected": "CREATE TABLE sessions (id uuid PRIMARY KEY, token text NOT NULL, user_id bigint, UNIQUE (token));"}
+{"key": "input.value", "value": "ALTER TABLE orders ADD CONSTRAINT fk_customer FOREIGN KEY (customer_id) REFERENCES customers(id);", "expected": "ALTER TABLE orders ADD CONSTRAINT fk_customer FOREIGN KEY (customer_id) REFERENCES customers(id);"}
+{"key": "input.value", "value": "npm ERR! code E401\nnpm ERR! Unable to authenticate, need: Basic realm=\"Artifactory Realm\"", "expected": "npm ERR! code E401\nnpm ERR! Unable to authenticate, need: Basic realm=\"Artifactory Realm\""}
+{"key": "input.value", "value": "https://ann:kestrel@intranet.example.com/report", "expected": "https://<redacted>@intranet.example.com/report"}
+{"key": "input.value", "value": "{\"config\": \"{\\\"password\\\": \\\"kestrel77\\\"}\"}", "expected": "{\"config\":\"{\\\"password\\\":\\\"<redacted>\\\"}\"}"}
+{"key": "input.value", "value": "{\"headers\": {\"Authorization\": \"Token 9c1f7e55ab\"}, \"url\": \"https://x\"}", "expected": "{\"headers\":{\"Authorization\":\"<redacted>\"},\"url\":\"https://x\"}"}
+{"key": "input.value", "value": "{'db': {'password': 'kestrel77', 'port': 1}}", "expected": "{'db': {'password': '<redacted>', 'port': 1}}"}
+{"key": "input.value", "value": "basic_pass=199 premium_pass=349", "expected": "basic_pass=199 premium_pass=349"}
+{"key": "input.value", "value": "{\"email_pass\": 0.93, \"email_fail\": 0.07}", "expected": "{\"email_pass\": 0.93, \"email_fail\": 0.07}"}
+{"key": "input.value", "value": "fill(selector=\"input[name=password]\", value=\"\")", "expected": "fill(selector=\"input[name=password]\", value=\"\")"}
+{"key": "input.value", "value": "Accepted password for ann from 10.0.0.5 port 50122 ssh2", "expected": "Accepted password for ann from 10.0.0.5 port 50122 ssh2"}
+{"key": "input.value", "value": "  --private-key FILE", "expected": "  --private-key FILE"}
+{"key": "input.value", "value": "password.placeholder=Enter your password", "expected": "password.placeholder=Enter your password"}
+{"key": "input.value", "value": "<password>Password</password>", "expected": "<password>Password</password>"}
+{"key": "input.value", "value": "password\uff1a\u5fd8\u8bb0\u4e86\u600e\u4e48\u529e", "expected": "password\uff1a\u5fd8\u8bb0\u4e86\u600e\u4e48\u529e"}
+{"key": "eval.basic.pass", "value": "12", "expected": "12"}
+{"key": "input.value", "value": "Bitte --password verwenden!", "expected": "Bitte --password verwenden!"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\n{\"id\":2,\"user\":\"ben\"}\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\n{\"id\":2,\"user\":\"ben\"}\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\n{\"id\":2,\"user\":\"ben\"}\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}\n", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\n{\"id\":2,\"user\":\"ben\"}\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}\n"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\r\n{\"id\":2,\"user\":\"ben\"}\r\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}\r\n", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\r\n{\"id\":2,\"user\":\"ben\"}\r\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}\r\n"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\n\n\n{\"id\":2,\"user\":\"ben\"}\n\n\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\n\n\n{\"id\":2,\"user\":\"ben\"}\n\n\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}"}
+{"key": "output.value", "value": "  {\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\n  {\"id\":2,\"user\":\"ben\"}\n  {\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}", "expected": "  {\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\n  {\"id\":2,\"user\":\"ben\"}\n  {\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"a\":\"x\"}\n{\"id\":2,\"a\":\"y\"}", "expected": "{\"id\":1,\"a\":\"x\"}\n{\"id\":2,\"a\":\"y\"}"}
+{"key": "output.value", "value": "[{\"id\":1,\"api_key\":\"KCANARYtok1a2b3c\"}]\n[{\"id\":2}]", "expected": "[{\"id\":1,\"api_key\":\"<redacted>\"}]\n[{\"id\":2}]"}
+{"key": "output.value", "value": "{\"result\":\"ok\",\"password\":\"KCANARYtok1a2b3c\"}\n{\"tool\":\"search\",\"arguments\":{\"q\":\"weather in Paris\"}}", "expected": "{\"result\":\"ok\",\"password\":\"<redacted>\"}\n{\"tool\":\"search\",\"arguments\":{\"q\":\"weather in Paris\"}}"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}"}
+{"key": "output.value", "value": "[{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true},{\"id\":2,\"user\":\"ben\"},{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}]", "expected": "[{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true},{\"id\":2,\"user\":\"ben\"},{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}]"}
+{"key": "output.value", "value": "{\n  \"id\": 1,\n  \"user\": \"ann\",\n  \"token\": \"KCANARYtok1a2b3c\",\n  \"ok\": true\n}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}"}
+{"key": "output.value", "value": "{\n  \"id\": 1,\n  \"user\": \"ann\",\n  \"token\": \"KCANARYtok1a2b3c\",\n  \"ok\": true\n}\n{\n  \"id\": 2,\n  \"user\": \"ben\"\n}", "expected": "{\n  \"id\": 1,\n  \"user\": \"ann\",\n  \"token\": \"<redacted>\",\n  \"ok\": true\n}\n{\n  \"id\": 2,\n  \"user\": \"ben\"\n}"}
+{"key": "output.value", "value": "{\"id\":1,\"a\":\"x\"}", "expected": "{\"id\":1,\"a\":\"x\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\nnot json at all\n{\"id\":2,\"user\":\"ben\"}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\nnot json at all\n{\"id\":2,\"user\":\"ben\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\ndone, 1 row", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\ndone, 1 row"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true}\n42\n\"text\"", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true}\n42\n\"text\""}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true} {\"id\":2,\"user\":\"ben\"}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true} {\"id\":2,\"user\":\"ben\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"user\":\"ann\",\"token\":\"KCANARYtok1a2b3c\",\"ok\":true},\n{\"id\":2,\"user\":\"ben\"},\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}", "expected": "{\"id\":1,\"user\":\"ann\",\"token\":\"<redacted>\",\"ok\":true},\n{\"id\":2,\"user\":\"ben\"},\n{\"id\":3,\"user\":\"cara\",\"note\":\"line three\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"password\":\"a\\\"b KCANARYtok1a2b3c\"}\n{\"id\":2,\"password\":\"x', \\\\ KCANARYtok1a2b3c\"}", "expected": "{\"id\":1,\"password\":\"<redacted>\"}\n{\"id\":2,\"password\":\"<redacted>\"}"}
+{"key": "output.value", "value": "{\"id\":1,\"name\":\"Zo\u00eb \u4f60\u597d \ud83d\ude00\",\"secret\":\"KCANARYtok1a2b3c\"}\n{\"id\":2,\"name\":\"\u0928\u092e\"}", "expected": "{\"id\":1,\"name\":\"Zo\u00eb \u4f60\u597d \ud83d\ude00\",\"secret\":\"<redacted>\"}\n{\"id\":2,\"name\":\"\u0928\u092e\"}"}
+{"key": "output.value", "value": "{\"session_id\":\"s-1\",\"user\":\"ann\"}\n{\"session\":\"KCANARYtok1a2b3c\",\"user\":\"ben\"}", "expected": "{\"session_id\":\"<redacted>\",\"user\":\"ann\"}\n{\"session\":\"<redacted>\",\"user\":\"ben\"}"}
+{"key": "output.value", "value": "https://x.example.com/a?ref=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp&token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/a?ref=<redacted>&token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/a?ref=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp&token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/a?ref=<redacted>&token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://x.example.com/a?key=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp&token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/a?key=<redacted>&token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/a?key=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp&token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/a?key=<redacted>&token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://bob:sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp@x.example.com/a?token=ZQvalue7k2m9x4&page=2", "expected": "https://<redacted>@x.example.com/a?token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://bob:sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp@x.example.com/a?token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://<redacted>@x.example.com/a?token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://x.example.com/sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp/a?token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/<redacted>/a?token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp/a?token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/<redacted>/a?token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://x.example.com/a?ref=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw&token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/a?ref=<redacted>&token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/a?ref=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw&token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/a?ref=<redacted>&token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://x.example.com/a?key=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw&token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/a?key=<redacted>&token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/a?key=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw&token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/a?key=<redacted>&token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://bob:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw@x.example.com/a?token=ZQvalue7k2m9x4&page=2", "expected": "https://<redacted>@x.example.com/a?token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://bob:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw@x.example.com/a?token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://<redacted>@x.example.com/a?token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "output.value", "value": "https://x.example.com/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw/a?token=ZQvalue7k2m9x4&page=2", "expected": "https://x.example.com/<redacted>/a?token=<redacted>&page=2"}
+{"key": "output.value", "value": "{\"url\": \"https://x.example.com/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw/a?token=ZQvalue7k2m9x4&page=2\", \"ok\": true}", "expected": "{\"url\":\"https://x.example.com/<redacted>/a?token=<redacted>&page=2\",\"ok\":true}"}
+{"key": "input.value", "value": "{\"note\": \"sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp ", "expected": "<redacted> "}
+{"key": "input.value", "value": "sk-q8W2e4R6t1Y3u5I7o9P0a2S4", "expected": "<redacted>"}
+{"key": "input.value", "value": "{\"note\": \"sk-q8W2e4R6t1Y3u5I7o9P0a2S4\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=sk-q8W2e4R6t1Y3u5I7o9P0a2S4&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw", "expected": "<redacted>"}
+{"key": "input.value", "value": "{\"note\": \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "Bearer q8W2e4R6t1Y3u5I7", "expected": "<redacted>"}
+{"key": "input.value", "value": "{\"note\": \"Bearer q8W2e4R6t1Y3u5I7\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=Bearer q8W2e4R6t1Y3u5I7&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "basic Ym9iOmh1bnRlcjI=", "expected": "<redacted>"}
+{"key": "input.value", "value": "{\"note\": \"basic Ym9iOmh1bnRlcjI=\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=basic Ym9iOmh1bnRlcjI=&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "https://bob:q8W2e4R6t1Y3@x.example.com/a?token=zutabedil77&b=1", "expected": "https://<redacted>@x.example.com/a?token=<redacted>&b=1"}
+{"key": "input.value", "value": "{\"note\": \"https://bob:q8W2e4R6t1Y3@x.example.com/a?token=zutabedil77&b=1\", \"ok\": true}", "expected": "{\"note\":\"https://<redacted>@x.example.com/a?token=<redacted>&b=1\",\"ok\":true}"}
+{"key": "input.value", "value": "Bearer\u3000q8W2e4R6t1Y3u5I7", "expected": "<redacted>"}
+{"key": "input.value", "value": "{\"note\": \"Bearer\u3000q8W2e4R6t1Y3u5I7\", \"ok\": true}", "expected": "{\"note\":\"<redacted>\",\"ok\":true}"}
+{"key": "input.value", "value": "https://x.example.com/a?ref=Bearer\u3000q8W2e4R6t1Y3u5I7&page=2", "expected": "https://x.example.com/a?ref=<redacted>&page=2"}
+{"key": "input.value", "value": "https://bob:ab`vopefag82@x.example.com/a", "expected": "https://<redacted>@x.example.com/a"}
+{"key": "input.value", "value": "https://x.example.com/a?token[]=donumites", "expected": "https://x.example.com/a?token[]=<redacted>"}
+{"key": "input.value", "value": "{\"API Key\": \"legonaduk\", \"n\": [1,", "expected": "{\"API Key\": \"<redacted>\", \"n\": [1,"}
+{"key": "input.value", "value": "Bearer\u00a0galuravor", "expected": "<redacted>"}
+{"key": "output.value", "value": "{\"a\": \"{\\\"content\\\": \\\"{\\\\\\\"user\\\\\\\": \\\\\\\"bob\\\\\\\", \\\\\\\"access_token\\\\\\\": \\\\\\\"abc123\\\\\\\", \\\\\\\"n\\\\\\\": 1}\\\"}\"}", "expected": "{\"a\":\"{\\\"content\\\":\\\"{\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\",\\\\\\\"access_token\\\\\\\":\\\\\\\"<redacted>\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\"}"}
+{"key": "output.value", "value": "[{\"content\": \"{\\\"user\\\":\\\"bob\\\",\\\"clientSecret\\\":\\\"Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg==\\\",\\\"n\\\":[1,\"}]", "expected": "[{\"content\":\"{\\\"user\\\":\\\"bob\\\",\\\"clientSecret\\\":\\\"<redacted>\\\",\\\"n\\\":[1,\"}]"}
+{"key": "output.value", "value": "{\"role\": \"tool\", \"content\": \"{\\\"a\\\":{\\\"b\\\":[{\\\"refresh_token\\\":\\\"hunter2\\\"}]}}\"}", "expected": "{\"role\":\"tool\",\"content\":\"{\\\"a\\\":{\\\"b\\\":[{\\\"refresh_token\\\":\\\"<redacted>\\\"}]}}\"}"}
+{"key": "output.value", "value": "{\"a\": 1, \"content\": \"git remote set-url origin https://bob:zolanagut@git.example.com/", "expected": "{\"a\": 1, \"content\": \"git remote set-url origin https://<redacted>@git.example.com/"}
+{"key": "output.value", "value": "a: b\r\nhttps://x.example.com/a?signature=q7Xk2LmP9vRt4WzB8nYc\r\nc: d", "expected": "a: b\r\nhttps://x.example.com/a?signature=<redacted>\r\nc: d"}
+{"key": "output.value", "value": "{\"user\":\"bob\",\"access_token\":\"9f3c71d08be24a56c1f7e0d9b8a3426f\",\"n\":[1,\nkey=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp", "expected": "{\"user\":\"bob\",\"access_token\":\"<redacted>\",\"n\":[1,\nkey=<redacted>"}
+{"key": "output.value", "value": "He wrote \"requests.get(url, headers={\"Authorization\": \"Bearer rosafigam\"})\" to me", "expected": "He wrote \"requests.get(url, headers={\"Authorization\": \"<redacted>\"})\" to me"}
+{"key": "output.value", "value": "\u8bf7\u7528reply {\"pass\": \"sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp\"} end\u767b\u5f55", "expected": "\u8bf7\u7528reply {\"pass\": \"<redacted>\"} end\u767b\u5f55"}
+{"key": "output.value", "value": "{'role': 'tool', 'content': 'a=1 token=sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp b=2'}", "expected": "{'role': 'tool', 'content': 'a=1 token=<redacted> b=2'}"}
+{"key": "output.value", "value": "{\"n\": 1, \"m\": \"{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MjE3In0.Qm9ndXNTaWduYXR1cmVWYWx1ZTEyMw\\\"}\"}\n{\"n\": 2, \"m\": \"done\"}", "expected": "{\"n\": 1, \"m\": \"{\\\"token\\\":\\\"<redacted>\\\"}\"}\n{\"n\": 2, \"m\": \"done\"}"}
+{"key": "output.value", "value": "- one\n- https://x.example.com/a/sk-q8W2e4R6t1Y3u5I7o9P0a2S4/b\n- three", "expected": "- one\n- https://x.example.com/a/<redacted>/b\n- three"}
+{"key": "output.value", "value": "Here it is:\n```\n{\"signature\":\"sk-proj-Zx81kQm4Lr7Tb2Vw9Yc3Hd6Nf5Gs0Jp\"}\n```\nDone.", "expected": "Here it is:\n```\n{\"signature\":\"<redacted>\"}\n```\nDone."}

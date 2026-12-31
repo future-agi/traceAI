@@ -355,6 +355,10 @@ S5 harvesting, response/body JSON walking, export-time attribute keys, and URLs 
 Every SDK runs every case in `privacy-fixtures.json`. Recognition gaps are fixed once here;
 a catalog rule applied inconsistently at different sites is an SDK bug.
 
+The credential pair rule for text and the words in `credentials.vocabulary` form one **text rule**,
+which an agent turns on and off internally. The fixtures describe the catalog with the text rule on,
+and the SDK tests run them that way.
+
 The initial vocabulary is the union of the six SDKs' privacy implementations and missed names
 reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retain the provenance;
 `missed_name_sources` groups the missed names by review. All seed and missed names have generated cases.

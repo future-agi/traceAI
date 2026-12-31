@@ -106,6 +106,8 @@ _URL_SAFE = str.maketrans("-_", "+/")
 # For JSON-like text that does not parse.
 _SPACE = re.compile(r"[ \t\r\n]*")
 _STRUCTURE = re.compile(r"[\"'{}\[\]]")
+_QUOTE = re.compile(r"[\"']")
+_BARE = re.compile(r"[^,}\]\s]*")
 # Text a value length limit may have cut, read as Go's agent reads it (privacy_truncated.go):
 # replacement markers stay, a data: token becomes its replacement, and a base64 run of at least
 # _CUT_RUN characters is omitted. A run starts at a base64 character other than padding or a line
@@ -266,6 +268,9 @@ _JAVA_FINAL_TERMINATORS = ("\r\n", "\n", "\r", "\u0085", "\u2028", "\u2029")
 _LINE_BREAKS = frozenset("\n\r\u0085\u2028\u2029\x0c\x0b")
 # Phase 1e r2: a quoted name takes '=' and %3D as well as ':' (the Java comparison switches this off to attribute a difference).
 _QUOTED_EQUALS = True
+# The text rule: credential-named pairs in any text (_Catalog._pairs) and the catalog's vocabulary words. Read at each call.
+# While it is off, text that begins as JSON and does not parse has its credential-named members read by _Catalog.members.
+_text_rule = False
 
 
 def _java_space(c):
@@ -1313,6 +1318,9 @@ class _Catalog:
         self.words = frozenset(credentials["vocabulary"]["words"])
         self.contextual = tuple(re.compile(item["path_regex"]) for item in credentials["contextual_exclusions"])
         self.shapes = tuple(self._shape(item) for item in credentials["value_shapes"])
+        # The value shapes that can hold a space, so that one of them can run on past the end of a URL.
+        self.spaced_shapes = tuple(shape for item, (shape, _) in zip(credentials["value_shapes"], self.shapes)
+                                   if "\\s" in item["regex"])
         # The value shapes as read at a --name's value start: the value after an encoded gap is read as after a plain one,
         # where the shape's leading word boundary holds.
         self.word_shapes = tuple(re.compile(item["regex"][2:] if item["regex"].startswith("\\b") else item["regex"],
@@ -1365,8 +1373,9 @@ class _Catalog:
         self.max_depth = limits["max_depth"]
         self.max_nodes = limits["max_nodes"]
         self.max_text = limits["max_text_chars"]
-        self._names: Dict[str, bool] = {}
-        self._parts: Dict[str, Tuple[bool, bool]] = {}
+        # The verdicts already given, without and with the text rule.
+        self._names: Tuple[Dict[str, bool], Dict[str, bool]] = ({}, {})
+        self._parts: Tuple[Dict[str, Tuple[bool, bool]], Dict[str, Tuple[bool, bool]]] = ({}, {})
 
     def _shape(self, item: Mapping[str, Any]) -> Tuple[Any, Any]:
         """One value shape, and what replaces a match of it."""
@@ -1388,27 +1397,29 @@ class _Catalog:
 
     def credential_name(self, name: str) -> bool:
         """The one credential-name predicate: every component of a path, then the folded whole name."""
-        known = self._names.get(name)
+        names = self._names[_text_rule]
+        known = names.get(name)
         if known is None:
             known = self._credential_name(name)
             if len(name) <= 256:
-                if len(self._names) >= 8192:
-                    self._names.clear()
-                self._names[name] = known
+                if len(names) >= 8192:
+                    names.clear()
+                names[name] = known
         return known
 
     def _component(self, part: str) -> Tuple[bool, bool]:
         """(excluded, credential-like) for one path component, kept, as components repeat."""
-        known = self._parts.get(part)
+        parts = self._parts[_text_rule]
+        known = parts.get(part)
         if known is None:
             folded = self.normalize(part)
             excluded = self.java_excluded(folded)
             known = (excluded, not excluded and (any(pattern in folded for pattern in self.patterns)
                                                  or self.vocabulary(part)))
             if len(part) <= 256:
-                if len(self._parts) >= 8192:
-                    self._parts.clear()
-                self._parts[part] = known
+                if len(parts) >= 8192:
+                    parts.clear()
+                parts[part] = known
         return known
 
     def _credential_name(self, name: str) -> bool:
@@ -1647,9 +1658,9 @@ class _Catalog:
             return None
         return scheme.end(), at
 
-    def url_value(self, original: str) -> str:
-        """One already-framed URL; its query values are never delimited as prose."""
-        return self.framed_url(original)[0]
+    def url_value(self, original: str, pairs: bool = True) -> str:
+        """One already-framed URL; its query values are never delimited as prose. pairs: see framed_url_with_edits."""
+        return self.framed_url_with_edits(original, pairs)[0]
 
     def is_url_value(self, value: str) -> bool:
         """The whole value is one URL, not prose that starts with one.
@@ -1690,8 +1701,10 @@ class _Catalog:
             closing_quote = ""
             if start and value[start - 1] == "'" and original.endswith("'"):
                 original, closing_quote = original[:-1], "'"
-            return self.url_value(original) + closing_quote
+            return self.url_value(original, start not in crossed) + closing_quote
 
+        # Where the URLs begin that a known secret or a value shape runs on past (crossed_urls).
+        crossed: FrozenSet[int] = frozenset()
         # The tokens the catalog rewrites, recorded for the overlap union only: (start, original, group, written).
         written: List[Tuple[int, str, str, str]] = []
 
@@ -1726,6 +1739,8 @@ class _Catalog:
             if record_all:
                 steps.append((source, joined, (), value))
             before = value
+            if not _text_rule:
+                crossed = self.crossed_urls(value, secrets)
             value = _substitute(_TEXT, value, recorded if record_all else token)
             if record_all:
                 steps.append((before,) + self.catalog_edits(before, written) + (value,))
@@ -1822,6 +1837,41 @@ class _Catalog:
         if pre_pairs:
             value, _ = self._close_pair_edits(value, pre_pairs, steps[pair_step_start:])
         return value
+
+    def secret_spans(self, text: str, secrets: Tuple[str, ...]) -> List[Tuple[int, int]]:
+        """Where the known secrets stand in text, as they are and in JSON's escaped spelling."""
+        known = tuple(secret for secret in secrets if len(secret) >= SECRET_MIN_LENGTH and secret != self.redacted)
+        if not known:
+            return []
+        view = _spelling_view(text) if "\\" in text else None
+        return [(run[0], run[1]) for run in _secret_occurrences(text, known, self.redacted, view)]
+
+    def crossed_urls(self, text: str, secrets: Tuple[str, ...]) -> FrozenSet[int]:
+        """Where the URLs of text begin that a known secret or a value shape crosses the start or the end of, such as a scheme and
+        its value with a space between them. Of such a URL the URL pass reads the user information and the query only: replacing a
+        pair of its path or its fragment could take out a part of the secret or the shape, and the rest would not be recognized."""
+        spans: List[Tuple[int, int]] = []
+        if _TEXT.search(text) is not None:
+            spans.extend(self.secret_spans(text, secrets))
+            for shape in self.spaced_shapes:
+                spans.extend(_shape_spans(shape, text))
+        if not spans:
+            return frozenset()
+        spans.sort()
+        crossed = set()
+        index, reach = 0, 0
+        for first, last, group in _scan_text(_TEXT, text):
+            # reach is the furthest end of the spans that begin before the URL.
+            while index < len(spans) and spans[index][0] < first:
+                reach = max(reach, spans[index][1])
+                index += 1
+            crosses = reach > first
+            while index < len(spans) and spans[index][0] < last:
+                reach = max(reach, spans[index][1])
+                index += 1
+            if group == "url" and (crosses or reach > last):
+                crossed.add(first)
+        return frozenset(crossed)
 
     def overlap_runs(self, text, secrets, budget=None, escaped=True, view=None):
         """The runs of overlapping known-secret occurrences in text (as text() receives it) that the overlap union closes: the runs
@@ -2040,6 +2090,41 @@ class _Catalog:
                 merged.append([first, last, is_escaped, not is_escaped])
         return [(first, last, redacted) for first, last, has_escaped, has_raw in merged if has_escaped and has_raw], view
 
+    def members(self, text: str, secrets: Tuple[str, ...] = ()) -> str:
+        """Credential-named members of JSON-like text that does not parse become ``<redacted>``.
+
+        A JSON body cut by a length limit, or the repr of a Python mapping, still names its
+        credentials. One linear pass; every other character is kept as it was. A known secret that
+        begins inside a member's value and runs on past its end is replaced with it, whole.
+        """
+        out: List[str] = []
+        last = 0
+        known = self.secret_spans(text, secrets)
+        starts = [span[0] for span in known]
+        size = len(text)
+        match = _QUOTE.search(text)
+        while match is not None:
+            start = match.start()
+            end = _quoted_end(text, start)
+            if end is None:
+                break
+            colon = _SPACE.match(text, end).end()
+            if colon < size and text[colon] == ":" and self.credential_name(text[start + 1:end - 1]):
+                value = _SPACE.match(text, colon + 1).end()
+                stop = _value_end(text, value)
+                # The spans do not overlap, so only the last one that begins before stop can hold it.
+                held = bisect.bisect_left(starts, stop) - 1
+                if held >= 0 and known[held][0] >= value:
+                    stop = max(stop, known[held][1])
+                out.append(text[last:value])
+                out.append(text[start] + self.redacted + text[start])
+                last = end = stop
+            match = _QUOTE.search(text, end)
+        if not out:
+            return text
+        out.append(text[last:])
+        return "".join(out)
+
     def quoted_media(self, text: str) -> str:
         """Media in JSON-like text that does not parse, found in one pass over its quoted strings.
 
@@ -2145,7 +2230,9 @@ class _Catalog:
     def vocabulary(self, name):
         """Whether a segment of the name is one of the catalog's vocabulary words: PrivacyCatalog.vocabulary, which reads UTF-16
         units. A segment is split at every unit that is not a letter or digit (a surrogate, half of a character outside the BMP,
-        is neither) and at a lowercase unit followed by an uppercase one."""
+        is neither) and at a lowercase unit followed by an uppercase one. The words belong to the text rule."""
+        if not _text_rule:
+            return False
         # A segment that is a word lowercases to it unit by unit, so the word is then a substring of the lowercased name (U+0130 is
         # the one non-ASCII unit java_lower maps to one of the words' letters). Without one, no unit loop is needed.
         lowered = name.replace("\u0130", "i").lower()
@@ -2301,7 +2388,10 @@ class _Catalog:
         every base branch is off, and at each JSON-escaped separator the quoted '=' branch (after a quoted name that is a credential
         or undecided pair) or else the separator branch runs with the separator's width, exactly as for %3D. The sweep's end rule
         (sweep_bound) is computed before the value is read: it skips the pair, or gives the bound every value-end read then stops at,
-        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep)."""
+        so each read covers only the text it may write and the sweep stays linear. document is read by the sweep only (see sweep).
+        Without the text rule there are no pairs: the text is returned as it is and edits stays empty."""
+        if not _text_rule:
+            return text
         length, out, copied, known, i = len(text), [], 0, {}, 0
         # The ':' that follows a --name and its gap: the pair's separator, never the start of "://" user information.
         dashes_colon = -1
@@ -2830,8 +2920,9 @@ class _Catalog:
             k = j
         return end
 
-    def query_values(self, raw_query, escaped=False):
-        """Query pieces and the catalog edit within each raw value. Percent-decoding is for decisions, not offsets."""
+    def query_values(self, raw_query, escaped=False, pairs=True):
+        """Query pieces and the catalog edit within each raw value. Percent-decoding is for decisions, not offsets. Without pairs a
+        pair after a second '?' is not read."""
         parsed = []
         for pair in raw_query.split("&"):
             raw_name, equals, raw_value = pair.partition("=")
@@ -2843,18 +2934,19 @@ class _Catalog:
         for raw_name, equals, raw_value, name, decoded in parsed:
             cut, replacement = 0, None
             if equals and (raw_value or not escaped):
-                if self.question_name(raw_name, name) or _past_path_limits(name):
+                if (self.question_name(raw_name, name) if pairs else self.query_name(name)) or _past_path_limits(name):
                     replacement = self.redacted
                 else:
                     replacement = self.media_string(decoded, name, hints=hints)
                     if replacement is None:
-                        cut = self.second_question_cut(raw_value)
+                        cut = self.second_question_cut(raw_value) if pairs else -1
                         if cut >= 0:
                             replacement = self.redacted
             yield raw_name + equals, raw_value, decoded, cut, replacement
 
-    def framed_url_with_edits(self, original):
-        """Scrub one already-framed URL, returning (text, spans, source_edits)."""
+    def framed_url_with_edits(self, original, pairs=True):
+        """Scrub one already-framed URL, returning (text, spans, source_edits). Without pairs the credential-named pairs of the
+        path, of the fragment and after a second '?' are left as they are."""
         out = _Rewrite(self)
         target, hashmark, fragment = original.partition("#")
         base, question, raw_query = target.partition("?")
@@ -2864,9 +2956,12 @@ class _Catalog:
             out.put(self.redacted, src_len=info[1] - info[0])
             out.keep("@")
             base = base[info[1] + 1:]
-        self.path_pairs(base, out)
+        if pairs:
+            self.path_pairs(base, out)
+        else:
+            out.region(base)
         out.keep(question)
-        for index, (prefix, raw_value, decoded, cut, replacement) in enumerate(self.query_values(raw_query)):
+        for index, (prefix, raw_value, decoded, cut, replacement) in enumerate(self.query_values(raw_query, pairs=pairs)):
             if index:
                 out.keep("&")
             out.keep(prefix)
@@ -2883,8 +2978,10 @@ class _Catalog:
                 out.keep(raw_value)
         # A credential-named pair after the '#' is replaced as a query pair is; so is one after a second '?' (above).
         out.keep(hashmark)
-        if hashmark:
+        if hashmark and pairs:
             self.tail_pairs(fragment, out)
+        elif hashmark:
+            out.region(fragment)
         text, spans = out.result()
         return text, spans, out.edits
 
@@ -3179,9 +3276,9 @@ class _Catalog:
         if value.lstrip().startswith(("{", "[")):
             parsed, duplicated = _parse_json(value)
             if parsed is _UNPARSED:
-                # Cut JSON or a Python repr: the media in its strings. Its credential members are read by
-                # the pair rule, as quoted names, with the rest of the text.
-                value = self.quoted_media(value)
+                # Cut JSON or a Python repr: its credential members, then the media in its strings. With the text rule
+                # the members are read as quoted names, with the rest of the text.
+                value = self.quoted_media(value if _text_rule else self.members(value, secrets))
             else:
                 structured = True
                 clean = self.scrub(parsed, "", None, secrets, media, audio, _depth + 1, budget, _root=False)
@@ -3217,6 +3314,40 @@ def _unescaped(raw: str) -> str:
     if "\\" not in raw:
         return raw
     return raw.replace("\\/", "/").replace("\\n", "\n").replace("\\r", "\r")
+
+
+def _value_end(text: str, start: int) -> int:
+    """The end of the JSON-like value at ``start``: a quoted token, a bracketed group or a bare word."""
+    size = len(text)
+    if start >= size:
+        return size
+    char = text[start]
+    if char == '"' or char == "'":
+        end = _quoted_end(text, start)
+        return size if end is None else end
+    if char == "{" or char == "[":
+        depth = 0
+        index = start
+        while True:
+            found = _STRUCTURE.search(text, index)
+            if found is None:
+                return size
+            index = found.start()
+            char = text[index]
+            if char == '"' or char == "'":
+                end = _quoted_end(text, index)
+                if end is None:
+                    return size
+                index = end
+                continue
+            if char == "{" or char == "[":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+    return _BARE.match(text, start).end()
 
 
 def _parse_json(value: str) -> Tuple[Any, bool]:
