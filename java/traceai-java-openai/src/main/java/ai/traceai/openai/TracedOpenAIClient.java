@@ -14,9 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Legacy facade for OpenAI Java 0.8 chat completions and embeddings.
- * New integrations should use {@link TracingHttpClient} with the SDK's native services; this
- * facade retains its original model types and method descriptors for existing customers.
+ * Traces OpenAI Java 0.8 chat completions and embeddings.
+ * With OpenAI Java 4.x, use {@link TracingHttpClient} and the SDK's native services.
  *
  * <p>Usage:</p>
  * <pre>
@@ -138,17 +137,19 @@ public class TracedOpenAIClient {
     }
 
     /**
-     * Returns a lazy, single-use iterable. Complete iteration closes the response.
-     * @deprecated Use {@link #streamChatCompletionResponse} in try-with-resources so breaking out
-     *     of iteration also closes the response. The return type is retained for binary compatibility.
+     * Reads the whole stream, closes it and returns all chunks as a list, which can be read more than once.
+     * Use {@link #streamChatCompletionResponse} to handle each chunk while the answer is still being written.
      */
-    @Deprecated
     public Iterable<ChatCompletionChunk> streamChatCompletion(ChatCompletionCreateParams params) throws Exception {
-        return (LegacyChatStream) streamChatCompletionResponse(params);
+        List<ChatCompletionChunk> chunks = new ArrayList<>();
+        try (StreamResponse<ChatCompletionChunk> response = streamChatCompletionResponse(params)) {
+            response.stream().forEach(chunks::add);
+        }
+        return chunks;
     }
 
     /**
-     * Creates a lazy, closeable streaming response for the legacy OpenAI Java 0.8 API.
+     * Creates a lazy, closeable streaming response for the OpenAI Java 0.8 API.
      * Always close it, including when taking only the first chunk or cancelling generation.
      * For current SDK clients, install {@link TracingHttpClient} and use the SDK's own stream API.
      * @param params the chat completion request

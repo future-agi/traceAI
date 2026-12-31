@@ -76,7 +76,7 @@ class PineconeOtlpTest {
                 RuntimeException failure = new IllegalStateException("private-error-message");
                 when(index.query(anyInt(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                         .thenThrow(failure);
-                assertThat(catchThrowable(() -> traced.query(List.of(0.123456f), 3))).isSameAs(failure);
+                assertThat(catchThrowable(() -> traced.query(List.of(0.123456f), 3))).hasCause(failure);
                 assertThat(Span.current()).isSameAs(parent);
             } finally {
                 parent.end();

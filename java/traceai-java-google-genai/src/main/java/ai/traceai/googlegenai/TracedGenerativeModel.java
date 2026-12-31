@@ -16,7 +16,6 @@ import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
 import io.opentelemetry.context.Scope;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.BiConsumer;
@@ -34,6 +33,10 @@ import java.util.function.Supplier;
  * Token counts come from the returned SDK response; the SDK does not expose usage
  * from earlier automatic function-calling rounds, so these are not whole-call totals.</p>
  *
+ * <p>{@code generateContent}, {@code countTokens} and {@link TracedChat#sendMessage(String)} without a
+ * config throw a {@link RuntimeException} with the SDK's exception as its cause. The other methods throw
+ * the SDK's exception.</p>
+ *
  * <p>Async generation with callable tools runs the SDK's synchronous tool loop on
  * the common pool to propagate context through tool execution. Other async calls
  * use the SDK's async API. Cancellation ends tracing but does not guarantee that
@@ -45,9 +48,9 @@ public class TracedGenerativeModel {
     private final String modelName;
 
     public TracedGenerativeModel(Client client, FITracer tracer, String modelName) {
-        this.client = Objects.requireNonNull(client, "client");
-        this.tracer = Objects.requireNonNull(tracer, "tracer");
-        this.modelName = Objects.requireNonNull(modelName, "modelName");
+        this.client = client;
+        this.tracer = tracer;
+        this.modelName = modelName;
     }
 
     public TracedGenerativeModel(Client client, String modelName) {
@@ -55,7 +58,7 @@ public class TracedGenerativeModel {
     }
 
     public GenerateContentResponse generateContent(String prompt) {
-        return generateContent(prompt, null);
+        return orFail("Google GenAI generate content failed", () -> generateContent(prompt, null));
     }
 
     public GenerateContentResponse generateContent(String prompt, GenerateContentConfig config) {
@@ -64,7 +67,7 @@ public class TracedGenerativeModel {
     }
 
     public GenerateContentResponse generateContent(List<Content> contents) {
-        return generateContent(contents, null);
+        return orFail("Google GenAI generate content failed", () -> generateContent(contents, null));
     }
 
     public GenerateContentResponse generateContent(List<Content> contents, GenerateContentConfig config) {
@@ -117,12 +120,14 @@ public class TracedGenerativeModel {
     }
 
     public CountTokensResponse countTokens(String prompt) {
-        return countTokens(prompt, null);
+        return orFail("Google GenAI count tokens failed", () -> countTokens(prompt, null));
     }
 
     public CountTokensResponse countTokens(String prompt, CountTokensConfig config) {
-        return sync(new GenAiOperation(tracer, "Count Tokens", modelName, FISpanKind.LLM, prompt, null),
-            () -> client.models.countTokens(modelName, prompt, config), (op, response) ->
+        GenAiOperation operation = new GenAiOperation(tracer, "Count Tokens", modelName, FISpanKind.LLM, prompt, null);
+        // Token counting has its own provider name, which saved filters use.
+        operation.span.setAttribute(SemanticConventions.LLM_PROVIDER, "google-genai");
+        return sync(operation, () -> client.models.countTokens(modelName, prompt, config), (op, response) ->
                 response.totalTokens().ifPresent(total -> op.span.setAttribute(SemanticConventions.LLM_TOKEN_COUNT_TOTAL, total.longValue())));
     }
 
@@ -149,6 +154,15 @@ public class TracedGenerativeModel {
 
     private GenAiOperation embedding(Object input) {
         return new GenAiOperation(tracer, "Embed Content", modelName, FISpanKind.EMBEDDING, input, null);
+    }
+
+    /** The error the methods without a config have always thrown. The span keeps the SDK's exception. */
+    private static <T> T orFail(String message, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (Exception e) {
+            throw new RuntimeException(message, e);
+        }
     }
 
     private static <T> T sync(GenAiOperation op, Supplier<T> call, BiConsumer<GenAiOperation, T> capture) {
@@ -279,7 +293,7 @@ public class TracedGenerativeModel {
         }
 
         public GenerateContentResponse sendMessage(String message) {
-            return sendMessage(message, null);
+            return orFail("Google GenAI chat message failed", () -> sendMessage(message, null));
         }
 
         public GenerateContentResponse sendMessage(String message, GenerateContentConfig config) {
