@@ -25,6 +25,7 @@ from fi_instrumentation.fi_types import (
     ToolAttributes,
     ToolCallAttributes,
 )
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
@@ -135,30 +136,43 @@ def _strip_method_args(arguments: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _additional_args(additional_args: Any, hidden: bool) -> str:
+    """The arguments as JSON; while the input is hidden, only their names."""
+    if hidden:
+        if not isinstance(additional_args, Mapping):
+            return REDACTED_VALUE
+        additional_args = {str(name): REDACTED_VALUE for name in additional_args}
+    return safe_json_dumps(additional_args)
+
+
 def _smolagent_run_attributes(
-    agent: Any, arguments: dict[str, Any]
+    agent: Any, arguments: dict[str, Any], config: Any = None
 ) -> Iterator[Tuple[str, AttributeValue]]:
+    # The task and the arguments are what input.value of the same span holds.
+    hide_input = _hides(config, *_INPUT_SETTINGS)
+    # A managed agent's prompt is part of the messages, its description of the request.
+    hide_prompt = _hides(config, "hide_inputs", "hide_input_messages", "hide_input_text")
     if task := agent.task:
-        yield "smolagents.task", task
+        yield "smolagents.task", REDACTED_VALUE if hide_input else task
     if additional_args := arguments.get("additional_args"):
-        yield "smolagents.additional_args", safe_json_dumps(additional_args)
+        yield "smolagents.additional_args", _additional_args(additional_args, hide_input)
     yield "smolagents.max_steps", agent.max_steps
     yield "smolagents.tools_names", list(agent.tools.keys())
     for managed_agent_index, managed_agent in enumerate(agent.managed_agents.values()):
         yield f"smolagents.managed_agents.{managed_agent_index}.name", managed_agent.name
         yield (
             f"smolagents.managed_agents.{managed_agent_index}.description",
-            managed_agent.description,
+            REDACTED_VALUE if hide_prompt else managed_agent.description,
         )
         if getattr(managed_agent, "additional_prompting", None):
             yield (
                 f"smolagents.managed_agents.{managed_agent_index}.additional_prompting",
-                managed_agent.additional_prompting,
+                REDACTED_VALUE if hide_prompt else managed_agent.additional_prompting,
             )
         elif getattr(managed_agent, "managed_agent_prompt", None):
             yield (
                 f"smolagents.managed_agents.{managed_agent_index}.managed_agent_prompt",
-                managed_agent.managed_agent_prompt,
+                REDACTED_VALUE if hide_prompt else managed_agent.managed_agent_prompt,
             )
         if getattr(managed_agent, "agent", None):
             yield (
@@ -314,7 +328,10 @@ class _RunWrapper:
                         *args,
                         **kwargs,
                     ),
-                    **_attributes(_smolagent_run_attributes, agent, arguments),
+                    **_attributes(
+                        _smolagent_run_attributes, agent, arguments,
+                        getattr(self._tracer, "_self_config", None),
+                    ),
                     **dict(get_attributes_from_context()),
                     **_attributes(_get_raw_input, args, **kwargs),
                 },
@@ -790,12 +807,15 @@ def _get_raw_input(args: Any, /, **kwargs: Any) -> Iterator[Tuple[str, Any]]:
     yield INPUT_VALUE, raw_input
 
 
+_INPUT_SETTINGS = ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
+
+
+def _hides(config: Any, *settings: str) -> bool:
+    return any(getattr(config, name, False) for name in settings)
+
+
 def _hides_input(span: Any) -> bool:
-    config = getattr(span, "_self_config", None)
-    return any(
-        getattr(config, name, False)
-        for name in ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
-    )
+    return _hides(getattr(span, "_self_config", None), *_INPUT_SETTINGS)
 
 
 def _get_raw_output(response: Any):
