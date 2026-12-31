@@ -171,6 +171,8 @@ class KeyTransportWireTest {
                 try (java.net.Socket socket = proxy.accept()) {
                     String line = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream())).readLine();
                     connects.add(line);
+                    // An answer that is not followed by another try.
+                    socket.getOutputStream().write("HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
                 } catch (IOException ignored) { }
             });
             acceptor.setDaemon(true); acceptor.start();

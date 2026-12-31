@@ -164,6 +164,36 @@ class ExportFailureLogTest {
         assertThat(records.stream().filter(record -> record.getMessage().startsWith("Failed to export spans."))).hasSize(1);
     }
 
+    /** The shutdown gives up while the batch is sent again: the line has the reason of the first try, not "timeout". */
+    @Test void theReasonOfTheLastTryIsWrittenWhenTheShutdownDoesNotWaitForTheNextOne() throws Exception {
+        CountDownLatch second = new CountDownLatch(1), done = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        String address = serving(exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                if (requests.incrementAndGet() > 1) { second.countDown(); done.await(30, TimeUnit.SECONDS); }
+                byte[] body = status("server busy");
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        });
+        var memory = io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter.create();
+        try (var provider = io.opentelemetry.sdk.trace.SdkTracerProvider.builder()
+                .addSpanProcessor(io.opentelemetry.sdk.trace.export.SimpleSpanProcessor.create(memory)).build()) {
+            provider.get("test").spanBuilder("probe").startSpan().end();
+            var exporter = new KeyedOtlpSpanExporter(KeyTransport.check("http://" + address, true, java.util.Map.of(), false),
+                API_KEY, SECRET_KEY, "p", java.time.Duration.ofMillis(100));
+            exporter.export(memory.getFinishedSpanItems());
+            assertThat(second.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(records).as("nothing is written while the batch is sent again").isEmpty();
+            exporter.logUnanswered();
+            exporter.shutdown();
+        } finally { done.countDown(); }
+        assertThat(records).hasSize(1);
+        assertThat(records.get(0).getMessage()).isEqualTo(
+            "Failed to export spans. Server responded with HTTP status code 503. Error message: server busy. Collector: http://" + address);
+    }
+
     @Test void theMessageIsReadForAHostNameWithAnUnderscoreToo() throws Exception {
         String proxyHost = System.getProperty("http.proxyHost"), proxyPort = System.getProperty("http.proxyPort");
         String address = answering(413, status("payload too large"));

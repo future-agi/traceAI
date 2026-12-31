@@ -170,7 +170,13 @@ TraceAI.init(TraceConfig.builder()
     .build());
 ```
 
-Unset connection fields fall back to the `FI_*` environment variables. The SDK appends `/tracer/v1/traces` to `FI_BASE_URL` for OTLP/HTTP export. Export requires both `FI_API_KEY` and `FI_SECRET_KEY`. Use `https://` for your collector whenever it supports it: over `http://` your keys and traces travel without encryption. An `http://` address works, with one warning per process for any host other than literal `localhost`, `127.0.0.1` and `::1`; a later version may refuse it. `FI_ALLOW_INSECURE_HTTP=1` hides the warning and `FI_ALLOW_INSECURE_HTTP=0` refuses `http://`. Future AGI hosts are always sent to over `https://`. Export requests do not follow redirects, and they use the proxy of the JVM (`http.proxyHost`, `https.proxyHost`) except to loopback. A user name and password in the address are left out: they are neither sent nor logged. Console export can include request and response content; enable it only when that is appropriate.
+Unset connection fields fall back to the `FI_*` environment variables. The SDK appends `/tracer/v1/traces` to `FI_BASE_URL` for OTLP/HTTP export.
+Export requires both `FI_API_KEY` and `FI_SECRET_KEY`.
+Use `https://` for your collector whenever it supports it: over `http://` your keys and traces travel without encryption. An `http://` address works, with one warning per process for any host other than literal `localhost`, `127.0.0.1` and `::1`; a later version may refuse it. `FI_ALLOW_INSECURE_HTTP=1` hides the warning and `FI_ALLOW_INSECURE_HTTP=0` refuses `http://`. Future AGI hosts are always sent to over `https://`.
+Export requests do not follow redirects, and they use the proxy of the JVM (`http.proxyHost`, `https.proxyHost`) except to loopback.
+A user name and password in the address are left out: they are neither sent nor logged.
+A batch that gets no answer, or HTTP 408, 429, 502, 503 or 504, is sent again: up to five tries within 30 seconds.
+Console export can include request and response content; enable it only when that is appropriate.
 
 When the trace collector has a different address than the platform API, as on self-hosted Docker installs, set `FI_TRACES_URL`: it is used in place of `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. A base URL set in code comes first, and `.baseUrl(System.getenv("FI_BASE_URL"))` and the Spring Boot property `traceai.base-url` count as set in code. Leave them out when you use `FI_TRACES_URL`; the address then comes from the environment.
 
