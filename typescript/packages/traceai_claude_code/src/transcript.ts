@@ -249,19 +249,21 @@ export async function transcriptCheckpoint(
     const buffer = Buffer.alloc(size - start);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
     let cursor = start ? buffer.indexOf(10) + 1 : 0;
+    let boundary = size;
     while (cursor < bytesRead) {
       const end = buffer.indexOf(10, cursor);
       if (end < 0 || end >= bytesRead) break;
       try {
         const row = JSON.parse(buffer.subarray(cursor, end).toString("utf8"));
+        // The last one: see readTranscript for prompts that share an ID.
         if (row.promptId === promptId && isHumanPrompt(row))
-          return start + cursor;
+          boundary = start + cursor;
       } catch {
         /* A partial/oversized historical row is not an attachment boundary. */
       }
       cursor = end + 1;
     }
-    return size;
+    return boundary;
   } finally {
     await handle.close();
   }
@@ -309,6 +311,15 @@ export async function readTranscript(
       }
       if (rows.length > 10000) throw new Error("TRANSCRIPT_LIMIT");
     }
+    // `--fork-session` copies the conversation and gives every copied prompt the ID of the new
+    // one. Only the last prompt with an ID is that prompt; the copies are history.
+    const last = new Map<string, number>();
+    rows.forEach((row, i) => {
+      if (row.promptId && isHumanPrompt(row)) last.set(row.promptId, i);
+    });
+    rows.forEach((row, i) => {
+      if (row.promptId && i < (last.get(row.promptId) ?? 0)) delete row.promptId;
+    });
     return { rows, nextOffset: start + end + 1, partial };
   } finally {
     await handle.close();

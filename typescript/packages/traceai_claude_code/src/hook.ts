@@ -462,6 +462,8 @@ export async function handleHook(event: HookEvent): Promise<void> {
       )
         return;
       if (
+        // The end of a session finishes its last turn, also when it names the `/exit` command.
+        name !== "SessionEnd" &&
         event.prompt_id &&
         event.prompt_id !== state.promptId &&
         !state.pendingPrompts?.includes(event.prompt_id)
