@@ -2,8 +2,10 @@
  * Wrap the SDK's exported `query()` function.
  *
  * The wrapper calls the original `query()` with the same params object (same
- * reference, never copied or modified) and returns a proxy around the `Query`
- * it got back. The proxy yields the same message objects the SDK yielded and
+ * reference) and returns a proxy around the `Query` it got back. Only a resumed
+ * query with a session store gets a stand-in for its params, so that the wrapper
+ * sees what the SDK loads (`SessionStart.observed`); the application's objects
+ * are never modified. The proxy yields the same message objects the SDK yielded and
  * forwards every control method (`interrupt()`, `setModel()`, ...) to the
  * original. `next`, `return`, `throw` and `Symbol.asyncIterator` are
  * intercepted to drive the span model in `spans.ts`; `close()` and
@@ -11,6 +13,7 @@
  * idle right after a result), then forward.
  */
 import { Tracer, context as otelContext, diag } from "@opentelemetry/api";
+import { SessionStart } from "./sessionStart";
 import { ContentPolicy, QueryTracer, clockMs } from "./spans";
 import { QueryFunctionLike, QueryParamsLike } from "./types";
 
@@ -43,15 +46,24 @@ export function wrapQueryFunction<Q extends QueryFunctionLike>(
   const wrapped = function tracedQuery(this: unknown, params: QueryParamsLike) {
     const startTimeMs = clockMs();
     const parentContext = otelContext.active();
+    // eslint-disable-next-line prefer-rest-params
+    const args = [...(arguments as unknown as [QueryParamsLike])] as [QueryParamsLike];
+    let sessionStart: SessionStart | undefined;
+    try {
+      // Before the SDK call, which starts Claude Code: it reads and extends the transcript.
+      sessionStart = new SessionStart(params?.options);
+      if (args.length > 0) args[0] = sessionStart.observed(params);
+    } catch (error) {
+      diag.debug(`@traceai/claude-agent-sdk: ${error}`);
+    }
     // The SDK call itself is never wrapped in try/catch: a synchronous throw
     // from query() reaches the caller unchanged.
-    // eslint-disable-next-line prefer-rest-params
-    const original = query.apply(this, arguments as unknown as [QueryParamsLike]);
+    const original = query.apply(this, args);
 
     let queryTracer: QueryTracer | undefined;
     try {
       const { tracer, policy } = getContext();
-      queryTracer = new QueryTracer({ tracer, policy, params, parentContext, startTimeMs });
+      queryTracer = new QueryTracer({ tracer, policy, params, parentContext, startTimeMs, sessionStart });
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: tracing disabled for this query: ${error}`);
     }
