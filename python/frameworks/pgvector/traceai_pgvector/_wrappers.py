@@ -15,6 +15,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
+from opentelemetry.trace import SpanKind
+
 VECTOR_OPERATORS = {
     "<->": "l2_distance",
     "<=>": "cosine_distance",
@@ -141,6 +144,26 @@ def detect_vector_operation(query: Any) -> tuple[str, dict] | None:
     return (distance, attributes) if distance else None
 
 
+def _await_inside_span(tracer: Any) -> None:
+    """Keep the span of an async query open until the query has finished.
+
+    Before 0.58b0 the OTel driver ends it when the coroutine is created, so the
+    span has no duration and no error.
+    """
+    integration = getattr(tracer, "_db_api_integration", None)
+    if not hasattr(integration, "_tracer"):
+        return
+
+    async def traced_execution(cursor, query_method, *args, **kwargs):
+        # DriverTracerProvider sets the name and the attributes.
+        with integration._tracer.start_as_current_span(
+            "postgresql", kind=SpanKind.CLIENT
+        ):
+            return await query_method(*args, **kwargs)
+
+    tracer.traced_execution = traced_execution
+
+
 def enrich_cursor_factory(
     base: type, enabled: Callable[[], bool], asynchronous: bool = False
 ) -> type:
@@ -166,8 +189,12 @@ def enrich_cursor_factory(
         return base
     if hasattr(tracer, "_record_metrics"):
         tracer._record_metrics = lambda *args, **kwargs: None
+    if asynchronous and not hasattr(tracer, "traced_execution_async"):
+        _await_inside_span(tracer)
 
-    def tokenless(args, kwargs):
+    def untraced(args, kwargs):
+        if not is_instrumentation_enabled():
+            return True  # OpenTelemetry's own drivers check this from 0.55b0 on.
         query = args[0] if args else kwargs.get("query")
         # Older OTel drivers index split()[0] before entering our filtered
         # tracer. Pass these statements straight to the underlying driver,
@@ -189,26 +216,26 @@ def enrich_cursor_factory(
 
     class Cursor(base):
         def execute(self, *args, **kwargs):
-            if tokenless(args, kwargs):
+            if untraced(args, kwargs):
                 return super(base, self).execute(*args, **kwargs)
             with query_context(self, args, kwargs):
                 return super().execute(*args, **kwargs)
 
         def executemany(self, *args, **kwargs):
-            if tokenless(args, kwargs):
+            if untraced(args, kwargs):
                 return super(base, self).executemany(*args, **kwargs)
             with query_context(self, args, kwargs):
                 return super().executemany(*args, **kwargs)
 
     class AsyncCursor(base):
         async def execute(self, *args, **kwargs):
-            if tokenless(args, kwargs):
+            if untraced(args, kwargs):
                 return await super(base, self).execute(*args, **kwargs)
             with query_context(self, args, kwargs):
                 return await super().execute(*args, **kwargs)
 
         async def executemany(self, *args, **kwargs):
-            if tokenless(args, kwargs):
+            if untraced(args, kwargs):
                 return await super(base, self).executemany(*args, **kwargs)
             with query_context(self, args, kwargs):
                 return await super().executemany(*args, **kwargs)
