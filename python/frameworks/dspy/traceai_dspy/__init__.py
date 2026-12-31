@@ -38,6 +38,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
+from traceai_dspy._call_keys import error_texts, remember_keys
 from traceai_dspy._privacy import (
     capture_attributes, generation_parameters, lm_inputs, payload,
 )
@@ -645,12 +646,16 @@ class _AdapterCallWrapper(_WithTracer):
 
 def _record_error(span: trace_api.Span, exception: BaseException) -> None:
     """Fail the span as start_as_current_span does; FITracer applies hide_error_details."""
+    attributes = None
     try:
         description = f"{type(exception).__name__}: {exception}"
+        if texts := error_texts(exception):
+            description, stacktrace = texts
+            attributes = {"exception.message": description, "exception.stacktrace": stacktrace}
     except Exception:
         description = type(exception).__name__
     try:
-        span.record_exception(exception)
+        span.record_exception(exception, attributes=attributes)
     finally:
         span.set_status(StatusCode.ERROR, description)
 
@@ -661,6 +666,7 @@ class _EmbedderCallWrapper(_WithTracer):
     @contextmanager
     def _span(self, wrapped, instance, args, kwargs, operation):
         arguments = _bind_arguments(wrapped, *args, **kwargs)
+        remember_keys(getattr(instance, "default_kwargs", None), kwargs)
         input_texts = arguments.get("inputs", arguments.get("texts", args[0] if args else []))
         if isinstance(input_texts, str):
             input_texts = [input_texts]

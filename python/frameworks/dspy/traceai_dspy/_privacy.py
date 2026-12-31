@@ -85,6 +85,7 @@ _CREDENTIAL_KEYS = frozenset(
         "awsaccesskeyid",
         "awssecretaccesskey",
         "awssessiontoken",
+        "azureadtoken",
     }
 )
 # Provider-qualified variants retain the same credential meaning. Match the

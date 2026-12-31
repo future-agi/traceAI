@@ -28,6 +28,7 @@ from traceai_dspy import (
     _record_error,
 )
 
+from traceai_dspy._call_keys import remember_keys
 from traceai_dspy._context import current_call_scope
 from traceai_dspy._privacy import (
     capture_attributes,
@@ -112,6 +113,7 @@ class _DSPyCallback(BaseCallback):
                 if isinstance(instance, dspy.Retrieve):
                     kind = FiSpanKindValues.RETRIEVER.value
             if kind == FiSpanKindValues.LLM.value:
+                remember_keys(getattr(instance, "kwargs", None), inputs)
                 inputs = lm_inputs(
                     inputs,
                     hide_parameters=self._config.hide_llm_invocation_parameters,
