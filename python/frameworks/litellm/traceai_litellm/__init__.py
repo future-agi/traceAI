@@ -186,9 +186,9 @@ def _get_attributes_from_message_content(
     content: Mapping[str, Any],
 ) -> Iterator[Tuple[str, AttributeValue]]:
     content = dict(content)
-    type_ = content.pop("type")
+    type_ = content.pop("type", None)
     if type_ == "text":
-        if text := content.pop("text"):
+        if text := content.pop("text", None):
             yield f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "text"
             yield f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}", text
     elif type_ == "image_url":
@@ -377,18 +377,31 @@ def _instrument_func_type_completion(
 
 
 def _input_messages(messages, config=None):
-    """The list of messages as ``input.value``, with the hide settings applied to each item.
+    """The list of messages as ``input.value``. Images are already references to input.images.
 
-    Images are already references to input.images. A core that knows only whole requests
-    checks the list as one, and hides all of it with the settings that hide text or images.
+    With hidden images the core decides about each item, and refuses roles and fields that
+    it does not know. One that knows only whole requests checks the list as one.
     """
     config = config or TraceConfig()
-    if ChatInput is None:
-        return safe_json_dumps(_floor_chat_input({"messages": messages}, config)["messages"])
+    if config.hide_inputs or not isinstance(messages, list):
+        return REDACTED_VALUE
+    if ChatInput is None or not config.hide_input_images:
+        return safe_json_dumps(_redacted([_recorded_message(message, config) for message in messages], config))
     if ChatInput([]).masked(config) == []:
         return ChatInput(messages)
     request = ChatInput({"model": "", "messages": messages}).masked(config)
     return REDACTED_VALUE if request is None else safe_json_dumps(request["messages"])
+
+
+def _redacted(value, config):
+    """The messages with the redaction of the core for each text, before JSON escapes it."""
+    if isinstance(value, str):
+        return config.mask(SpanAttributes.INPUT_VALUE, value)
+    if isinstance(value, list):
+        return [_redacted(item, config) for item in value]
+    if isinstance(value, Mapping):
+        return {_redacted(key, config): _redacted(item, config) for key, item in value.items()}
+    return value
 
 
 # Message keys that can carry content (tool arguments may embed image data).
@@ -397,42 +410,36 @@ _CONTENT_BEARING_KEYS = (
 )
 
 
-def _floor_content(content, config):
-    """Message content as newer cores record it: only the kinds of parts they know."""
+def _recorded_content(content, config):
+    """Message content as the core records it item by item: only the kinds of parts it knows."""
     if content is None or isinstance(content, str):
         return content
     if not isinstance(content, list):
-        return "__REDACTED__"
+        return REDACTED_VALUE
     known = ("text", "refusal")
     if not (config.hide_input_images or config.pii_redaction):
         known += ("input_audio",)
     return [
-        part if isinstance(part, Mapping) and part.get("type") in known else "__REDACTED__"
+        part if isinstance(part, Mapping) and part.get("type") in known else REDACTED_VALUE
         for part in content
     ]
 
 
-def _floor_chat_input(chat_input, config):
-    """The JSON envelope for cores without ChatInput, with the same policy.
+def _recorded_message(message, config):
+    """One message with any role and all its fields. Content parts of a kind that the core does
+    not know (files, video, audio by URL) are a marker, as when it hides items.
 
-    Newer cores redact content-bearing message keys while input images are
-    hidden, and content parts they do not know (files, video, audio by URL)
-    always; the published 1.2.2 floor cannot, so the integration does it.
+    With hidden images only the fields that the core knows are left, and those that can carry
+    an image are a marker. Cores without ChatInput cannot do that themselves.
     """
-    config = config or TraceConfig()
-    if not isinstance(chat_input["messages"], list):
-        return {**chat_input, "messages": "__REDACTED__"}
-    messages = []
-    for message in chat_input["messages"]:
+    if config.hide_input_images:
         message = {
-            key: "__REDACTED__"
-            if config.hide_input_images and key in _CONTENT_BEARING_KEYS else value
-            for key, value in message.items()
+            key: REDACTED_VALUE if key in _CONTENT_BEARING_KEYS else value
+            for key, value in message.items() if key in _CHAT_FIELDS
         }
-        if "content" in message:
-            message["content"] = _floor_content(message["content"], config)
-        messages.append(message)
-    return {**chat_input, "messages": messages}
+    if "content" in message:
+        message = {**message, "content": _recorded_content(message["content"], config)}
+    return message
 
 
 def _message_attributes(message, config=None, *, output=True):
@@ -763,7 +770,7 @@ def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConf
             if index is None:
                 index = position
             message = {"role": "assistant", "content": choice.get("text")}
-            if len(choices) == 1 and not hide_message_output:
+            if position == 0 and not hide_message_output:
                 _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, choice.get("text"))
             for key, value in _message_attributes(message, config):
                 _set_span_attribute(span, f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.{index}.{key}", value)
@@ -1239,8 +1246,9 @@ class _StreamState:
             return
         self._ended = True
         try:
-            # The text of the first answer. All answers and tool calls are in the output messages.
-            content = self.content_by_choice[min(self.content_by_choice)] if self.content_by_choice else ""
+            # The first answer with text. All answers and tool calls are in the output messages.
+            answers = sorted(self.content_by_choice.items())
+            content = next((text for _, text in answers if text), "")
             if not (self.config and (self.config.hide_output_text or self.config.hide_output_messages)):
                 _set_span_attribute(
                     self.span,
@@ -1479,21 +1487,34 @@ def _set_raw_output(span: trace_api.Span, result: Any) -> None:
 _CHAT_FIELDS = (
     "role", "content", "name", "tool_call_id", "refusal", "tool_calls", "function_call", "audio"
 )
+_REASONING_FIELDS = ("reasoning_content", "thinking_blocks")
 
 
 def _chat_fields(message):
     """A message as a mapping. LiteLLM also takes objects, such as its own answer in a tool loop."""
     if isinstance(message, Mapping):
         # The tool calls of an answer can be objects inside a dictionary too.
-        return _held_value(message)
-    if not isinstance(message, BaseModel):
+        fields = _held_value(message)
+    elif isinstance(message, BaseModel):
+        held = _held_fields(message)
+        fields = {
+            name: _held_value(held[name])
+            for name in _CHAT_FIELDS + _REASONING_FIELDS
+            if held.get(name) is not None or (name == "content" and name in held)
+        }
+    else:
         return {}
-    held = _held_fields(message)
-    return {
-        name: _held_value(held[name])
-        for name in _CHAT_FIELDS
-        if held.get(name) is not None or (name == "content" and name in held)
-    }
+    if isinstance(fields.get("content"), list):
+        fields["content"] = [_typed_part(part) for part in fields["content"]]
+    return fields
+
+
+def _typed_part(part):
+    """A content part. LiteLLM also passes on a text alone, or one without its type."""
+    if isinstance(part, Mapping) and "type" in part:
+        return part
+    text = part.get("text") if isinstance(part, Mapping) else part
+    return {"type": "text", "text": text} if isinstance(text, str) else {"type": "unknown"}
 
 
 def _held_fields(model):
