@@ -88,6 +88,7 @@ export class BoundedSpanProcessor implements SpanProcessor {
   private readonly timer: NodeJS.Timeout;
   private metadata: Promise<void> = Promise.resolve();
   private metadataRunning = false;
+  private lossReason?: string;
   private delta = {
     exported: 0,
     dropped: 0,
@@ -152,11 +153,10 @@ export class BoundedSpanProcessor implements SpanProcessor {
   ): void {
     this.delta.exported += exported;
     this.delta.dropped += dropped;
-    // Spans that arrive during shutdown do not hide why others of this process were dropped.
-    this.delta.error =
-      error ??
-      this.delta.error ??
-      (this.closing && this.state.dropped ? this.state.lastError : undefined);
+    // Accepted spans clear the reason of an earlier loss, but not during shutdown: they
+    // were queued together with the spans that were lost.
+    if (error || !this.closing) this.lossReason = error;
+    this.delta.error = error ?? this.delta.error ?? this.lossReason;
     this.delta.acceptedAt = acceptedAt ?? this.delta.acceptedAt;
     if (this.metadataRunning) return;
     this.metadataRunning = true;

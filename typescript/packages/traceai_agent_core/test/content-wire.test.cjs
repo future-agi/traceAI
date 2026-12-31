@@ -83,6 +83,25 @@ test('the status keeps the reason when some spans were dropped and the others ar
   assert.equal(status.lastError, 'QUEUE_LIMIT');
 });
 
+test('a reason that accepted spans have cleared does not come back at shutdown', async t => {
+  const { tracer, config } = await fixture(t);
+  const send = async (id, count) => {
+    const turn = tracer.startTurn({ sessionId: 'again', turnId: id });
+    for (let i = 0; i < count; i++) turn.child({ id: 'tool' + i, kind: 'tool', name: 'read' }).end();
+    turn.end();
+  };
+  const lastError = async () => (await core.readJson(core.deliveryStatePath(config))).lastError;
+  await send('large', 300);
+  for (let i = 0; i < 5; i++) await tracer.flush();
+  await send('small', 1);
+  await tracer.flush();
+  assert.equal(await lastError(), undefined);
+  await send('last', 1);
+  await tracer.shutdown();
+  assert.equal(tracer.state.dropped, 45);
+  assert.equal(await lastError(), undefined);
+});
+
 test('a span with full three-byte input, output and ten events is delivered', async t => {
   const { tracer, spans } = await fixture(t);
   const text = '这是一个很长的回答。'.repeat(2500);
