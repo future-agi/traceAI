@@ -13,8 +13,11 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.stream.Stream;
 
@@ -45,6 +48,8 @@ final class TracedResponseStream extends ResponseStream<GenerateContentResponse>
         private final Span span;
         private final FITracer tracer;
         private final StringBuilder text = new StringBuilder();
+        private final List<Map<String, Object>> toolCalls = new ArrayList<>();
+        private int toolCallLength;
         private final JsonArray raw = new JsonArray();
         private int rawLength = 2;
         private boolean rawFull;
@@ -100,6 +105,16 @@ final class TracedResponseStream extends ResponseStream<GenerateContentResponse>
                     // Once any text is omitted, later chunks must not fill the gap.
                     textFull = end < delta.length() || text.length() == LIMIT;
                 }
+                if (!tracer.getConfig().isHideOutputs() && candidate.hasContent()) {
+                    for (Map<String, Object> call : TracedGenerativeModel.toolCalls(candidate.getContent())) {
+                        toolCallLength += call.toString().length();
+                        if (toolCallLength > LIMIT) {
+                            span.setAttribute("fi.stream.tool_calls_truncated", true);
+                            break;
+                        }
+                        toolCalls.add(call);
+                    }
+                }
                 if (candidate.getFinishReasonValue() != 0) {
                     span.setAttribute(AttributeKey.stringArrayKey(SemanticConventions.LLM_RESPONSE_FINISH_REASON),
                         Collections.singletonList(candidate.getFinishReason().name()));
@@ -130,9 +145,7 @@ final class TracedResponseStream extends ResponseStream<GenerateContentResponse>
             ended = true;
             try {
                 if (!tracer.getConfig().isHideOutputs()) {
-                    tracer.setOutputValue(span, text.toString());
-                    tracer.setOutputMessages(span,
-                        Collections.singletonList(FITracer.message("model", text.toString())));
+                    tracer.setOutputMessage(span, FITracer.toolCallMessage("model", text.toString(), toolCalls));
                     tracer.setBoundedRawOutput(span, raw);
                 }
                 if (error != null) {

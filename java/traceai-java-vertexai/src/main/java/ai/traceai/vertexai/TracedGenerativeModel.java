@@ -237,9 +237,9 @@ public class TracedGenerativeModel {
 
             // Capture content
             if (firstCandidate.hasContent()) {
-                String text = extractContentText(firstCandidate.getContent());
-                tracer.setOutputValue(span, text);
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", text)));
+                Content content = firstCandidate.getContent();
+                tracer.setOutputMessage(span,
+                    FITracer.toolCallMessage("model", extractContentText(content), toolCalls(content)));
             }
 
             // Capture finish reason (enum fields don't have has*() in protobuf)
@@ -273,6 +273,17 @@ public class TracedGenerativeModel {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    static List<Map<String, Object>> toolCalls(Content content) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        for (Part part : content.getPartsList()) {
+            if (part.hasFunctionCall()) {
+                FunctionCall call = part.getFunctionCall();
+                calls.add(FITracer.toolCall(null, call.getName(), String.valueOf(protobufJson(call.getArgs()))));
+            }
+        }
+        return calls;
     }
 
     static String extractContentText(Content content) {
