@@ -57,7 +57,6 @@ from collections import OrderedDict
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
-from fi_instrumentation.instrumentation.pii_redaction import replace_whole
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan
@@ -111,9 +110,11 @@ _STABLE_MARKER = re.compile(rf"<redacted>|{_OMISSION.pattern}")
 _URL = re.compile(
     r'''(?:https?://|(?<!\S)[/?])(?:<redacted>|<(?:API_KEY|EMAIL_ADDRESS|SSN|CREDIT_CARD|IP_ADDRESS|PHONE_NUMBER)>|<omitted: (?:[0-9]+ base64 chars|media|data URI)>|[^\s"<>\\])+''',
     re.I)
+_PERSONAL_MARKER = re.compile("<(?:EMAIL_ADDRESS|SSN|CREDIT_CARD|IP_ADDRESS|PHONE_NUMBER)>")
 # URL framing goes first, so a literal data URI in a query cannot swallow later parameters.
 _TEXT = re.compile(rf"(?P<url>{_URL.pattern})|(?P<data>{_DATA.pattern})", re.I)
 _URL_START = re.compile(r"(?:https?://|[/?])", re.I)
+_URL_REST = re.compile(r"""[^\s"<>\\]*""")
 _SCHEME = re.compile(r"https?://", re.I)
 _AUTHORITY_END = re.compile(r"[/?#]")
 _PARTS = re.compile(r"[.\[\]]+")
@@ -136,6 +137,10 @@ _CUT_RUN = 8
 # run of 'eyJ-' that cannot match, so it is scanned by _JwtShape; and the run that scan reads.
 _JWT_SHAPE = r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 _JWT_RUN = re.compile(r"[A-Za-z0-9_.-]+")
+# The catalog's authorization shape, and the same shape with a Bearer token read to its end: "." and "~" are characters of
+# a token (RFC 6750), and one of them stands between two parts of it, not at the end of a sentence.
+_AUTHORIZATION_SHAPE = r"\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=-]{8,}"
+_TOKEN_SHAPE = r"\b(?:Bearer\s+[A-Za-z0-9+/_=-]{8,}(?:[.~]+[A-Za-z0-9+/_=-]+)*|Basic\s+[A-Za-z0-9+/_=-]{8,})"
 
 
 class _JwtShape:
@@ -1360,14 +1365,16 @@ class _Catalog:
             for regex, guards in self.exclusions)
         self.words = frozenset(credentials["vocabulary"]["words"])
         self.contextual = tuple(re.compile(item["path_regex"]) for item in credentials["contextual_exclusions"])
-        self.shapes = tuple(self._shape(item) for item in credentials["value_shapes"])
+        value_shapes = [{**item, "regex": _TOKEN_SHAPE} if item["regex"] == _AUTHORIZATION_SHAPE else item
+                        for item in credentials["value_shapes"]]
+        self.shapes = tuple(self._shape(item) for item in value_shapes)
         # The value shapes that can hold a space, so that one of them can run on past the end of a URL.
-        self.spaced_shapes = tuple(shape for item, (shape, _) in zip(credentials["value_shapes"], self.shapes)
+        self.spaced_shapes = tuple(shape for item, (shape, _) in zip(value_shapes, self.shapes)
                                    if "\\s" in item["regex"])
         # The value shapes as read at a --name's value start: the value after an encoded gap is read as after a plain one,
         # where the shape's leading word boundary holds.
         self.word_shapes = tuple(re.compile(item["regex"][2:] if item["regex"].startswith("\\b") else item["regex"],
-                                            re.I if "i" in item["flags"] else 0) for item in credentials["value_shapes"])
+                                            re.I if "i" in item["flags"] else 0) for item in value_shapes)
         self.signed = frozenset(self.normalize(name) for name in catalog["signed_url"]["parameters"])
         media = catalog["media"]
         self.prefix_bytes = media["base64_prefix_decoded_bytes"]
@@ -1918,6 +1925,56 @@ class _Catalog:
             if group == "url" and (crosses or reach > last):
                 crossed.add(first)
         return frozenset(crossed)
+
+    def without_credentials_past_urls(self, text: str, secrets: Tuple[str, ...]) -> str:
+        """text without the credentials that begin inside a URL and run on past its end, such as a private key or a scheme and
+        its value with a space between them: the URL pass would replace the part inside the URL alone. One that shares characters
+        with a known secret stays, as the secret is replaced whole later."""
+        if _TEXT.search(text) is None:
+            return text
+        spans = self.outside_secrets(
+            sorted(span for shape in self.spaced_shapes for span in _shape_spans(shape, text)), text, secrets)
+        if not spans:
+            return text
+        urls = [(first, last) for first, last, group in _scan_text(_TEXT, text) if group == "url"]
+        # reach: where the URL ends that goes on behind the credential replaced last.
+        out, kept, reach, url = [], 0, 0, 0
+        for start, end in spans:
+            if start < kept:
+                continue
+            while url < len(urls) and urls[url][1] <= start:
+                url += 1
+            last = reach if start < reach else urls[url][1] if url < len(urls) and urls[url][0] <= start else end
+            if last < end:
+                out += (text[kept:start], self.redacted)
+                kept, reach = end, _URL_REST.match(text, end).end()
+        return "".join(out) + text[kept:] if out else text
+
+    def outside_secrets(self, spans: List[Tuple[int, int]], text: str, secrets: Tuple[str, ...]) -> List[Tuple[int, int]]:
+        """The spans (start, end) of text that share no character with a known secret."""
+        if not spans:
+            return spans
+        # The spans of the secrets do not overlap, so only the last one that begins before a span's end can reach it.
+        known = [(-1, -1)] + sorted(self.secret_spans(text, secrets))
+        return [(start, end) for start, end in spans if known[bisect.bisect_left(known, (end, 0)) - 1][1] <= start]
+
+    def behind_personal_markers(self, text: str, secrets: Tuple[str, ...]) -> str:
+        """text with the credentials replaced that a URL with a marker of personal data (``http://<IP_ADDRESS>/...``) would keep:
+        the user information of the URLs inside it, and a credential that runs on past its end. The URL pass reads such a URL as
+        one; read up to the marker, what follows it would be text."""
+        if len(text) > self.max_text or _PERSONAL_MARKER.search(text) is None:
+            return text
+        text = self.without_credentials_past_urls(text, secrets)
+        logins = []
+        for first, last, group in _scan_text(_TEXT, text):
+            if group == "url" and _PERSONAL_MARKER.search(text, first, last):
+                logins += [(first + start, first + end) for start, end in self.inner_logins(text[first:last])]
+        out, kept = [], 0
+        for start, end in self.outside_secrets(logins, text, secrets):
+            if start >= kept:
+                out += (text[kept:start], self.redacted)
+                kept = end
+        return "".join(out) + text[kept:] if out else text
 
     def overlap_runs(self, text, secrets, budget=None, escaped=True, view=None):
         """The runs of overlapping known-secret occurrences in text (as text() receives it) that the overlap union closes: the runs
@@ -3346,6 +3403,8 @@ class _Catalog:
         if budget[1] < 0:
             raise _Budget("privacy text budget")
         cut = _cut and value != HIDDEN
+        if _depth:
+            value = self.behind_personal_markers(value, secrets)
         replacement = self.media_string(value, path, _media, _audio, hints, framed)
         if replacement is not None:
             return replacement
@@ -3536,7 +3595,6 @@ class _KnownSecrets:
             while len(self._values) > SECRET_LIMIT:
                 self._values.popitem(last=False)
             self._snapshot = None
-        replace_whole(value)
 
     def snapshot(self) -> Tuple[str, ...]:
         snapshot = self._snapshot
@@ -3718,6 +3776,8 @@ class _Walker:
     def native(self, value: Any, depth: int = 0) -> Any:
         """Plain data for the walk, read without calling application code; _DROP for anything else."""
         kind = type(value)
+        if kind is str:
+            return self.catalog.behind_personal_markers(value, self.secrets)
         if kind in _PLAIN:
             return value
         if depth >= self.catalog.max_depth:
@@ -3742,7 +3802,7 @@ class _Walker:
             return self.catalog.media_marker
         # Subclasses of plain types: their base value, without their own methods.
         if issubclass(kind, str):
-            return str.__str__(value)
+            return self.catalog.behind_personal_markers(str.__str__(value), self.secrets)
         if issubclass(kind, int):
             return int.__int__(value)
         if issubclass(kind, float):
@@ -3751,7 +3811,8 @@ class _Walker:
 
     def _walk_text(self, value: Any, budget: List[int]) -> str:
         """A text through the walk alone (no export emit): what a decision of the export pass reads."""
-        clean = self.catalog.scrub(_plain_text(value), "", None, self.secrets, _budget=budget)
+        text = self.catalog.behind_personal_markers(_plain_text(value), self.secrets)
+        clean = self.catalog.scrub(text, "", None, self.secrets, _budget=budget)
         if type(clean) is not str:
             raise TypeError("privacy: text became structure")
         return clean
@@ -3987,6 +4048,16 @@ def sanitize_span(span: ReadableSpan, session_id: Optional[str] = None,
     except Exception:
         _warn()
         return _unchecked(span, walker)
+
+
+def check_text(text: str) -> str:
+    """One text with the catalog and the known secrets applied; the placeholder when it cannot be checked."""
+    try:
+        walker = _Walker(_catalog(), _KNOWN.snapshot())
+        return walker.text(walker.catalog.without_credentials_past_urls(text, walker.secrets))
+    except Exception:
+        logger.debug("traceAI: a text could not be checked", exc_info=True)
+        return _REDACTED
 
 
 def _after_fork() -> None:

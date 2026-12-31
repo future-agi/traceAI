@@ -1,9 +1,13 @@
 """Shared FI policy must cover all write paths, not just span attributes."""
 
 import json
+import os
+import subprocess
+import sys
 from dataclasses import fields
 
 import pytest
+from fi_instrumentation.instrumentation import pii_redaction
 from openinference.instrumentation import TraceConfig
 from opentelemetry import trace
 from traceai_agno._wrappers._privacy import AgnoTracer, privacy_configs
@@ -85,6 +89,45 @@ def test_error_policy_keeps_shared_derivation_and_opt_out(
     ) as unrelated:
         unrelated.set_attribute("error.message", secret)
     assert exporter.get_finished_spans()[-1].attributes["error.message"] == secret
+
+
+_UNDER_THE_AGENT = """
+import json, os
+import fi_instrumentation
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from traceai_agno._wrappers._privacy import AgnoTracer, privacy_configs
+
+exporter = InMemorySpanExporter()
+provider = fi_instrumentation.init(span_exporter=exporter, batch=False)
+tracer = AgnoTracer(provider.get_tracer("traceai_agno"), *privacy_configs(None))
+with tracer.start_as_current_span("run") as span:
+    span.set_attribute("input.value", json.dumps({"q": "read " + os.environ["UPLOAD_SECRET"]}))
+(sent,) = exporter.get_finished_spans()
+print(json.dumps(json.loads(sent.attributes["input.value"])))
+"""
+
+
+@pytest.mark.parametrize("pii", ["false", "true"])
+def test_a_known_secret_with_a_key_is_replaced_whole_under_the_agent(tmp_path, pii):
+    if pii == "true" and not hasattr(pii_redaction, "check_texts_with_keys_first"):
+        pytest.skip("needs fi-instrumentation-otel newer than 1.5.2")
+    # Made up, in parts so that no scanner takes it for a real one.
+    secret = '{"AccessKeyId": "%s", "SecretAccessKey": "wJalrXUtnFEMIbPxRfiCY99"}' % (
+        "AKIA" + "Q7RT2MNB4KLP8XYZ"
+    )
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith("FI_")
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", _UNDER_THE_AGENT],
+        cwd=tmp_path,
+        env={**environment, "UPLOAD_SECRET": secret, "FI_PII_REDACTION": pii},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {"q": "read <redacted>"}
 
 
 @pytest.mark.parametrize("fi_limit", [None, "16000", "96000"])

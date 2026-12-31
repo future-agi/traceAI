@@ -74,7 +74,7 @@
 {"key": "input.value", "value": "{\"api\\u005fkey\": \"natovisif\", \"n\": [1,", "expected": "{\"api\\u005fkey\": \"<redacted>\", \"n\": [1,"}
 {"key": "input.value", "value": "{\"api key\": \"repitodan\"}", "expected": "{\"api key\":\"<redacted>\"}"}
 {"key": "input.value", "value": "Bearer pamasadaz", "expected": "<redacted>"}
-{"key": "input.value", "value": "bearer lonevonif.zomasasog.vukukorit", "expected": "<redacted>.zomasasog.vukukorit"}
+{"key": "input.value", "value": "bearer lonevonif.zomasasog.vukukorit", "expected": "<redacted>"}
 {"key": "input.value", "value": "Bearer\nfusilomit", "expected": "<redacted>"}
 {"key": "input.value", "value": "Key finding: BRCA1c.68_69delAG!Het2", "expected": "Key finding: BRCA1c.68_69delAG!Het2"}
 {"key": "input.value", "value": "service_pass=14 service_fault=3", "expected": "service_pass=14 service_fault=3"}

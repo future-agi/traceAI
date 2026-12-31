@@ -1,5 +1,6 @@
 """Credentials inside texts on the copy of a span sent to Future AGI, as this release ships it: ordinary text stays whole and
-credentials are replaced as in fi-instrumentation-otel 1.5.2. Every credential in these texts is made up."""
+credentials are replaced as in fi-instrumentation-otel 1.5.2, a Bearer token with dots to its end. Every credential in these
+texts is made up."""
 
 import json
 from pathlib import Path

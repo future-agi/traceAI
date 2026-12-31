@@ -164,12 +164,33 @@ class _PrivacySampler(Sampler):
         return self._delegate.get_description()
 
 
+# What a proxy class around a tracer can define to answer the two reads of _agent_replaces_keys itself.
+_ANSWERS = ("_tracer", "span_processor", "__getattr__", "__getattribute__")
+
+
+def _behind_proxies(tracer: Any) -> Any:
+    """The tracer inside wrapt proxies, or the first proxy whose class answers for itself; None for proxies that lead back
+    to one another. A proxy asks the next one twice for a name that is missing, so many of them are not asked in turn."""
+    seen = set()
+    while isinstance(tracer, wrapt.ObjectProxy):
+        own = (vars(cls) for cls in type(tracer).__mro__ if cls not in wrapt.ObjectProxy.__mro__)
+        if any(name in names for names in own for name in _ANSWERS):
+            break
+        if id(tracer) in seen:
+            return None
+        seen.add(id(tracer))
+        tracer = tracer.__wrapped__
+    return tracer
+
+
 def _agent_replaces_keys(tracer: Tracer) -> bool:
     """Whether the zero-code agent sends the spans of ``tracer`` on and replaces the keys in them itself."""
+    tracer = _behind_proxies(tracer)
     # The API's tracer from before a provider was set holds the SDK's tracer.
     sdk_tracer = getattr(tracer, "_tracer", tracer)
-    route = getattr(getattr(sdk_tracer, "span_processor", None), "_traceai_key_route", None)
-    return getattr(route, "enabled", False) is True
+    active = getattr(sdk_tracer, "span_processor", None)
+    route = getattr(active, "_traceai_key_route", None)
+    return route is not None and route.replaces_keys(getattr(active, "_span_processors", ()))
 
 
 class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]

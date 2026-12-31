@@ -7,6 +7,7 @@ import signal
 import sys
 
 import pytest
+import wrapt
 from opentelemetry import trace as trace_api
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import Resource
@@ -2096,6 +2097,240 @@ def test_texts_with_keys_leave_the_agent_the_same_way_with_pii_redaction(fresh_s
 
     fakeailib.complete(text)
     assert secret not in _future_agi_text(exporter)
+
+
+# Secrets as an environment holds them: a key and its secret half with quotes or line breaks around them.
+_SECRETS_WITH_A_KEY = [
+    '{"AccessKeyId":"%s","SecretAccessKey":"wJalrXUtnFEMIbPxRfiCY99"}' % _AWS_KEY,
+    f"[default]\naws_access_key_id = {_AWS_KEY}\naws_secret_access_key = wJalrXUtnFEMIbPxRfiCY99\n",
+    f'{_GITHUB_KEY}"wJalrXUtnFEMIbPxRfiCY99',
+]
+
+
+@pytest.mark.parametrize("pii", ["false", "true"])
+@pytest.mark.parametrize("written_by", ["integration", "own span", "settings"])
+@pytest.mark.parametrize("secret", _SECRETS_WITH_A_KEY)
+def test_a_known_secret_with_a_key_is_replaced_in_the_json_of_messages(fresh_state, monkeypatch, secret, written_by, pii):
+    import json
+
+    from fi_instrumentation import FITracer, TraceConfig
+
+    monkeypatch.setenv("UPLOAD_SECRET", secret)
+    monkeypatch.setenv("FI_PII_REDACTION", pii)
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    messages = json.dumps([{"role": "tool", "content": f"env says {secret} for ann"}])
+    if written_by == "settings":  # some integrations apply their settings to a text before they write it
+        messages = TraceConfig().mask("gen_ai.input.messages", messages)
+    tracer = provider.get_tracer(AI_SCOPE)
+    if written_by == "integration":
+        tracer = FITracer(tracer, config=TraceConfig())
+    with tracer.start_as_current_span("call") as span:
+        span.set_attribute("gen_ai.input.messages", messages)
+        span.set_attribute("input.value", json.dumps({"messages": messages}))
+    (span,) = exporter.get_finished_spans()
+    assert json.loads(span.attributes["gen_ai.input.messages"]) == [{"role": "tool", "content": "env says <redacted> for ann"}]
+    assert "wJalr" not in _future_agi_text(exporter)
+
+
+def test_a_second_future_agi_export_receives_texts_without_keys(fresh_state, monkeypatch):
+    from fi_instrumentation import FITracer, TraceConfig, register
+    from fi_instrumentation.otel import SimpleSpanProcessor as FutureAGIProcessor
+
+    monkeypatch.setenv("UPLOAD_SECRET", _COMPOUND)
+    first, second = FutureAGIExporter(), InMemorySpanExporter()
+    provider = register(project_name="mine", span_exporter=first, batch=False, verbose=False, set_global_tracer_provider=True)
+    assert _manager.init(span_exporter=second, batch=False) is provider
+    tracer = FITracer(provider.get_tracer(AI_SCOPE), config=TraceConfig())
+
+    def sent(exporter, text):
+        with tracer.start_as_current_span("call") as span:
+            span.set_attribute("input.value", text)
+        return exporter.get_finished_spans()[-1].attributes["input.value"]
+
+    for text, _, expected in _KEYS_IN_TEXTS:
+        assert sent(first, text) == sent(second, text) == expected
+    # An export that joins later counts from the next span on.
+    third = FutureAGIExporter()
+    provider.add_span_processor(FutureAGIProcessor(span_exporter=third))
+    assert sent(third, f"push with {_GITHUB_KEY} now") == "push with <API_KEY> now"
+
+
+def test_an_own_exporter_next_to_the_agent_receives_texts_as_recorded(fresh_state):
+    from fi_instrumentation import FITracer, TraceConfig
+
+    own_provider, own_exporter = _application_provider()
+    exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=exporter, batch=False)
+    with FITracer(own_provider.get_tracer(AI_SCOPE), config=TraceConfig()).start_as_current_span("call") as span:
+        span.set_attribute("input.value", f"push with {_GITHUB_KEY} now")
+    assert own_exporter.get_finished_spans()[0].attributes["input.value"] == f"push with {_GITHUB_KEY} now"
+    assert exporter.get_finished_spans()[0].attributes["input.value"] == "push with <API_KEY> now"
+
+
+def test_a_tracer_replaces_keys_itself_when_the_agent_does_not(fresh_state):
+    from fi_instrumentation import FITracer, TraceConfig
+
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False, config=TraceConfig(secret_redaction=False))
+    with FITracer(provider.get_tracer(AI_SCOPE), config=TraceConfig()).start_as_current_span("call") as span:
+        span.set_attribute("input.value", f"push with {_GITHUB_KEY} now")
+    assert exporter.get_finished_spans()[0].attributes["input.value"] == "push with <API_KEY> now"
+
+
+@pytest.mark.parametrize("place", ["attribute", "json", "list", "status", "event"])
+@pytest.mark.parametrize("text, expected", [
+    ("POST http://10.0.0.4:3000/clone?repo=http://git:hunterRED2024@gitlab/shop.git 500",
+     "POST http://<IP_ADDRESS>:3000/clone?repo=http://<redacted>@gitlab/shop.git 500"),
+    ("https://ci.example/clone?by=ann@corp.example&token=q8W2e4R6t1Y3&repo=http://git:hunterRED2024@localhost:8080/x",
+     "https://ci.example/clone?by=<EMAIL_ADDRESS>&token=<redacted>&repo=http://<redacted>@localhost:8080/x"),
+    ("https://ci.example/hosts/10.0.0.7/clone#repo=http://git:hunterRED2024@10.0.0.9/x",
+     "https://ci.example/hosts/<IP_ADDRESS>/clone#repo=http://<redacted>@<IP_ADDRESS>/x"),
+    ("GET http://10.0.0.5/x?auth=Basic dXNlcjpwYXNzd29yZDEy&page=2 200", "GET http://<IP_ADDRESS>/x?auth=<redacted>&page=2 200"),
+    ("see http://10.0.0.5/open?page=2 or http://shop.example/list", "see http://<IP_ADDRESS>/open?page=2 or http://shop.example/list"),
+])
+def test_credentials_behind_personal_data_in_an_address_are_replaced(fresh_state, monkeypatch, place, text, expected):
+    import json
+
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call") as span:
+        if place == "status":
+            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, text))
+        elif place == "event":
+            span.add_event("retry", {"note": text})
+        else:
+            span.set_attribute("input.value", {"attribute": text, "json": json.dumps({"log": text}), "list": [text]}[place])
+    (span,) = exporter.get_finished_spans()
+    if place == "status":
+        sent = span.status.description
+    elif place == "event":
+        sent = span.events[0].attributes["note"]
+    else:
+        sent = span.attributes["input.value"]
+        sent = {"attribute": lambda: sent, "json": lambda: json.loads(sent)["log"], "list": lambda: sent[0]}[place]()
+    assert sent == expected
+
+
+class _TracerProxy(wrapt.ObjectProxy):
+    """An application's own wrapper around a tracer."""
+
+
+class _StartingProxy(_TracerProxy):
+    def start_span(self, *args, **kwargs):
+        return self.__wrapped__.start_span(*args, **kwargs)
+
+
+class _ProcessorProxy(_TracerProxy):
+    _self_other = None
+
+    @property
+    def span_processor(self):
+        return self._self_other.span_processor
+
+
+class _HoldingProxy(_TracerProxy):
+    _self_other = None
+
+    @property
+    def _tracer(self):
+        return self._self_other
+
+
+class _AskingProxy(_TracerProxy):
+    _self_other = None
+
+    def __getattr__(self, name):
+        return self._self_other if name == "_tracer" else getattr(self.__wrapped__, name)
+
+
+class _CircleProxy(_TracerProxy):
+    """Leads to the proxy it is given afterwards."""
+
+    _self_next = None
+    __wrapped__ = property(lambda self: self._self_next, lambda self, value: None)
+
+
+@pytest.mark.parametrize("proxies", [
+    pytest.param([_StartingProxy], id="own-start-span"),
+    pytest.param([_TracerProxy, _StartingProxy, _TracerProxy], id="own-start-span-between-others"),
+    pytest.param([_TracerProxy] * 64, id="many"),
+])
+def test_the_agent_replaces_keys_behind_an_applications_proxies(fresh_state, proxies):
+    import time
+
+    from fi_instrumentation import FITracer, TraceConfig
+
+    own_provider, own_exporter = _application_provider()
+    exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=exporter, batch=False)
+    text = f"push with {_GITHUB_KEY} now"
+    tracer = own_provider.get_tracer(AI_SCOPE)
+    for proxy in proxies:
+        tracer = proxy(tracer)
+    started = time.monotonic()
+    with FITracer(tracer, config=TraceConfig()).start_as_current_span("call") as span:
+        span.set_attribute("input.value", text)
+    assert time.monotonic() - started < 1
+    # The tracer left the key to the agent, so the application's own exporter receives the text as recorded.
+    assert [s.attributes["input.value"] for s in own_exporter.get_finished_spans()] == [text]
+    assert [s.attributes["input.value"] for s in exporter.get_finished_spans()] == ["push with <API_KEY> now"]
+
+
+@pytest.mark.parametrize("proxy_class", [_ProcessorProxy, _HoldingProxy, _AskingProxy])
+def test_a_proxy_that_answers_for_another_tracer_is_asked(fresh_state, proxy_class):
+    from fi_instrumentation.instrumentation._tracers import _agent_replaces_keys
+
+    with_agent = _manager.init(span_exporter=InMemorySpanExporter(), batch=False).get_tracer(AI_SCOPE)
+    without_agent = TracerProvider().get_tracer(AI_SCOPE)
+    for wrapped, other, expected in ((with_agent, without_agent, False), (without_agent, with_agent, True)):
+        proxy = proxy_class(wrapped)
+        proxy._self_other = other
+        assert _agent_replaces_keys(wrapped) is not expected
+        assert _agent_replaces_keys(proxy) is expected
+        assert _agent_replaces_keys(_TracerProxy(proxy)) is expected
+
+
+@pytest.mark.parametrize("length", [1, 2])
+def test_proxies_that_lead_back_to_one_another_are_left(length):
+    from fi_instrumentation.instrumentation._tracers import _agent_replaces_keys
+
+    proxies = [_CircleProxy(object()) for _ in range(length)]
+    for index, proxy in enumerate(proxies):
+        proxy._self_next = proxies[(index + 1) % length]
+    assert _agent_replaces_keys(proxies[0]) is False
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_credentials_behind_personal_data_are_replaced_in_json_with_escaped_slashes(fresh_state, monkeypatch, wrapped):
+    import json
+
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    # As PHP writes it by default.
+    log = json.dumps({"url": "http://10.0.0.4:3000/clone?repo=http://git:hunterRED2024@gitlab/shop.git", "status": 500}).replace("/", "\\/")
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call") as span:
+        span.set_attribute("input.value", json.dumps([{"role": "tool", "content": log}]) if wrapped else log)
+    (span,) = exporter.get_finished_spans()
+    sent = json.loads(span.attributes["input.value"])
+    sent = json.loads(sent[0]["content"]) if wrapped else sent
+    assert sent == {"url": "http://<IP_ADDRESS>:3000/clone?repo=http://<redacted>@gitlab/shop.git", "status": 500}
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Authorization: Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ.a7Xk2LmP9vRt4WzB8nYc3HdQ", "Authorization: <redacted>"),
+    ("send Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ~a7Xk2LmP9.vRt4WzB8= to it", "send <redacted> to it"),
+    ("send Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ. Then wait", "send <redacted>. Then wait"),
+    ("send Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ... and wait", "send <redacted>... and wait"),
+])
+def test_a_bearer_token_is_replaced_to_its_end(fresh_state, text, expected):
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call") as span:
+        span.set_attribute("input.value", text)
+    assert exporter.get_finished_spans()[0].attributes["input.value"] == expected
 
 
 def test_tracing_set_up_by_hand_replaces_keys_when_the_span_is_written():
