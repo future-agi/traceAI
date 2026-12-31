@@ -1,4 +1,5 @@
-import { constants, promises as fs } from "node:fs";
+import { constants, promises as fs, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, resolve, parse } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { acquireWriteLock } from "./file-lock.js";
@@ -35,6 +36,35 @@ function owned(stat: { uid: number; mode: number }): void {
   if (process.getuid && stat.uid !== process.getuid())
     throw new Error("UNSAFE_FILE_OWNER");
 }
+/** Linux logins with a user-private group (gid equals uid, no other member) default to
+ * umask 002, so their own files are group-writable without being shared with anyone. */
+function isOwnPrivateGroup(gid: number): boolean {
+  if (!gid || gid !== process.getuid?.() || gid !== process.getgid?.())
+    return false;
+  try {
+    const rows = (file: string): string[][] =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .map((line) => line.split(":"));
+    const user = userInfo().username;
+    // Two lines can share one number. A group that is not listed here, such as one from LDAP, stays shared.
+    const groups = rows("/etc/group").filter((f) => f[2] === String(gid));
+    return (
+      groups.length > 0 &&
+      groups.every((f) => f[3] === "" || f[3] === user) &&
+      !rows("/etc/passwd").some((f) => f[3] === String(gid) && f[0] !== user)
+    );
+  } catch {
+    return false;
+  }
+}
+/** Whether an account other than the owner can write to this path. */
+export function sharedWritable(stat: { mode: number; gid: number }): boolean {
+  return (
+    !!(stat.mode & 0o002) ||
+    (!!(stat.mode & 0o020) && !isOwnPrivateGroup(stat.gid))
+  );
+}
 /** No following symlinks, including ancestor directories. Windows ACL support is not claimed. */
 export async function safeParents(path: string, create = false): Promise<void> {
   if (process.platform === "win32") throw new Error("WINDOWS_ACL_UNSUPPORTED");
@@ -54,7 +84,7 @@ export async function safeParents(path: string, create = false): Promise<void> {
     const st = await fs.lstat(current);
     if (!st.isDirectory() || st.isSymbolicLink())
       throw new Error("UNSAFE_DIRECTORY");
-    if (st.mode & 0o022 && !(st.mode & 0o1000))
+    if (sharedWritable(st) && !(st.mode & 0o1000))
       throw new Error("UNSAFE_DIRECTORY_MODE");
   }
 }
@@ -84,7 +114,7 @@ export async function readProtected(
         !st.isFile() ||
         st.nlink !== 1 ||
         st.size > maxBytes ||
-        st.mode & (privateFile ? 0o077 : 0o022)
+        (privateFile ? st.mode & 0o077 : sharedWritable(st))
       )
         throw new Error("UNSAFE_FILE");
       const bytes = Buffer.alloc(maxBytes + 1);

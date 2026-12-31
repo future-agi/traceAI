@@ -2,10 +2,14 @@
 import hashlib
 import json
 import os
+import pwd
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from traceai_hermes_agent._config import resolve, permitted, read_json
+from traceai_hermes_agent._config import resolve, permitted, read_json, shared_writable
 from traceai_hermes_agent import FutureAGIHermesPlugin
 from traceai_hermes_agent._recorder import HermesSpanRecorder
 
@@ -208,10 +212,50 @@ def test_unsafe_external_project_layer_is_ignored_with_diagnostics(shared):
     volume = root / 'external-volume'
     project = volume / 'project'
     write(project / '.futureagi/agents.json', {'hermes': dict(schemaVersion=1, enabled=False)})
-    volume.chmod(0o775)
+    volume.chmod(0o777)
     c = resolve(env.get, host=host, project=project)
     assert c['enabled'] and c['api_key'] == 'test-api-key'
     assert c['issues'] == ['PROJECT_CONFIG_IGNORED']
+
+
+def login(monkeypatch, tmp_path, uid, gid, groups=None, others=()):
+    """A login with these lines in the group file and these other accounts with the same main group."""
+    lines = [f'dev:x:{gid}:'] if groups is None else groups
+    (tmp_path / 'group').write_text('\n'.join(['root:x:0:', *lines, '']))
+    (tmp_path / 'passwd').write_text(''.join(
+        f'{name}:x:{uid + i}:{gid}::/home/{name}:/bin/sh\n' for i, name in enumerate(('dev', *others))))
+    monkeypatch.setattr('traceai_hermes_agent._config.GROUPS', str(tmp_path / 'group'))
+    monkeypatch.setattr('traceai_hermes_agent._config.ACCOUNTS', str(tmp_path / 'passwd'))
+    monkeypatch.setattr(os, 'getuid', lambda: uid)
+    monkeypatch.setattr(os, 'getgid', lambda: gid)
+    monkeypatch.setattr(pwd, 'getpwuid', lambda number: SimpleNamespace(pw_name='dev'))
+
+
+@pytest.mark.parametrize('uid,gid,mode,expected', [
+    (54321, 54321, 0o775, False),
+    (54321, 54321, 0o777, True),
+    (54321, 100, 0o775, True),
+    (501, 20, 0o775, True),
+    (0, 0, 0o775, True),
+    (501, 20, 0o755, False),
+])
+def test_group_writable_is_shared_unless_the_group_is_private(monkeypatch, tmp_path, uid, gid, mode, expected):
+    login(monkeypatch, tmp_path, uid, gid)
+    st = os.stat_result((mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+    assert shared_writable(st) is expected
+
+
+@pytest.mark.parametrize('groups,others', [
+    (['dev:x:54321:other'], []),
+    (['dev:x:54321:dev,other'], []),
+    (['dev:x:54321:', 'team:x:54321:other'], []),
+    (None, ['other']),
+    ([], []),  # known only to a network directory
+])
+def test_a_group_that_another_account_uses_is_shared(monkeypatch, tmp_path, groups, others):
+    login(monkeypatch, tmp_path, 54321, 54321, groups, others)
+    st = os.stat_result((0o775, 0, 0, 1, 54321, 54321, 0, 0, 0, 0))
+    assert shared_writable(st) is True
 
 
 def test_unwritten_project_fifo_returns_from_real_observer_promptly(shared):
@@ -315,3 +359,16 @@ def test_project_cannot_raise_protected_profile_consent(shared, repository_captu
     assert resolved["hide_inputs"] and resolved["hide_outputs"]
     env["FI_AGENT_CAPTURE_CONTENT"] = "true"
     assert resolve(env.get, host=host, project=root)["capture_content"]
+
+
+def test_the_package_works_without_unix_account_modules():
+    code = """
+import os, sys
+sys.modules['grp'] = sys.modules['pwd'] = None
+import traceai_hermes_agent
+from traceai_hermes_agent._config import shared_writable
+uid = os.getuid()
+os.getgid = lambda: uid
+assert shared_writable(os.stat_result((0o775, 0, 0, 1, uid, uid, 0, 0, 0, 0)))
+"""
+    subprocess.run([sys.executable, '-c', code], check=True, timeout=60)

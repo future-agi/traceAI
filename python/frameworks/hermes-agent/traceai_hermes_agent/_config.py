@@ -16,13 +16,44 @@ from urllib.parse import urlsplit
 
 MAX_BYTES = 65536
 DEFAULT_ENDPOINT = "https://api.futureagi.com/tracer/v1/traces"
+GROUPS, ACCOUNTS = "/etc/group", "/etc/passwd"
+
+
+def shared_writable(st: os.stat_result) -> bool:
+    """Whether an account other than the owner can write to this path.
+
+    Linux logins with a user-private group (gid equals uid, no other member)
+    default to umask 002, so group-writable alone does not mean shared.
+    """
+    if st.st_mode & 0o002:
+        return True
+    if not st.st_mode & 0o020:
+        return False
+    uid = os.getuid()
+    if not uid or st.st_gid != uid or os.getgid() != uid:
+        return True
+    try:
+        import pwd  # exists on Unix only; the package is imported on Windows too
+        user = pwd.getpwuid(uid).pw_name
+        # As in @traceai/agent-core: the files of this machine, not grp and pwd, which also answer
+        # from a network directory and then need not name every account in the group.
+        members = [row[3] for row in _rows(GROUPS) if row[2] == str(uid)]
+        others = [row[0] for row in _rows(ACCOUNTS) if row[3] == str(uid) and row[0] != user]
+    except (ImportError, KeyError, OSError):
+        return True
+    return not members or any(names not in ("", user) for names in members) or bool(others)
+
+
+def _rows(path: str) -> list:
+    with open(path, encoding="utf-8", errors="replace") as file:
+        return [row for row in (line.rstrip("\n").split(":") for line in file) if len(row) > 3]
 
 
 def read_json(path: Path, private: bool = True) -> dict:
     try:
         for parent in reversed(path.absolute().parents):
             st = parent.lstat()
-            if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+            if not stat.S_ISDIR(st.st_mode) or (shared_writable(st) and not st.st_mode & stat.S_ISVTX):
                 raise ValueError("UNSAFE_DIRECTORY")
         # O_NOFOLLOW alone does not protect against an unwritten FIFO: open
         # must return before fstat can reject special files.

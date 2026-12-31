@@ -644,7 +644,7 @@ test("unsafe external-drive project config is ignored without losing user tracin
   const drive = path.join(h.home, "external-drive"),
     repo = path.join(drive, "repo");
   await fs.mkdir(path.join(repo, ".omp"), { recursive: true });
-  await fs.chmod(drive, 0o775);
+  await fs.chmod(drive, 0o777);
   await fs.writeFile(
     path.join(repo, ".omp/futureagi.json"),
     JSON.stringify({ schemaVersion: 1, enabled: false }),

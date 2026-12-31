@@ -86,7 +86,7 @@ test('unreadable or malformed project layers fall back on every adapter, not onl
     let resolved = await c.resolveConfig(options);
     assert.equal(resolved.enabled, true, agent);
     assert(resolved.issues.includes('PROJECT_CONFIG_IGNORED'), agent);
-    await fs.chmod(projectDir, 0o775);
+    await fs.chmod(projectDir, 0o777);
     resolved = await c.resolveConfig(options);
     assert.equal(resolved.enabled, true, agent);
     assert(resolved.issues.includes('PROJECT_CONFIG_IGNORED'), agent);

@@ -237,7 +237,7 @@ test('supported CLI major tolerates updates but rejects unqualified versions',()
 });
 test('unsafe project layers use the approved user profile and expose a diagnostic',async t=>{
   const f=await fixture(t);
-  await fs.chmod(f.project,0o775);
+  await fs.chmod(f.project,0o777);
   const effective=await core.resolveConfig({...f.options,projectDir:f.project});
   assert.equal(effective.enabled,true);
   assert.ok(effective.issues.includes('PROJECT_CONFIG_IGNORED'));

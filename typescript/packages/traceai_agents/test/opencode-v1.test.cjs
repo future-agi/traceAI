@@ -70,7 +70,7 @@ test('host auto-updates within V1 are accepted, but old and other major lines ar
 });
 test('user registration works when an external-volume project layer is unsafe', async t => {
   const { home } = await fixture(t);
-  const projectDir = path.join(home, 'external-project'); await fs.mkdir(projectDir, { mode: 0o775 }); await fs.chmod(projectDir, 0o775);
+  const projectDir = path.join(home, 'external-project'); await fs.mkdir(projectDir, { mode: 0o777 }); await fs.chmod(projectDir, 0o777);
   const config = await resolveConfig({ agent: 'opencode-v1', home, env: {}, projectDir });
   assert.ok(config.issues.includes('PROJECT_CONFIG_IGNORED'));
   const ctx = { config, scope: 'user', projectDir };
