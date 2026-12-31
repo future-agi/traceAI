@@ -2652,6 +2652,9 @@ importers:
       '@opentelemetry/sdk-trace-base':
         specifier: ^2.0.1
         version: 2.12.0(@opentelemetry/api@1.9.1)
+      '@traceai/fi-core':
+        specifier: workspace:^
+        version: link:../fi-core
     devDependencies:
       '@openrouter/agent':
         specifier: 0.11.0

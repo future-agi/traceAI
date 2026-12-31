@@ -54,6 +54,8 @@ A rejected initial model request produces an error on the agent span, not a fabr
 
 Content capture is **off by default**. Enable `FI_CAPTURE_CONTENT=true` or pass `{ captureContent: true }` to `createTraceSession()` to record the prompt, tool input/output, consumed answer and error messages. Names, IDs, duration, status and usage remain visible without content capture; do not put sensitive data in names or IDs.
 
+Content goes through the same hiding rules as in the other packages of `@traceai`: credentials are replaced by default, and personal data with `FI_PII_REDACTION=true`. With a `TracerProvider` of your own, put `withExportPrivacy()` of `@traceai/fi-core` around its exporter, so that the credentials of your environment are replaced too.
+
 `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS` and `FI_HIDE_ERROR_DETAILS` override opt-in for their respective fields. Flags are read when creating the adapter. Content fields are limited to 32,000 characters plus a truncation marker. Error stacks and custom error names are not recorded, even with opt-in. Non-Error thrown objects are represented by a fixed label rather than serialized.
 
 Model hooks contain no answer text. `getText()` attaches the final answer to the agent span before it ends. `getTextStream()` attaches the consumed text across turns only after successful exhaustion; incomplete streams do not claim a completed answer. Other upstream consumption APIs still work with hooks but do not gain automatic answer capture.

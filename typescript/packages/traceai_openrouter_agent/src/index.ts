@@ -2,6 +2,7 @@ import { context, trace, SpanStatusCode, type Context, type Span, type TracerPro
 import { BasicTracerProvider, BatchSpanProcessor, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { FITracer, withExportPrivacy } from "@traceai/fi-core";
 import type { InlineHookConfig, LifecycleHookContext } from "@openrouter/agent" with { "resolution-mode": "import" };
 
 const enabled = (value: string | undefined) => /^(1|true|yes|on)$/i.test(value ?? "");
@@ -33,12 +34,14 @@ export function buildTracerProvider({
   spanProcessors,
 }: ProviderOptions = {}): BasicTracerProvider {
   if (!spanProcessors && (!apiKey || !secretKey)) throw new Error("Set FI_API_KEY and FI_SECRET_KEY");
+  const headers = { "X-Api-Key": apiKey!, "X-Secret-Key": secretKey! };
   return new BasicTracerProvider({
     resource: resourceFromAttributes({ project_name: projectName, project_type: "observe" }),
-    spanProcessors: spanProcessors ?? [new BatchSpanProcessor(new OTLPTraceExporter({
+    // The hiding rules of @traceai/fi-core, with the same settings as in register().
+    spanProcessors: spanProcessors ?? [new BatchSpanProcessor(withExportPrivacy(new OTLPTraceExporter({
       url: `${baseUrl.replace(/\/+$/, "")}/tracer/v1/traces`,
-      headers: { "X-Api-Key": apiKey!, "X-Secret-Key": secretKey! },
-    }))],
+      headers,
+    }), { headers }))],
   });
 }
 
@@ -71,7 +74,8 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
   const outputAllowed = capture && !enabled(process.env.FI_HIDE_OUTPUTS);
   const errorAllowed = capture && !enabled(process.env.FI_HIDE_ERROR_DETAILS);
   const parent = options.parentContext ?? context.active();
-  const tracer = provider.getTracer("@traceai/openrouter-agent");
+  // Applies the hiding rules also with a provider of the application, and keeps session IDs readable at the exporter.
+  const tracer = new FITracer({ tracer: provider.getTracer("@traceai/openrouter-agent"), traceConfig: {} });
   const agentName = options.agentName ?? "openrouter-agent";
   let root: Span | undefined;
   let sessionId = "";
