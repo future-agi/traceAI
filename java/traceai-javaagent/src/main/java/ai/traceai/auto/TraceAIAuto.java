@@ -95,6 +95,12 @@ public final class TraceAIAuto {
             try { return waiting.get() instanceof java.util.concurrent.CompletableFuture<?> future && future.isDone(); }
             catch (Throwable refused) { return false; }
         }
+        /** Sends the spans that have ended. A processor that is shut down answers no flush: once the close has reached it, a flush is done when the close is. */
+        io.opentelemetry.sdk.common.CompletableResultCode flush() {
+            if (!acceptingResults()) return termination;
+            var flushed = provider.forceFlush();
+            return acceptingResults() ? flushed : termination;
+        }
         synchronized void close(java.time.Duration timeout, boolean wait) {
             if (closeRequested) return;
             closeRequested = true;
@@ -263,14 +269,14 @@ public final class TraceAIAuto {
     public static void flush() { flush(java.time.Duration.ofSeconds(5)); }
     public static void flush(java.time.Duration timeout) {
         RuntimeState state = RUNTIME.get();
-        if (state != null) Lifecycle.run(() -> state.provider().forceFlush(), timeout, true);
+        if (state != null) Lifecycle.run(state::flush, timeout, true);
     }
     public static void shutdown() { shutdown(java.time.Duration.ofSeconds(5)); }
     public static void shutdown(java.time.Duration timeout) {
         active = false; RuntimeState state = RUNTIME.get();
         if (state == null) return;
         state.close(java.time.Duration.ZERO, false);
-        Lifecycle.run(() -> state.termination, timeout, true);
+        Lifecycle.await(state.termination, timeout);
     }
     static io.opentelemetry.sdk.trace.samplers.Sampler ownedSampler(AutoConfig config) {
         return ai.traceai.TraceConfig.samplerForOwnedProvider(config.sampler());

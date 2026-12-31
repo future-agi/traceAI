@@ -56,7 +56,29 @@ public final class AnnotatedApp {
                 });
                 if (!answered.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("no answer");
             }
-            // These four return before the flush below: the spans are sent by the end of the program alone.
+            case "flush_after_shutdown" -> {
+                service.count(1);
+                Class.forName("ai.traceai.auto.TraceAIAuto").getMethod("shutdown").invoke(null);
+                System.out.println("FLUSH=" + flushMillis());
+            }
+            // These six return before the flush below: the spans are sent by the end of the program alone.
+            case "flush_in_result" -> {
+                var answer = new CompletableFuture<Service.Flushing>();
+                service.answer(answer);
+                Thread worker = new Thread(() -> answer.complete(new Service.Flushing("late")));
+                worker.setDaemon(true); worker.start();
+                answer.get(10, TimeUnit.SECONDS);
+                System.out.println("DONE");
+                return;
+            }
+            case "flush_in_hook" -> {
+                service.count(1);
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    try { Thread.sleep(300); System.out.println("FLUSH=" + flushMillis()); } catch (Exception e) { System.out.println(e); }
+                }));
+                System.out.println("DONE");
+                return;
+            }
             case "async_hook" -> {
                 var open = new java.util.ArrayList<CompletableFuture<String>>();
                 for (int i = 0; i < Integer.parseInt(args[1]); i++) open.add(service.neverCompletes("q" + i));
@@ -154,6 +176,12 @@ public final class AnnotatedApp {
         try { auto = Class.forName("ai.traceai.auto.TraceAIAuto"); } catch (ClassNotFoundException ignored) { }
         if (auto != null) auto.getMethod("flush").invoke(null);
         System.out.println("DONE");
+    }
+
+    static long flushMillis() throws Exception {
+        long start = System.nanoTime();
+        Class.forName("ai.traceai.auto.TraceAIAuto").getMethod("flush").invoke(null);
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
 
     public static class Service {
@@ -270,6 +298,16 @@ public final class AnnotatedApp {
         }
         @Chain(name = "own_future")
         public OwnFuture ownFuture() { return new OwnFuture(); }
+
+        /** A result that flushes the agent when it is read. */
+        public record Flushing(String text) {
+            public String text() {
+                try { Thread.sleep(100); flushMillis(); } catch (Exception e) { throw new IllegalStateException(e); }
+                return text;
+            }
+        }
+        @Chain(name = "answer")
+        public CompletableFuture<Flushing> answer(CompletableFuture<Flushing> answer) { return answer; }
 
         /** A future that is open whenever it is asked, and does something then. */
         public static final class Asked extends CompletableFuture<String> {

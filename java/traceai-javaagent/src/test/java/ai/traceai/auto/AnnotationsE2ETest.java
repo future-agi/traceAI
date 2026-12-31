@@ -209,6 +209,21 @@ class AnnotationsE2ETest {
         run("agent", "async_one_by_one", Map.of());
         assertEquals(java.util.Collections.nCopies(5, "late_answer"), names(spans));
     }
+    /** A flush after the agent has closed, and one from a shutdown hook of the application while the agent closes, end with the close. */
+    @Test void aFlushDoesNotWaitLongerThanTheCloseOfTheAgent() throws Exception {
+        for (String scenario : List.of("flush_after_shutdown", "flush_in_hook")) {
+            spans.clear();
+            var flush = java.util.regex.Pattern.compile("FLUSH=(\\d+)").matcher(run("agent", scenario, Map.of()));
+            assertTrue(flush.find(), scenario);
+            assertTrue(Long.parseLong(flush.group(1)) < 4_500, scenario + " waited " + flush.group(1) + " ms");
+            assertEquals(List.of("count"), names(spans));
+        }
+    }
+    /** The agent reads the result of the application at the end of the program, and the result flushes the agent. */
+    @Test void aFlushWhileTheAgentWaitsForASpanDoesNotHoldThatSpanUp() throws Exception {
+        run("agent", "flush_in_result", Map.of());
+        assertEquals(List.of("answer"), names(spans));
+    }
     @Test void reactorMonoAndFluxSpansEndOnTermination() throws Exception {
         run("agent", "mono", Map.of());
         Map<String, Object> mono = span("mono");
