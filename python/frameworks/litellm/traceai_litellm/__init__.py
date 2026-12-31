@@ -61,6 +61,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.util.types import AttributeValue
+from pydantic import BaseModel
 from traceai_litellm._recorded import is_recorded, recorded_request
 from traceai_litellm._responses import ResponseEvents, as_dict, response_messages
 from traceai_litellm.package import _instruments
@@ -175,11 +176,10 @@ def _get_attributes_from_message_param(
             yield f"{prefix}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}", arguments
 
 
-def _has_tool_context(message):
-    return any(
-        message.get(key)
-        for key in ("tool_calls", "tool_call_id", "function_call", "name")
-    )
+def _image_address(part):
+    """The address of an image part. LiteLLM takes it as an object with a url, or as text."""
+    image = part.get("image_url")
+    return image if isinstance(image, str) else as_dict(image).get("url")
 
 
 def _get_attributes_from_message_content(
@@ -192,12 +192,9 @@ def _get_attributes_from_message_content(
             yield f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "text"
             yield f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}", text
     elif type_ == "image_url":
-        if image := content.pop("image_url"):
+        if content.get("image_url"):
             yield f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "image"
-            yield (
-                f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}",
-                image.get("url", ""),
-            )
+            yield f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}", _image_address(content)
 
 
 def _get_attributes_from_image(
@@ -355,17 +352,8 @@ def _instrument_func_type_completion(
         # aggregate. Omit it when either message-content privacy flag applies.
         hide_message_input = bool(config and (config.hide_input_text or config.hide_input_messages))
         if not hide_message_input and (filtered_messages := process_messages.get("filtered_messages")):
-            chat_input = {"model": kwargs.get("model"), "messages": filtered_messages}
-            # Emit the sanitized conversation as a typed ChatInput so core masks
-            # it per item instead of fail-closing the whole opaque aggregate.
-            # Cores without ChatInput get the same envelope as JSON; images are
-            # already replaced by input.images references in filtered_messages.
             _set_span_attribute(
-                span,
-                SpanAttributes.INPUT_VALUE,
-                ChatInput(chat_input)
-                if ChatInput is not None
-                else safe_json_dumps(_floor_chat_input(chat_input, config)),
+                span, SpanAttributes.INPUT_VALUE, _input_messages(filtered_messages, config)
             )
         if input_images := process_messages.get("input_images"):
             _set_span_attribute(
@@ -373,7 +361,7 @@ def _instrument_func_type_completion(
             )
 
         for index, input_message in list(enumerate(messages)):
-            for key, value in _message_attributes(input_message, config, output=False):
+            for key, value in _message_attributes(_chat_fields(input_message), config, output=False):
                 _set_span_attribute(
                     span, f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}.{key}", value
                 )
@@ -386,6 +374,21 @@ def _instrument_func_type_completion(
         SpanAttributes.GEN_AI_REQUEST_PARAMETERS,
         safe_json_dumps(invocation_params),
     )
+
+
+def _input_messages(messages, config=None):
+    """The list of messages as ``input.value``, with the hide settings applied to each item.
+
+    Images are already references to input.images. A core that knows only whole requests
+    checks the list as one, and hides all of it with the settings that hide text or images.
+    """
+    config = config or TraceConfig()
+    if ChatInput is None:
+        return safe_json_dumps(_floor_chat_input({"messages": messages}, config)["messages"])
+    if ChatInput([]).masked(config) == []:
+        return ChatInput(messages)
+    request = ChatInput({"model": "", "messages": messages}).masked(config)
+    return REDACTED_VALUE if request is None else safe_json_dumps(request["messages"])
 
 
 # Message keys that can carry content (tool arguments may embed image data).
@@ -441,7 +444,20 @@ def _message_attributes(message, config=None, *, output=True):
             MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON,
         )):
             continue
+        if not output and key.endswith(MessageContentAttributes.MESSAGE_CONTENT_IMAGE):
+            value = _masked_image(value, config or TraceConfig())
         yield key, value
+
+
+# Released cores apply the image limit only to a key with this ending.
+_IMAGE_KEY = (
+    f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+    f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}"
+)
+
+
+def _masked_image(address, config):
+    return config.mask(_IMAGE_KEY, address)
 
 
 def _instrument_func_type_text_completion(span, kwargs, config=None):
@@ -656,9 +672,21 @@ def _set_finish_reasons(span, reasons):
         )
 
 
+def _set_embedding_reply(span, result, config):
+    """The whole reply and all vectors, each in one field, next to the vector of each input."""
+    if config and (config.hide_outputs or config.hide_embedding_vectors):
+        return
+    _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, safe_json_dumps(as_dict(result)))
+    _set_span_attribute(
+        span,
+        SpanAttributes.EMBEDDING_EMBEDDINGS,
+        safe_json_dumps([as_dict(embedding) for embedding in result.data or []]),
+    )
+
+
 def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConfig] = None) -> None:
-    # Embedding vectors and private message content must not reappear in the
-    # independent raw response aggregate after core filters semantic attributes.
+    # Private message content must not reappear in the independent raw response
+    # aggregate after core filters semantic attributes.
     hide_message_output = bool(config and (config.hide_output_text or config.hide_output_messages))
     if not isinstance(result, EmbeddingResponse) and not hide_message_output:
         _set_raw_output(span, _private_response(as_dict(result), config) or result)
@@ -666,12 +694,8 @@ def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConf
         choices = result.choices or []
         for position, choice in enumerate(choices):
             if isinstance(choice, Choices):
-                if (
-                    len(choices) == 1
-                    and choice.message.content
-                    and not hide_message_output
-                    and not _has_tool_context(choice.message)
-                ):
+                # The other answers and the tool calls are in the output messages.
+                if position == 0 and choice.message.content and not hide_message_output:
                     _set_span_attribute(
                         span, SpanAttributes.OUTPUT_VALUE, choice.message.content
                     )
@@ -688,6 +712,8 @@ def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConf
                 f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}.{EmbeddingAttributes.EMBEDDING_VECTOR}",
                 json.dumps(embedding.get("embedding", [])),
             )
+        if not hide_message_output:
+            _set_embedding_reply(span, result, config)
     elif isinstance(result, ImageResponse):
         _set_span_attribute(
             span,
@@ -1140,7 +1166,6 @@ class _StreamState:
         self.processed_chunks = []
         self.content_by_choice = {}
         self.finish_reasons_by_choice = {}
-        self.has_tool_context = False
         # An own provider class of the application makes requests of its own.
         self.own_provider = False
         self.tools_by_choice = {}
@@ -1171,7 +1196,6 @@ class _StreamState:
             delta = _fields(choice.get("delta"))
             if isinstance(choice.get("text"), str):
                 delta = {"role": "assistant", "content": choice["text"]}
-            self.has_tool_context |= _has_tool_context(delta)
             tools = self.tools_by_choice.setdefault(index, {})
             for tool_position, tool in enumerate(delta.get("tool_calls") or []):
                 tool = _fields(tool)
@@ -1202,18 +1226,13 @@ class _StreamState:
             return
         self._ended = True
         try:
-            content = next(iter(self.content_by_choice.values()), "")
+            # The text of the first answer. All answers and tool calls are in the output messages.
+            content = self.content_by_choice[min(self.content_by_choice)] if self.content_by_choice else ""
             if not (self.config and (self.config.hide_output_text or self.config.hide_output_messages)):
                 _set_span_attribute(
                     self.span,
                     SpanAttributes.OUTPUT_VALUE,
-                    (
-                        content
-                        if len(self.content_by_choice) == 1
-                        and content
-                        and not self.has_tool_context
-                        else safe_json_dumps(self.processed_chunks)
-                    ),
+                    content or safe_json_dumps(self.processed_chunks),
                 )
             for index, text in self.content_by_choice.items():
                 _set_span_attribute(
@@ -1444,6 +1463,48 @@ def _set_raw_output(span: trace_api.Span, result: Any) -> None:
         _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, safe_json_dumps(result))
 
 
+_CHAT_FIELDS = (
+    "role", "content", "name", "tool_call_id", "refusal", "tool_calls", "function_call", "audio"
+)
+
+
+def _chat_fields(message):
+    """A message as a mapping. LiteLLM also takes objects, such as its own answer in a tool loop."""
+    if isinstance(message, Mapping):
+        # The tool calls of an answer can be objects inside a dictionary too.
+        return _held_value(message)
+    if not isinstance(message, BaseModel):
+        return {}
+    held = _held_fields(message)
+    return {
+        name: _held_value(held[name])
+        for name in _CHAT_FIELDS
+        if held.get(name) is not None or (name == "content" and name in held)
+    }
+
+
+def _held_fields(model):
+    return {**vars(model), **(model.model_extra or {})}
+
+
+def _held_value(value):
+    """The fields of the SDK's own objects. An object of the application is written with its text."""
+    if isinstance(value, Enum):
+        return value.value
+    if value is None or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        # The core records plain text only, not the text types of a library.
+        return str.__str__(value)
+    if isinstance(value, (list, tuple)):
+        return [_held_value(item) for item in value]
+    if isinstance(value, BaseModel) and type(value).__module__.partition(".")[0] in ("litellm", "openai"):
+        value = _held_fields(value)
+    if isinstance(value, Mapping):
+        return {str(name): _held_value(item) for name, item in value.items()}
+    return str(value)
+
+
 def _process_messages(messages, config=None):
     """Keep conversation structure, with images referenced rather than copied."""
     if not isinstance(messages, (list, tuple)):
@@ -1453,38 +1514,44 @@ def _process_messages(messages, config=None):
     input_images = []
     filtered_messages = []
     eval_input = []
-    for message_index, message in enumerate(messages):
-        if not isinstance(message, Mapping):
+    for message in messages:
+        message = _chat_fields(message)
+        if not message:
             continue
         filtered_message = dict(message)
-        if config.pii_redaction and filtered_message.get("audio"):
-            # A spoken answer put back into the history: no redaction rule can read it.
-            filtered_message["audio"] = "__REDACTED__"
+        # A spoken answer put back into the history: its recording is never copied, and
+        # its transcript is left out too when text is redacted.
+        if audio := filtered_message.get("audio"):
+            if config.pii_redaction:
+                filtered_message["audio"] = REDACTED_VALUE
+            elif isinstance(audio, Mapping) and audio.get("data"):
+                filtered_message["audio"] = {**audio, "data": REDACTED_VALUE}
         content = message.get("content")
         if isinstance(content, str):
             eval_input.append(content)
         elif isinstance(content, (list, tuple)):
             filtered_content = []
-            for content_index, item in enumerate(content):
+            for item in content:
                 if not isinstance(item, Mapping):
                     continue
                 if item.get("type") == "image_url":
-                    image = item.get("image_url") or {}
-                    if image_url := image.get("url"):
+                    if image_url := _image_address(item):
                         # The aggregate must use the same privacy/size policy as
-                        # the canonical image.url attribute, not bypass it via JSON.
-                        key = (
-                            f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{message_index}."
-                            f"{MessageAttributes.MESSAGE_CONTENTS}.{content_index}."
-                            f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}"
-                        )
+                        # the image attribute of the message, not bypass it via JSON.
                         image_index = len(input_images)
-                        input_images.append(config.mask(key, image_url))
+                        input_images.append(_masked_image(image_url, config))
                         reference = (
                             "{{" + f"{SpanAttributes.INPUT_IMAGES}.{image_index}" + "}}"
                         )
                         filtered_content.append({"type": "text", "text": reference})
                         eval_input.append(reference)
+                elif item.get("type") == "input_audio":
+                    # The part stays, without its recording.
+                    audio_format = str(as_dict(item.get("input_audio")).get("format") or "")
+                    filtered_content.append({
+                        "type": "input_audio",
+                        "input_audio": {"data": REDACTED_VALUE, "format": audio_format},
+                    })
                 else:
                     filtered_content.append(dict(item))
                     if item.get("type") == "text" and (text := item.get("text")):

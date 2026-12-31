@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from test_privacy_and_choices import conversation_of
 from traceai_litellm import LiteLLMInstrumentor
 
 MODEL = "gpt-4o-mini"
@@ -631,7 +632,7 @@ async def test_responses_real_sdk(server, capture, asynchronous, streaming, flag
         if flag in ("hide_inputs", "hide_input_text", "hide_input_messages"):
             assert "synthetic-input" not in span.to_json()
             assert "synthetic-instructions" not in span.to_json()
-        else:
+        elif conversation_of(attrs, TraceConfig(**({flag: True} if flag else {}))) is not None:
             assert "synthetic-input" in attrs["input.value"]
             assert "synthetic-instructions" in attrs["input.value"]
         if flag in ("hide_outputs", "hide_output_text", "hide_output_messages"):

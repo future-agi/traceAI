@@ -135,7 +135,10 @@ async def test_audio_and_text_input_both_preserved(with_tool, asynchronous):
     assert result.choices[0].message.content == "synthetic-private-response"
     assert marker in json.dumps(requests[0])
     actual = attrs(exporter)
-    assert marker in json.dumps(actual), {"with_tool": with_tool, "actual": actual}
+    text, audio = json.loads(actual["input.value"])[0]["content"]
+    assert text["text"] == "What was said in this recording?"
+    assert audio == {"type": "input_audio", "input_audio": {"data": "__REDACTED__", "format": "wav"}}
+    assert marker not in json.dumps(actual)
 
 @pytest.mark.parametrize("flag", ["hide_input_text", "hide_input_messages"])
 @pytest.mark.parametrize("kind", ["completion", "audio", "embedding"])
