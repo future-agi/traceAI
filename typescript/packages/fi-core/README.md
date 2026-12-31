@@ -106,7 +106,9 @@ await provider.forceFlush(); // Deliver queued spans at a serverless invocation 
 await provider.shutdown(); // Call once when the application exits, not after each request.
 ```
 
-For manual `register()` and `FITracerProvider`, omitted `batch` and explicit `batch: false` select the standard OpenTelemetry `SimpleSpanProcessor`, preserving the dev default. Set `batch: true` for bounded `BatchSpanProcessor` queuing. The zero-code auto agent explicitly selects batching for its own export route; application-supplied processors retain their own policy. Both HTTP and gRPC support either policy. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
+For manual `register()` and `FITracerProvider`, omitted `batch` and explicit `batch: false` select the standard OpenTelemetry `SimpleSpanProcessor`, preserving the dev default. Set `batch: true` for bounded `BatchSpanProcessor` queuing. The zero-code auto agent explicitly selects batching for its own export route; application-supplied processors retain their own policy. Both HTTP and gRPC support either policy.
+
+Without batching each span is sent when it ends. When more spans end than the 30 parallel requests of the exporter can take, the others wait and are sent next, up to 32 together. Up to 10,000 spans with 64 million characters of text can wait; beyond that, or when the collector does not accept spans, spans are dropped with one warning. For your own OTLP exporter with a `SimpleSpanProcessor` of OpenTelemetry, `withSendQueue(exporter)` does the same. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
 
 ### Configure your own processors
 
@@ -254,6 +256,7 @@ The evaluation system provides comprehensive AI model assessment capabilities:
 ### Environment Variables
 
 - `FI_BASE_URL`: Base URL for the TraceAI collector
+- `FI_GRPC_URL`: gRPC collector address for `Transport.GRPC`. Set it when `FI_BASE_URL` or `FI_TRACES_URL` names a host other than `api.futureagi.com`; without it a warning is printed and no spans are sent over gRPC
 - `FI_API_KEY` / `FI_SECRET_KEY` are sent only to the Future AGI endpoint: a `futureagi.com` host, or the endpoint `FI_BASE_URL` (or the default) selects, including a self-hosted one. For any other `endpoint`, pass the headers it needs in `headers`; they are sent exactly as given. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` apply to exporters for other collectors, not to the Future AGI endpoint.
 - An exporter's target is its `endpoint` or the standard OTLP `url`; passing both is an error unless they name the same host and port. Whether a target is Future AGI is decided on the host the exporter dials. The custom eval checks (`evalTags`, `checkCustomEvalConfigExists`, `checkCustomEvalTemplateExists`) also send the keys only to a Future AGI base, and check the base `FI_BASE_URL` (or the default) selects when you pass any other endpoint.
 - Self-hosted collector without `FI_BASE_URL`: `register({ endpoint })` sends no authentication, because the endpoint is not known to be Future AGI. Set `FI_BASE_URL` to the deployment's base URL to send the FI keys there, or pass the headers it needs in `headers`.

@@ -318,6 +318,8 @@ test('every refused gRPC row is refused at construction, with 0 bytes and 0 conn
       if (row.decision !== 'refuse' || row.transport !== 'grpc') continue;
       const input = adapt(row, ports);
       if (input.skip) continue;
+      // A blank endpoint counts as not given, so the exporter takes the default route: see the next test.
+      if (!input.target.trim() && !input.credentials) continue;
       rows++;
       const saved = {};
       for (const name of SCOPED) { saved[name] = process.env[name]; delete process.env[name]; }
@@ -348,6 +350,33 @@ test('every refused gRPC row is refused at construction, with 0 bytes and 0 conn
   for (const entry of classesSeen.values()) { assert.equal(entry.bytes, 0); assert.equal(entry.connections, 0); assert.deepEqual([...entry.outcomes], ['refused']); }
   assert.deepEqual(Object.fromEntries([...classesSeen].map(([name, entry]) => [name, entry.count])), PINNED_GRPC_CLASSES);
 });
+test('a blank gRPC endpoint takes the default route, over TLS also with OTEL_EXPORTER_OTLP_INSECURE', async () => {
+  const { createSpanExporter, Transport } = load('./dist/src/otel');
+  const connects = [], tunnelled = [];
+  const proxy = net.createServer(socket => {
+    let head = '';
+    socket.on('error', () => {});
+    socket.on('data', chunk => {
+      if (head.endsWith('\r\n\r\n')) { tunnelled.push(chunk); socket.destroy(); return; }
+      head += chunk.toString('latin1');
+      if (head.endsWith('\r\n\r\n')) { connects.push(head); socket.write('HTTP/1.1 200 OK\r\n\r\n'); }
+    });
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${proxy.address().port}`, saved = {};
+  for (const name of SCOPED) { saved[name] = process.env[name]; delete process.env[name]; }
+  try {
+    Object.assign(process.env, { grpc_proxy: url, https_proxy: url, http_proxy: url, OTEL_EXPORTER_OTLP_INSECURE: 'true' });
+    for (const endpoint of ['', ' ']) {
+      const exporter = createSpanExporter({ transport: Transport.GRPC, endpoint, headers: { ...MARKER }, timeoutMillis: 500 });
+      await new Promise(done => { exporter.export([EXPORT_SPAN], () => done()); setTimeout(done, 1500); });
+      await exporter.shutdown().catch(() => {});
+    }
+    assert.ok(connects.length >= 2 && tunnelled.length >= 2, `${connects.length} tunnels, ${tunnelled.length} with data`);
+    for (const head of connects) { assert.match(head, /^CONNECT [a-z0-9.-]+\.futureagi\.com:\d+ /); assert.doesNotMatch(head, /MARKER/); }
+    for (const chunk of tunnelled) { assert.equal(chunk[0], 0x16, 'a TLS handshake'); assert.doesNotMatch(chunk.toString('latin1'), /MARKER/); }
+  } finally { for (const name of SCOPED) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } await new Promise(resolve => proxy.close(resolve)); }
+});
 // The gRPC measurement can fail: the proxy variables name a real counting listener, and a row the guard builds is exported once, which puts the
 // marker key on a listener. A literal-loopback plaintext target is built, so its export is the positive control for the same steps.
 test('CONTROL: a gRPC row the guard builds, exported through the measurement steps, puts bytes on the target listener; the proxy variables name the proxy listener', async () => {
@@ -375,7 +404,6 @@ const PINNED_GRPC_CLASSES = {
   'FI_EMPTY_AUTHORITY|http_scheme|s3_port_only': 3,
   'FI_EMPTY_AUTHORITY|insecure_argument|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|insecure_argument|s3_port_only': 3,
-  'FI_EMPTY_AUTHORITY|otel_insecure_env|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|otel_insecure_env|s3_port_only': 3,
   'FI_EMPTY_AUTHORITY|tls|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|tls|s3_port_only': 3,
