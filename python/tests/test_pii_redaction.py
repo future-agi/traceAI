@@ -419,14 +419,13 @@ def test_card_token_does_not_take_the_digits_that_end_an_api_key(body, joiner):
 
 @pytest.mark.parametrize("body", ("abcdefghijklmnopqrs1", "12345678901234567890"))
 @pytest.mark.parametrize("joiner", ("\n", ".", " ", "-", "\t"))
-def test_key_body_before_a_unicode_digit_is_covered_by_the_card_token(body, joiner):
+def test_key_before_a_unicode_digit_is_replaced_whole(body, joiner):
     # Python's word boundary does not hold between an ASCII digit and a Unicode
-    # digit, so the API-key rule matches no key that ends there. The card token
-    # then covers the body's digits and the Unicode digit with the card.
+    # digit, but a key is ASCII, so it ends there. The card token covers the
+    # Unicode digit with the card.
     key = "-".join(("sk", "live", body))  # synthetic
     text = "key " + key + chr(0x663) + joiner + "4111111111111111"  # ARABIC-INDIC DIGIT THREE
-    expected = "key " + "-".join(("sk", "live", body.rstrip("0123456789"))) + "<CREDIT_CARD>"
-    assert redact_pii_in_string(text) == expected
+    assert redact_pii_in_string(text) == "key <API_KEY><CREDIT_CARD>"
 
 
 def test_card_run_adjacent_to_letter_and_non_ascii_digit():

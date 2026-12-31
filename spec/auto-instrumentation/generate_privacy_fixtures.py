@@ -995,7 +995,8 @@ def privacy_catalog():
                                              "'&', ';', ',', '%' and space), and so does the change from a lowercase letter to an "
                                              'uppercase one (dbPass, db.pwd, user-pin, X-Pin). Words compare in lowercase. As for '
                                              'the patterns, the rule is tested per path component and then on the whole name, and an '
-                                             'excluded component is not tested. Over-redaction (a name such as pin) fails closed.'},
+                                             'excluded component is not tested. Over-redaction (a name such as pin) fails closed. '
+                                             'An agent reads these words and the credential pair rule only while its text rule is on.'},
                      'exclusions': [{'id': 'tokens',
                                      'regex': '^.*token(s(details)?|details)$',
                                      'unless_contains_patterns': ['secret',
