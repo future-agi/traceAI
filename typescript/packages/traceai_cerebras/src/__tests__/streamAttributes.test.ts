@@ -98,7 +98,8 @@ it("raw.output is the joined answer", async () => {
   });
 });
 
-it("raw.output of a text completion has its text", async () => {
+// SDK 1.0.0 has chat completions only.
+(client.completions ? it : it.skip)("raw.output of a text completion has its text", async () => {
   answer = [{ id: "t", model: "m", choices: [{ index: 0, text: "one " }] }, { id: "t", model: "m", choices: [{ index: 0, text: "two", finish_reason: "stop" }] }];
   for await (const chunk of await client.completions.create({ model: "m", prompt: "hi", stream: true })) void chunk;
   expect(JSON.parse(String(exporter.getFinishedSpans()[0].attributes[S.RAW_OUTPUT]))).toEqual({
