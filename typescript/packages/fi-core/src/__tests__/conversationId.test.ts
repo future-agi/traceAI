@@ -6,8 +6,8 @@ import { setAttributes, setSession } from "../trace/contextAttributes";
 import { privacyFilter } from "../export-privacy";
 import type { TraceConfigOptions } from "../trace/trace-config/types";
 
-// A span started by the FI tracer that carries a session id also carries it as
-// gen_ai.conversation.id, unless the span sets that key itself.
+// The session id is recorded as session.id only. gen_ai.conversation.id is there
+// when the span or the context attributes set it.
 
 const SESSION = "session.id";
 const CONVERSATION = "gen_ai.conversation.id";
@@ -37,16 +37,11 @@ async function record(start: Start, ctx: ReturnType<typeof context.active>, attr
 }
 
 describe.each(starts)("%s", (_name, start) => {
-  test("a context session sets both keys", async () => {
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "s-1" }));
-    expect(span.attributes[SESSION]).toBe("s-1");
-    expect(span.attributes[CONVERSATION]).toBe("s-1");
-  });
-
-  test("a span session attribute wins over the context session for both keys", async () => {
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "s-1" }), { [SESSION]: "s-2" });
-    expect(span.attributes[SESSION]).toBe("s-2");
-    expect(span.attributes[CONVERSATION]).toBe("s-2");
+  test("a session, from the context or of the span, is recorded once", async () => {
+    const ctx = setSession(ROOT_CONTEXT, { sessionId: "s-1" }), span = await record(start, ctx);
+    expect(span.attributes).toEqual({ [SESSION]: "s-1" });
+    expect(privacyFilter().span(span).attributes).toEqual({ [SESSION]: "s-1" });
+    expect((await record(start, ctx, { [SESSION]: "s-2" })).attributes).toEqual({ [SESSION]: "s-2" });
   });
 
   test("an explicit conversation id is kept", async () => {
@@ -68,32 +63,11 @@ describe.each(starts)("%s", (_name, start) => {
     expect(span.attributes.label).toBe("plain");
   });
 
-  test("an empty or non-string session id sets no conversation id", async () => {
-    for (const value of ["", 42]) {
-      const span = await record(start, ROOT_CONTEXT, { [SESSION]: value });
-      expect(span.attributes).not.toHaveProperty(CONVERSATION);
-    }
-  });
-
-  test("an undefined span session id sets no conversation id", async () => {
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "s-1" }), { [SESSION]: undefined });
-    expect(span.attributes).not.toHaveProperty(SESSION);
-    expect(span.attributes).not.toHaveProperty(CONVERSATION);
-  });
-
-  test("the exported span carries both keys with the same value", async () => {
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "s-1" }));
-    const exported = privacyFilter().span(span);
-    expect(exported.attributes[SESSION]).toBe("s-1");
-    expect(exported.attributes[CONVERSATION]).toBe("s-1");
-    expect(privacyFilter().span(exported).attributes[CONVERSATION]).toBe("s-1");
-  });
-
   test.each([
     ["person@example.com", "<EMAIL_ADDRESS>"],
     ["conversation-7f3a", "conversation-7f3a"],
   ])("with PII redaction both keys carry the same redacted value: %s", async (id, expected) => {
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: id }), undefined, { piiRedaction: true });
+    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: id }), { [CONVERSATION]: id }, { piiRedaction: true });
     expect(span.attributes[SESSION]).toBe(expected);
     expect(span.attributes[CONVERSATION]).toBe(expected);
     const exported = privacyFilter({ piiRedaction: true }).span(span);
@@ -118,7 +92,7 @@ describe.each(starts)("%s", (_name, start) => {
 test("caller start attributes are not mutated", async () => {
   const attributes = Object.freeze({ [SESSION]: "s-3" });
   const span = await record(starts[0][1], ROOT_CONTEXT, attributes);
-  expect(span.attributes[CONVERSATION]).toBe("s-3");
+  expect(span.attributes[SESSION]).toBe("s-3");
   expect(attributes).toEqual({ [SESSION]: "s-3" });
 });
 
@@ -135,7 +109,7 @@ describe("a span not made by an FI tracer", () => {
     ["plain", "conversation-plain-correlation", "conversation-plain-correlation", { piiRedaction: false }],
     ["PII redaction", "person@example.com", "<EMAIL_ADDRESS>", { piiRedaction: true }],
   ] as const)("exports an equal conversation id as its session.id (%s)", async (_label, id, expected, options) => {
-    const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: id }), undefined, options);
+    const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: id }), { [CONVERSATION]: id }, options);
     const fi = privacyFilter(options).span(native);
     const other = cloned(native, { [SESSION]: id, [CONVERSATION]: id, "control.label": "public-control" });
     const first = privacyFilter(options).span(other);

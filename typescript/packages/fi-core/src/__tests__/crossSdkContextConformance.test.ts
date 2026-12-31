@@ -25,14 +25,14 @@ function assertCanonicalAttributes(
   attrs: Record<string, unknown>,
   expected: {
     "session.id": string;
-    "gen_ai.conversation.id": string;
     "user.id": string;
     "tag.tags_parsed": string[];
     metadata_parsed: Record<string, unknown>;
   },
 ) {
   expect(attrs["session.id"]).toBe(expected["session.id"]);
-  expect(attrs["gen_ai.conversation.id"]).toBe(expected["gen_ai.conversation.id"]);
+  // The session is recorded as session.id only; the fixture also lists the copy that Python makes.
+  expect(attrs).not.toHaveProperty(["gen_ai.conversation.id"]);
   expect(attrs["user.id"]).toBe(expected["user.id"]);
 
   const rawTags = attrs["tag.tags"];
@@ -50,7 +50,7 @@ function assertCanonicalAttributes(
 }
 
 describe("cross-SDK context and tag.tags conformance (OpenAI & Anthropic)", () => {
-  it("matches the shared Python/TS fixture on FITracer (OpenAI) and native OTel spans (Anthropic) even after export privacy", () => {
+  it("matches the shared Python/TS fixture on FITracer spans (OpenAI), also after export privacy, and leaves native OTel spans (Anthropic) as made", () => {
     const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, "utf8"));
     const inp = fixture.input;
     const expected = fixture.expected_attributes;
@@ -77,33 +77,20 @@ describe("cross-SDK context and tag.tags conformance (OpenAI & Anthropic)", () =
     );
     openaiSpan.end();
 
-    // Anthropic-style native OTel span (propagated via SpanProcessorRegistry.onStart)
-    const anthropicSpan = nativeTracer.startSpan(
-      "anthropic.messages.create",
-      {
-        attributes: { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" },
-      },
-      ctx,
-    );
+    // Anthropic-style native OTel span
+    const nativeAttributes = { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" };
+    const anthropicSpan = nativeTracer.startSpan("anthropic.messages.create", { attributes: nativeAttributes }, ctx);
     anthropicSpan.end();
 
     const spans = exporter.getFinishedSpans();
     expect(spans).toHaveLength(2);
     const byName = Object.fromEntries(spans.map((s) => [s.name, s]));
 
-    // Verify raw spans AND privacy-scrubbed exported spans preserve session.id
-    // (never turned into "<redacted>") alongside gen_ai.conversation.id, user.id, tag.tags.
-    for (const spanName of ["openai.chat.completions.create", "anthropic.messages.create"]) {
-      assertCanonicalAttributes(
-        byName[spanName].attributes as Record<string, unknown>,
-        expected,
-      );
-      const exported = privacy.span(byName[spanName]);
-      assertCanonicalAttributes(
-        exported.attributes as Record<string, unknown>,
-        expected,
-      );
-    }
+    // Verify the raw span AND the privacy-scrubbed exported span preserve session.id
+    // (never turned into "<redacted>") alongside user.id, tag.tags.
+    const openai = byName["openai.chat.completions.create"];
+    for (const { attributes } of [openai, privacy.span(openai)]) assertCanonicalAttributes(attributes, expected);
+    expect(byName["anthropic.messages.create"].attributes).toEqual(nativeAttributes);
 
     // Security regression guard: an arbitrary third-party native span that sets its OWN
     // session.id outside FI context still keeps the credential-name rule on export.

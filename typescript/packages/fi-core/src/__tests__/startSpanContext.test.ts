@@ -77,7 +77,6 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     expect(startSpan).toHaveBeenCalledWith("child", {
       attributes: {
         "session.id": "session-demo",
-        "gen_ai.conversation.id": "session-demo",
         "user.id": "user-demo",
       },
     }, ctx);
@@ -96,7 +95,6 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     expect(startSpan).toHaveBeenCalledWith("control", {
       attributes: {
         "session.id": "session-demo",
-        "gen_ai.conversation.id": "session-demo",
         "user.id": "user-demo",
       },
     }, ctx);
@@ -123,7 +121,6 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
       ...options,
       attributes: {
         "context.only": true,
-        "gen_ai.conversation.id": "session-override",
         ...attributes,
       },
     }, ctx);
@@ -170,7 +167,6 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     expect(startSpan).toHaveBeenCalledWith("private", {
       attributes: {
         "session.id": mark,
-        "gen_ai.conversation.id": mark,
         "user.id": mark,
         "input.value": REDACTED_VALUE,
       },
