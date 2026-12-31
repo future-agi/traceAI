@@ -84,6 +84,15 @@ function locations(c: AdapterContext) {
     ),
   };
 }
+/** The scope whose Pi settings name our plugin: the scope of the call first, then the other visible one. */
+async function registeredScope(c: AdapterContext): Promise<AdapterContext["scope"] | undefined> {
+  for (const scope of [c.scope, c.scope === "project" ? "user" : "project"] as const) {
+    if (scope === "project" && c.config.issues.includes("PROJECT_CONFIG_IGNORED")) continue;
+    const settings = locations(c)[scope];
+    const current = settings ? await readJson<Settings>(settings, false) : undefined;
+    if (current?.packages?.some((p) => ourSource(sourceOf(p)))) return scope;
+  }
+}
 async function command(c: AdapterContext, args: string[]): Promise<string> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -230,6 +239,9 @@ export const piAdapter: CoreAdapter = {
     const before = await inspect(c);
     if (before.duplicate || before.issues?.includes("EXTENSION_DISABLED")) return before;
     if (before.registered && before.pluginVersion === VERSION) return before; // do not take ownership of a pre-existing native install
+    // A project can have its own settings while the plugin is installed for the user.
+    // Replace it where it is; a second copy would count as a duplicate registration.
+    c = { ...c, scope: (await registeredScope(c)) ?? c.scope };
     const paths = locations(c),
       target = c.scope === "project" ? paths.project : paths.user;
     if (!target) throw new Error("PROJECT_DIRECTORY_REQUIRED");
@@ -277,7 +289,8 @@ export const piAdapter: CoreAdapter = {
       const owner = await readJson<Owned>(paths.owned);
       if (!owner || owner.scope !== scope)
         return { ...(await inspect(c)), detail: "NOT_OWNED_REMOVE_WITH_PI" };
-      if (owner.settings !== expected || owner.source !== PACKAGE_SOURCE)
+      // After a package upgrade the recorded source still names the version that is installed.
+      if (owner.settings !== expected || !ourSource(owner.source))
         throw new Error("REGISTRATION_CHANGED");
       const entry = entries[0];
       if (entries.length !== 1 || sourceOf(entry) !== owner.source ||
