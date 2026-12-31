@@ -302,6 +302,56 @@ describe("processor semantics and lifecycle", () => {
         expect(roots.map(span => span.status.code).sort()).toEqual([1, 2]);
       });
 
+      const roots = async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return fixture.exporter.getFinishedSpans().filter(span => !span.parentSpanId).map(span => [span.name, span.status.code]);
+      };
+
+      it.each([
+        ["handles with errorHandlers", { maxTurns: () => ({ finalOutput: "limit reached" }) }, 1],
+        ["does not handle", undefined, 2],
+      ])("a stream whose turn limit the application %s", async (_name, errorHandlers, code) => {
+        // The model asks for the tool each time. The limit is then an error of the agent step, also when it is handled.
+        const again = agents.tool({ name: "again", description: "again", strict: false, parameters: { type: "object", properties: {}, required: [], additionalProperties: true }, execute: async () => "again" });
+        const calls = { async *getStreamedResponse() {
+          const output = [{ type: "function_call", callId: "call", name: "again", arguments: "{}", status: "completed" }];
+          yield { type: "response_done", response: { id: "r", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, output } };
+        } } as any;
+        const result = await agents.run(new agents.Agent({ name: "looping", model: calls, tools: [again] }), "hi", { stream: true, maxTurns: 1, errorHandlers } as any) as any;
+        await read(result).catch(own);
+        expect(result.error == null).toBe(code === 1);
+        expect(await roots()).toEqual([["Agent workflow", code]]);
+      });
+
+      it.each<[string, boolean, () => Promise<unknown>, number]>([
+        ["works, and then the stream fails", true, () => agents.withTrace("summary", good), 2],
+        ["fails and is caught, and then the stream fails", true, () => agents.withTrace("summary", () => bad().catch(own)), 2],
+        ["fails and is caught, and then the stream works", false, () => agents.withTrace("summary", () => bad().catch(own)), 1],
+      ])("a session callback of a stream runs an agent that %s", async (_name, fail, summary, code) => {
+        const sessionInputCallback = async (history: any[], input: any[]) => { await summary(); return [...history, ...input]; };
+        const options = { stream: true, session: new agents.MemorySession(), sessionInputCallback } as const;
+        await agents.run(agent(fail), "hi", options).then(read).catch(own);
+        expect(await roots()).toEqual([["summary", 1], ["Agent workflow", code]]);
+      });
+
+      it("disable() leaves a wrapper that the application has put on run()", async () => {
+        const { prototype } = agents.Runner;
+        const ours = prototype.run;
+        const theirs = function (this: any, ...args: any[]) { return (ours as any).apply(this, args); };
+        // Prints a message when the function is not the one that was put there.
+        const unwrap = jest.spyOn(fixture.instrumentation as any, "_unwrap");
+        try {
+          prototype.run = theirs as any;
+          fixture.instrumentation.disable();
+          expect(prototype.run).toBe(theirs);
+          expect(unwrap).not.toHaveBeenCalled();
+          expect((await good()).finalOutput).toBe("fine");
+        } finally {
+          prototype.run = original;
+          unwrap.mockRestore();
+        }
+      });
+
       it("a run that fails and is not caught keeps its error", async () => {
         await expect(agents.withTrace("wf", bad)).rejects.toThrow("model failed");
         fixture.instrumentation.disable();

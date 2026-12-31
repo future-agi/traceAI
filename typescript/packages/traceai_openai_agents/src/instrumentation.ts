@@ -5,7 +5,7 @@
  * a TracingProcessor that captures agent runs, tool calls, and handoffs.
  */
 
-import { AsyncLocalStorage } from "async_hooks";
+import { types } from "util";
 import {
   InstrumentationBase,
   InstrumentationNodeModuleDefinition,
@@ -121,11 +121,11 @@ function runningWorkflow(agentTrace: AgentTrace): WorkflowContext | undefined {
   return context?.trace === agentTrace ? context : undefined;
 }
 
-/**
- * Set while a streamed run without a workflow around it starts, with the id of the trace that it opens. The SDK ends
- * that trace also when the run fails, just as it ends the trace of a workflow that has caught an error.
- */
-const streamedRun = new AsyncLocalStorage<{ traceId?: string }>();
+/** What `run()` gives for a stream. `error` is null as long as the run has not failed, also after `errorHandlers` have handled an error. */
+interface StreamedRun {
+  error?: unknown;
+  state?: { _trace?: { traceId?: string } | null };
+}
 
 interface TracingProcessor {
   onTraceStart(trace: AgentTrace): Promise<void>;
@@ -176,7 +176,7 @@ export class FITracingProcessor implements TracingProcessor {
   private _recoveredTraces: Set<string> = new Set();
   private _handoffs: Map<string, Map<string, string>> = new Map();
   private _openSpans: Map<string, number> = new Map();
-  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext; ofStreamedRun?: boolean }> = new Map();
+  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext; streamedRun?: StreamedRun }> = new Map();
   /** Open traces without an open span, the longest quiet one first; see `_endFinishedWorkflows`. */
   private _quietTraces: Map<string, { lastEnd: Date; endedSince?: number }> = new Map();
   private _workflowCheck?: NodeJS.Timeout;
@@ -197,6 +197,17 @@ export class FITracingProcessor implements TracingProcessor {
     this._noteQuiet(agentTrace.traceId, new Date());
   }
 
+  /**
+   * Keeps the result of a streamed run without a workflow around it until its trace ends. The SDK ends that trace also
+   * when the run fails, just as it ends the trace of a workflow that has caught an error; the result tells the two apart.
+   * It has no public way to its trace. A result without one is not kept, and the trace ends as OK.
+   * @internal
+   */
+  noteStreamedRun(run: StreamedRun | undefined): void {
+    const entry = this._traces.get(run?.state?._trace?.traceId ?? "");
+    if (entry) entry.streamedRun = run;
+  }
+
   private _startRootSpan(agentTrace: AgentTrace, parent?: Span): Span {
     // Do not serialize the trace object: it can also carry exporter credentials.
     const traceMetadata = agentTrace.metadata ?? {};
@@ -212,11 +223,7 @@ export class FITracingProcessor implements TracingProcessor {
       },
     }, parent && trace.setSpan(context.active(), parent));
     this._rootSpans.set(agentTrace.traceId, span);
-    const run = streamedRun.getStore();
-    if (run) run.traceId ??= agentTrace.traceId;
-    this._traces.set(agentTrace.traceId, {
-      trace: agentTrace, workflow: runningWorkflow(agentTrace), ofStreamedRun: run?.traceId === agentTrace.traceId,
-    });
+    this._traces.set(agentTrace.traceId, { trace: agentTrace, workflow: runningWorkflow(agentTrace) });
     return span;
   }
 
@@ -335,8 +342,9 @@ export class FITracingProcessor implements TracingProcessor {
     }
 
     // A workflow function that has returned has dealt with the errors of its runs: the SDK reports no end for one that throws.
-    const { workflow, ofStreamedRun } = this._traces.get(traceId) ?? {};
-    const returned = workflow !== undefined && !ofStreamedRun;
+    // A streamed run on its own has no such function; there the result of the run says whether it failed.
+    const { workflow, streamedRun } = this._traces.get(traceId) ?? {};
+    const returned = workflow !== undefined && streamedRun?.error == null;
     const rootError = endTime !== undefined ? this._errorOf(traceId) ?? UNFINISHED_WORKFLOW
       : returned || this._recoveredTraces.has(traceId) ? undefined : this._errorOf(traceId);
     if (rootError !== undefined) {
@@ -629,7 +637,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   private _exclusiveProcessor: boolean;
   private _traceMetadataKeys: readonly string[];
   private _patchedModule?: typeof import("@openai/agents") & { _fiPatched?: boolean };
-  private _markedRunner?: { run: (...args: any[]) => any };
+  private _markedRunner?: { prototype: { run: (...args: any[]) => any }; run: (...args: any[]) => any };
 
   constructor(config: OpenAIAgentsInstrumentationConfig = {}) {
     super(
@@ -728,11 +736,22 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
     try {
       const runner = (agentsModule as { Runner?: { prototype?: { run: (...args: any[]) => any } } }).Runner?.prototype;
       if (typeof runner?.run !== "function") return;
+      // Passes on what the run gives. The caller stays the only one to handle a rejection.
+      const noted = async (run: Promise<unknown>) => {
+        const result = await run;
+        try {
+          this._processor?.noteStreamedRun(result as StreamedRun | undefined);
+        } catch {
+          // The run of the application goes on.
+        }
+        return result;
+      };
       this._wrap(runner, "run", original => function (this: unknown, ...args: any[]) {
-        if (!args[2]?.stream || currentWorkflow()) return original.apply(this, args);
-        return streamedRun.run({}, () => original.apply(this, args));
+        const alone = Boolean(args[2]?.stream) && !currentWorkflow();
+        const run = original.apply(this, args);
+        return alone && types.isPromise(run) ? noted(run) : run;
       });
-      this._markedRunner = runner;
+      this._markedRunner = { prototype: runner, run: runner.run };
     } catch (error) {
       this._diag.warn("A failed streamed run of @openai/agents can be reported as OK", error);
     }
@@ -743,7 +762,9 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   ): void {
     // Another instrumentation instance may own this module's registration.
     if (this._patchedModule !== agentsModule) return;
-    if (this._markedRunner) this._unwrap(this._markedRunner, "run");
+    // The application can have put a wrapper of its own around ours; that one stays.
+    const marked = this._markedRunner;
+    if (marked && marked.prototype.run === marked.run) this._unwrap(marked.prototype, "run");
     this._markedRunner = undefined;
     this._processor?.stop();
     this._processor = undefined;
