@@ -28,6 +28,7 @@ from opentelemetry.trace import Link, Status
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
+from fi_instrumentation.instrumentation._id_marker import redact_secrets_in_identifier
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -854,10 +855,11 @@ class _ResourceOverlayProcessor(SpanProcessor):
         # session.id is credential-like by name, but it groups sessions. It keeps its value (still
         # checked for media, URLs, known secrets and credential shapes) on spans from traceAI and
         # integration scopes, and wherever it is the value the context helpers set when the span
-        # started. Anywhere else the name rule applies.
+        # started, or its marker. Anywhere else the name rule applies.
         value = attributes.get(_privacy.SESSION_ID)
         exempt = value if type(value) is str and (
-            _scope_name(span).startswith(self.scopes) or value == session) else None
+            _scope_name(span).startswith(self.scopes)
+            or value in (session, redact_secrets_in_identifier(session))) else None
         return _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
 
     def on_end(self, span: ReadableSpan) -> None:
