@@ -4744,10 +4744,16 @@ function withValueRead(value: string, text: string, secrets: readonly string[], 
 /** S5 harvesting over already-parsed data, sharing exactly the export predicate.
  * No body reads, user conversions or per-trace credential groups. Exhaustion throws.
  */
-export function discoverSecrets(sources: Iterable<unknown>, entries = dataEntries, inspect?: (characters: number) => void): string[] {
-  return discover(sources, entries, undefined, newBudget(), inspect);
+/** Discovery only looks for credentials, which costs little for each node, and a span whose discovery is not complete is
+ * exported without content. So it may read more nodes than the walk that writes a value: a value above that limit is then
+ * replaced alone, and a credential that only this value names is still hidden in the others. */
+const discoveryBudget = (): PrivacyBudget => ({ ...newBudget(), nodes: catalog.limits.max_nodes * 16 });
+/** `entries` reads a container; `parsed` says that it comes from JSON text that was parsed here, so it is plain data. */
+type ReadEntries = (value: object, parsed?: boolean) => [string, unknown][];
+export function discoverSecrets(sources: Iterable<unknown>, entries: ReadEntries = dataEntries, inspect?: (characters: number) => void): string[] {
+  return discover(sources, entries, undefined, discoveryBudget(), inspect);
 }
-function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParents?: WeakSet<object>, budget: PrivacyBudget = newBudget(), inspect?: (characters: number) => void): string[] {
+function discover(sources: Iterable<unknown>, entries: ReadEntries = dataEntries, tokenParents?: WeakSet<object>, budget: PrivacyBudget = discoveryBudget(), inspect?: (characters: number) => void): string[] {
   const found = new Set<string>(), seen = new Set<object>();
   const add = (value: string) => { if (!longEnoughSecret(value) || value === replacement || isRedactionMarker(value) || isSchemeMarker(value)) return; if (found.size >= 1024 && !found.has(value)) throw new Error("Privacy credential budget"); found.add(value); };
   const urls = (value: string) => {
@@ -4778,7 +4784,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
     }
     return false;
   };
-  const visit = (value: unknown, path = "", depth = 0, query = false, exemptToken = false) => {
+  const visit = (value: unknown, path = "", depth = 0, query = false, exemptToken = false, fromText = false) => {
     const json = typeof value === "string" && jsonContainer(value);
     if (typeof value === "string" && json && value.length > MAX_DISCOVERY_BODY_BYTES) throw new Error("Privacy discovery body budget");
     charge(budget, depth, typeof value === "string" ? value.length : 0);
@@ -4792,16 +4798,16 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
         if (json) {
           inspect?.(value.length);
           let parsed: unknown; try { parsed = JSON.parse(value); } catch { return; }
-          visit(parsed, "", depth + 1);
+          visit(parsed, "", depth + 1, false, false, true);
         }
       }
     } else if (credential && (typeof value === "number" || typeof value === "boolean")) add(String(value));
     else if (value && typeof value === "object" && !seen.has(value)) {
       seen.add(value);
-      const items = entries(value); if (items.length > budget.nodes) throw new Error("Privacy discovery budget");
+      const items = entries(value, fromText); if (items.length > budget.nodes) throw new Error("Privacy discovery budget");
       for (const [name, item] of items) {
         if ((budget.text -= name.length) < 0) throw new Error("Privacy text budget");
-        visit(item, path ? `${path}.${name}` : name, depth + 1, query || /^(?:query|defaultQuery|searchParams)$/.test(path), name === "token" && typeof item === "string" && !!tokenParents?.has(value));
+        visit(item, path ? `${path}.${name}` : name, depth + 1, query || /^(?:query|defaultQuery|searchParams)$/.test(path), name === "token" && typeof item === "string" && !!tokenParents?.has(value), fromText);
       }
     }
   };
@@ -4928,7 +4934,7 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
   return walkValue(value, secrets, "", 0, false, budget, noHints, true, false, incomplete, true, policy);
 }
 export function discoverProviderResponseSecrets(value: unknown, format: LogprobFormat = "openai.chat"): string[] {
-  const budget = newBudget();
+  const budget = discoveryBudget();
   return discover([value], dataEntries, responseTokens(value, format, budget), budget);
 }
 

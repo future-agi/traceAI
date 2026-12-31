@@ -698,6 +698,18 @@ function extendOracleV4(input: string): string {
     + "  return new RegExp(item.id === \"jwt\" ? item.regex.replace(/^\\\\b/, PY_BEFORE) : item.regex, item.flags + (item.id === \"jwt\" ? \"gu\" : \"g\"));\n});");
   return out;
 }
+/** Discovery has a node limit of its own and reads the tree of a JSON text as plain data; largeValueKeepsSpan.test.ts covers both. */
+function beforeDiscoveryBudget(input: string): string {
+  let out = replaceSection(input, "/** Discovery only looks for credentials,", "export function discoverSecrets(", "");
+  out = swapOnce(out, "export function discoverSecrets(sources: Iterable<unknown>, entries: ReadEntries = dataEntries,", "export function discoverSecrets(sources: Iterable<unknown>, entries = dataEntries,");
+  out = swapOnce(out, "return discover(sources, entries, undefined, discoveryBudget(), inspect);", "return discover(sources, entries, undefined, newBudget(), inspect);");
+  out = swapOnce(out, "entries: ReadEntries = dataEntries, tokenParents?: WeakSet<object>, budget: PrivacyBudget = discoveryBudget(),", "entries = dataEntries, tokenParents?: WeakSet<object>, budget: PrivacyBudget = newBudget(),");
+  out = swapOnce(out, "exemptToken = false, fromText = false) => {", "exemptToken = false) => {");
+  out = swapOnce(out, 'visit(parsed, "", depth + 1, false, false, true);', 'visit(parsed, "", depth + 1);');
+  out = swapOnce(out, "const items = entries(value, fromText);", "const items = entries(value);");
+  out = swapOnce(out, "!!tokenParents?.has(value), fromText);", "!!tokenParents?.has(value));");
+  return swapOnce(out, "  const budget = discoveryBudget();\n  return discover([value],", "  const budget = newBudget();\n  return discover([value],");
+}
 // Reconstruct the older BASE, not the candidate. Keep all source/catalog digest checks intact.
 function beforeEscapedSpellings(input: string): string {
   let out = replaceSection(input, "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
@@ -721,7 +733,7 @@ function beforeEscapedSpellings(input: string): string {
   out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
   return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
 }
-const baseRuntimeSource = restoreV4(beforeEscapedSpellings(source));
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(beforeDiscoveryBudget(source)));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");

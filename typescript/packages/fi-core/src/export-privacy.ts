@@ -611,6 +611,17 @@ function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: Spa
   } as ReadableSpan;
 }
 
+const OWN_LIMITS = new Set(["Privacy structure budget", "Privacy response budget", "Embedding privacy budget", "Request metadata budget"]);
+/** A value with more parts than one of its own policies may read is replaced alone, never exported unread. Discovery has
+ * read all of it before, so what it names as a credential is hidden in the other values too. The limits of the whole
+ * span still refuse the span. */
+function ownLimit(read: () => string): string {
+  try { return read(); } catch (error) {
+    if (error instanceof Error && OWN_LIMITS.has(error.message)) return REDACTED_VALUE;
+    throw error;
+  }
+}
+
 /** The sole FI export boundary. No original span, resource or context is reachable from its snapshot. */
 export function privacyFilter(options: PrivacyOptions = {}, configured: readonly string[] = [],
   credentialAttributeSentinel: "<redacted>" | typeof REDACTED_VALUE = "<redacted>") {
@@ -654,12 +665,12 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const secrets = requestSecrets ?? snapshot();
     const budget = spanBudget ?? { remaining: 8 * 1024 * 1024, nodes: 20000 };
     const scanBudget = spanScanBudget ?? inspectionBudget();
-    const vectorPolicy = (clean: string): string => tc.hideEmbeddingVectors ? redactEmbeddingValues(clean) : clean;
+    const vectorPolicy = (clean: string): string => tc.hideEmbeddingVectors ? ownLimit(() => redactEmbeddingValues(clean)) : clean;
     const string = (value: string, attributeKey?: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
       // Names and non-structural scalar surfaces enter the same value policy.
       const redacted = redactValue(tcForPreScrub, value, attributeKey) as string;
-      const scrubbed = redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy);
+      const scrubbed = redacted === REDACTED_VALUE ? redacted : ownLimit(() => scrubAttribute(redacted, secrets, unattestedCopy));
       const secretClean = !tc.piiRedaction && (tc.secretRedaction ?? true) && scrubbed !== REDACTED_VALUE
         ? redactSecretsInString(scrubbed) : scrubbed;
       return vectorPolicy(secretClean);
@@ -748,9 +759,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // Name-only exceptions must not discard the original media path/hints.
         let clean = redactedItem === REDACTED_VALUE ? redactedItem : (skipName ? mediaValue(redactedItem) : undefined)
           ?? s1MediaPrefixReplacement(redactedItem)
-          ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
+          ?? ownLimit(() => scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64));
         // A shortened mapped URL still needs the conservative query policy.
-        if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
+        if (unattestedCopy && clean !== REDACTED_VALUE) clean = ownLimit(() => scrubAttribute(clean, secrets, true));
         if (!tc.piiRedaction && (tc.secretRedaction ?? true) && clean !== REDACTED_VALUE) clean = redactSecretsInString(clean);
         return vectorPolicy(clean);
       }
@@ -829,7 +840,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const messages = key === "gen_ai.input.messages" || key === "gen_ai.output.messages";
       const requestMetadata = key === "gen_ai.request.parameters" || key === "gen_ai.tool.definitions";
       if (requestMetadata && !invocation && (hideInput || hideOutput || tc.hideInputImages)) {
-        item = redactRequestMetadata(item, key);
+        item = ownLimit(() => redactRequestMetadata(item, key));
       }
       if (!messages && !requestMetadata && ((inputAlias && (hideInput || tc.hideInputImages)) || (outputAlias && hideOutput)
         || (outputAlias && spanType === "rag_embedding" && tc.hideEmbeddingVectors))) {
@@ -882,7 +893,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           continue;
         }
         const textPolicy = (text: string) => maskAttributes({ config: tc, attributes: { "output.value": text } })["output.value"];
-        let sanitized = JSON.stringify(scrubProviderResponse(payload, secrets, binding.format, textPolicy, incomplete));
+        let sanitized = ownLimit(() => JSON.stringify(scrubProviderResponse(payload, secrets, binding.format, textPolicy, incomplete)));
         // Preserve S1's opaque-JSON vector rule without re-entering generic token-name masking.
         if (tc.hideEmbeddingVectors && /"(?:embedding|embeddings|vector|vectors)\\*"\s*:/i.test(sanitized)) sanitized = REDACTED_VALUE;
         const masked = maskAttributes({ config: tc, attributes: { [name]: sanitized } })[name];
@@ -919,7 +930,16 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // content that may survive; a known-loss blanket replaces their output.
   // Credential DISCOVERY runs on every surface, withheld content included.
   // This callback charges real nested descriptor reads.
-  const discoveryEntries = (value: unknown, budget: InspectionBudget): [string, any][] => {
+  const discoveryEntries = (value: unknown, budget: InspectionBudget, parsed = false): [string, any][] => {
+    if (parsed) {
+      // Plain data from JSON.parse has no accessor to guard against. Its text is debited as before; its nodes are
+      // bounded by discovery's own budget, not by the ledger for host objects.
+      const pairs = Object.entries(value as object);
+      let characters = 0;
+      for (const [key, item] of pairs) characters += key.length + (typeof item === "string" ? item.length : 0);
+      requireInspection(budget, characters, 0);
+      return pairs;
+    }
     // A nested proxy VALUE keeps the non-executing type-token policy: it is
     // exported only as its type and never read. Attribute MAPS are enumerated
     // by entries() directly and still refuse proxies without running a trap.
@@ -950,7 +970,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // nested maps discovery materializes go through the budgeted adapter.
           requireInspection(budget);
           const [key, item] = reserved, root = {};
-          const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, budget);
+          const read = (node: object, parsed?: boolean): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, budget, parsed);
           for (const secret of discoverSecrets([key === undefined ? item : root], read)) registerSecret(secret);
           continue;
         }
@@ -958,7 +978,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // Discovery's internal probes share the export ledger; admission keeps
         // its established once-per-source accounting for complete authored text.
         const inspect = inspectText ? (characters: number) => requireInspection(budget, characters, 0) : undefined;
-        for (const secret of discoverSecrets([value], item => discoveryEntries(item, budget), inspect)) registerSecret(secret);
+        for (const secret of discoverSecrets([value], (item, parsed) => discoveryEntries(item, budget, parsed), inspect)) registerSecret(secret);
       } catch { incomplete = true; }
     }
     // One structurally refused source cannot skip later independent surfaces.
