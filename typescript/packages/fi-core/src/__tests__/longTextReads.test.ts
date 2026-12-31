@@ -75,7 +75,7 @@ describe("a text that was read before gives what a read of its own gives", () =>
     for (const text of texts) for (const secrets of lists) {
       const left = always(text, secrets, 0, 16384, 4194304, true, false), nodes = 16384 - left.nodes, characters = 4194304 - left.text;
       for (const value of [text, [text], `say ${JSON.stringify({ q: text })} now`]) {
-        for (const [depth, framed, incomplete] of [[0, true, false], [31, true, false], [0, false, false], [0, true, true], [20, true, false], [32, true, false], [33, true, false], [2, true, false]] as const)
+        for (const [depth, framed, incomplete] of [[0, true, false], [28, true, false], [31, true, false], [0, false, false], [0, true, true], [20, true, false], [32, true, false], [33, true, false], [2, true, false]] as const)
           expect(once(value, secrets, depth, 16384, 4194304, framed, incomplete)).toEqual(always(value, secrets, depth, 16384, 4194304, framed, incomplete));
         for (const [n, c] of [[0, 0], [-1, 0], [0, -1], [1, 0], [-nodes, 9]])
           expect(once(value, secrets, 0, nodes + n, characters + c, true, false)).toEqual(always(value, secrets, 0, nodes + n, characters + c, true, false));
