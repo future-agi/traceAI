@@ -5,26 +5,15 @@ from contextlib import contextmanager
 from inspect import isawaitable
 from typing import Any, Callable, Iterator, Optional
 
-import opentelemetry.context as context_api
 from opentelemetry import trace
 from wrapt import ObjectProxy
 
+from traceai_portkey._recorded import recorded_request
 from traceai_portkey._request_attributes_extractor import get_attribute
 from traceai_portkey._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
-
-
-@contextmanager
-def _suppress_nested() -> Iterator[None]:
-    token = context_api.attach(
-        context_api.set_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, True)
-    )
-    try:
-        yield
-    finally:
-        context_api.detach(token)
 
 
 class _Accumulator:
@@ -96,7 +85,7 @@ class _Stream(ObjectProxy):
 
     @contextmanager
     def _context(self) -> Iterator[None]:
-        with self._self_span.use_span(), _suppress_nested():
+        with self._self_span.use_span(), recorded_request():
             yield
 
     def _finish(
