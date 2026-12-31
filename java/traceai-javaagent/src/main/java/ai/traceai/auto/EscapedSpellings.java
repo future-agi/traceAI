@@ -268,7 +268,7 @@ final class EscapedSpellings {
         return edits;
     }
     /** Whether a run of the sorted, disjoint runs overlaps [start, end). */
-    private static boolean overlaps(List<int[]> runs, int start, int end) {
+    static boolean overlaps(List<int[]> runs, int start, int end) {
         int low = 0, high = runs.size();
         while (low < high) { int mid = (low + high) >>> 1; if (runs.get(mid)[1] <= start) low = mid + 1; else high = mid; }
         return low < runs.size() && runs.get(low)[0] < end;

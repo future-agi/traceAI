@@ -86,6 +86,14 @@ class ExportedTextTest {
         {"go to https://x.example.com/cb#id_token=kestrel7713 now", "go to https://x.example.com/cb#id_token=<redacted> now"},
         {"https://x.example.com/password=kestrel7713/b", "https://x.example.com/password=<redacted>/b"},
         {"https://x.example.com/?next=https://y.example.com/?sig=kestrel7713&page=2", "https://x.example.com/?next=https://y.example.com/?sig=<redacted>&page=2"},
+        // the user information of an address inside another address
+        {"{\"content\":\"/token=;https://bob:kestrel77@x.example.com/\"}", "{\"content\":\"/token=<redacted>//<redacted>@x.example.com/\"}"},
+        {"/r/https://bob:kestrel77@x.example.com/a", "/r/https://<redacted>@x.example.com/a"},
+        {"https://x.example.com/cb#token=https://bob:a&kestrel77@y.example.com/ ok", "https://x.example.com/cb#token=<redacted> ok"},
+        {"https://x.example.com/?a=b?token=https://bob:a&kestrel77@y.example.com/ ok", "https://x.example.com/?a=b?token=<redacted> ok"},
+        {"pic data:image/png;base64,iVBORw0KGgo=https://bob:kestrel77@x.example.com/?token=kestrel7713 ok", "pic <omitted: data URI> ok"},
+        {"/r?https://token=ab:kestrel77@x.example.com/", "/r?https://<redacted>"},
+        {"see https://x.example.com/a;https://bob:kestrel77@y.example.com/ now", "see https://x.example.com/a;https://<redacted>@y.example.com/ now"},
         // a credential that begins in an address and runs on past its end is replaced whole
         {"https://x.example.com/cb#token=Bearer q8W2e4R6t1Y3u5I7 done", "https://x.example.com/cb#token=<redacted> done"},
         {"https://x.example.com/token=Bearer q8W2e4R6t1Y3u5I7 done", "https://x.example.com/token=<redacted> done"},

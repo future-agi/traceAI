@@ -641,14 +641,54 @@ final class PrivacyCatalog {
         private List<int[]> spans;
         /** {@code read} gives the spans {start, end}, sorted and disjoint. */
         Held(java.util.function.Supplier<List<int[]>> read) { this.read = read; }
-        /** The end of the span that runs across {@code at} (it holds the characters on both sides), or -1. */
-        int across(int at) {
+        /** The span that runs across {@code at} (it holds the characters on both sides), or null. */
+        int[] span(int at) {
             if (spans == null) spans = read.get();
             int low = 0, high = spans.size();
             while (low < high) { int mid = (low + high) >>> 1; if (spans.get(mid)[1] <= at) low = mid + 1; else high = mid; }
-            return low < spans.size() && spans.get(low)[0] < at ? spans.get(low)[1] : -1;
+            return low < spans.size() && spans.get(low)[0] < at ? spans.get(low) : null;
         }
-        boolean cutBy(int start, int end) { return across(start) >= 0 || across(end) >= 0; }
+        boolean cutBy(int start, int end) { return span(start) != null || span(end) != null; }
+    }
+    /** The user information of every http or https address in {@code text}, also of an address inside another one, as sorted, disjoint
+     *  placeholder edits; a held span that one of them would cut is replaced with it, and so is a query value that overlaps it. It is
+     *  written before the pairs of an address are read, because the value of such a pair can hold the scheme of the address inside it. */
+    List<EscapedSpellings.Edit> logins(String text, Held held) {
+        List<int[]> logins = new ArrayList<>();
+        for (int mark = text.indexOf("://"), next; mark >= 0; mark = text.indexOf("://", next)) {
+            int start = mark + 3, end = start;
+            boolean colon = false;
+            for (; end < text.length() && "/@?#".indexOf(text.charAt(end)) < 0; end++) {
+                int marker = markerEnd(text, end);
+                if (marker > end) { end = marker - 1; continue; }
+                if (!uriChar(text.charAt(end))) break;
+                colon |= text.charAt(end) == ':';
+            }
+            next = end;
+            boolean http = mark >= 4 && httpPrefix(text, mark - 4) || mark >= 5 && httpPrefix(text, mark - 5);
+            if (http && colon && end < text.length() && text.charAt(end) == '@') logins.add(new int[] {start, end});
+        }
+        if (logins.isEmpty()) return List.of();
+        // A data URI is omitted whole, with any address its text holds.
+        List<int[]> data = new ArrayList<>();
+        for (int start = nextDataStart(text, 0), end; start >= 0; start = nextDataStart(text, end)) {
+            end = dataMatchEnd(text, start);
+            if (dataUri(text.substring(start, end)) != null) data.add(new int[] {start, end});
+        }
+        logins.removeIf(login -> EscapedSpellings.overlaps(data, login[0], login[1]));
+        List<int[]> runs = new ArrayList<>(logins);
+        urlTokens(text, (first, last, tokenEnd) -> {
+            if (EscapedSpellings.overlaps(logins, first, last)) urlEdits(text.substring(first, tokenEnd), false, (from, to, written) -> {
+                if (EscapedSpellings.overlaps(logins, first + from, first + to)) runs.add(new int[] {first + from, first + to});
+            });
+        });
+        List<EscapedSpellings.Edit> edits = new ArrayList<>();
+        for (int[] run : runs) {
+            int[] before = held.span(run[0]), after = held.span(run[1]);
+            edits.add(new EscapedSpellings.Edit(before == null ? run[0] : before[0], after == null ? run[1] : after[1], replacement));
+        }
+        edits.sort(Comparator.comparingInt(EscapedSpellings.Edit::start));
+        return EscapedSpellings.merge(edits);
     }
     /** Every match of the value shapes of the export in {@code text}, each shape read on the text as it is. */
     List<int[]> shapeMatches(String text) {
