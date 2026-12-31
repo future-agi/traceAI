@@ -105,6 +105,10 @@ def test_get_image_inputs_respects_hide_input_images_and_max_length():
     imgs = json.loads(capped[SpanAttributes.INPUT_IMAGES])
     assert imgs == [REDACTED_VALUE, small_b64]
 
+    # Without a limit no image data is recorded, with the marker that the core writes.
+    without = dict(_get_image_inputs([raw_b64], config=TraceConfig(base64_image_max_length=0)))
+    assert json.loads(without[SpanAttributes.INPUT_IMAGES]) == ["[image-redacted]"]
+
 
 def test_content_attributes_respects_hide_input_images_and_max_length():
     from traceai_anthropic._wrappers import _content_attributes

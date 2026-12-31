@@ -910,7 +910,8 @@ def _get_image_inputs(
                 and not img.startswith(("fi-attachment:", "http://", "https://", "gs://"))
                 and len(img) > max_len
             ):
-                filtered.append(REDACTED_VALUE)
+                # The markers of the core: one when no image data is recorded, one for a limit.
+                filtered.append(REDACTED_VALUE if max_len else "[image-redacted]")
             else:
                 filtered.append(img)
         input_images = filtered
@@ -919,7 +920,7 @@ def _get_image_inputs(
 
 def _get_eval_input(input: Any) -> Iterator[Tuple[str, Any]]:
     if input is not None:
-        yield SpanAttributes.INPUT_VALUE, safe_json_dumps(input)
+        yield SpanAttributes.INPUT_VALUE, input
 
 
 def _get_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
@@ -928,7 +929,12 @@ def _get_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
 
 
 def _get_async_outputs(response: "BaseModel") -> Iterator[Tuple[str, Any]]:
-    yield OUTPUT_VALUE, _serialize_response(response)
+    """The text of the answer, or the whole answer when it has no text."""
+    content = getattr(response, "content", None)
+    blocks = content if isinstance(content, list) else []
+    texts = [block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None) for block in blocks]
+    text = "".join(text for text in texts if isinstance(text, str))
+    yield OUTPUT_VALUE, text or _serialize_response(response)
     yield OUTPUT_MIME_TYPE, JSON
 
 

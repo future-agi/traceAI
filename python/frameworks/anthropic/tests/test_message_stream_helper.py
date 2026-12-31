@@ -285,7 +285,7 @@ def test_every_form_of_messages_is_sent_and_recorded(traced, name, asynchronous,
     call(name, asynchronous, messages=forms[form])
     assert [json.loads(request.content)["messages"] for request in SENT] == [[message]]
     attributes = only_span(exporter).attributes
-    assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == "synthetic prompt"
+    assert attributes[SpanAttributes.INPUT_VALUE] == "synthetic prompt"
     assert attributes[f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.0.message.content"] == "synthetic prompt"
 
 
