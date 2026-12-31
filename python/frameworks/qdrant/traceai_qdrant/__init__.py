@@ -12,6 +12,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from wrapt import wrap_function_wrapper
 
+from traceai_qdrant._context import resolve_config
 from traceai_qdrant.version import __version__
 from traceai_qdrant.package import _instruments
 from traceai_qdrant._wrappers import (
@@ -47,6 +48,7 @@ class QdrantInstrumentor(BaseInstrumentor):
         if not (tracer_provider := kwargs.get("tracer_provider")):
             tracer_provider = trace_api.get_tracer_provider()
         tracer = trace_api.get_tracer(__name__, __version__, tracer_provider)
+        config = resolve_config(kwargs.get("config"), tracer_provider)
         self._original_methods = {}
 
         try:
@@ -75,7 +77,7 @@ class QdrantInstrumentor(BaseInstrumentor):
                     continue
                 self._original_methods[(client_class, name)] = original
                 query_kwargs = {"method_name": name} if issubclass(wrapper_type, QueryPointsWrapper) else {}
-                wrapper = wrapper_type(tracer=tracer, **query_kwargs)
+                wrapper = wrapper_type(tracer=tracer, config=config, **query_kwargs)
                 callback = wrapper.async_call if inspect.iscoroutinefunction(original) else wrapper
                 wrap_function_wrapper(_MODULE, f"{class_name}.{name}", callback)
         logger.debug("Qdrant instrumentation enabled")

@@ -62,7 +62,8 @@ class PgVectorInstrumentor(BaseInstrumentor):
             raise RuntimeError("Install psycopg2-binary or psycopg[binary] first.")
 
         self._provider = DriverTracerProvider(
-            kwargs.get("tracer_provider") or trace.get_tracer_provider()
+            kwargs.get("tracer_provider") or trace.get_tracer_provider(),
+            kwargs.get("config"),
         )
         self._drivers = []
         self._connections = []

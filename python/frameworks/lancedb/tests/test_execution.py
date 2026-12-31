@@ -48,6 +48,7 @@ def test_one_span_per_materialization(table, telemetry, method):
     assert len(result) == 2
     spans = search_spans(telemetry[0])
     assert len(spans) == 1
+    assert spans[0].attributes["gen_ai.span.kind"] == "VECTOR_DB"
     assert spans[0].attributes["db.namespace"] == "documents"
     assert spans[0].attributes["db.vector.results.count"] == 2
     assert spans[0].attributes["db.vector.search.output_format"] == method

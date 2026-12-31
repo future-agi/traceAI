@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.utils import suppress_instrumentation
@@ -51,7 +52,11 @@ class BaseWrapper:
         return None
 
     def _attributes(self, instance: Any, args: tuple, kwargs: dict) -> dict:
-        attributes = {"db.system": "redis", "db.operation.name": self.operation}
+        attributes = {
+            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+            "db.system": "redis",
+            "db.operation.name": self.operation,
+        }
         index_name = self._index_name(instance)
         if index_name is not None:
             attributes["db.namespace"] = index_name
