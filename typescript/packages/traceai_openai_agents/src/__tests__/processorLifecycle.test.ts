@@ -117,6 +117,209 @@ describe("processor semantics and lifecycle", () => {
     expect(span.parentSpanId).toBe(root.spanContext().spanId);
   });
 
+  describe("when a run rejects and the SDK reports no trace end", () => {
+    const turn = () => new Promise(resolve => setImmediate(resolve));
+    const agentSpan = (id: string, error?: string): CallbackSpan => ({
+      traceId: ROOT.traceId, spanId: id, startedAt: START, endedAt: END,
+      spanData: { type: "agent", name: id }, error: error ? { message: error } : null,
+    });
+    const run = (id: string, error?: string) => {
+      const span = agentSpan(id, error);
+      fixture.processor.onSpanStart(span);
+      fixture.processor.onSpanEnd(span);
+    };
+
+    it("ends the root span with the run's error", async () => {
+      agents.setTracingDisabled(false);
+      fixture.instrumentation.manuallyInstrument(agents);
+      const failure = new Error("model failed");
+      await expect(agents.withTrace("failing workflow", async root => {
+        const span = agents.createAgentSpan({ data: { name: "assistant" } }, root);
+        span.start();
+        span.setError({ message: failure.message });
+        span.end();
+        throw failure;
+      })).rejects.toBe(failure);
+      fixture.instrumentation.disable();
+      const [child, root] = fixture.exporter.getFinishedSpans();
+      expect(root.name).toBe("failing workflow");
+      expect(root.status).toEqual({ code: 2, message: "model failed" });
+      expect(child.parentSpanId).toBe(root.spanContext().spanId);
+      agents.setTraceProcessors([]);
+    });
+
+    it("keeps one root with the full duration and the last output when a workflow retries after a wait", async () => {
+      agents.setTracingDisabled(false);
+      fixture.instrumentation.manuallyInstrument(agents);
+      const attempt = (root: AgentsSDK.Trace, error?: string) => {
+        const span = agents.createAgentSpan({ data: { name: error ? "first" : "second" } }, root);
+        span.start();
+        const response = agents.createResponseSpan({}, span);
+        response.start();
+        if (error) response.setError({ message: error });
+        else Object.assign(response.spanData, { _response: { output: [{ type: "message", content: [{ type: "output_text", text: "final answer" }] }] } });
+        response.end();
+        if (error) span.setError({ message: error });
+        span.end();
+      };
+      await agents.withTrace("retry workflow", async root => {
+        attempt(root, "rate limited");
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(fixture.exporter.getFinishedSpans().map(s => s.name)).not.toContain("retry workflow");
+        attempt(root);
+      });
+      const spans = fixture.exporter.getFinishedSpans();
+      const roots = spans.filter(s => s.name === "retry workflow");
+      expect(roots).toHaveLength(1);
+      expect(spans[spans.length - 1]).toBe(roots[0]);
+      expect(roots[0].duration[0] * 1000 + roots[0].duration[1] / 1e6).toBeGreaterThanOrEqual(55);
+      expect(roots[0].attributes["output.value"]).toBe("final answer");
+      // The workflow recovered. The step that failed keeps its error.
+      expect(roots[0].status.code).toBe(1);
+      expect(spans.filter(s => s.name === "first").map(s => s.status)).toEqual([{ code: 2, message: "rate limited" }]);
+      agents.setTraceProcessors([]);
+    });
+
+    it.each([
+      ["a success after the error", ["first failed", undefined], { code: 1 }],
+      ["an error after the success", [undefined, "last failed"], { code: 2, message: "last failed" }],
+      ["another error after a recovery", ["first failed", undefined, "last failed"], { code: 2, message: "last failed" }],
+      ["two errors", ["first failed", "last failed"], { code: 2, message: "first failed" }],
+    ])("gives the root the outcome of %s when the trace ends", (_name, outcomes, status) => {
+      fixture.processor.onTraceStart(ROOT);
+      outcomes.forEach((error, index) => run(`run ${index}`, error));
+      fixture.processor.onTraceEnd(ROOT);
+      expect(fixture.exporter.getFinishedSpans().find(s => s.name === ROOT.name)?.status).toEqual(status);
+    });
+
+    it("keeps the error on the root when the trace does not end, also after another run succeeded", () => {
+      fixture.processor.onTraceStart(ROOT);
+      const other = agentSpan("other");
+      fixture.processor.onSpanStart(other);
+      run("first", "first failed");
+      fixture.processor.onSpanEnd(other);
+      fixture.instrumentation.disable();
+      const root = fixture.exporter.getFinishedSpans().find(s => s.name === ROOT.name);
+      expect(root?.status.code).toBe(2);
+    });
+
+    describe("and the application neither goes on nor shuts down", () => {
+      const minutes = (n: number) => jest.advanceTimersByTime(n * 60_000);
+      const step = (root: AgentsSDK.Trace, name: string, error?: string) => {
+        const span = agents.createAgentSpan({ data: { name } }, root);
+        span.start();
+        const response = agents.createResponseSpan({}, span);
+        response.start();
+        if (!error) Object.assign(response.spanData, { _response: { output: [{ type: "message", content: [{ type: "output_text", text: `answer of ${name}` }] }] } });
+        response.end();
+        if (error) span.setError({ message: error });
+        span.end();
+      };
+      const named = (name: string) => fixture.exporter.getFinishedSpans().filter(s => s.name === name);
+      const seconds = (span: { duration: [number, number] }) => span.duration[0] + span.duration[1] / 1e9;
+      const reject = () => { throw new Error("left the workflow"); };
+      beforeEach(() => {
+        jest.useFakeTimers();
+        agents.setTracingDisabled(false);
+        fixture.instrumentation.manuallyInstrument(agents);
+      });
+      afterEach(() => { jest.useRealTimers(); agents.setTraceProcessors([]); });
+
+      it("never ends the root while the workflow still runs, however long it waits", async () => {
+        await agents.withTrace("approval", async root => {
+          step(root, "first", "rate limited");
+          minutes(24 * 60);
+          expect(named("approval")).toHaveLength(0);
+          step(root, "second");
+        });
+        const [root] = named("approval");
+        expect(named("approval")).toHaveLength(1);
+        expect(root.status.code).toBe(1);
+        expect(root.attributes["output.value"]).toBe("answer of second");
+      });
+
+      it("ends the root after the workflow function has ended, with the time and the error of its last step", async () => {
+        await expect(agents.withTrace("failing", async root => { step(root, "first", "model failed"); reject(); })).rejects.toThrow("left");
+        minutes(4);
+        expect(named("failing")).toHaveLength(0);
+        minutes(2);
+        const [root] = named("failing");
+        expect(root.status).toEqual({ code: 2, message: "model failed" });
+        expect(seconds(root)).toBeLessThan(60);
+      });
+
+      it.each([
+        ["after a run that worked", (root: AgentsSDK.Trace) => step(root, "first")],
+        ["before any run", () => undefined],
+      ])("reports an error of the workflow's own code %s", async (_name, work) => {
+        await expect(agents.withTrace("own error", async root => { work(root); reject(); })).rejects.toThrow("left");
+        minutes(6);
+        const expected = { code: 2, message: "The workflow ended with an error" };
+        expect(named("own error").map(s => s.status)).toEqual([expected]);
+        await expect(agents.withTrace("then disabled", async root => { work(root); reject(); })).rejects.toThrow("left");
+        fixture.instrumentation.disable();
+        expect(named("then disabled").map(s => s.status)).toEqual([expected]);
+      });
+
+      it("waits for a run that goes on beside the one that failed", async () => {
+        let other: AgentsSDK.Span<any> | undefined;
+        await expect(agents.withTrace("parallel", async root => {
+          other = agents.createAgentSpan({ data: { name: "slow" } }, root);
+          other.start();
+          step(root, "fast", "fast failed");
+          reject();
+        })).rejects.toThrow("left");
+        minutes(30);
+        expect(named("parallel")).toHaveLength(0);
+        other?.end();
+        minutes(6);
+        expect(named("parallel").map(s => s.status)).toEqual([{ code: 2, message: "fast failed" }]);
+      });
+
+      it("loses nothing when the same trace is used again after its root ended", async () => {
+        const again = agents.getGlobalTraceProvider().createTrace({ name: "again" });
+        await expect(agents.withTrace(again, async root => { step(root, "first", "first failed"); reject(); })).rejects.toThrow("left");
+        minutes(6);
+        await agents.withTrace(again, async root => { step(root, "second"); });
+        const [first, second] = named("again");
+        expect(named("again")).toHaveLength(2);
+        expect(second.parentSpanId).toBe(first.spanContext().spanId);
+        expect(second.status.code).toBe(1);
+        expect(second.attributes["output.value"]).toBe("answer of second");
+        expect(named("second")[0].parentSpanId).toBe(second.spanContext().spanId);
+      });
+
+      it("keeps a limited number of open roots, oldest first and with one warning, when the SDK does not say whether the workflow runs", () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          for (let i = 0; i < 1003; i += 1) {
+            const started = { ...ROOT, traceId: `trace ${i}`, name: `open ${i}` };
+            fixture.processor.onTraceStart(started);
+            const span = { ...agentSpan(`span ${i}`, "failed"), traceId: started.traceId };
+            fixture.processor.onSpanStart(span);
+            fixture.processor.onSpanEnd(span);
+          }
+          minutes(24 * 60);
+          expect(fixture.exporter.getFinishedSpans().map(s => s.name).filter(name => name.startsWith("open"))).toEqual(["open 0", "open 1", "open 2"]);
+          expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+          warn.mockRestore();
+        }
+      });
+    });
+
+    it("ends the root span with the run's error when disabled right away", async () => {
+      fixture.processor.onTraceStart(ROOT);
+      run("first", "first failed");
+      await turn();
+      expect(fixture.exporter.getFinishedSpans()).toHaveLength(1);
+      fixture.instrumentation.disable();
+      const spans = fixture.exporter.getFinishedSpans();
+      expect(spans).toHaveLength(2);
+      expect(spans[1].status).toEqual({ code: 2, message: "first failed" });
+    });
+  });
+
   it("falls back safely for invalid timestamps", () => {
     const before = Date.now();
     const child = { traceId: ROOT.traceId, spanId: "bad-time", startedAt: "not-a-date", endedAt: "invalid", spanData: { type: "agent" } };
