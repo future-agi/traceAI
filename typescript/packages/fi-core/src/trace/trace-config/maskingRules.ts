@@ -2,7 +2,7 @@ import { Attributes, AttributeValue } from "@opentelemetry/api";
 import { REDACTED_VALUE } from "./constants";
 import { SemanticConventions, SemanticAttributePrefixes, RetrievalAttributePostfixes } from "@traceai/fi-semantic-conventions";
 import { MaskingRule, MaskingRuleArgs, TraceConfig } from "./types";
-import { keyCarriesFreeText, mapStrings, redactPersonalInValue, redactPiiInString, redactPiiInValue, redactSecretsInString, redactSecretsInValue } from "./piiRedaction";
+import { KEY_MARK, keyCarriesFreeText, mapStrings, redactPersonalInValue, redactPiiInString, redactPiiInValue, redactSecretsInString, redactSecretsInValue } from "./piiRedaction";
 import { isErrorDetailAttribute } from "./errorDetails";
 import { redactMessages } from "./messageRedaction";
 import { capBase64Images } from "./imageCap";
@@ -296,7 +296,7 @@ export function redactValue(
 function catalogFirst(text: string): string {
   const keysOnly = redactSecretsInString(text);
   if (keysOnly === text) return text;
-  const same = (clean: string) => clean.replace(/(?:Bearer )?<API_KEY>|"?<redacted>"?/g, "<redacted>");
+  const same = (clean: string) => clean.replace(KEY_MARK, "<redacted>");
   try {
     const clean = scrubAttribute(text, getRegisteredSecrets());
     return same(redactSecretsInString(clean)) === same(keysOnly) ? text : clean;

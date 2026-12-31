@@ -19,6 +19,8 @@ const ASCII_DIGIT_QUICK_CHECK = /[0-9]/;
 const DECIMAL = String.raw`\p{Nd}`;
 const DECIMAL_QUICK_CHECK = new RegExp(DECIMAL, "u");
 const SECRET_REPLACEMENTS = new Set(["<API_KEY>", "Bearer <API_KEY>", "<PRIVATE_KEY>", "<JWT>"]);
+/** What the key patterns and the credential catalog write where a key stood. */
+export const KEY_MARK = /(?:Bearer )?<API_KEY>|"?<redacted>"?/g;
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
