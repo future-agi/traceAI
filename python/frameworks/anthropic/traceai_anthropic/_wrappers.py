@@ -1,13 +1,14 @@
-import dataclasses
 import logging
 import math
 import sys
 from abc import ABC
 from collections.abc import Iterable
-from contextlib import contextmanager
-from datetime import date, datetime
+from contextlib import contextmanager, suppress
+from datetime import date, time, timedelta
+from decimal import Decimal
 from enum import Enum
 from itertools import chain
+from pathlib import PurePath
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -43,6 +44,7 @@ from fi_instrumentation.fi_types import (
 )
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
+from pydantic import BaseModel
 from traceai_anthropic._native import _NativeTracing
 from traceai_anthropic._response import _RawResponse
 from traceai_anthropic._stream import _MessagesStream, _Stream
@@ -52,7 +54,6 @@ from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     from anthropic.types import Usage
-    from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -610,31 +611,113 @@ def _readable_messages(messages: Any) -> Any:
     """The messages as mappings. The SDK also accepts model objects, its own and the application's."""
     if not isinstance(messages, (list, tuple)):
         return None
-    if all(isinstance(message, Mapping) for message in messages):
+    if all(_is_a(message, Mapping) for message in messages):
         return messages
-    readable = [message if isinstance(message, Mapping) else _to_jsonable(message) for message in messages]
+    readable = [message if _is_a(message, Mapping) else _message_fields(message) for message in messages]
     return [message if isinstance(message, Mapping) else {} for message in readable]
+
+
+def _is_a(obj: Any, *kinds: type) -> bool:
+    """``isinstance()`` that does not ask the object for its ``__class__``: a lazy object loads itself for that."""
+    return issubclass(type(obj), kinds)
+
+
+def _message_fields(message: Any) -> Any:
+    """A message that is an object. Of a pydantic model of the application, the two fields that every message has."""
+    if not _is_a(message, BaseModel) or _package(type(message)) == "anthropic":
+        return _to_jsonable(message)
+    held = vars(message)
+    fields = {name: _to_jsonable(held[name], _inside=True) for name in ("role", "content") if name in held}
+    if _is_a(held.get("content"), list, tuple):
+        # As in a message that is a dict, a block of the application is asked for its type and text only.
+        fields["content"] = [
+            block if _is_a(block, BaseModel) else _to_jsonable(block, _inside=True) for block in held["content"]
+        ]
+    return fields
 
 
 _MAX_JSON_DEPTH = 32
 
 
-def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) -> Any:
-    """Recursively convert SDK models and dataclasses into plain JSON-serializable values."""
-    if obj is None or isinstance(obj, (bool, int, str)):
+_VALUE_TYPES = (date, time, timedelta, Decimal, Enum, PurePath, UUID)
+_STANDARD_LIBRARY = frozenset({"builtins", "collections", "datetime", "decimal", "enum", "pathlib", "uuid"})
+_LIBRARIES = frozenset({"pydantic", "pydantic_core", "anthropic"})
+
+
+def _package(kind: type) -> str:
+    """The package a class comes from. ``anthropic_tools`` is not the SDK, it can be a module of the application."""
+    return str(kind.__module__).partition(".")[0]
+
+
+def _text(obj: Any, inside: bool = False) -> str:
+    """The text an object has for itself. ``inside`` a model Python writes an object with ``repr()``."""
+    try:
+        return repr(obj) if inside else str(obj)
+    except Exception:  # noqa: BLE001 - an object without a text must not cost the other values
+        return f"<{type(obj).__name__}>"
+
+
+def _is_written_by_its_class(value: Any) -> bool:
+    """Whether a text, a number or a container is of a class with its own text, such as the URL of a database."""
+    owner = next((cls for cls in type(value).__mro__ if "__repr__" in vars(cls)), object)
+    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
+    return str(module).partition(".")[0] not in _STANDARD_LIBRARY | _LIBRARIES
+
+
+def _key_name(key: Any) -> str:
+    """The name of a key that JSON cannot hold: one plain value as its text, any other key as its type.
+
+    The values in a tuple or an object have no names, so nothing says whether they can be recorded.
+    """
+    kind = type(key)
+    if _is_a(key, Enum) and type(key._name_) is str:
+        return f"{kind.__name__}.{key._name_}"
+    return _text(key) if _is_a(key, bytes, *_VALUE_TYPES) else f"<{kind.__name__}>"
+
+
+def _unused(name: Any, entries: Dict[Any, Any], numbers: Dict[Any, int]) -> Any:
+    """``name``, with a number when it is in ``entries``: two keys can have the same name, and both entries stay."""
+    free = name
+    while free in entries:
+        numbers[name] = numbers.get(name, 1) + 1
+        free = f"{name} {numbers[name]}"
+    return free
+
+
+def _model_fields(model: BaseModel) -> Dict[str, Any]:
+    """The fields that a model of the SDK holds, without those that it leaves out of its JSON."""
+    held = vars(model)
+    fields = {
+        name: held[name]
+        for name, field in type(model).model_fields.items()
+        if name in held and field.exclude is not True
+    }
+    return {**fields, **(model.model_extra or {})}
+
+
+def _to_jsonable(
+    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None, _inside: bool = False
+) -> Any:
+    """Convert dicts, lists, and the SDK's own models and tools into plain JSON-serializable values.
+
+    An object of the application, also a pydantic model, is recorded with its text and never opened.
+    """
+    if (
+        _inside
+        and _is_a(obj, int, float, str, dict, list, tuple, *_VALUE_TYPES)
+        and _is_written_by_its_class(obj)
+    ):
+        return _text(obj, True)
+    if obj is None or _is_a(obj, int, str):
         return obj
-    if isinstance(obj, (bytes, bytearray, memoryview)):
+    if _is_a(obj, bytes, bytearray, memoryview):
         return f"<bytes len={len(obj)}>"
-    if isinstance(obj, float):
+    if _is_a(obj, float):
         return obj if math.isfinite(obj) else None
-    if isinstance(obj, Enum):
-        return _to_jsonable(obj.value, _depth + 1, _seen)
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, UUID):
-        return str(obj)
+    if _is_a(obj, *_VALUE_TYPES):
+        return _text(obj)
     if _depth >= _MAX_JSON_DEPTH:
-        return str(obj)
+        return _text(obj, _inside)
     if _seen is None:
         _seen = set()
     obj_id = id(obj)
@@ -642,28 +725,30 @@ def _to_jsonable(obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None) ->
         return "<circular>"
     _seen.add(obj_id)
     try:
-        if isinstance(obj, Mapping):
-            return {
-                str(k): _to_jsonable(v, _depth + 1, _seen)
-                for k, v in obj.items()
-            }
-        if isinstance(obj, (list, tuple, set, frozenset)):
-            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
-        for method_name in ("model_dump", "to_dict", "dict"):
-            dumper = getattr(obj, method_name, None)
-            if callable(dumper) and type(obj).__module__ != "unittest.mock":
-                try:
-                    dumped = dumper()
-                except Exception:
-                    continue
-                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
-                    return _to_jsonable(dumped, _depth + 1, _seen)
-        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            return {
-                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
-                for f in dataclasses.fields(obj)
-            }
-        return str(obj)
+        if _is_a(obj, BaseModel):
+            if _package(type(obj)) == "anthropic":
+                obj, _inside = _model_fields(obj), True
+        elif any(_package(cls) == "anthropic" for cls in type(obj).__mro__) and hasattr(obj, "to_dict"):
+            # A tool of the SDK, also with a function of the application: the definition that is sent.
+            with suppress(Exception):
+                obj = obj.to_dict()
+        if _is_a(obj, dict):
+            entries: Dict[Any, Any] = {}
+            numbers: Dict[Any, int] = {}
+            for k, v in list(obj.items()):
+                if _inside and _is_a(k, str, int, float, *_VALUE_TYPES) and _is_written_by_its_class(k):
+                    key = _text(k, True)
+                else:
+                    is_json = k is None or _is_a(k, str, int, float)
+                    key = _unused(k if is_json else _key_name(k), entries, numbers)
+                entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
+            return entries
+        if _is_a(obj, list, tuple):
+            return [_to_jsonable(item, _depth + 1, _seen, _inside) for item in obj]
+        # The types of pydantic fields, such as a URL or a secret, write their value with str().
+        return _text(obj, _inside and _package(type(obj)) not in _LIBRARIES)
+    except Exception:  # noqa: BLE001 - for example a dict that another thread changes
+        return f"<{type(obj).__name__}>"
     finally:
         _seen.discard(obj_id)
 
