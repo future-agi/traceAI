@@ -30,9 +30,11 @@ fi-instrumentation-otel = ">=1.1.0"
 pgvector = ">=0.2.0"
 psycopg2-binary = ">=2.9.0"
 wrapt = ">=1.0.0"
-opentelemetry-instrumentation-psycopg2 = ">=0.50b0,<1"
-opentelemetry-instrumentation-psycopg = ">=0.50b0,<1"
-psycopg = { version = ">=3.1.0", extras = ["binary"], optional = true }
+# The same upper limit as opentelemetry-instrumentation in fi-instrumentation-otel. Without it, pip
+# takes a newer release here first and then an old fi-instrumentation-otel that fits it.
+opentelemetry-instrumentation-psycopg2 = ">=0.50b0,<0.67"
+opentelemetry-instrumentation-psycopg = ">=0.50b0,<0.67"
+psycopg ={ version = ">=3.1.0", extras = ["binary"], optional = true }
 
 [tool.poetry.extras]
 psycopg = ["psycopg"]
