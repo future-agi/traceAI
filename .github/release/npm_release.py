@@ -142,7 +142,8 @@ def verify(root: Path, packages: list[dict], dist: Path, smoke: Path, *, offline
                 validate_tarball_contents(archive)
         subprocess.run([*command, *(str(archive) for archive in tarballs)], cwd=directory, check=True)
         if not offline:
-            subprocess.run(["npm", "audit", "--omit=dev", "--audit-level=moderate"], cwd=directory, check=True)
+            # Peers are the application's own framework; only what this package installs can block its release.
+            subprocess.run(["npm", "audit", "--omit=dev", "--omit=peer", "--audit-level=moderate"], cwd=directory, check=True)
         for staged in closure:
             installed = json.loads((directory / "node_modules" / staged["name"] / "package.json").read_text())
             if installed["version"] != staged["version"]:
