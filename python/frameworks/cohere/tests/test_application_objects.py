@@ -4,11 +4,12 @@ import dataclasses
 import json
 import sys
 import time
+from collections import deque
 from contextlib import suppress
 from ipaddress import IPv4Address
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Annotated, Any, Dict, List, Literal, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Set, Union
 
 import cohere
 import httpx
@@ -18,18 +19,21 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import (
-    BaseModel, ConfigDict, Field, PlainSerializer, RootModel, computed_field, field_serializer, model_serializer,
+    BaseModel, ConfigDict, Field, HttpUrl, PlainSerializer, RootModel, SecretStr, computed_field, field_serializer,
+    model_serializer,
 )
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic.v1 import BaseModel as OldBaseModel
 
 from traceai_cohere import CohereInstrumentor
+from traceai_cohere._objects import is_a
 
 from .test_sdk_coverage import client_class, payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 from harness.application_objects import (  # noqa: E402
-    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Store, Turn, assert_not_opened, dead_reference,
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Row, Store, Turn, assert_not_opened, dead_reference,
 )
 from harness.application_values import SHORTENED, Payment, assert_not_recorded  # noqa: E402
 
@@ -102,6 +106,9 @@ def test_an_object_as_a_document(call, version, item, text, inside):
 @pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_inside_a_model(call, version, item, text, inside):
     attributes = call(version, "rerank", query="q", documents=[Holder(item={"list": [item]})])
+    if is_a(item, Row):  # its JSON would load the field, so the model is not asked for it
+        assert attributes[DOCUMENT] == "<Holder>"
+        return
     assert json.loads(attributes[DOCUMENT]) == {"item": {"list": [inside]}}
 
 
@@ -276,11 +283,130 @@ SENT = [
 
 @pytest.mark.parametrize("item,sent", SENT)
 def test_a_model_that_decides_what_is_sent_is_recorded_as_sent(call, item, sent):
-    attributes = call(1, "rerank", query="q", documents=[item, Holder(item=[item]), {"text": "a"}])
+    attributes = call(1, "rerank", query="q", documents=[item, {"text": "a"}])
     first = attributes[DOCUMENT]
     assert (first if isinstance(sent, str) else json.loads(first)) == sent
+    call(2, "chat", messages=[{"role": "user", "content": "x"}, item], tools=[item])
+    if isinstance(item, Note):  # pydantic does not ask a model inside another one for its own model_dump()
+        return
+    attributes = call(1, "rerank", query="q", documents=[Holder(item=[item]), {"text": "a"}])
+    assert json.loads(attributes[DOCUMENT]) == {"item": [sent]}
+    call(2, "chat", messages=[Reply(role="user", content=[item])])
+
+
+class Person(BaseModel):
+    name: str = "Ann"
+
+
+class Account(Person):
+    """More than the type of the field that holds it. Only the fields of that type are sent."""
+
+    code: str = NOT_IN_TEXT
+    page: HttpUrl = "https://example.com/a"
+    roles: Set[str] = {"admin"}
+    secret: SecretStr = SecretStr("synthetic")
+
+
+class Ticket(BaseModel):
+    text: str = "Rome"
+    author: Person = Account()
+
+
+class Link(BaseModel):
+    path: str = "a"
+
+    @computed_field
+    @property
+    def link(self) -> str:
+        return f"https://example.com/{self.path}?code={NOT_IN_TEXT}"
+
+    @field_serializer("link")
+    def without_code(self, value):
+        return value.partition("?")[0]
+
+
+class Shortened(BaseModel):
+    codes: Optional[List[Annotated[str, PlainSerializer(lambda value: "***")]]] = [NOT_IN_TEXT]
+    page: HttpUrl = "https://example.com/a"
+
+
+@pydantic_dataclass
+class Server:
+    """A dataclass of pydantic. Its text has the values that its JSON masks or leaves out."""
+
+    host: str = "db"
+    key: Annotated[str, PlainSerializer(lambda value: "***")] = NOT_IN_TEXT
+    code: str = Field(default=NOT_IN_TEXT, exclude=True)
+
+
+@dataclasses.dataclass
+class Place:
+    server: Any = None
+    note: str = dataclasses.field(default="not shown", repr=False)
+
+
+SERVER = {"host": "db", "key": "***"}
+
+
+@pytest.mark.parametrize("item,sent", [
+    pytest.param(Holder(item=Server()), {"item": SERVER}, id="pydantic-dataclass"),
+    pytest.param(Holder(item=Place([Server()])), {"item": {"server": [SERVER]}}, id="in-a-dataclass"),
+    pytest.param(Holder(item=deque([Server()])), {"item": f"deque([{SERVER}])"}, id="in-a-deque"),
+    pytest.param(Holder(item=Place(Shortened())), {"item": {"server": {"codes": ["***"], "page": "https://example.com/a"}}}, id="model-in-a-dataclass"),
+    pytest.param(Ticket(), {"text": "Rome", "author": {"name": "Ann"}}, id="declared-type"),
+    pytest.param(Link(), {"path": "a", "link": "https://example.com/a"}, id="computed-field"),
+    pytest.param(Shortened(), {"codes": ["***"], "page": "https://example.com/a"}, id="nested-type"),
+])
+def test_a_value_that_a_model_does_not_send_is_not_recorded(call, item, sent):
+    attributes = call(1, "rerank", query="q", documents=[item, Holder(item=[item])])
+    assert json.loads(attributes[DOCUMENT]) == sent
     assert json.loads(attributes[DOCUMENT.replace(".0.", ".1.")]) == {"item": [sent]}
-    call(2, "chat", messages=[{"role": "user", "content": "x"}, Reply(role="user", content=[item])], tools=[item])
+    call(2, "chat", messages=[Reply(role="user", content=[item])], tools=[item])
+
+
+class Open(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
+def test_an_object_that_a_model_holds_besides_its_fields(call, item, text, inside):
+    attributes = call(1, "rerank", query="q", documents=[Open(item=[item])])
+    if is_a(item, Row):
+        assert attributes[DOCUMENT] == "<Open>"
+        return
+    assert json.loads(attributes[DOCUMENT]) == {"item": [inside]}
+
+
+@pydantic_dataclass
+class Turned:
+    role: str = "user"
+    content: str = "hello"
+
+
+def test_a_root_model_of_a_dataclass_is_read_as_a_message(call):
+    attributes = call(2, "chat", messages=[RootModel[Turned](Turned())])
+    assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
+
+
+def test_a_model_is_written_once(call):
+    asked = []
+
+    class Node(BaseModel):
+        name: str
+        parts: List[Any] = []
+
+        @field_serializer("name")
+        def ask(self, value):
+            asked.append(value)
+            return value
+
+    def tree(depth):
+        return Node(name=str(depth), parts=[tree(depth - 1) for _ in range(3)] if depth else [])
+
+    from traceai_cohere._objects import request_value
+
+    assert request_value(tree(4))["parts"][2]["parts"][0]["name"] == "2"
+    assert len(asked) == 1 + 3 + 9 + 27 + 81
 
 
 def test_a_field_that_is_left_out_by_its_value(call):
@@ -706,4 +832,7 @@ def test_tool_calls_that_are_objects_keep_their_name_and_id(call, message, tool)
 @pytest.mark.parametrize("message", [lambda item: {"role": "user", "content": item}, lambda item: Reply(role="user", content=item)])
 def test_an_object_as_the_whole_content_stays_out_when_images_are_hidden(call, item, text, inside, message):
     attributes = call(2, "chat", messages=[message(item)], privacy={"hide_input_images": True})
+    if is_a(item, Row) and is_a(message(item), Reply):  # recorded as "<Reply>", without its content
+        assert MESSAGE + "content" not in attributes
+        return
     assert attributes[MESSAGE + "content"] == "__REDACTED__"

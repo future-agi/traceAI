@@ -1,23 +1,27 @@
 """How values of a request are recorded: dicts, lists and models as JSON, any other object with its text.
 
+A pydantic model of the application is recorded as it is sent: with what its ``model_dump()`` gives.
+
 Only values that an object already holds are read. A property, a lazy field or ``__class__`` of a lazy object can run
 code of the application, for example the query of a database row, and the SDK would then send another request.
 """
 
 import dataclasses
 import inspect
+from collections import deque
 from contextlib import suppress
 from datetime import date, time, timedelta
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from itertools import islice
 from pathlib import PurePath
 from types import FunctionType, MemberDescriptorType, ModuleType
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Set, Tuple
 from uuid import UUID
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, RootModel, TypeAdapter
 
 # Values whose text is the value.
 _IP_TYPES = (IPv4Address, IPv4Network, IPv6Address, IPv6Network)
@@ -105,21 +109,43 @@ def _repr(value: Any) -> str:
 _MAX_SEARCHED = 1000
 
 
-def _holds_unloaded_row(obj: Any) -> bool:
-    """Whether a value inside ``obj`` is a row of SQLAlchemy that is not fully loaded. Its text can run a query."""
+def _extra(model: BaseModel) -> Dict[str, Any]:
+    """The values that a model holds besides its fields."""
+    return getattr(model, "__pydantic_extra__", None) or {}
+
+
+def _is_unloaded_row(obj: Any) -> bool:
+    """A row of SQLAlchemy that is not fully loaded. Its text can run a query."""
+    return bool(getattr(_own_values(obj).get("_sa_instance_state"), "unloaded", None))
+
+
+def _loads_fields(obj: Any) -> bool:
+    """A dataclass with a field that is loaded when it is read, such as a row. Writing it as JSON reads every field."""
+    kind = type(obj)
+    if not dataclasses.is_dataclass(kind) or is_a(obj, BaseModel):
+        return False
+    held = _own_values(obj)
+    missing = (vars(_owner(kind, field.name)).get(field.name) for field in dataclasses.fields(kind) if field.name not in held)
+    return any(hasattr(type(member), "__get__") and not isinstance(member, MemberDescriptorType) for member in missing)
+
+
+def _holds(obj: Any, is_wanted: Callable[[Any], bool], if_too_many: bool = False) -> bool:
+    """Whether ``is_wanted`` is true for a value inside ``obj``. Only held values are read, and not too many."""
     level, seen, searched = [obj], {id(obj)}, 0
     while level:
         parts = []
         for holder in level:
             if searched > _MAX_SEARCHED:
-                return False
+                return if_too_many
             held = _own_values(holder)
-            if holder is not obj and getattr(held.get("_sa_instance_state"), "unloaded", None):
+            if holder is not obj and is_wanted(holder):
                 return True
             values = list(islice(held.values(), _MAX_SEARCHED))
-            if is_a(holder, dict):
+            if is_a(holder, BaseModel):
+                values += islice(_extra(holder).values(), _MAX_SEARCHED)
+            elif is_a(holder, dict):
                 values += islice(dict.values(holder), _MAX_SEARCHED)
-            elif is_a(holder, list, tuple, set, frozenset):
+            elif is_a(holder, list, tuple, set, frozenset, deque):
                 values += islice(holder, _MAX_SEARCHED)
             elif dataclasses.is_dataclass(type(holder)) and not held:  # with slots
                 values += [_held(holder, field.name) for field in dataclasses.fields(type(holder))]
@@ -133,14 +159,18 @@ def _holds_unloaded_row(obj: Any) -> bool:
     return False
 
 
+def _has_generated_text(kind: type) -> bool:
+    """Whether ``repr()`` of a class was written by ``@dataclass``."""
+    code = getattr(inspect.unwrap(vars(_owner(kind, "__repr__")).get("__repr__")), "__code__", None)
+    return dataclasses.is_dataclass(kind) and getattr(code, "co_filename", None) == "<string>"
+
+
 def _text_around_row(obj: Any, inside: bool) -> Any:
     """The text of an object that holds a row that is not fully loaded, else ``None``."""
     kind = type(obj)
-    if not _holds_unloaded_row(obj):
+    if not _holds(obj, _is_unloaded_row):
         return None
-    code = getattr(inspect.unwrap(vars(_owner(kind, "__repr__")).get("__repr__")), "__code__", None)
-    generated = dataclasses.is_dataclass(kind) and getattr(code, "co_filename", None) == "<string>"
-    if generated and (inside or _owner(kind, "__str__") is object):
+    if _has_generated_text(kind) and (inside or _owner(kind, "__str__") is object):
         return _dataclass_text(kind, {name: _held(obj, name) for name in _shown_names(kind)})
     return f"<{kind.__name__}>"
 
@@ -165,9 +195,12 @@ def _is_old_model(obj: Any) -> bool:
 
 def is_open_model(obj: Any) -> bool:
     """A pydantic model whose class does not say itself how it is written."""
-    if not (is_a(obj, BaseModel) or _is_old_model(obj)):
-        return False
-    owners = (_owner(type(obj), name) for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"))
+    return (is_a(obj, BaseModel) or _is_old_model(obj)) and _is_open_kind(type(obj))
+
+
+@lru_cache(maxsize=1024)
+def _is_open_kind(kind: type) -> bool:
+    owners = (_owner(kind, name) for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"))
     return all(owner is object or _is_library(owner.__module__) for owner in owners)
 
 
@@ -200,76 +233,83 @@ def _is_own(kind: Any, method: str) -> bool:
     return str(_owner(kind, method).__module__).partition(".")[0] not in _LIBRARIES | {"builtins", "sqlmodel"}
 
 
-def _has_serializer(kind: Any, name: str) -> bool:
-    serializers = (item.info.fields for item in kind.__pydantic_decorators__.field_serializers.values())
-    metadata = kind.model_fields[name].metadata
-    return any(name in fields or "*" in fields for fields in serializers) or any(
-        type(item).__name__ in ("PlainSerializer", "WrapSerializer") for item in metadata
-    )
+_ANY = TypeAdapter(Any)
+_NOT_HELD = object()
 
 
-def _is_plain(value: Any) -> bool:
-    """Whether ``value`` holds only plain values, containers and open models: writing it as JSON opens no object."""
-    if is_a(value, dict):
-        return not _is_written_by_its_class(value) and all(map(_is_plain, value.values()))
-    if is_a(value, list, tuple):
-        return not _is_written_by_its_class(value) and all(map(_is_plain, value))
-    if is_a(value, BaseModel):
-        return is_open_model(value) and all(map(_is_plain, _own_values(value).values()))
-    return value is None or is_a(value, str, int, float, *_VALUE_TYPES)
+def _shows_all_fields(obj: Any) -> bool:
+    """A model or a dataclass of pydantic without a text of its own: its text can have more than what is sent."""
+    if not hasattr(type(obj), "__pydantic_serializer__"):
+        return False
+    if is_a(obj, BaseModel):
+        return is_open_model(obj) and not _is_unloaded_row(obj)
+    return _has_generated_text(type(obj))
 
 
-def _as_sent(value: Any, sent: Any) -> Any:
-    """``value``, or what its model sends in its place."""
-    if is_a(value, dict) and is_a(sent, dict):
-        return {key: _as_sent(value[key], item) if key in value else item for key, item in sent.items()}
-    if is_a(value, list, tuple) and is_a(sent, list, tuple) and len(value) == len(sent):
-        return [_as_sent(item, item_sent) for item, item_sent in zip(value, sent)]
-    if is_a(value, BaseModel) and not _is_own(type(value), "model_dump"):
+@lru_cache(maxsize=1024)
+def _left_out(kind: Any) -> Set[str]:
+    """The fields that a model or a dataclass does not have in its text or its JSON."""
+    if not issubclass(kind, BaseModel):
+        return {field.name for field in dataclasses.fields(kind) if not field.repr}
+    names = {name for name, field in kind.model_fields.items() if field.exclude is True or field.repr is False}
+    return names | {name for name, field in kind.model_computed_fields.items() if field.repr is False}
+
+
+def _sent(model: Any) -> Any:
+    """What the SDK sends for a model: the model decides it with its fields, types and serializers."""
+    kind = type(model)
+    if _is_own(kind, "model_dump"):
+        return model.model_dump()
+    try:
+        return model.model_dump(warnings=False)
+    except Exception:  # noqa: BLE001 - a computed field that raises; the SDK cannot send the model either
+        return model.model_dump(warnings=False, exclude=set(kind.model_computed_fields))
+
+
+def _recorded(held: Any, sent: Any) -> Any:
+    """``sent``, with the text of an object where the object is sent as it is. Never a value that is only held."""
+    if held is _NOT_HELD or sent is held:
+        return sent
+    if is_a(held, BaseModel) and is_open_model(held):
+        values = {**_own_values(held), **_extra(held)}
+        if is_a(held, RootModel):
+            return _recorded(values.get("root", _NOT_HELD), sent)
+        if not is_a(sent, dict):
+            return sent
+        hidden = _left_out(type(held))
+        return {name: _recorded(values.get(name, _NOT_HELD), item) for name, item in sent.items() if name not in hidden}
+    if _hides_its_value(held):
+        return held if sent == held else sent
+    is_container = is_a(held, dict, list, tuple) and not _is_written_by_its_class(held)
+    if is_container and is_a(held, dict) and is_a(sent, dict):
+        return {key: _recorded(held.get(key, _NOT_HELD), item) for key, item in sent.items()}
+    if is_container and is_a(sent, list, tuple) and len(held) == len(sent):
+        return [_recorded(item, item_sent) for item, item_sent in zip(held, sent)]
+    if is_container or held is None or is_a(held, str, int, float, *_VALUE_TYPES):
+        return sent
+    has_own_text = is_a(held, BaseModel) or (dataclasses.is_dataclass(type(held)) and not _has_generated_text(type(held)))
+    if has_own_text or not (_shows_all_fields(held) or _holds(held, _shows_all_fields, if_too_many=True)):
         with suppress(Exception):
-            return value if value.model_dump(warnings=False) == sent else sent
-        return value
-    return value if is_a(value, BaseModel) or _hides_its_value(value) else sent
+            if _ANY.dump_python(held, warnings=False) == sent:
+                return held
+    if is_a(sent, dict) and dataclasses.is_dataclass(type(held)):
+        hidden = _left_out(type(held))
+        return {name: _recorded(_held(held, name), item) for name, item in sent.items() if name not in hidden}
+    return sent
 
 
 def model_fields(model: Any) -> Any:
-    """What a model holds and sends, without the fields that it leaves out of its text or its JSON."""
+    """What the SDK sends for a model, without the fields that the model leaves out of its text."""
     kind, held = type(model), _own_values(model)
     if _is_old_model(model):
         return _old_model_fields(model, kind, held)
-    left_out = {name for name, field in kind.model_fields.items() if field.exclude is True or field.repr is False}
-    left_out |= {name for name, field in kind.model_computed_fields.items() if field.repr is False}
-    if kind.__pydantic_decorators__.model_serializers or _is_own(kind, "model_dump"):
-        # The class decides itself what the SDK sends.
-        sent = model.model_dump()
-        if not is_a(sent, dict):
-            return sent
-        return {
-            name: held[name] if _hides_its_value(held.get(name)) else value
-            for name, value in sent.items() if name not in left_out
-        }
-    if is_a(model, RootModel):
-        return model.model_dump() if _has_serializer(kind, "root") else held.get("root")
-    fields = {name: held[name] for name in kind.model_fields if name in held and name not in left_out}
-    for name, value in list(fields.items()):
-        if _is_library(kind.__module__):
-            continue
-        serialized = _has_serializer(kind, name)
-        if serialized or _is_plain(value):
-            try:
-                sent = model.model_dump(include={name}, warnings=False)
-            except Exception:  # noqa: BLE001 - the SDK cannot send it either
-                sent = {} if serialized else {name: value}
-            if name in sent:
-                fields[name] = _as_sent(value, sent[name])
-            else:
-                del fields[name]
-    fields.update(model.model_extra or {})
-    for name in kind.model_computed_fields:
-        if name not in left_out:
-            with suppress(Exception):
-                fields[name] = getattr(model, name)
-    return fields
+    if _is_library(kind.__module__) and not is_a(model, RootModel):  # a type of the SDK
+        hidden = _left_out(kind)
+        fields = {name: held[name] for name in kind.model_fields if name in held and name not in hidden}
+        return {**fields, **(model.model_extra or {})}
+    if _holds(model, _loads_fields):
+        return f"<{kind.__name__}>"
+    return _recorded(model, _sent(model))
 
 
 def _old_model_fields(model: Any, kind: Any, held: Dict[str, Any]) -> Any:
@@ -364,14 +404,17 @@ def request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
         return {}
     if is_a(obj, dict) and not _is_written_by_its_class(obj):
         return obj
-    if is_a(obj, RootModel) and is_a(root := _own_values(obj).get("root"), dict, BaseModel):
-        # The SDK sends the value of a RootModel, such as one of several types of messages.
-        return request_fields(root, names)
-    if is_open_model(obj):
+    if is_a(obj, RootModel) or is_open_model(obj):
         try:
-            return model_fields(obj)
+            if not is_a(obj, RootModel):
+                return model_fields(obj)
+            # The SDK sends the value of a RootModel, such as one of several types of messages.
+            root = _own_values(obj).get("root", _NOT_HELD)
+            root = f"<{type(obj).__name__}>" if _holds(obj, _loads_fields) else _recorded(root, _sent(obj))
         except Exception:  # noqa: BLE001 - a serializer that fails; the SDK cannot send it either
-            return text_of(obj)
+            return f"<{type(obj).__name__}>"
+        is_value = root is None or is_a(root, str, int, float, list, tuple, *_VALUE_TYPES)
+        return plain(root, in_model=True) if is_value else request_fields(root, names)
     fields = {}
     for name in names:
         with suppress(Exception):
