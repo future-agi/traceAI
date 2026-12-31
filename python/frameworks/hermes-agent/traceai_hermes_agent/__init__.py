@@ -353,5 +353,10 @@ def register(ctx: Any, tracer_provider: Optional[Any] = None) -> None:
             ctx.register_hook(hook, dispatch(hook))
 
 
+# Hermes 0.19 reads ``register`` from whatever the entry point resolves to; later
+# versions call the resolved function. This name serves both.
+register.register = register  # type: ignore[attr-defined]
+
+
 __all__ = ["FutureAGIHermesPlugin", "HermesSpanRecorder", "build_tracer_provider", "register",
            "__version__"]
