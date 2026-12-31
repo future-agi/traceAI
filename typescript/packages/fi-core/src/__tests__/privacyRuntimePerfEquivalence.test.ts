@@ -656,6 +656,46 @@ if (source.split(ESCAPED_VIEW_START).length !== 2 || source.indexOf(ESCAPED_VIEW
   throw new Error("Privacy oracle source boundary drift: escapedView");
 }
 const ESCAPED_VIEW = source.slice(source.indexOf(ESCAPED_VIEW_START), source.indexOf(ESCAPED_VIEW_END, source.indexOf(ESCAPED_VIEW_START)));
+/** Reading a long text once (readOnce) is new with no change of a result: the runtime without it, which the pins and the oracles read. The
+ * candidate holds it; longTextReads.test.ts compares it with a read each time. */
+function beforeReadOnce(input: string): string {
+  let out = swapOnce(input, "  if (depth > deepest) deepest = depth;\n", "");
+  out = swapOnce(out, "{ deepest = Infinity; return true; }", "return true;");
+  out = replaceSection(out, "/** What a read that changed nothing charged,", "function dataEntries(", "");
+  out = swapOnce(out, "    deepest = Infinity;\n", "");
+  out = replaceSection(out, "function textValue(", "/**\n * Next `name", "");
+  out = replaceSection(out, "    const ctx = context(path, hints, inheritedMedia, inheritedAudio, true), payloadRole", "  }\n  const clean = replaceMedia(value, path,", String.raw`    // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
+    // a credential name (version 6, round 3); any other such text takes the text path.
+    const opening = jsonTextStart(value);
+    if (value[opening] === "{" || value[opening] === "[") {
+      let one = false;
+      try { JSON.parse(value); one = true; } catch { /* not one JSON value */ }
+      if (!one && unreadableJSON(value, opening, secrets, depth, budget, context(path, hints, inheritedMedia, inheritedAudio), incomplete)) return replacement;
+    }
+    // JSON tool arguments are independently framed. Share budgets across nested encodings.
+    if (/^\s*[\[{"]/.test(value)) {
+      let parsed: unknown; let valid = false;
+      try { parsed = JSON.parse(value); valid = true; } catch { /* Prose is handled below. */ }
+      // The reference reads only an object or an array as JSON: a string literal, number or keyword is read as raw text at the depth of
+      // the value that holds it, with its quotes and backslashes as they stand.
+      if (valid && (parsed === null || typeof parsed !== "object")) valid = false;
+      if (valid) {
+        const ctx = context(path, hints, inheritedMedia, inheritedAudio);
+        // Source-number origins and budgets remain private to this JSON owner.
+        // Never reprocess complete JSON as prose or match a rounded numeric alias.
+        const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
+        const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
+        return policy ? logicalText(base, secrets, budget) : base;
+      }
+    }
+    const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
+    // Text is read at the depth of the value that holds it, as the reference reads a string leaf: only a container or a parsed JSON text
+    // goes one level deeper.
+    const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);
+    return policy ? logicalText(base, secrets, budget) : base;
+`);
+  return swapOnce(out, "logicalOnce(", "logicalText(");
+}
 // Python's sorted(secrets, key=lambda s: (-len(s), s)): longest first in code points, equal lengths by code point. Written with
 // code point arrays, apart from the runtime's own comparator.
 const ORACLE_SECRET_ORDER = `function referenceSecretOrder(a: string, b: string): number {
@@ -704,6 +744,7 @@ function beforeEscapedSpellings(input: string): string {
   const kmp = V4_ORACLE_TEXT.slice(V4_ORACLE_TEXT.indexOf('    if (typeof secret !== "string"'), V4_ORACLE_TEXT.indexOf("      while (j < count"));
   out = replaceSection(out, "    let run: OccurrenceRun | undefined, j = 0;", "      // The first edit that ends after the occurrence starts.", kmp);
   out = replaceSection(out, "/** Source offsets in UTF-16 (as used by", "function unspell(", "");
+  out = beforeReadOnce(out);
   out = replaceSection(out, "  return baseText(value, secrets, depth, newBudget());", "  return withForcedSecrets(secrets, () => pathBudgeted(() => {", "  const budget = newBudget(); charge(budget, depth, value.length);\n");
   out = swapOnce(out, "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget())", "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean)");
   out = swapOnce(out, 'return withForcedSecrets(secrets, () => walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext));', 'return walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext);');

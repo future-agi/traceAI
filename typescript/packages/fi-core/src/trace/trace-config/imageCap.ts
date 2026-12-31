@@ -1,4 +1,5 @@
 import { AttributeValue, diag } from "@opentelemetry/api";
+import { UnchangedTexts } from "../../unchanged-texts";
 import { REDACTED_VALUE } from "./constants";
 
 /** FI retained-value view only. Never mutates caller values or creates span metadata. */
@@ -1118,9 +1119,15 @@ function handleOversizedString(raw: string, max: number, budget: number, depth: 
 
 function inspectOuter(raw: string, max: number, budget = DECODE_PASSES, depth = 0, verifyOutput = true): ScopeResult {
   if (raw.length > SCAN_CAP) return handleOversizedString(raw, max, budget, depth, verifyOutput);
-  try { return inspectScope(raw, max, new Work(raw.length), budget, depth, verifyOutput); }
-  catch (error) { if (!(error instanceof WorkExhausted)) throw error; return fallback(raw, true); }
+  const key = withoutImages.key(raw, max, budget, depth, verifyOutput);
+  if (key && withoutImages.get(key)) return unchanged(raw);
+  try {
+    const result = inspectScope(raw, max, new Work(raw.length), budget, depth, verifyOutput);
+    if (key && result.count === 0) withoutImages.keep(key, true);
+    return result;
+  } catch (error) { if (!(error instanceof WorkExhausted)) throw error; return fallback(raw, true); }
 }
+const withoutImages = new UnchangedTexts<true>();
 
 function capStringCounted(raw: string, max: number): Result<string> {
   const result = inspectOuter(raw, max);
