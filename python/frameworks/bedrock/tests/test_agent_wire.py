@@ -286,9 +286,9 @@ def test_guardrail_outcome_assessments_and_privacy(
     assert guard.name == "Guardrails"
     assert guard.attributes[SpanAttributes.GEN_AI_PROVIDER_NAME] == "aws"
     assert guard.attributes["aws.bedrock.guardrail.action"] == action
-    assert guard.status.status_code == (
-        StatusCode.ERROR if action == "INTERVENED" else StatusCode.OK
-    )
+    # An intervention is what the guardrail is for. The action tells it apart.
+    assert guard.status.status_code == StatusCode.OK
+    assert "error.type" not in guard.attributes
     assert len(spans) == 5  # caller, agent, orchestration, LLM, one guardrail
     agent = next(s for s in spans if s.name == "bedrock_agent.invoke_agent")
     chain = next(s for s in spans if s.name == "orchestrationTrace")
@@ -365,7 +365,9 @@ def test_repeated_guardrails_do_not_consume_model_output_or_own_later_spans(
     assert len(guards) == 3
     assert len(spans) == 7
     assert len(received) == 6
-    assert sorted(s.status.status_code.name for s in guards) == ["ERROR", "OK", "OK"]
+    assert {s.status.status_code for s in guards} == {StatusCode.OK}
+    actions = sorted(s.attributes["aws.bedrock.guardrail.action"] for s in guards)
+    assert actions == ["INTERVENED", "NONE", "NONE"]
     guard_ids = {s.context.span_id for s in guards}
     assert all(s.parent is None or s.parent.span_id not in guard_ids for s in spans)
     llm = next(s for s in spans if s.name == "LLM")
@@ -397,7 +399,8 @@ def test_guardrail_only_stream_close_exports_only_consumed_events(
     if consumed:
         agent = next(s for s in spans if s.name == "bedrock_agent.invoke_agent")
         assert guards[0].parent.span_id == agent.context.span_id
-        assert guards[0].status.status_code == StatusCode.ERROR
+        assert guards[0].status.status_code == StatusCode.OK
+        assert guards[0].attributes["aws.bedrock.guardrail.action"] == "INTERVENED"
 
 
 @pytest.mark.parametrize("privacy", ["visible", "both", "env_hidden"])
