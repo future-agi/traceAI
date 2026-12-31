@@ -446,16 +446,102 @@ def test_error_privacy_is_preserved(streaming, monkeypatch):
     assert marker not in spans[0].to_json()
 
 
+AUDIO_PART = {
+    "type": "input_audio",
+    "input_audio": {"data": "synthetic-audio", "format": "wav"},
+}
+
+
 @requires_input_audio_core
+@pytest.mark.parametrize("settings,recorded", [
+    ({}, True),
+    ({"hide_outputs": True}, True),
+    ({"hide_input_images": True}, False),
+    ({"pii_redaction": True}, False),
+    ({"hide_input_text": True}, False),
+])
+def test_audio_follows_the_input_settings(settings, recorded):
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "what is said here"}, AUDIO_PART,
+    ]}]
+    original = copy.deepcopy(messages)
+    with capture(TraceConfig(**settings)) as exporter:
+        litellm.completion(
+            model="gpt-4o-mini",
+            messages=messages,
+            mock_response="hello",
+            api_key="synthetic-key",
+        )
+    actual = attrs(exporter)
+    assert ("synthetic-audio" in json.dumps(actual)) is recorded
+    assert ("what is said here" in json.dumps(actual)) is not settings.get("hide_input_text", False)
+    assert messages == original
+
+
+RECORDING_URL = "data:audio/wav;base64,synthetic-audio"
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("settings", [
+    {}, {"hide_input_images": True}, {"pii_redaction": True},
+])
+@pytest.mark.parametrize("part", [
+    {"type": "file", "file": {"file_data": RECORDING_URL}},
+    {"type": "audio_url", "audio_url": {"url": RECORDING_URL}},
+    {"type": "video_url", "video_url": {"url": RECORDING_URL}},
+], ids=lambda part: part["type"])
+def test_a_part_of_another_type_leaves_a_marker(part, settings, container):
+    text = {"type": "text", "text": "what is said here"}
+    messages = container([{"role": "user", "content": container([text, part])}])
+    original = copy.deepcopy(messages)
+    with capture(TraceConfig(**settings)) as exporter:
+        litellm.completion(
+            model="gpt-4o-mini",
+            messages=messages,
+            mock_response="hello",
+            api_key="synthetic-key",
+        )
+    actual = attrs(exporter)
+    assert json.loads(actual["input.value"])["messages"][0]["content"] == [text, "__REDACTED__"]
+    assert "synthetic-audio" not in json.dumps(actual)
+    assert messages == original
+
+
+@pytest.mark.parametrize("settings,recorded", [
+    ({}, True),
+    ({"hide_input_images": True}, False),
+    ({"pii_redaction": True}, False),
+    ({"hide_input_text": True}, False),
+])
+def test_a_spoken_answer_in_the_history_follows_the_input_settings(settings, recorded):
+    spoken = {"id": "audio_1", "data": "synthetic-audio", "expires_at": 1, "transcript": "hi"}
+    messages = [
+        {"role": "user", "content": "say hello"},
+        {"role": "assistant", "content": None, "audio": spoken},
+        {"role": "user", "content": "and again"},
+    ]
+    original = copy.deepcopy(messages)
+    with capture(TraceConfig(**settings)) as exporter:
+        litellm.completion(
+            model="gpt-4o-mini",
+            messages=messages,
+            mock_response="hello",
+            api_key="synthetic-key",
+        )
+    actual = attrs(exporter)
+    assert ("synthetic-audio" in json.dumps(actual)) is recorded
+    if "hide_input_text" not in settings:
+        conversation = json.loads(actual["input.value"])["messages"]
+        assert [message["content"] for message in conversation] == ["say hello", None, "and again"]
+        assert conversation[1]["audio"] == (spoken if recorded else "__REDACTED__")
+    assert messages == original
+
+
 def test_image_sanitization_preserves_other_tool_conversation_content():
     marker = "data:image/png;base64,c3ludGhldGlj"
     messages = image_messages(marker, True)
-    audio = {
-        "type": "input_audio",
-        "input_audio": {"data": "synthetic-audio", "format": "wav"},
-    }
     # No text in the multimodal message: it must not fall back to its raw images.
-    messages[0]["content"] = [messages[0]["content"][1], audio]
+    messages[0]["content"] = [messages[0]["content"][1], AUDIO_PART]
     original = copy.deepcopy(messages)
     with capture(TraceConfig(hide_input_images=True)) as exporter:
         litellm.completion(
@@ -466,7 +552,9 @@ def test_image_sanitization_preserves_other_tool_conversation_content():
         )
     actual = attrs(exporter)
     conversation = json.loads(actual["input.value"])["messages"]
-    assert audio in conversation[0]["content"]
+    assert conversation[0]["content"] == [
+        {"type": "text", "text": "{{gen_ai.input.images.0}}"}, "__REDACTED__",
+    ]
     # Content-bearing keys are redacted by core while images are hidden.
     expected = copy.deepcopy(original[1:])
     for message in expected:

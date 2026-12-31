@@ -391,21 +391,40 @@ _CONTENT_BEARING_KEYS = (
 )
 
 
+def _floor_content(content, config):
+    """Message content as newer cores record it: only the kinds of parts they know."""
+    if content is None or isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return "__REDACTED__"
+    known = ("text", "refusal")
+    if not (config.hide_input_images or config.pii_redaction):
+        known += ("input_audio",)
+    return [
+        part if isinstance(part, Mapping) and part.get("type") in known else "__REDACTED__"
+        for part in content
+    ]
+
+
 def _floor_chat_input(chat_input, config):
-    """The JSON envelope for cores without ChatInput, with the same key policy.
+    """The JSON envelope for cores without ChatInput, with the same policy.
 
     Newer cores redact content-bearing message keys while input images are
-    hidden; the published 1.2.2 floor cannot, so the integration does it.
+    hidden, and content parts they do not know (files, video, audio by URL)
+    always; the published 1.2.2 floor cannot, so the integration does it.
     """
-    if not (config and config.hide_input_images):
-        return chat_input
+    config = config or TraceConfig()
+    if not isinstance(chat_input["messages"], list):
+        return {**chat_input, "messages": "__REDACTED__"}
     messages = []
     for message in chat_input["messages"]:
-        if isinstance(message, Mapping):
-            message = {
-                key: "__REDACTED__" if key in _CONTENT_BEARING_KEYS else value
-                for key, value in message.items()
-            }
+        message = {
+            key: "__REDACTED__"
+            if config.hide_input_images and key in _CONTENT_BEARING_KEYS else value
+            for key, value in message.items()
+        }
+        if "content" in message:
+            message["content"] = _floor_content(message["content"], config)
         messages.append(message)
     return {**chat_input, "messages": messages}
 
@@ -1414,7 +1433,7 @@ def _set_raw_output(span: trace_api.Span, result: Any) -> None:
 
 def _process_messages(messages, config=None):
     """Keep conversation structure, with images referenced rather than copied."""
-    if not isinstance(messages, list):
+    if not isinstance(messages, (list, tuple)):
         return {"input_images": None, "filtered_messages": messages, "eval_input": None}
 
     config = config or TraceConfig()
@@ -1425,10 +1444,13 @@ def _process_messages(messages, config=None):
         if not isinstance(message, Mapping):
             continue
         filtered_message = dict(message)
+        if config.pii_redaction and filtered_message.get("audio"):
+            # A spoken answer put back into the history: no redaction rule can read it.
+            filtered_message["audio"] = "__REDACTED__"
         content = message.get("content")
         if isinstance(content, str):
             eval_input.append(content)
-        elif isinstance(content, list):
+        elif isinstance(content, (list, tuple)):
             filtered_content = []
             for content_index, item in enumerate(content):
                 if not isinstance(item, Mapping):
