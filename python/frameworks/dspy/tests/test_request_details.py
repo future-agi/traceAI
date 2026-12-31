@@ -65,12 +65,10 @@ def test_inputs_that_forward_does_not_accept(spans):
 
 @callbacks_only
 def test_prompt_of_a_direct_model_call(spans):
-    class Echo(dspy.LM):
-        def forward(self, prompt=None, messages=None, **kwargs):
-            raise ConnectionError("no model in this test")
-
-    with pytest.raises(Exception, match="no model in this test"):
-        Echo("openai/model", cache=False)("What is new?")
+    # Nothing listens there: the request fails, whichever client this release sends it with.
+    lm = dspy.LM("openai/model", api_base="http://127.0.0.1:9/v1", api_key="local", cache=False, num_retries=0)
+    with pytest.raises(Exception):
+        lm("What is new?")
     assert [s.attributes.get("gen_ai.prompts") for s in spans()] == ['"What is new?"']
 
 

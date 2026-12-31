@@ -28,6 +28,7 @@ HAS_CALLBACKS = importlib.util.find_spec("dspy.utils.callback") is not None
 callbacks_only = pytest.mark.skipif(
     not HAS_CALLBACKS, reason="DSPy 2.5.1 predates callbacks"
 )
+HAS_TOOL = hasattr(dspy, "Tool")
 async_only = pytest.mark.skipif(
     not hasattr(dspy.Module, "acall"), reason="DSPy has no acall"
 )
@@ -194,6 +195,7 @@ def test_async_concurrency_and_tools(tracing):
 
 
 @callbacks_only
+@pytest.mark.skipif(not HAS_TOOL, reason="this DSPy release has no Tool")
 def test_sync_tool_and_exception(tracing):
     instrumentor, exporter, _ = tracing
 
@@ -474,10 +476,11 @@ def test_privacy_metadata_and_otlp_wire(tracing):
         def fail(value: str) -> str:
             raise ValueError(value)
 
-        with pytest.raises(Exception):
-            dspy.Tool(fail)(value="SENSITIVE_EXCEPTION")
+        if HAS_TOOL:
+            with pytest.raises(ValueError, match="SENSITIVE_EXCEPTION"):
+                dspy.Tool(fail)(value="SENSITIVE_EXCEPTION")
         provider.force_flush()
-        assert len(requests) == 2
+        assert len(requests) == (2 if HAS_TOOL else 1)
         wire = b"".join(requests)
         assert b"SENSITIVE_PAYLOAD" not in wire
         assert b"SENSITIVE_EXCEPTION" not in wire

@@ -218,7 +218,8 @@ def test_registration_failure_rolls_back_guards(setup):
     dspy.configure(callbacks=[])
     originals = {
         (cls, method): vars(cls).get(method)
-        for cls in (dspy.Module, dspy.Adapter, dspy.BaseLM)
+        # Before 2.5.23 there is no dspy.BaseLM.
+        for cls in (dspy.Module, dspy.Adapter, getattr(dspy, "BaseLM", dspy.LM))
         for method in ("__call__", "__init_subclass__")
     }
     try:
