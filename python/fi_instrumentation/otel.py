@@ -660,11 +660,13 @@ class SimpleSpanProcessor(_SimpleSpanProcessor):
     def on_end(self, span: Any) -> None:
         """Auto-set OK status for UNSET spans and remove from tracking."""
         _auto_set_ok_status(span)
+        self.stop_tracking(span)
+        super().on_end(span)
 
+    def stop_tracking(self, span: Any) -> None:
+        """Release a span that ended, so shutdown() does not report it as still open."""
         if hasattr(span, "context") and hasattr(span.context, "span_id"):
             self._active_spans.pop(span.context.span_id, None)
-
-        super().on_end(span)
 
     def shutdown(self) -> None:
         """Override shutdown to ensure all active spans get exported"""

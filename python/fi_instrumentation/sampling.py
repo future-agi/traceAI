@@ -83,12 +83,48 @@ def _extract_contact_id(
     return None
 
 
+def _parent_contact_id(
+    parent_context: Optional[Context], contact_attribute: str
+) -> Optional[str]:
+    """The contact that the local parent span carries.
+
+    For the span processors only. ``ContactSampler`` must not look at the parent: its root
+    may be sampled by the trace ID already, and the children have to follow that decision.
+    """
+    return _extract_contact_id(
+        Context(), _parent_attributes(parent_context), contact_attribute
+    )
+
+
+def _parent_attributes(parent_context: Optional[Context]) -> Mapping[str, object]:
+    """Attributes of the local parent span; empty for a root span or a remote parent."""
+    return getattr(get_current_span(parent_context), "attributes", None) or {}
+
+
+def _is_bucket(value: object) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value < SAMPLE_BUCKET_MODULUS
+    )
+
+
 class ContactSampler(Sampler):
     """Head sampler that makes a consistent keep/drop decision per contact/session.
 
     Resolves ``contact_attribute`` (default ``"session.id"``) from the span's start
     attributes or active OpenTelemetry context, hashes it into ``0..9999``, and keeps
     every trace whose bucket is strictly below ``round(rate * 10_000)``.
+
+    ``fallback_to_trace_id``: a trace without a contact is sampled by its trace ID, at the
+    same rate. With ``False`` every trace without a contact is dropped at any rate below
+    1.0, also at 0.99 and also when it contains an error.
+
+    Used as the provider's sampler, this class decides every span on its own, from that
+    span's start attributes and context. Traces stay whole when the contact is in the
+    OpenTelemetry context (``using_session``) before the root starts. When only some spans
+    of a trace start with the contact, as with ``session.id`` in the root's start attributes,
+    a trace can lose spans. Use :func:`parent_based_contact_sampler` to keep whole traces.
     """
 
     def __init__(
@@ -178,7 +214,11 @@ def parent_based_contact_sampler(
     fallback_to_trace_id: bool = True,
     stamp_bucket: bool = True,
 ) -> ParentBased:
-    """Return ``ParentBased(root=ContactSampler(...))`` so child spans follow their root."""
+    """Return ``ParentBased(root=ContactSampler(...))`` so child spans follow their root.
+
+    See :class:`ContactSampler` for the arguments; ``fallback_to_trace_id=False`` drops
+    every trace that has no contact when its root starts, at any rate below 1.0.
+    """
     return ParentBased(
         root=ContactSampler(
             rate,
@@ -191,7 +231,17 @@ def parent_based_contact_sampler(
 
 
 class SampleBucketSpanProcessor(SpanProcessor):
-    """Stamp ``fi.sample.bucket`` on every span on start for OTel Collector tail sampling."""
+    """Stamp ``fi.sample.bucket`` on every span on start for OTel Collector tail sampling.
+
+    A span without a contact of its own gets the bucket of its parent. The bucket is set when
+    a span starts, so set the contact before the root starts, or in its start attributes. A
+    trace whose root gets its contact later has the bucket of the trace ID on every span.
+
+    ``fallback_to_trace_id``: a span without a contact and without a parent bucket gets the
+    bucket of its trace ID. With ``False`` it gets no bucket, so a policy on the bucket never
+    keeps it: a trace without a contact then reaches the destination only through another
+    policy, such as one for errors.
+    """
 
     def __init__(
         self,
@@ -217,6 +267,13 @@ class SampleBucketSpanProcessor(SpanProcessor):
         contact_id = _extract_contact_id(
             parent_context, span_attrs, self._contact_attribute
         )
+        if contact_id is None:
+            # Before the parent's contact: the parent may have got it after its own bucket.
+            parent_bucket = _parent_attributes(parent_context).get(SAMPLE_BUCKET_ATTRIBUTE)
+            if _is_bucket(parent_bucket):
+                span.set_attribute(SAMPLE_BUCKET_ATTRIBUTE, parent_bucket)
+                return
+            contact_id = _parent_contact_id(parent_context, self._contact_attribute)
         if contact_id is not None:
             span.set_attribute(
                 SAMPLE_BUCKET_ATTRIBUTE,
@@ -243,7 +300,21 @@ class SampleBucketSpanProcessor(SpanProcessor):
 
 
 class ContactFilteringSpanProcessor(SpanProcessor):
-    """Filter spans for one exporter by contact bucket without affecting sibling exporters."""
+    """Filter spans for one exporter by contact bucket without affecting sibling exporters.
+
+    ``fallback_to_trace_id``: a trace without a contact is kept or dropped by its trace ID, at
+    the same rate. With ``False`` every span without a contact is dropped at any rate below
+    1.0, except error spans when ``keep_errors`` is on.
+
+    A span without a contact of its own follows its parent as long as the parent has not ended.
+    When only the root span carries the contact, a span that starts after its parent ended, as
+    background work does, is kept or dropped by its trace ID, apart from its trace. Set the
+    contact with ``using_session`` around the root span to keep such a trace whole: the context
+    carries it to every span.
+
+    ``stamp_bucket``: a root span that gets its contact after it started carries the bucket of its
+    trace ID, while the filter decides by the contact.
+    """
 
     def __init__(
         self,
@@ -278,6 +349,11 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             while len(self._inflight_buckets) > _MAX_INFLIGHT_BUCKETS:
                 self._inflight_buckets.popitem(last=False)
 
+    def _parent_bucket(self, parent_context: Optional[Context]) -> Optional[int]:
+        parent_ctx = get_current_span(parent_context).get_span_context()
+        with self._bucket_lock:
+            return self._inflight_buckets.get((parent_ctx.trace_id, parent_ctx.span_id))
+
     def _pop_remembered_bucket(self, span: ReadableSpan) -> Optional[int]:
         span_ctx = span.get_span_context()
         if span_ctx is None or not span_ctx.trace_id or not span_ctx.span_id:
@@ -295,11 +371,13 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             span_attrs = getattr(span, "attributes", None)
             contact_id = _extract_contact_id(
                 parent_context, span_attrs, self._contact_attribute
-            )
+            ) or _parent_contact_id(parent_context, self._contact_attribute)
             bucket: Optional[int] = None
             if contact_id is not None:
                 bucket = contact_sample_bucket(contact_id, salt=self._salt)
-            elif self._fallback_to_trace_id:
+            else:
+                bucket = self._parent_bucket(parent_context)
+            if bucket is None and self._fallback_to_trace_id:
                 span_ctx = span.get_span_context()
                 if span_ctx is not None and span_ctx.trace_id:
                     bucket = contact_sample_bucket(
@@ -326,11 +404,7 @@ class ContactFilteringSpanProcessor(SpanProcessor):
             return remembered
         if not self._salt and self._contact_attribute == DEFAULT_CONTACT_ATTRIBUTE:
             existing = attrs.get(SAMPLE_BUCKET_ATTRIBUTE)
-            if (
-                isinstance(existing, int)
-                and not isinstance(existing, bool)
-                and 0 <= existing < SAMPLE_BUCKET_MODULUS
-            ):
+            if _is_bucket(existing):
                 return existing
         if self._fallback_to_trace_id:
             span_ctx = span.get_span_context()
@@ -360,6 +434,11 @@ class ContactFilteringSpanProcessor(SpanProcessor):
         remembered = self._pop_remembered_bucket(span)
         if self._should_export(span, remembered):
             self._delegate.on_end(span)
+            return
+        # A delegate that tracks open spans (fi_instrumentation's SimpleSpanProcessor) saw this one start.
+        stop_tracking = getattr(self._delegate, "stop_tracking", None)
+        if callable(stop_tracking):
+            stop_tracking(span)
 
     def shutdown(self) -> None:
         with self._bucket_lock:
