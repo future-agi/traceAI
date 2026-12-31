@@ -23,12 +23,13 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
- * OTLP/HTTP protobuf exporter for the FI key pair. The target was approved by {@link KeyTransport}, the
- * client never follows a redirect.
+ * OTLP/HTTP protobuf exporter for the FI key pair. The target was approved by {@link KeyTransport}, which
+ * also decides whether a redirect is followed.
  */
 final class KeyedOtlpSpanExporter implements SpanExporter {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final int TRIES = 5;
+    private static final int MAX_REDIRECTS = 20;
     /** The answers after which a batch is sent again: those of the OpenTelemetry exporter, and 408, which its HTTP client repeats. */
     private static final Set<Integer> SEND_AGAIN = Set.of(408, 429, 502, 503, 504);
     private final URI endpoint;
@@ -68,9 +69,10 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
                 boolean ok = false;
                 try {
                     KeyTransport.Answer answer = send(body.toByteArray());
-                    // A redirect is refused like any other answer that is not a success.
                     ok = answer.status() >= 200 && answer.status() < 300;
                     if (!ok) failures.rejected(answer.status(), answer.body());
+                } catch (KeyTransport.Refused redirect) {
+                    failures.refused(redirect);
                 } catch (Throwable failure) {
                     failures.notSent(failure);
                 } finally { lastFailure = null; sends.end(); }
@@ -96,9 +98,8 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
         for (int attempt = 1; ; attempt++) {
             KeyTransport.Answer answer = null;
             Throwable failure = null;
-            long limit = Math.max(TimeUnit.MILLISECONDS.toNanos(1), Math.min(answerLimit, end - System.nanoTime()));
             try {
-                answer = KeyTransport.ask(client, executor, endpoint, Duration.ofNanos(limit), headers, body).get();
+                answer = post(body, answerLimit, end);
             } catch (ExecutionException e) {
                 failure = e.getCause() instanceof UncheckedIOException unchecked ? unchecked.getCause() : e.getCause();
             }
@@ -115,6 +116,18 @@ final class KeyedOtlpSpanExporter implements SpanExporter {
             else if (!(error instanceof HttpTimeoutException)) lastFailure = () -> failures.notSent(error);
             TimeUnit.NANOSECONDS.sleep(wait);
             pause = Math.min(pause * 1.5, TimeUnit.SECONDS.toNanos(5));
+        }
+    }
+
+    /** One try: posts the batch, follows the redirects that {@link KeyTransport#redirect} allows, and gives the final answer. */
+    private KeyTransport.Answer post(byte[] body, long answerLimit, long end) throws ExecutionException, InterruptedException {
+        URI target = endpoint;
+        for (int redirects = 0; ; redirects++) {
+            long limit = Math.max(TimeUnit.MILLISECONDS.toNanos(1), Math.min(answerLimit, end - System.nanoTime()));
+            KeyTransport.Answer answer = KeyTransport.ask(client, executor, target, Duration.ofNanos(limit), headers, body).get();
+            if (answer.status() < 300 || answer.status() > 399) return answer;
+            if (redirects == MAX_REDIRECTS) throw new KeyTransport.Refused("the collector redirects without end");
+            target = KeyTransport.redirect(target, answer);
         }
     }
 

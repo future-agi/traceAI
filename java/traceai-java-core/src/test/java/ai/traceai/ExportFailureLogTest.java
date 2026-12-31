@@ -47,7 +47,7 @@ class ExportFailureLogTest {
         return serving(exchange -> {
             try (exchange) {
                 exchange.getRequestBody().readAllBytes();
-                exchange.getResponseHeaders().set("Location", "http://127.0.0.1:9/elsewhere");
+                exchange.getResponseHeaders().set("Location", "http://elsewhere.example/");
                 exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
                 exchange.getResponseBody().write(body);
             }
@@ -208,9 +208,9 @@ class ExportFailureLogTest {
         if (value == null) System.clearProperty(name); else System.setProperty(name, value);
     }
 
-    @Test void aRedirectIsNamed() throws Exception {
+    @Test void aRedirectThatIsNotFollowedIsNamedWithTheReason() throws Exception {
         LogRecord record = exportOneSpan("http://" + answering(307), API_KEY);
-        assertThat(record.getMessage()).contains("HTTP status code 307, a redirect, which is not followed").doesNotContain("elsewhere");
+        assertThat(record.getMessage()).contains("the redirect (HTTP 307) leads to another host. Set the final address as the base URL").doesNotContain("elsewhere");
     }
 
     @Test void aKeyThatIsNoHeaderValueIsNotWritten() throws Exception {

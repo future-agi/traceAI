@@ -60,8 +60,12 @@ final class ExportFailureLog {
     void rejected(int status, byte[] answer) {
         String message = shown(statusMessage(answer));
         write(Level.WARNING, "Server responded with HTTP status code " + status
-            + (status >= 300 && status < 400 ? ", a redirect, which is not followed" : "")
             + (message.isEmpty() ? "" : ". Error message: " + message) + ". Collector: " + collector, null);
+    }
+
+    /** The collector answered with a redirect that is not followed. */
+    void refused(KeyTransport.Refused reason) {
+        write(Level.WARNING, reason.getMessage() + ". Set the final address as the base URL. Collector: " + collector, null);
     }
 
     /**

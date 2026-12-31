@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       Future AGI host is refused.</li>
  *   <li>Any other host may use plaintext, with one warning per process. {@code FI_ALLOW_INSECURE_HTTP=1} or the
  *       explicit option leaves the warning out, {@code FI_ALLOW_INSECURE_HTTP=0} refuses plaintext.</li>
- *   <li>A key-carrying request never follows a redirect. It uses the proxy of the JVM, except to loopback, and HTTP/1.1 over plaintext.</li>
+ *   <li>A redirect never takes the keys to another host: see {@link #redirect}. Requests use the proxy of the JVM, except to loopback, and
+ *       HTTP/1.1 over plaintext.</li>
  * </ul>
  * Only the JDK is used, so the class can be bundled with the agent.
  */
@@ -237,8 +238,11 @@ public final class KeyTransport {
         return ask(client, executor, endpoint, timeout, headers, body).thenApply(Answer::status);
     }
 
-    /** What a collector answered; {@code body} holds the first bytes of an answer that is not a success, and is empty for a success. */
-    record Answer(int status, byte[] body) { }
+    /**
+     * What a collector answered; {@code location} is its Location header, or null, and {@code body} holds the first bytes of an answer that
+     * is not a success, and is empty for a success.
+     */
+    record Answer(int status, String location, byte[] body) { }
 
     /** As {@link #post}, and gives the whole answer. */
     static CompletableFuture<Answer> ask(HttpClient client, Executor executor, URI endpoint, Duration timeout, Map<String, String> headers, byte[] body) {
@@ -251,7 +255,40 @@ public final class KeyTransport {
         return client.sendAsync(first.request, first).exceptionallyCompose(failure -> {
             Send again = first.again(failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure);
             return again == null ? CompletableFuture.failedFuture(failure) : client.sendAsync(again.request, again);
-        }).thenApply(answer -> new Answer(answer.statusCode(), answer.body()));
+        }).thenApply(answer -> new Answer(answer.statusCode(), answer.headers().firstValue("Location").orElse(null), answer.body()));
+    }
+
+    /**
+     * The address to send to after a redirect. Only 307 and 308 are followed, because they keep the method and the body, and only on the same
+     * host, on any port, never from https to http. The host is copied from {@code from}, not from the answer, so no difference between two
+     * URL parsers can take the keys to another host.
+     *
+     * @throws Refused when the redirect is not followed; the message says why
+     */
+    static URI redirect(URI from, Answer answer) {
+        String redirect = "the redirect (HTTP " + answer.status() + ") ";
+        if (answer.status() != 307 && answer.status() != 308) throw new Refused(redirect + "is not followed, only 307 and 308 are");
+        String location = answer.location() == null ? "" : answer.location();
+        if (location.isEmpty()) throw new Refused(redirect + "names no valid address");
+        // URI.resolve drops the last part of the path when the reference is only a query.
+        if (location.startsWith("?")) location = from.getRawPath() + location;
+        URI to;
+        try { to = from.resolve(new URI(location)); }
+        catch (URISyntaxException e) { throw new Refused(redirect + "names no valid address"); }
+        String host = hostOf(from.getRawAuthority()), authority = to.getRawAuthority();
+        boolean tls = "https".equalsIgnoreCase(to.getScheme());
+        if (authority == null || !tls && !"http".equalsIgnoreCase(to.getScheme())) throw new Refused(redirect + "names no valid address");
+        if (!hostOf(authority).equalsIgnoreCase(host)) throw new Refused(redirect + "leads to another host");
+        if (!tls && from.getScheme().equals("https")) throw new Refused(redirect + "leads from https to http");
+        String port = authority.substring(host.length());
+        checkPort(port);
+        return URI.create((tls ? "https://" : "http://") + host + port + (to.getRawPath().isEmpty() ? "/" : to.getRawPath())
+            + (to.getRawQuery() == null ? "" : "?" + to.getRawQuery()));
+    }
+
+    private static String hostOf(String authority) {
+        int colon = authority.lastIndexOf(':');
+        return colon > authority.lastIndexOf(']') ? authority.substring(0, colon) : authority;
     }
 
     private static final byte[] NO_BYTES = new byte[0];
@@ -363,7 +400,7 @@ public final class KeyTransport {
             headers.forEach(connection::setRequestProperty);
             try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
             int status = connection.getResponseCode();
-            return new Answer(status, readBody && !success(status) ? firstBytes(connection) : NO_BYTES);
+            return new Answer(status, connection.getHeaderField("Location"), readBody && !success(status) ? firstBytes(connection) : NO_BYTES);
         } finally { connection.disconnect(); }
     }
 

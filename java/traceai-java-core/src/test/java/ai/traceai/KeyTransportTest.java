@@ -4,10 +4,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -158,6 +160,23 @@ class KeyTransportTest {
         for (int status : new int[] {301, 302, 303, 307, 308})
             assertThatThrownBy(() -> KeyTransport.checkStatus(status)).isInstanceOf(KeyTransport.Refused.class);
         KeyTransport.checkStatus(200); KeyTransport.checkStatus(204); KeyTransport.checkStatus(500);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"http://c.example/t, https://c.example/t2, https://c.example/t2", "http://c.example:8080/t, HTTPS://C.example:8443/t, https://c.example:8443/t",
+        "https://c.example/a/t, ../b/t?x=1, https://c.example/b/t?x=1", "http://otel_collector:4318/t, http://otel_collector:4319/t/, http://otel_collector:4319/t/",
+        "http://[::1]:4318/t, http://[::1]:4319, http://[::1]:4319/", "http://otel_collector/t, /u, http://otel_collector/u", "http://c.example/a/t, ?x=1, http://c.example/a/t?x=1"})
+    void aRedirectOnTheSameHostIsFollowed(URI from, String location, URI to) {
+        assertThat(KeyTransport.redirect(from, new KeyTransport.Answer(308, location, new byte[0]))).isEqualTo(to);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"307, https://evil.example/t, leads to another host", "307, https://c.example.evil.example/t, leads to another host", "307, https://a:b@c.example/t, leads to another host",
+        "307, https://c.example@evil.example/t, leads to another host", "307, http://c.example/t, leads from https to http", "307, https://evil.example\\@c.example/t, names no valid address",
+        "307, , names no valid address", "307, ftp://c.example/t, names no valid address", "307, mailto:c.example, names no valid address", "302, https://c.example/t, is not followed"})
+    void anyOtherRedirectIsRefusedWithTheReason(int status, String location, String reason) {
+        assertThatThrownBy(() -> KeyTransport.redirect(URI.create("https://c.example/t"), new KeyTransport.Answer(status, location, new byte[0])))
+            .isInstanceOf(KeyTransport.Refused.class).hasMessageContaining("(HTTP " + status + ") " + reason).hasMessageNotContaining("example");
     }
 
     /**

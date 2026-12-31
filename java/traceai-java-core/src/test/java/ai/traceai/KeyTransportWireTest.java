@@ -135,10 +135,10 @@ class KeyTransportWireTest {
         assertThat(second).hasValue(0);
     }
 
-    @Test void aRedirectIsNotFollowedAndTheKeysGoNowhereElse() throws Exception {
+    @Test void aRedirectToAnotherHostIsNotFollowedAndTheKeysGoNowhereElse() throws Exception {
         AtomicInteger first = new AtomicInteger(), second = new AtomicInteger();
         HttpServer elsewhere = server("127.0.0.1", 200, null, second);
-        HttpServer origin = server("127.0.0.1", 307, url(elsewhere) + "/tracer/v1/traces", first);
+        HttpServer origin = server("127.0.0.1", 307, "http://localhost:" + elsewhere.getAddress().getPort() + "/tracer/v1/traces", first);
         TraceAI.init(config(url(origin)).build());
         exportOneSpan();
         assertThat(first).hasValue(1);
