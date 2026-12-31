@@ -12,6 +12,9 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
 import io.reactivex.rxjava3.core.Flowable;
+import io.reactivex.rxjava3.core.FlowableSubscriber;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,7 +59,7 @@ public final class TracedLlm extends BaseLlm {
             }
             Flowable<LlmResponse> scoped = new Flowable<>() {
                 @Override
-                protected void subscribeActual(org.reactivestreams.Subscriber<? super LlmResponse> subscriber) {
+                protected void subscribeActual(Subscriber<? super LlmResponse> subscriber) {
                     try (Scope ignored = span.makeCurrent()) {
                         upstream.subscribe(subscriber);
                     }
@@ -66,8 +69,45 @@ public final class TracedLlm extends BaseLlm {
                 .doOnNext(response -> last.set(serialized(() -> AdkJson.response(response))))
                 .doOnError(error -> finish(span, request, last.get(), error))
                 .doOnComplete(() -> finish(span, request, last.get(), null))
-                .doOnCancel(() -> finish(span, request, last.get(), null));
+                .doOnCancel(() -> finish(span, request, last.get(), null))
+                .lift(subscriber -> new Downstream(subscriber, span));
         });
+    }
+
+    /**
+     * Downstream of the model its span is only the parent of new spans; the wrapper alone writes on it. ADK works on a response, and
+     * runs the tools it asks for, while the model call is subscribed.
+     */
+    private record Downstream(Subscriber<? super LlmResponse> subscriber, Span span) implements FlowableSubscriber<LlmResponse> {
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            subscriber.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(LlmResponse response) {
+            asParentOnly(() -> subscriber.onNext(response));
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            asParentOnly(() -> subscriber.onError(error));
+        }
+
+        @Override
+        public void onComplete() {
+            asParentOnly(subscriber::onComplete);
+        }
+
+        private void asParentOnly(Runnable signal) {
+            if (Span.current() != span) {
+                signal.run();
+                return;
+            }
+            try (Scope ignored = Span.wrap(span.getSpanContext()).makeCurrent()) {
+                signal.run();
+            }
+        }
     }
 
     /** Serializing for the span never fails the call, whatever it throws. */
@@ -86,12 +126,12 @@ public final class TracedLlm extends BaseLlm {
                 String failure = error != null ? null : AdkAttributes.llmError(response);
                 Map<String, Object> attributes = AdkAttributes.llm(request, response);
                 // A failed call's output can carry the error's own text: it follows the same switch as every other error detail.
-                if ((error != null || failure != null) && tracer.getConfig().isHideErrorDetails()) attributes = AdkAttributes.withoutFailedOutput(attributes);
+                if ((error != null || failure != null) && tracer.hidesErrorText()) attributes = AdkAttributes.withoutFailedOutput(attributes);
                 SpanAttributes.write(tracer, span, attributes);
                 if (error != null) tracer.setContentError(span, error);
                 else if (failure != null) {
                     // The model's own error text follows the same switch as every other error detail.
-                    span.setStatus(StatusCode.ERROR, tracer.getConfig().isHideErrorDetails() ? "" : CredentialText.replace(failure));
+                    span.setStatus(StatusCode.ERROR, tracer.hidesErrorText() ? "" : CredentialText.replace(failure));
                 } else span.setStatus(StatusCode.OK);
             } catch (Throwable tracingFailure) {
                 // Tracing never fails the model call.
