@@ -169,7 +169,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
       if (result && typeof result[Symbol.asyncIterator] === 'function') {
         return this.wrapStream(result, span, exec, operation, output, config.hideErrorDetails);
       }
-      this.response(span, result, operation, output, config.hideErrorDetails);
+      record(() => this.response(span, result, operation, output, config.hideErrorDetails));
       if (result?.status === 'failed') span.setStatus({ code: SpanStatusCode.ERROR });
       else span.setStatus({ code: SpanStatusCode.OK });
       span.end();
@@ -281,16 +281,18 @@ export class PortkeyInstrumentation extends InstrumentationBase {
           responseItems.set(index, item);
         }
       }
-      for (const choice of chunk.choices ?? []) {
+      for (const choice of Array.isArray(chunk.choices) ? chunk.choices : []) {
+        if (!choice) continue;
         const index = choice.index ?? 0;
         if (!choices.has(index) && choices.size >= 16) continue;
         const state = choices.get(index) ?? { index, message: { role: 'assistant', content: '' } };
         state.finish_reason = choice.finish_reason ?? state.finish_reason;
         const delta = choice.delta ?? {};
         state.message.content = append(state.message.content, delta.content ?? choice.text);
-        if (output && delta.tool_calls) {
+        if (output && Array.isArray(delta.tool_calls)) {
           state.message.tool_calls ??= [];
           for (const tool of delta.tool_calls) {
+            if (!tool) continue;
             const i = tool.index ?? 0;
             if (!Number.isInteger(i) || i < 0 || i >= 128) continue;
             const saved = state.message.tool_calls[i] ?? { type: 'function', function: { name: '', arguments: '' } };
@@ -306,7 +308,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
     const end = () => {
       if (ended) return;
       ended = true;
-      if (choices.size) instrumentation.response(span, { choices: [...choices.values()].sort((a, b) => a.index - b.index) }, operation, output, hideErrorDetails);
+      if (choices.size) record(() => instrumentation.response(span, { choices: [...choices.values()].sort((a, b) => a.index - b.index) }, operation, output, hideErrorDetails));
       // Preserve terminal status/error/usage alongside partial output; the same
       // response mapper applies error-detail masking without changing SDK events.
       if (responseItems.size && !responseFinished) instrumentation.response(span, { ...terminalResponse, output: [...responseItems.entries()].sort(([a], [b]) => a - b).map(([, item]) => item) }, operation, output, hideErrorDetails);
@@ -320,7 +322,7 @@ export class PortkeyInstrumentation extends InstrumentationBase {
             async next(...args: [] | [any]) {
               try {
                 const item = await context.with(exec, () => iterator.next(...args));
-                if (item.done) end(); else observe(item.value);
+                if (item.done) end(); else record(() => observe(item.value));
                 return item;
               } catch (error) { recordError(span, error); end(); throw error; }
             },
@@ -348,6 +350,12 @@ export class PortkeyInstrumentation extends InstrumentationBase {
   }
 }
 
+/** The application gets every answer and chunk, also one that cannot be recorded. */
+function record(write: () => void): void {
+  try { write(); }
+  catch (error) { diag.debug('@traceai/portkey: could not record part of a call', error); }
+}
+
 function effectiveRequestBody(args: any[]): any {
   // Object spread copies only own enumerable properties. In particular an
   // explicitly undefined/null body still replaces args[0]; an inherited body
@@ -367,7 +375,7 @@ function responseMessages(items: any[]): Record<string, unknown>[] {
     }] }];
     if (item.type === 'function_call_output') return [{ role: 'tool', tool_call_id: item.call_id, content: item.output }];
     if (item.role) return [{ role: item.role, content: Array.isArray(item.content)
-      ? item.content.map((part: any) => part.type === 'output_text' || part.type === 'input_text' ? { type: 'text', text: part.text } : part)
+      ? item.content.map((part: any) => part?.type === 'output_text' || part?.type === 'input_text' ? { type: 'text', text: part.text } : part)
       : item.content }];
     return [];
   });

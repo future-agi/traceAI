@@ -357,7 +357,7 @@ export class XAIInstrumentation extends InstrumentationBase {
         body: ChatCompletionRequest,
         options?: Record<string, unknown>,
       ) {
-        if (!instrumentation.isXAIRequest(this)) {
+        if (!body || !instrumentation.isXAIRequest(this)) {
           return original.apply(this, [body, options]);
         }
 
@@ -376,7 +376,7 @@ export class XAIInstrumentation extends InstrumentationBase {
                 JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_PROVIDER]: LLMProvider.XAI,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-              ...getChatInputMessagesAttributes(body),
+              ...readAttributes(() => getChatInputMessagesAttributes(body)),
               ...getToolsJSONSchema(body),
               [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
             },
@@ -407,8 +407,8 @@ export class XAIInstrumentation extends InstrumentationBase {
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c.finish_reason)) ?? "[]",
-              ...getChatOutputMessagesAttributes(result),
+              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c?.finish_reason)) ?? "[]",
+              ...readAttributes(() => getChatOutputMessagesAttributes(result)),
               ...getUsageAttributes(result),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
@@ -416,6 +416,8 @@ export class XAIInstrumentation extends InstrumentationBase {
             span.end();
           } else if (isStreamResponse(result)) {
             return instrumentChatStream(result, span);
+          } else {
+            endWithUnknownAnswer(span, result);
           }
           return result;
         });
@@ -434,7 +436,7 @@ export class XAIInstrumentation extends InstrumentationBase {
         body: EmbeddingRequest,
         options?: Record<string, unknown>,
       ) {
-        if (!instrumentation.isXAIRequest(this)) {
+        if (!body || !instrumentation.isXAIRequest(this)) {
           return original.apply(this, [body, options]);
         }
 
@@ -477,8 +479,8 @@ export class XAIInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            [SemanticConventions.EMBEDDING_MODEL_NAME]: result.model,
-            ...getEmbeddingOutputAttributes(result),
+            [SemanticConventions.EMBEDDING_MODEL_NAME]: result?.model,
+            ...readAttributes(() => getEmbeddingOutputAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -525,13 +527,32 @@ export class XAIInstrumentation extends InstrumentationBase {
   }
 }
 
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/xai: could not record part of a call", error);
+    return {};
+  }
+}
+
+/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
+function endWithUnknownAnswer(span: Span, answer: unknown): void {
+  span.setAttributes({
+    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
+    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+  });
+  span.end();
+}
+
 /**
  * Type guard for chat completion response
  */
 function isChatCompletionResponse(
   response: ChatCompletion | StreamResponse<ChatCompletion>,
 ): response is ChatCompletion {
-  return "choices" in response && Array.isArray((response as ChatCompletion).choices);
+  return Array.isArray((response as ChatCompletion | null)?.choices);
 }
 
 /**
@@ -540,7 +561,7 @@ function isChatCompletionResponse(
 function isStreamResponse<T>(
   response: T | StreamResponse<T>,
 ): response is StreamResponse<T> {
-  return typeof (response as StreamResponse<T>)[Symbol.asyncIterator] === "function";
+  return typeof (response as StreamResponse<T> | null)?.[Symbol.asyncIterator] === "function";
 }
 
 /** Preserve the SDK Stream instance (and its controller, tee and readable helpers).

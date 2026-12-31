@@ -107,6 +107,17 @@ function getExecContext(span: Span) {
   }
   return execContext;
 }
+
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/openai: could not record part of a call", error);
+    return {};
+  }
+}
+
 /**
  * @param instrumentationConfig The config for the instrumentation @see {@link InstrumentationConfig}
  * @param traceConfig The FI trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
@@ -231,6 +242,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<ChatCompletionCreateType>
         ) {
           const body = args[0];
+          // The SDK reports a missing request itself.
+          if (!body) return original.apply(this, args);
           // Prediction text is input content, captured only in maskable payloads.
           const { messages: _messages, prediction: _prediction, ...invocationParameters } = body;
 
@@ -258,8 +271,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   JSON.stringify(invocationParameters),
                 [SemanticConventions.LLM_PROVIDER]: providerForResource(this),
                 [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-                ...getLLMInputMessagesAttributes(body),
-                ...getLLMToolsJSONSchema(body),
+                ...readAttributes(() => getLLMInputMessagesAttributes(body)),
+                ...readAttributes(() => getLLMToolsJSONSchema(body)),
                 [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
               },
             },
@@ -295,15 +308,16 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           const wrappedPromise = observeAPIPromise(execPromise, (result) => {
             if (!span.isRecording()) return result;
             if (isChatCompletionResponse(result) && !hasResponseError(result)) {
+              const completion = result;
               const responseAttributes = {
                 [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                 [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
                 [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify(
-                  result.choices.map((c) => c.finish_reason).filter(Boolean),
+                  result.choices.map((c) => c?.finish_reason).filter(Boolean),
                 ),
-                ...getChatCompletionLLMOutputMessagesAttributes(result),
+                ...readAttributes(() => getChatCompletionLLMOutputMessagesAttributes(completion)),
                 ...getUsageAttributes(result),
                 [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
               };
@@ -340,6 +354,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<CompletionsCreateType>
         ) {
           const body = args[0];
+          if (!body) return original.apply(this, args);
           // Suffix is input text, not an unmasked tuning parameter.
           const { prompt: _prompt, suffix: _suffix, ...invocationParameters } = body;
           const span = instrumentation.fiTracer.startSpan(
@@ -392,7 +407,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                 [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                 [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
                 [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify(
-                  result.choices.map((c) => c.finish_reason).filter(Boolean),
+                  result.choices.map((c) => c?.finish_reason).filter(Boolean),
                 ),
                 ...getCompletionOutputValueAndMimeType(result),
                 ...getUsageAttributes(result),
@@ -435,6 +450,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<EmbeddingsCreateType>
         ) {
           const body = args[0];
+          if (!body) return original.apply(this, args);
           const { input } = body;
           const isStringInput = typeof input === "string";
           const span = instrumentation.fiTracer.startSpan(`OpenAI Embeddings`, {
@@ -493,7 +509,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: result.usage.total_tokens,
                 }),
                 // Do not record the output data as it can be large
-                ...getEmbeddingEmbeddingsAttributes(result),
+                ...readAttributes(() => getEmbeddingEmbeddingsAttributes(result)),
                 [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
               });
             }
@@ -524,6 +540,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
             const body = args[0] as ResponseCreateParamsBase & {
               prompt?: { id: string; version?: string; variables?: Record<string, unknown> };
             };
+            if (!body) return original.apply(this, args);
             // Telemetry-only copy: MCP credentials must never reach any exported
             // duplicate, but the original SDK request must remain untouched.
             const telemetryBody = {
@@ -551,8 +568,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.PROMPT_TEMPLATE_VARIABLES]: safelyJSONStringify(prompt?.variables) ?? undefined,
                   [SemanticConventions.LLM_PROVIDER]: providerForResource(this),
                   [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-                  ...getResponsesInputMessagesAttributes(body),
-                  ...getLLMToolsJSONSchema(body),
+                  ...readAttributes(() => getResponsesInputMessagesAttributes(body)),
+                  ...readAttributes(() => getLLMToolsJSONSchema(body)),
                   [SemanticConventions.RAW_INPUT]: safelyJSONStringify(telemetryBody) ?? "",
                 },
               },
@@ -597,8 +614,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                   [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                   [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-                  ...getResponsesOutputMessagesAttributes(result),
-                  ...getResponsesUsageAttributes(result),
+                  ...readAttributes(() => getResponsesOutputMessagesAttributes(result)),
+                  ...readAttributes(() => getResponsesUsageAttributes(result)),
                   [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(output) ?? "",
                 });
                 if (["failed", "incomplete", "cancelled"].includes(result.status ?? "") || result.error) {
@@ -955,8 +972,10 @@ function sanitizeMcpServerURL(serverURL: string): string {
 
 /** Remove MCP credentials from telemetry without mutating transport objects. */
 function sanitizeToolDefinitions(tools: { type: string }[]): { type: string }[] {
+  // Anything else than a list cannot be checked for credentials, so it is not recorded.
+  if (!Array.isArray(tools)) return [];
   return tools.map((tool) => {
-    if (tool.type !== "mcp") return tool;
+    if (tool?.type !== "mcp") return tool;
     // MCP arrived after the SDK build floor. All headers are omitted because
     // custom header names can carry credentials too.
     const { authorization: _authorization, headers: _headers, ...definition } =
