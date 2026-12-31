@@ -6,6 +6,7 @@ import sys
 import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
 from datetime import datetime, time
 from enum import Enum
 from pathlib import Path
@@ -21,6 +22,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, Field, HttpUrl, SecretStr
 
+from fi_instrumentation import TraceConfig
 from traceai_langchain import LangChainInstrumentor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
@@ -99,13 +101,13 @@ OBJECTS = [
 NAMES = ["dataclass", "client", "mapping", "model-with-own-text", "without-text"]
 
 
-@pytest.fixture
-def exported():
+@contextmanager
+def recording(**settings):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     instrumentor = LangChainInstrumentor()
-    instrumentor.instrument(tracer_provider=provider)
+    instrumentor.instrument(tracer_provider=provider, **settings)
 
     def find(name):
         (span,) = [span for span in exporter.get_finished_spans() if span.name == name]
@@ -115,13 +117,45 @@ def exported():
         return find(name).attributes
 
     read.status = lambda name: find(name).status
-    yield read
-    instrumentor.uninstrument()
-    provider.shutdown()
+    try:
+        yield read
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+
+
+@pytest.fixture
+def exported():
+    with recording() as read:
+        yield read
 
 
 def step(function=lambda value: "ok"):
     return RunnableLambda(function).with_config(run_name="step")
+
+
+def output_after_a_failed_tool(value):
+    """The recorded output of a step whose tool returned ``value``, which holds a failed tool message.
+
+    The error is on the span of the tool. The step went on after it, so it is OK, but its output
+    repeats the error: ``hide_error_details`` leaves it out.
+    """
+
+    @tool
+    def lookup(question: str):
+        """Look it up."""
+        return value
+
+    if hasattr(TraceConfig(), "hide_error_details"):
+        with recording(config=TraceConfig(hide_error_details=True)) as hidden:
+            step(lambda given: lookup.invoke(given)).invoke({"question": "hello"})
+            assert hidden.status("step").is_ok and not hidden.status("lookup").is_ok
+            assert "output.value" not in hidden("step") and "output.value" not in hidden("lookup")
+    with recording() as exported:
+        step(lambda given: lookup.invoke(given)).invoke({"question": "hello"})
+        assert exported.status("lookup").description == "it failed"
+        assert exported.status("step").is_ok
+        return json.loads(exported("step")["output.value"])
 
 
 @pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
@@ -280,10 +314,9 @@ class Slots:
 
 
 @pytest.mark.parametrize("container", [Slots, lambda message: Holder(item=message), lambda message: {"row": Closed(), "m": [message]}])
-def test_a_tool_error_is_found_in_the_output(exported, container):
+def test_a_tool_error_is_found_in_the_output(container):
     failed = ToolMessage("it failed", tool_call_id="1", status="error")
-    step(lambda value: container(failed)).invoke({"question": "hello"})
-    assert exported.status("step").description == "it failed"
+    assert output_after_a_failed_tool(container(failed))
 
 
 class Lazy:
@@ -322,18 +355,15 @@ def test_an_object_that_cannot_be_read_costs_no_other_value(exported, item, text
     pytest.param(weakref.proxy(Store()), id="dead-reference"),
     pytest.param(Changing(a=1), id="changing"),
 ])
-def test_a_tool_error_is_found_next_to_an_object_that_cannot_be_read(exported, item):
+def test_a_tool_error_is_found_next_to_an_object_that_cannot_be_read(item):
     failed = ToolMessage("it failed", tool_call_id="1", status="error")
-    step(lambda value: {"item": item, "messages": [item, failed], "after": 1}).invoke({"question": "hello"})
-    assert exported.status("step").description == "it failed"
-    assert json.loads(exported("step")["output.value"])["after"] == 1
+    assert output_after_a_failed_tool({"item": item, "messages": [item, failed], "after": 1})["after"] == 1
 
 
 @pytest.mark.parametrize("message_id", [["a", 1], {"a": 1}, {1}], ids=["list", "dict", "set"])
-def test_a_failed_tool_call_with_an_id_of_any_kind(exported, message_id):
+def test_a_failed_tool_call_with_an_id_of_any_kind(message_id):
     failed = {"type": "tool", "status": "error", "content": "it failed", "name": "f", "id": message_id, "tool_call_id": message_id}
-    step(lambda value: {"messages": [failed]}).invoke({"question": "hello"})
-    assert exported.status("step").description == "it failed"
+    assert output_after_a_failed_tool({"messages": [failed]})
 
 
 def test_an_earlier_failed_tool_call_with_an_id_of_any_kind(exported):
