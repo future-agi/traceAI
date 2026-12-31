@@ -303,7 +303,7 @@ final class WirePrivacy {
      */
     private String wholeUrl(String text) {
         List<int[]> runs = overlapRuns(text, null);
-        PrivacyCatalog.Framed framed = CATALOG.framedUrl(text);
+        PrivacyCatalog.Framed framed = CATALOG.framedUrl(text, held(text, true, true), 0);
         String preSecret = framed.text.toString();
         List<int[]> rawSpans = readable(preSecret) ? secrets.rawRuns(preSecret) : List.of();
         List<EscapedSpellings.Edit> prePairs = List.of();
@@ -383,7 +383,7 @@ final class WirePrivacy {
         if (steps != null) steps.add(new EscapedSpellings.Step(source, joined, value));
         List<PrivacyCatalog.Rewritten> written = steps == null ? null : new ArrayList<>();
         String before = value;
-        value = CATALOG.text(value, framed, written);
+        value = CATALOG.text(value, framed, written, held(value, structured || key, true));
         if (steps != null) steps.add(EscapedSpellings.catalogStep(before, written, value));
         before = value;
         List<int[]> rawSpans = readable(before) ? secrets.rawRuns(before) : List.of();
@@ -429,6 +429,17 @@ final class WirePrivacy {
             value = EscapedSpellings.closePairEdits(value, preSweep, steps, pairStepStart, CredentialPairs.sweepEditsList(value), null);
         }
         return value;
+    }
+    /** What a replacement at a name must not cut in {@code text}: registered secrets, and with {@code shapes} the credential shapes too.
+     *  Null while the pair rule runs, which itself replaces a value to its end. A map key and a JSON document ({@code raw}) are read in
+     *  their raw spelling only. */
+    private PrivacyCatalog.Held held(String text, boolean raw, boolean shapes) {
+        if (CredentialPairs.active()) return null;
+        return new PrivacyCatalog.Held(() -> {
+            KnownSecrets.Snapshot known = readable(text) ? secrets : null;
+            EscapedSpellings view = known == null || raw || text.indexOf('\\') < 0 ? null : new EscapedSpellings(text, null, List.of());
+            return EscapedSpellings.heldSpans(known, text, view, shapes ? CATALOG.shapeMatches(text) : List.of());
+        });
     }
     /** Whether a text is read for registered-secret occurrences: the snapshot holds a secret, and the text is within the raw scan
      *  budget (past it the raw pass writes the whole text as the placeholder). */
@@ -490,6 +501,7 @@ final class WirePrivacy {
     /** S1 fallback for malformed/truncated diagnostic JSON. Every quoted token is visited once. */
     private String fields(String text) {
         StringBuilder result = null; int copied = 0;
+        PrivacyCatalog.Held held = held(text, false, false);
         for (int i = 0; i < text.length();) {
             if (text.charAt(i) != '"') { i++; continue; }
             int start = i, end = quotedEnd(text, i); i = end;
@@ -497,10 +509,11 @@ final class WirePrivacy {
             int colon = i; while (colon < text.length() && Character.isWhitespace(text.charAt(colon))) colon++;
             if (colon == text.length() || text.charAt(colon) != ':') { i = colon; continue; }
             Object decoded = WireCore.parse(text.substring(start, end)); String name = decoded instanceof String s ? s : "";
-            // A credential name spelled as it is read is left to the pair rule, which replaces its value to the end the shared spec
-            // gives it (a string to its closing quote, a JSON scalar, else the true end of the value); a name written with JSON
+            // While the pair rule runs, a credential name spelled as it is read is left to it: it replaces the value to the end the shared
+            // spec gives it (a string to its closing quote, a JSON scalar, else the true end of the value). A name written with JSON
             // escapes is not read by the pair rule, and its value is replaced here.
-            boolean credential = credentialKey(name) && !(end - start >= 2 && text.substring(start + 1, end - 1).equals(name));
+            boolean paired = CredentialPairs.active() && end - start >= 2 && text.substring(start + 1, end - 1).equals(name);
+            boolean credential = credentialKey(name) && !paired;
             int value = colon + 1; while (value < text.length() && Character.isWhitespace(text.charAt(value))) value++;
             if (value == text.length()) break;
             i = value; char first = text.charAt(value); int last = value;
@@ -511,6 +524,7 @@ final class WirePrivacy {
             if (first == '"') last = quotedEnd(text, value);
             else while (last < text.length() && ",}]\r\n".indexOf(text.charAt(last)) < 0) last++;
             String replacement = null; Object content = WireCore.parse(text.substring(value, last));
+            if (credential && held != null) last = Math.max(last, held.across(last)); // a registered secret that runs on past the value
             if (credential || hideImages && imageKey(name)) replacement = "<redacted>";
             else if (credentialKey(name)) { i = last; continue; }
             else if (hideImages && imageDiscriminator(name, content)) return "<redacted>";

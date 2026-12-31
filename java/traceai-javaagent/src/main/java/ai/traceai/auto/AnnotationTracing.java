@@ -138,7 +138,7 @@ final class AnnotationTracing {
         Map<String, Object> values = inputValues(method, arguments);
         if (values.isEmpty()) return;
         // One walk over all the arguments, so the depth, item, node and character bounds hold for the whole input.
-        set(started, "input.value", render(values, started.chars())); set(started, "input.mime_type", "application/json");
+        setCaptured(started, "input.value", render(values, started.chars())); set(started, "input.mime_type", "application/json");
     }
 
     private static final AtomicBoolean NAMES_WARNED = new AtomicBoolean();
@@ -177,7 +177,7 @@ final class AnnotationTracing {
     }
     private static void output(Started started, Object value) {
         if (TraceAIAuto.hidden("output.value", "v", null, started.config)) return;
-        set(started, "output.value", render(value, started.chars())); set(started, "output.mime_type", "application/json");
+        setCaptured(started, "output.value", render(value, started.chars())); set(started, "output.mime_type", "application/json");
     }
     private static void fail(Started started, Throwable error) {
         Span span = started.span; AutoConfig config = started.config;
@@ -198,8 +198,13 @@ final class AnnotationTracing {
     }
     private static String guardedMessage(Started started, Throwable error) {
         String message = WireCore.exceptionMessage(error);
-        try { return String.valueOf(CapturedValue.of(message, Math.min(started.chars(), 4096))); }
+        try { return CredentialPairs.cleanCaptured("error.message", String.valueOf(CapturedValue.of(message, Math.min(started.chars(), 4096))), started.config); }
         catch (Throwable unavailable) { return error.getClass().getName(); }
+    }
+
+    /** Sets a captured argument or result: the credential pair rule always runs on it, before the span holds it. */
+    private static void setCaptured(Started started, String key, String value) {
+        set(started, key, CredentialPairs.cleanCaptured(key, value, started.config));
     }
 
     private static void set(Started started, String key, String value) {
