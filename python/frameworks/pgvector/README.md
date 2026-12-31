@@ -1,6 +1,6 @@
 # traceAI-pgvector
 
-Trace PostgreSQL queries and add pgvector distance-search metadata to the database spans in Future AGI. The package uses the maintained OpenTelemetry psycopg2 and psycopg instrumentors; it does not create a second span around their spans.
+Trace the pgvector commands that your program sends to PostgreSQL with psycopg2 or psycopg in Future AGI.
 
 ## Install
 
@@ -20,7 +20,7 @@ Your PostgreSQL database must have the pgvector extension installed. Set `DATABA
 
 ## Trace a vector search
 
-Enable instrumentation **before opening connections or starting a connection pool**. Use `PgVectorInstrumentor` instead of separately enabling `Psycopg2Instrumentor` or `PsycopgInstrumentor`, including through OpenTelemetry auto-instrumentation. If a driver is already instrumented, disable its instrumentation first.
+With psycopg2, enable instrumentation **before opening connections or starting a connection pool**.
 
 ```python
 import os
@@ -64,7 +64,7 @@ If you already use `pgvector.psycopg2.register_vector()` or `pgvector.psycopg.re
 
 ## Psycopg 3 and async queries
 
-Use the same instrumentation setup above before connecting. Both `psycopg.connect()` and `psycopg.Connection.connect()` are supported. For async applications, use `psycopg.AsyncConnection.connect()`:
+Use the same instrumentation setup above. Both `psycopg.connect()` and `psycopg.Connection.connect()` are supported. For async applications, use `psycopg.AsyncConnection.connect()`:
 
 ```python
 import asyncio
@@ -104,20 +104,20 @@ This example expects the `vector` extension to be enabled in your database.
 
 ## Captured data
 
-- Each `execute` or `executemany` call produces one database CLIENT span, including ordinary INSERT and UPDATE queries. Parameters passed as iterators are not consumed by instrumentation.
-- Recognized distance operators add `db.vector.operator` and `db.vector.distance_type`: `<->` (L2), `<=>` (cosine), `<#>` (inner product), `<+>` (L1), `<~>` (Hamming), and `<%>` (Jaccard).
-- Recognized `ORDER BY` searches add `db.vector.query.type`. A literal numeric `LIMIT` adds `db.vector.query.top_k`; parameterized limits are not inferred from parameter values.
-- Query text, parameter values, embeddings, table names, database connection details, and exception messages/stack traces are not captured. Failures set ERROR status and still raise the original exception to your application.
-- Every span of an instrumented connection has the attribute `gen_ai.span.kind` with the value `VECTOR_DB`, ordinary SQL included.
-- On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values. `register()` may come before or after `instrument()`.
-
-Vector metadata is best-effort structural detection, not schema inspection. An INSERT without a distance operator has a normal PostgreSQL span, not a fabricated vector count. Quoted literals and comments do not count as vector operations.
+- Each `execute` or `executemany` call with a pgvector operator produces one CLIENT span: `pgvector query`, `pgvector insert`, `pgvector update` or `pgvector delete`. Other SQL, such as CREATE or an INSERT without an operator, gets no span. To record it too, enable the OpenTelemetry instrumentor of your driver (`PsycopgInstrumentor` or `Psycopg2Instrumentor`) next to this one, before or after it.
+- The operator is recorded as `db.vector.operator` and `db.vector.distance_type`: `<->` (L2), `<=>` (cosine), `<#>` (inner product), `<+>` (L1), `<~>` (Hamming), and `<%>` (Jaccard). Quoted literals and comments do not count.
+- `db.vector.collection.name` holds the first table of the command, unless its name is quoted. `ORDER BY` searches add `db.vector.query.type`, and a literal numeric `LIMIT` adds `db.vector.query.top_k`; parameterized limits are not inferred from parameter values.
+- `executemany` adds `db.vector.batch.size` when the rows are a list or another collection with a length. Iterators are left to the driver and not counted.
+- A failed command sets the status ERROR with the text `<class>: <message>` and records the exception. The message of PostgreSQL can quote a value of the command; set `FI_HIDE_ERROR_DETAILS=true` or a hide setting for inputs or outputs to leave it out. Your application gets the original exception.
+- The query text, parameter values, embeddings and database connection details are not recorded.
+- Every span has the attribute `gen_ai.span.kind` with the value `VECTOR_DB`.
+- On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values and to error messages. `register()` may come before or after `instrument()`.
 
 ## Connection lifecycle and scope
 
-Create new connections after enabling instrumentation; existing connections are not retroactively patched. Custom cursor factories passed to `connect(cursor_factory=...)` are preserved. A per-cursor factory override, server-side cursor factory, COPY operation, or a different driver such as asyncpg is outside this package's tracing scope.
+With psycopg (version 3), connections that are already open are traced too. With psycopg2, only connections opened after `instrument()` are traced. Custom cursor factories passed to `connect(cursor_factory=...)` are preserved. For psycopg2, a cursor class chosen for one cursor or by a connection class such as `RealDictConnection` is not traced. Server-side cursors, COPY operations and other drivers such as asyncpg are outside this package's tracing scope.
 
-`uninstrument()` restores the connection entry points and disables spans from cursors created by that installation, including cursors on connections that remain open. Re-enabling only traces new connections; reopen an existing pool to trace it again.
+`uninstrument()` restores the drivers and stops tracing on connections that remain open.
 
 ## License
 
