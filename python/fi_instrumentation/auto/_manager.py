@@ -26,6 +26,7 @@ from opentelemetry.sdk.trace.sampling import (
 from opentelemetry.trace import Link, Status
 
 from fi_instrumentation.instrumentation import pii_redaction
+from fi_instrumentation.instrumentation.config import without_key_step
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
@@ -853,7 +854,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
         events, links, status = list(span.events), list(span.links), span.status
         # Keys are replaced last: their marker would change what the catalog reads in an address, or
         # take a part out of a known secret.
-        config = self._config._without_key_step() if self._config is not None else None
+        config = without_key_step(self._config) if self._config is not None else None
         if config is not None and config.hide_error_details:
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]

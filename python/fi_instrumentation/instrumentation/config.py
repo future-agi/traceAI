@@ -576,15 +576,6 @@ class TraceConfig:
             return redact_secrets_in_value(capped)
         return capped
 
-    def _without_key_step(self) -> "TraceConfig":
-        """These settings without the replacement of keys: on a span that the zero-code agent sends
-        on, the agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``)."""
-        if not self.secret_redaction:
-            return self
-        settings = copy(self)
-        object.__setattr__(settings, "secret_redaction", False)
-        return settings
-
     def _parse_value(
         self,
         field_name: str,
@@ -635,6 +626,18 @@ class TraceConfig:
             raise
         else:
             return cast_to(value)
+
+
+def without_key_step(config: TraceConfig) -> TraceConfig:
+    """The settings without the replacement of keys: on a span that the zero-code agent sends on, the
+    agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``). Settings of
+    any other class (a subclass, a wrapper) are returned as they are: they can have a ``mask`` of
+    their own, and a copy of the settings inside a wrapper would not."""
+    if type(config) is not TraceConfig or not config.secret_redaction:
+        return config
+    settings = copy(config)
+    object.__setattr__(settings, "secret_redaction", False)
+    return settings
 
 
 def _is_image_key(key: str) -> bool:
