@@ -2137,4 +2137,4 @@ grpc = ["opentelemetry-exporter-otlp-proto-grpc"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<3.16"
-content-hash = "32219d92263ad4262a7b7b2bc2878e8dda3ddac94d5b958839ec95ca398c6671"
+content-hash = "7b64775d5b15c2cd3d890cba9bb1d0ea78bd24919344fa908546931db3cac45d"

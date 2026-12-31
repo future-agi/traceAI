@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanLimits, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -414,6 +414,17 @@ def test_processor_preserves_bounded_attribute_limits():
     assert isinstance(finished._attributes, BoundedAttributes)
     with pytest.raises(TypeError):
         finished._attributes["x"] = 1  # immutable after end, as the SDK leaves it
+
+
+def test_the_added_keys_stay_on_a_full_span():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(span_limits=SpanLimits(max_span_attributes=2))
+    provider.add_span_processor(AG2ClassicSpanProcessor())
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    provider.get_tracer(AG2_SCOPE).start_span("chat", attributes={"first": 1, "ag2.span.type": "llm"}).end()
+    (span,) = exporter.get_finished_spans()
+    assert len(span.attributes) == 2
+    assert "first" not in span.attributes and "gen_ai.span.kind" in span.attributes
 
 
 def test_processor_never_raises_into_the_sdk():

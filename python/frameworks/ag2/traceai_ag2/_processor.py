@@ -466,17 +466,18 @@ def _bounded_like(previous: Any, attributes: Dict[str, Any]) -> Any:
     dict would reset to 0. The span's limits and immutability are kept and the
     count is carried over. Keys this processor adds count against the same
     ``max_span_attributes`` limit: when the span is full the oldest key is
-    evicted and counted, as the SDK does for ``set_attribute``.
+    evicted and counted, also where the SDK (1.46) would drop the added one.
     """
     if not isinstance(previous, BoundedAttributes):
         return attributes
+    excess = max(len(attributes) - previous.maxlen, 0) if previous.maxlen else 0
     bounded = BoundedAttributes(
         maxlen=previous.maxlen,
-        attributes=attributes,
+        attributes=dict(list(attributes.items())[excess:]),
         immutable=getattr(previous, "_immutable", True),
         max_value_len=previous.max_value_len,
     )
-    bounded.dropped += previous.dropped
+    bounded.dropped += previous.dropped + excess
     return bounded
 
 

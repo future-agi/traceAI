@@ -25,6 +25,13 @@ if TYPE_CHECKING:
     from fi_instrumentation.attachments import AttachmentConfig
     from fi_instrumentation.instrumentation.config import TraceConfig
 
+try:
+    from fi_instrumentation.instrumentation._span_limits import keep_newest_attributes
+except ImportError:
+    # An older package beside this module, as below. It does not allow OpenTelemetry 1.46.
+    def keep_newest_attributes(span: Any) -> None:
+        pass
+
 import requests
 from fi_instrumentation.fi_types import (
     EvalName,
@@ -645,6 +652,7 @@ class SimpleSpanProcessor(_SimpleSpanProcessor):
 
     def on_start(self, span: Any, parent_context: Optional[Any] = None) -> None:
         """Track span when it starts"""
+        keep_newest_attributes(span)
         if hasattr(span, "context") and hasattr(span.context, "span_id"):
             raw_limit = os.getenv(FI_MAX_ACTIVE_SPANS_TRACKED, DEFAULT_MAX_ACTIVE_SPANS_TRACKED)
             try:
@@ -743,6 +751,11 @@ class BatchSpanProcessor(_BatchSpanProcessor):
             max_export_batch_size=max_export_batch_size,
             export_timeout_millis=export_timeout_millis,
         )
+
+    def on_start(self, span: Any, parent_context: Optional[Any] = None) -> None:
+        """Let a full span make room for the attributes that are set last."""
+        keep_newest_attributes(span)
+        super().on_start(span, parent_context)
 
     def on_end(self, span: Any) -> None:
         """Auto-set OK status for UNSET spans before batching."""
@@ -1229,7 +1242,7 @@ def _guard_future_agi_request(
     return True
 
 
-_SUPPORTED_OTLP_EXPORTERS = "1.29.0 to 1.45.x"
+_SUPPORTED_OTLP_EXPORTERS = "1.29.0 to 1.46.x"
 
 
 class UnsupportedOTLPExporterError(RuntimeError):

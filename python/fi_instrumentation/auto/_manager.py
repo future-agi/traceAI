@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.sampling import (
 )
 from opentelemetry.trace import Link, Status
 
+from fi_instrumentation.instrumentation._span_limits import keep_newest_attributes
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
@@ -729,6 +730,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
 
     def on_start(self, span: Any, parent_context: Any = None) -> None:
         self._note_session(span, parent_context)
+        if self._is_ai_span(span):
+            keep_newest_attributes(span)
         # A route the agent closes does not pass this on: a processor that tracks open spans would
         # end the application's still-running spans when the agent shuts the route down. A borrowed
         # route closes only with its provider. Its delegate, the provider's own Future AGI export,
