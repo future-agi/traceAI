@@ -978,6 +978,20 @@ describe("a stopped query is counted with the next one of its session in the sam
       expect(attributes["claude_agent.usage.unknown"]).toBe(unknown);
     });
 
+    it("a query is not marked when its own agent ends between two steps and the last turn has no answer", async () => {
+      const id = newSessionId();
+      const attributes = await ask({ sessionId: id }, function* () {
+        const started = [...startsAgent(id, "p1", ONE, "agent")];
+        yield* started.slice(0, -1);
+        yield assistant("m2", [toolUse("tool-shell", "Bash", { command: "make" })], null, { session_id: id });
+        yield { ...toolResult("tool-shell", "ok"), session_id: id };
+        yield { ...taskNotification("tool-agent"), task_id: "agent", session_id: id };
+        yield result(id, times(3)); // The maximum number of turns.
+      });
+      expect(attributes["gen_ai.usage.input_tokens"]).toBe(60);
+      expect(attributes["claude_agent.usage.unknown"]).toBeUndefined();
+    });
+
     it("the next query begins at the result, before the totals are written", async () => {
       const id = newSessionId();
       await runQuery(sessionQuery(id, ONE));

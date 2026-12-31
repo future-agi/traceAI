@@ -716,7 +716,9 @@ export class QueryTracer {
         break;
       }
       case "task_notification": {
-        if (!this.answered()) this.earlierTasks += 1;
+        // Between two steps nothing tells that the main loop answered, but the end of a task of this query can be told.
+        const own = typeof message.task_id === "string" && this.taskToolUseIds.has(message.task_id);
+        if (!own && !this.answered()) this.earlierTasks += 1;
         // tool_use_id is optional (sdk.d.ts:5997); fall back to the task_started mapping.
         const id =
           message.tool_use_id ??
