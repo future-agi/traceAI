@@ -4412,7 +4412,7 @@ const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])?|["
 /** What stands for one match of RESPELLED in the bare text: the marker, the character of a \u escape, or nothing. */
 const respelled = (found: string, hex?: string): string => found[0] === "<" ? found : hex ? String.fromCharCode(parseInt(hex, 16)).replace(/["\\\s]/, "") : "";
 /** `text` without what RESPELLED finds, so a text and the same text written again as JSON (with or without blanks) read the same. */
-const bareText = (text: string): string => text.replace(RESPELLED, respelled);
+const bareText = (text: string): string => text.includes("\\") || text.includes("<omitted") ? text.replace(RESPELLED, respelled) : text.replace(/["\s]+/g, "");
 /** positionalUnion for two reads that cannot be placed in `original` as it is written: both are given as bareText reads them and are placed in
  * the bare text of `original`, and `original` is written once with what either hides replaced. Undefined where that has no place either. */
 function respelledUnion(original: string, first: string, second: string): string | undefined {
@@ -4584,8 +4584,9 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
             const bytes: PrivacyBudget = { nodes: catalog.limits.max_nodes, text: budget.text, seen: budget.seen };
             let escaped: string | undefined, kept = false;
             const escapedRead = () => {
-              const source = numbersQuoted(read);
-              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(source, JSON.parse(source), secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
+              let source = numbersQuoted(read), node: unknown = parsed;
+              try { if (source !== read) node = JSON.parse(source); } catch { source = read; }
+              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(source, node, secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
               catch (error) { throw error instanceof Error && error.message === "Privacy structure budget" ? escapedRead : error; }
             };
             try { kept = lessShown(clean, secrets, escapedRead); } catch (error) { if (error !== escapedRead) throw error; }
