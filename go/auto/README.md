@@ -317,7 +317,7 @@ can supply a complete profile pair through the environment.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | none | Future AGI credentials; both required for export |
-| `FI_TRACES_URL` | unset | The trace collector, when its address is not `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. Used in place of `FI_BASE_URL` and the config file's `base_url` |
+| `FI_TRACES_URL` | unset | The trace collector, when its address is not `FI_BASE_URL`, with or without the path: a `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`, and a path in front of it and a query stay. Used in place of `FI_BASE_URL` and the config file's `base_url` |
 | `FI_BASE_URL` | `https://api.futureagi.com` | OTLP/HTTP base; exports to `/tracer/v1/traces` with `X-Api-Key` and `X-Secret-Key`, no compression |
 | `FI_ALLOW_INSECURE_HTTP` | unset | An `http://` collector works, with one log line that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` hides the line, `0` refuses `http://`. Future AGI hosts are always sent to over `https://`. Requests use the configured proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`), except to loopback |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, else working-directory name, else `DEFAULT_PROJECT_NAME` | Future AGI routing project (`project_name`); never assigns or replaces `service.name` |

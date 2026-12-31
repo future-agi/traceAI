@@ -190,11 +190,37 @@ func readConfigWithOverrides(ignore map[string]bool, overrides ...func(*Config))
 
 // tracesURL is the base URL in FI_TRACES_URL, which names the trace collector
 // when its address is not FI_BASE_URL, as on self-hosted Docker installs. The
-// variable may hold the full address with the traces path. A blank value counts
-// as not set.
+// variable may hold the full address: a path that ends with /tracer/v1/traces,
+// or with /v1/traces as in OpenTelemetry settings, loses that ending. A path in
+// front of it and a query stay. A blank value counts as not set.
 func tracesURL() string {
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("FI_TRACES_URL")), "/")
-	return strings.TrimRight(strings.TrimSuffix(base, "/tracer/v1/traces"), "/")
+	address, _, _ := strings.Cut(strings.TrimSpace(os.Getenv("FI_TRACES_URL")), "#")
+	address, query, hasQuery := strings.Cut(address, "?")
+	address = strings.TrimRight(address, "/")
+	// Only the path is read: in http://tracer/v1/traces, "tracer" is the host.
+	if _, rest, ok := strings.Cut(address, "://"); ok {
+		if slash := strings.Index(rest, "/"); slash >= 0 {
+			path := rest[slash:]
+			for _, ending := range []string{"/tracer/v1/traces", "/v1/traces"} {
+				if strings.HasSuffix(path, ending) {
+					address = strings.TrimRight(strings.TrimSuffix(address, ending), "/")
+					break
+				}
+			}
+		}
+	}
+	if hasQuery && address != "" {
+		address += "?" + query
+	}
+	return address
+}
+
+// addressSetting names the setting c.BaseURL came from, for error messages.
+func addressSetting(c Config) string {
+	if traces := tracesURL(); traces != "" && traces == c.BaseURL {
+		return "FI_TRACES_URL"
+	}
+	return "FI_BASE_URL"
 }
 
 // A source either contributes both FI credentials or contributes neither. Never
