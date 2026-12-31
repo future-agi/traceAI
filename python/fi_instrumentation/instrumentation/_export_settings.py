@@ -23,7 +23,7 @@ from opentelemetry.trace import Span, Status
 
 from fi_instrumentation.fi_types import SpanAttributes
 
-from .config import REDACTED_VALUE, TraceConfig
+from .config import REDACTED_VALUE, TraceConfig, error_details_are_hidden
 from .logging import logger
 
 _INPUT, _OUTPUT = 1, 2
@@ -407,15 +407,19 @@ class ContentSettings:
 
     def __init__(self, config: TraceConfig) -> None:
         self.config = config
-        inputs = config.hide_inputs or config.hide_input_messages or config.hide_input_text
-        outputs = config.hide_outputs or config.hide_output_messages or config.hide_output_text
+        inputs = self._on("hide_inputs") or self._on("hide_input_messages") or self._on("hide_input_text")
+        outputs = self._on("hide_outputs") or self._on("hide_output_messages") or self._on("hide_output_text")
         self._hidden = (_INPUT if inputs else 0) | (_OUTPUT if outputs else 0)
-        self._errors = bool(config.hide_error_details)
+        self._errors = error_details_are_hidden(config)
         self._decisions: Dict[Any, Any] = {}
         self.hides = bool(
-            self._hidden or self._errors or config.hide_input_images
-            or config.hide_embedding_vectors or config.hide_llm_invocation_parameters
+            self._hidden or self._errors or self._on("hide_input_images")
+            or self._on("hide_embedding_vectors") or self._on("hide_llm_invocation_parameters")
         )
+
+    def _on(self, name: str) -> bool:
+        """Whether a setting is on. An application's own settings may have only ``mask`` and what a span asks for."""
+        return bool(getattr(self.config, name, False))
 
     def writer(self, span: ReadableSpan) -> int:
         """Who wrote ``span``, seen from these settings."""
@@ -424,7 +428,7 @@ class ContentSettings:
             scope = getattr(span.instrumentation_scope, "name", None) or ""
             return _WEAKER if scope.startswith(_TRACEAI_SCOPES) else _FOREIGN
         for name, covered_by in _COVERED_BY.items():
-            if getattr(self.config, name) and not any(
+            if self._on(name) and not any(
                 getattr(written_with, other, False) for other in (name, *covered_by)
             ):
                 return _WEAKER
@@ -477,7 +481,7 @@ class ContentSettings:
         if shown != _KEPT:
             return shown
         if (
-            writer != _OWN and self.config.hide_input_images and isinstance(value, str)
+            writer != _OWN and self._on("hide_input_images") and isinstance(value, str)
             and (key == "input.value" or _content_side(scope, key) & _INPUT) and _has_image(value)
         ):
             value = self.config.mask(key, value)
@@ -513,20 +517,20 @@ class ContentSettings:
         elif self._errors and writer != _OWN and key in _ERROR_TEXTS:
             shown = None
         elif (
-            self.config.hide_input_images and writer != _OWN
+            self._on("hide_input_images") and writer != _OWN
             and _content_side(scope, key) & _INPUT and _IMAGE_NAME.search(key)
         ):
             shown = None
-        elif self.config.hide_embedding_vectors and writer != _OWN and (
+        elif self._on("hide_embedding_vectors") and writer != _OWN and (
             key == SpanAttributes.EMBEDDING_EMBEDDINGS or (key == "embeddings" and scope.startswith("pydantic-ai"))
         ):
             shown = REDACTED_VALUE  # The provider's whole answer; the shared names cover its parts.
         elif (
-            self.config.hide_outputs and writer == _WEAKER and scope.startswith("traceai_openai")
+            self._on("hide_outputs") and writer == _WEAKER and scope.startswith("traceai_openai")
             and (key == SpanAttributes.EMBEDDING_EMBEDDINGS or key.endswith(".embedding.vector"))
         ):
             shown = None  # As the package does with its own settings.
-        elif self.config.hide_llm_invocation_parameters and key == "llm.invocation_parameters":
+        elif self._on("hide_llm_invocation_parameters") and key == "llm.invocation_parameters":
             shown = None
         elif key == "input.value" and not self._hidden & _INPUT and scope.startswith(_READABLE_INPUT):
             # The image setting removes images, and this value only when it has one.

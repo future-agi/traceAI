@@ -719,13 +719,16 @@ def is_base64_url(url: str) -> bool:
 def as_trace_config(value: Any, argument: str = "config") -> TraceConfig:
     """``value`` as a ``TraceConfig``: one is returned as it is, a mapping of its settings makes one.
 
-    ``{"hide_inputs": True}`` is read as ``TraceConfig(hide_inputs=True)``. A setting that does not
-    exist, a value of the wrong type and any other object raise ``ValueError``; the message names
-    the argument and the setting, and does not repeat the value.
+    ``{"hide_inputs": True}`` is read as ``TraceConfig(hide_inputs=True)``. Settings of another class
+    that have a ``mask`` method are returned as they are. A setting that does not exist, a value of
+    the wrong type and any other object raise ``ValueError``; the message names the argument and the
+    setting, and does not repeat the value.
     """
     if isinstance(value, TraceConfig):
         return value
     if not isinstance(value, Mapping):
+        if callable(getattr(value, "mask", None)):
+            return value
         raise ValueError(f"{argument} must be a TraceConfig or a dict of its settings, not {type(value).__name__}")
     settings = [f.name.lstrip("_") for f in fields(TraceConfig)]
     unknown = sorted(str(key) for key in value if key not in settings)
