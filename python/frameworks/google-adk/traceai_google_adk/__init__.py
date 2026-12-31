@@ -1,7 +1,9 @@
 """Google ADK's native OpenTelemetry spans, enriched for Future AGI."""
 
 import logging
+import os
 import sys
+import threading
 from types import ModuleType
 from typing import Any, Collection
 
@@ -10,8 +12,10 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type:
 
 from fi_instrumentation import TraceConfig
 from traceai_google_adk._native import (
+    _ADK_CAPTURE_CONTENT_ENV,
     _CAPTURE_CONTENT_ENV,
     NativeTracer,
+    _adk_schema_is_semconv_aligned,
     _is_unknown_content_value,
     _value_for_events_only,
     wrap_maybe_log_completion_details,
@@ -55,6 +59,33 @@ def _enabled_by_agent() -> bool:
     return "google_adk" in getattr(state, "enabling", ())
 
 
+def _config_is_chosen(kwargs: dict[str, Any], provider: Any) -> bool:
+    """Whether the application or futureagi.toml says what the config hides. init()
+    and fi-instrument always pass a config, also one with the defaults only."""
+    if not _enabled_by_agent():
+        if kwargs.get("config") is not None:
+            return True
+        # The provider of init() sends with the settings that init() has.
+        manager = sys.modules.get("fi_instrumentation.auto._manager")
+        if getattr(getattr(manager, "_state", None), "provider", None) is not provider:
+            return False
+    settings = sys.modules["fi_instrumentation.auto._manager"]._state.settings
+    return any(name.startswith("hide_") for name in getattr(settings, "sources", ()))
+
+
+def _content_is_configured(provider: Any) -> bool:
+    """Whether a setting of FI, ADK or OpenTelemetry says what to record."""
+    if any(name.startswith("FI_HIDE_") for name in os.environ):
+        return True
+    if _CAPTURE_CONTENT_ENV in os.environ or _ADK_CAPTURE_CONTENT_ENV in os.environ:
+        return True
+    settings = getattr(provider, "trace_config", None)
+    return bool(
+        getattr(settings, "hide_inputs", False)
+        or getattr(settings, "hide_outputs", False)
+    )
+
+
 class GoogleADKInstrumentor(BaseInstrumentor):
     """Route native ADK spans to an OTel provider with FI mapping and privacy.
 
@@ -69,10 +100,22 @@ class GoogleADKInstrumentor(BaseInstrumentor):
     def instrumentation_dependencies(self) -> Collection[str]:
         return ("google-adk >= 1.2.1",)
 
+    _importing_adk = 0  # the calls that import ADK now
+    _importing_lock = threading.Lock()
+
     def _instrument(self, **kwargs: Any) -> None:
-        from google.adk import telemetry
-        from google.adk.agents import BaseAgent, base_agent
-        from google.adk.runners import Runner
+        # Under init() and fi-instrument, the first import of ADK makes a call of
+        # its own, inside this one. The settings of this one hold in the end.
+        with self._importing_lock:
+            nested = self._importing_adk > 0
+            self._importing_adk += 1
+        try:
+            from google.adk import telemetry
+            from google.adk.agents import BaseAgent, base_agent
+            from google.adk.runners import Runner
+        finally:
+            with self._importing_lock:
+                self._importing_adk -= 1
 
         if any(
             hasattr(method, "__wrapped__")
@@ -96,7 +139,9 @@ class GoogleADKInstrumentor(BaseInstrumentor):
         # init() and fi-instrument write no warning of their own at a healthy start.
         level = logging.INFO if _enabled_by_agent() else logging.WARNING
         value = _value_for_events_only()
-        if value is not None and _records_content(config, provider):
+        if nested:
+            pass  # the outer call logs the line
+        elif value is not None and _records_content(config, provider):
             logger.log(
                 level,
                 "%s=%s covers the log events of Google ADK only, so the spans have no "
@@ -111,6 +156,19 @@ class GoogleADKInstrumentor(BaseInstrumentor):
                 "The value of %s is not known. It is read as NO_CONTENT, so the spans "
                 "have no prompts, answers or tool data.",
                 _CAPTURE_CONTENT_ENV,
+            )
+        elif not (
+            _config_is_chosen(kwargs, provider) or _content_is_configured(provider)
+        ):
+            # ADK's current schema has the content only through this package, so
+            # init() and fi-instrument say it too: it is new there.
+            if _adk_schema_is_semconv_aligned():
+                level = logging.WARNING
+            logger.log(
+                level,
+                "Google ADK prompts, answers and tool data are recorded unless your "
+                "settings hide them. FI_HIDE_INPUTS=true and FI_HIDE_OUTPUTS=true "
+                "switch it off.",
             )
         plans: list[tuple[Any, Any, list[tuple[ModuleType, str]]]] = []
         for original in sources:
