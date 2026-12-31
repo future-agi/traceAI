@@ -2,9 +2,12 @@
 
 import asyncio
 import json
+import sys
+from _thread import start_new_thread
 from contextvars import copy_context
 from functools import partial
 from threading import Thread
+from time import monotonic, sleep
 
 import httpx
 import litellm
@@ -402,6 +405,52 @@ def test_an_own_provider_class_as_a_fallback_keeps_its_requests(provider_request
     assert own.asked == 1
     assert models_of(exporter) == ["openai/fails", "openai/judge"]
     assert integration.recorded == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("options", [{}, {"fallbacks": ["own/second"]}], ids=["direct", "with fallbacks"])
+def test_an_own_provider_class_that_asks_a_router_keeps_its_requests(
+    provider_requests, own, monkeypatch, asynchronous, options
+):
+    exporter, integration, client = provider_requests
+    if asynchronous and options and not hasattr(litellm, "responses"):
+        pytest.skip("LiteLLM without fallbacks of async calls")
+    router = litellm.Router(
+        model_list=[{"model_name": "judge", "litellm_params": {"model": "openai/judge", "api_key": "synthetic"}}],
+        num_retries=0,
+    )
+
+    def completion(*args, **kwargs):
+        router.completion("judge", MESSAGES, client=client)
+        return response()
+
+    async def acompletion(*args, **kwargs):
+        transport = httpx.MockTransport(respond)
+        async with AsyncOpenAI(api_key="synthetic", http_client=httpx.AsyncClient(transport=transport)) as client:
+            await router.acompletion("judge", MESSAGES, client=client)
+        return response()
+
+    monkeypatch.setattr(own, "completion", completion)
+    monkeypatch.setattr(own, "acompletion", acompletion)
+    ask("completion", asynchronous, model="own/front", messages=MESSAGES, **options)
+    assert models_of(exporter) == ["openai/judge", "own/front"]
+    assert integration.recorded == 0
+
+
+@pytest.mark.parametrize("model, recorded", [
+    ("openai/m", ["openai/m"]), ("own/front", ["openai/judge", "own/front"]),
+])
+def test_a_call_without_a_python_caller_is_sent_and_recorded(provider_requests, own, monkeypatch, model, recorded):
+    exporter, _, _ = provider_requests
+    errors = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda failure: errors.append(failure.exc_value))
+    # The function of LiteLLM is the first Python frame of the thread, as in a greenlet or an exit hook.
+    start_new_thread(litellm.completion, (), {"model": model, "messages": MESSAGES})
+    deadline = monotonic() + 30
+    while model not in models_of(exporter) and not errors and monotonic() < deadline:
+        sleep(0.02)
+    assert not errors
+    assert models_of(exporter) == recorded
 
 
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811

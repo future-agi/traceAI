@@ -968,7 +968,8 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         request = self._request(name, args, kwargs)
         own_provider = _observe(_has_own_provider, request)
         # The caller is the code that calls LiteLLM: below it are this method and its wrapper.
-        if continues_request(sys._getframe(2), own_provider):
+        # A greenlet, a raw thread or an exit hook can start here, without a caller.
+        if continues_request(sys._getframe(1).f_back, own_provider):
             return original(*args, **kwargs)
         span = self._tracer.start_span(
             name, attributes=dict(get_attributes_from_context())
@@ -999,7 +1000,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             return await original(*args, **kwargs)
         request = self._request(name, args, kwargs)
         own_provider = _observe(_has_own_provider, request)
-        if continues_request(sys._getframe(2), own_provider):
+        if continues_request(sys._getframe(1).f_back, own_provider):
             return await original(*args, **kwargs)
         span = self._tracer.start_span(
             name, attributes=dict(get_attributes_from_context())

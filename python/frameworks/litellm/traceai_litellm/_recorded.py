@@ -101,11 +101,29 @@ def continues_request(caller: Any, own_provider: bool) -> bool:
         request
         and request["running"]
         and request.get("own_provider")
-        and str(caller.f_globals.get("__name__")).startswith(_CONTINUING)
+        and _module(caller).startswith(_CONTINUING)
+        and not _through_router(caller, request["caller"])
     ):
         return False
     request["own_provider"] = bool(own_provider)
     return True
+
+
+def _module(frame: Any) -> str:
+    return str(frame.f_globals.get("__name__")) if frame is not None else ""
+
+
+def _through_router(frame: Any, caller: Any) -> bool:
+    """Whether a Router asks inside the request that the frame *caller* started.
+
+    Current LiteLLM versions run its attempts through fallback_utils too. Only an own provider
+    class or a callback can use a Router there: a Router that started the request is further out.
+    """
+    while frame is not None and frame is not caller:
+        if _module(frame).startswith("litellm.router"):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _skip_recorded_requests(function: Any) -> None:
