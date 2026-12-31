@@ -90,6 +90,23 @@ def test_a_control_character_before_an_address_or_a_card_number():
     assert json.loads(redact_pii_in_string(text)) == ["a <EMAIL_ADDRESS>", "b <CREDIT_CARD>", "C:\\new\\<EMAIL_ADDRESS>"]
 
 
+@pytest.mark.parametrize("text,clean", [
+    pytest.param("📧jo@shop.example", " <EMAIL_ADDRESS>", id="emoji"),
+    pytest.param("Hi👋🏽jo@shop.example 👋🏽", "Hi👋 <EMAIL_ADDRESS> 👋🏽", id="emoji of two parts"),
+    pytest.param("👨\u200d👩\u200d👧jo@shop.example", "👨\u200d👩\u200d <EMAIL_ADDRESS>", id="family"),
+    pytest.param("🇮🇳jo@shop.example", "🇮 <EMAIL_ADDRESS>", id="flag"),
+    pytest.param("❤️jo@shop.example", "❤ <EMAIL_ADDRESS>", id="emoji with one escape each"),
+    pytest.param("📧 jo@shop.example, 📞 415-555-0142", "📧 <EMAIL_ADDRESS>, 📞 <PHONE_NUMBER>", id="emoji that stays"),
+    pytest.param("\\ud83djo@shop.example", "\\<EMAIL_ADDRESS>", id="backslash and letters"),
+    pytest.param("a\ud83db \ude00c \ude00\ud83d 😀", "ab c  😀", id="halves of the text itself"),
+])
+def test_no_half_of_an_emoji_is_left(text, clean):
+    for written in (json.dumps([text, 4155550142]), json.dumps([text, 4155550142]).replace("\\ud", "\\uD")):
+        value = json.loads(redact_pii_in_string(written))
+        value[0].encode()  # raises for half a character
+        assert value == [clean, PHONE]
+
+
 @pytest.mark.parametrize("text", [
     "[INFO] call 4155550142", "{call} 4155550142", "4155550142", '{"cut": 4155550142, "b', '{"text": "call 415-555-0142"}',
 ])
@@ -100,14 +117,14 @@ def test_other_texts_are_written_as_before(text):
 
 def test_random_values_stay_json():
     pick = random.Random(7)
-    words = ["a", "Paris\n", "\n", "\t", "jo@shop.example", "10.1.2.3", "415-555-0142", '"', "\\", "é", "4111 1111 1111 1111", "n"]
+    words = ["a", "Paris\n", "\n", "\t", "jo@shop.example", "10.1.2.3", "415-555-0142", '"', "\\", "é", "4111 1111 1111 1111", "n", "😀"]
     hidden = ("jo@shop.example", "10.1.2.3", "415-555-0142", "4111 1111 1111 1111")
     for number in range(4_000):
         text = "".join(pick.choice(words) for _ in range(6))
         value = {"text": text, "list": [pick.random(), pick.randrange(10 ** 9, 10 ** 17), text]}
         written = json.dumps(value, ensure_ascii=number % 2 == 0, indent=number % 3 or None)
         clean, before = redact_pii_in_string(written), _apply_pii_rules(written)
-        json.loads(clean)
+        json.dumps(json.loads(clean), ensure_ascii=False).encode()
         assert not [word for word in hidden if word in clean and word not in before]
 
 

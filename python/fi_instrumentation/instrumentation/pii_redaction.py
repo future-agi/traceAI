@@ -631,6 +631,10 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
 
 _JSON_TOKEN_RE = re.compile(r'"|\\(?:u[0-9a-fA-F]{0,4}|[^u])|<[A-Z_]+>')
 _JSON_ESCAPE_RE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+# JSON writes an emoji as two escapes. Group 1 is what stays: such a pair, or any other escape. The rest is one half.
+_JSON_HALF_RE = re.compile(
+    r"(\\[^u]|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})|\\u[dD][89a-fA-F][0-9a-fA-F]{2}"
+)
 _NUMBER_CHARS = frozenset("0123456789.eE+-")
 _REST_OF_A_NUMBER_RE = re.compile(r"[-+.0-9eE]*(?:<[A-Z_]+>[-+.0-9eE]*)*")
 
@@ -649,8 +653,8 @@ def redact_pii_in_string(text: str) -> str:
 
     The rules read JSON like any other text: they put a bare token in place of a number, and take the ``n`` of a line
     break ``\\n`` for the first letter of an email address. The number then becomes a string, ``"<PHONE_NUMBER>"``, and
-    the rest of the escape a space. What the rules replaced stays replaced. TypeScript writes the same in
-    piiRedaction.ts.
+    the rest of the escape a space. Half of an emoji whose other half is gone goes too: UTF-8 cannot write it. What the
+    rules replaced stays replaced. TypeScript writes the same in piiRedaction.ts.
     """
     result = _apply_pii_rules(text)
     if result == text or text.lstrip()[:1] not in ("{", "[") or _is_json(result) or not _is_json(text):
@@ -678,7 +682,7 @@ def redact_pii_in_string(text: str) -> str:
             parts += (result[copied_until:start], f'"{result[start:end]}"')
         copied_until = end
     parts.append(result[copied_until:])
-    clean = "".join(parts)
+    clean = _JSON_HALF_RE.sub(lambda match: match[1] or "", "".join(parts))
     return clean if _is_json(clean) else result
 
 
