@@ -329,8 +329,10 @@ def _exporter_mapping(module: Any, provider: Any, config: Any) -> str:
         except ImportError:  # a package release that takes no settings
             pass
         else:
+            from fi_instrumentation.instrumentation.config import without_key_step
+
             # The route replaces keys itself, as its last step.
-            route.settings_for = settings_by_span(config._without_key_step()) if config is not None else None
+            route.settings_for = settings_by_span(without_key_step(config)) if config is not None else None
         try:
             from livekit.agents.telemetry import set_tracer_provider
 
