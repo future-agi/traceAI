@@ -132,6 +132,10 @@ export function createMuseAdapter(binary = "muse"): CoreAdapter {
         : !approved
           ? "Review hooks, then run muse plugins approve futureagi-tracing; restart Muse."
           : `MUSE_PREVIEW_ONLY; host payloads over 256 KiB are never delivered. ${gap?.lastGap ?? "Full transcript enrichment is not qualified."}`,
+      recovery:
+        ours && !approved
+          ? "Review the hooks, run muse plugins approve futureagi-tracing and restart Muse."
+          : undefined,
     };
   }
   return {

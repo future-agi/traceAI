@@ -102,6 +102,24 @@ test('a plugin with the official id but no official provenance is not accepted',
   const adapter=createOpenClawAdapter(async()=>JSON.stringify({plugin:{enabled:true,status:'loaded',version:'2026.10.5'}}));
   await assert.rejects(adapter.install({config:cfg,scope:'user'}),/PLUGIN_REQUIRES_ATTENTION/);
 });
+test('a missing OpenClaw and a failed plugin download have their own reasons', async () => {
+  const searchPath = process.env.PATH;
+  process.env.PATH = await mkdtemp(join(tmpdir(), 'fi-openclaw-missing-'));
+  try {
+    await assert.rejects(createOpenClawAdapter().detect(), { message: 'OPENCLAW_NOT_FOUND' });
+    await writeFile(join(process.env.PATH, 'openclaw'), '#!/bin/sh\nexit 1\n', {mode:0o700});
+    await assert.rejects(createOpenClawAdapter().detect(), { message: 'OPENCLAW_COMMAND_FAILED' });
+  } finally { process.env.PATH = searchPath; }
+  const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-download-'));
+  await mkdir(join(home,'.openclaw'),{mode:0o700});
+  const cfg = await resolveConfig({agent:'openclaw',home,env:{}});
+  const offline = createOpenClawAdapter(async (args) => {
+    if (args[0]==='--version') return 'OpenClaw 2026.10.5';
+    throw new Error('private registry text');
+  });
+  await assert.rejects(offline.install({config:cfg,scope:'user'}), { message: 'OPENCLAW_PLUGIN_INSTALL_FAILED' });
+  assert.match(offline.reasons.OPENCLAW_PLUGIN_INSTALL_FAILED, /network/);
+});
 test('host-directory override and symlink protection', async () => {
   const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-path-'));
   const state = join(home,'state'); await mkdir(state,{mode:0o700});

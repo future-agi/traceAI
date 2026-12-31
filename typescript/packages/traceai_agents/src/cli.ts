@@ -394,12 +394,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       stderr.write(
         "Start traced sessions with: npx @traceai/agents run copilot -- <Copilot arguments>\n",
       );
-    if (result.configured && !result.registered && !opts.configureOnly && !json)
+    if (result.configured && !result.registered && !opts.configureOnly && !json) {
+      const antigravity = p.agent === "antigravity";
       stderr.write(
-        p.agent === "antigravity"
+        antigravity
           ? `Registration: ${result.code}. ${result.diagnostics?.map(d => d.action).join(" ") || "Configuration alone is not an installed integration."}\n`
           : `Registration: ${adapterRelease(p.agent)!.reason}. Configuration alone is not an installed integration.\n`,
       );
+      if (!antigravity)
+        for (const { code, action } of result.diagnostics ?? [])
+          stderr.write(`Reason: ${code}. ${action}\n`);
+    }
+    if (result.inspection?.recovery && !json)
+      stderr.write(`Next step: ${result.inspection.recovery}\n`);
     return (result.registered && result.trust !== "required" && result.code !== "TRUST_REQUIRED") ||
       (opts.configureOnly && result.configured)
       ? 0
@@ -464,6 +471,10 @@ if (require.main === module)
           : "OPERATION_FAILED";
       if (process.argv.includes("--json"))
         stdout.write(JSON.stringify({ code }) + "\n");
-      else stderr.write(`${code}\n`);
+      else {
+        stderr.write(`${code}\n`);
+        if (error?.cause?.code === "ENOENT" && error.cause.syscall?.startsWith("spawn"))
+          stderr.write("Reason: The command of the agent was not found. Install the agent, make sure its command is on PATH, then try again.\n");
+      }
       process.exitCode = 2;
     });

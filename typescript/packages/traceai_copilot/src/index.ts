@@ -79,7 +79,7 @@ async function detect(): Promise<{
   try {
     const result = await exec("copilot", ["--no-auto-update", "--version"], {
       env: childEnvironment(process.env),
-      timeout: 3000,
+      timeout: 15000,
       maxBuffer: 4096,
     });
     const version = hostVersionFromOutput(result.stdout);

@@ -251,6 +251,25 @@ test("native hook installation pins the existing interpreter, gives cold starts 
   assert.equal(inspection.detail, "RUNTIME_MISSING_OR_CHANGED");
 });
 
+test("status tells the user how to approve a staged plugin", async (t) => {
+  const f = await fixture(t), runtime = path.join(f.home, "runtime"), bin = path.join(f.home, "bin");
+  await fs.mkdir(path.join(runtime, "dist"), { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(runtime, "dist/hook.js"), "// fixture", { mode: 0o600 });
+  await fs.mkdir(bin);
+  await fs.writeFile(
+    path.join(bin, "grok"),
+    '#!/bin/sh\ncase "$*" in *--version*) echo "grok 1.0.77";; *list*) echo "[]";; esac\n',
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+  const root = await plugin.materializePlugin({ config: f.config, scope: "user" }, runtime);
+  const status = await core.inspectStatus({ ...f.options, adapter: plugin.grokAdapter });
+  assert.equal(status.registration, "NOT_REGISTERED");
+  assert.equal(status.recovery, `Approve the plugin with: grok plugin install '${root}' --trust`);
+});
+
 for (const ordering of ['child-first','overlap']) test(`child prompt association is race-safe (${ordering})`, async t => {
   const f=await fixture(t);
   const transcript = async (sid,pid) => {
