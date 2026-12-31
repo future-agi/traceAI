@@ -28,6 +28,8 @@ _NAMED_VALUES = frozenset({
     "additionalqueryparameters",
 })
 _AUTHENTICATION = frozenset({"authconfig", "apiauth", "domainsecrets"})
+# The ``type`` of an ``auth`` object that is a credential for a provider to store.
+_STORED_CREDENTIALS = ("static_bearer", "mcp_oauth", "environment_variable")
 # Objects that describe a connection, settings of a tool that the provider runs, or fields the SDK merges into the request.
 _CONNECTIONS = frozenset({
     "additionalbodyparameters", "additionalkwargs", "asyncclientargs", "clientargs", "clientkwargs", "exaaisearch", "extrabody",
@@ -50,6 +52,8 @@ _KEY_NAME = re.compile(
 _CREDENTIAL_WORD = re.compile(
     r"(?:^|_)(?:credentials?|cookie)$|^(?:auth|authentication|authorization|passphrase|passwd|password|secret|token)$"
 )
+# The names that say it alone, for the inputs of a model or a step that are neither a request nor next to messages.
+_CLEAR_KEY_NAME = re.compile(r"(?:(?:^|_)(?:api_key|access_token|auth_token|client_secret)|^hf_token)$")
 # Which names count: none, those of a key, all of them here, all of them here and further down.
 _NO_NAMES, _KEY_NAMES, _ALL_NAMES, _ALL_LEVELS = 0, 1, 2, 3
 # The marker zero-code start already writes in these places.
@@ -91,6 +95,8 @@ def without_request_credentials(key: Optional[str], value: Any) -> Any:
             return value
         names = _ALL_NAMES if parameters else _NO_NAMES if tools else _names_of(recorded)
         cleaned = _clean(recorded, names, _CONNECTION if names == _ALL_NAMES else _DATA, 0)
+        if names == _NO_NAMES and key in _INPUT_KEYS and isinstance(cleaned, dict):
+            cleaned = _without_clear_keys(cleaned)
         if cleaned is recorded:
             return value
         # Half of a surrogate pair cannot be exported, so it goes back to its JSON escape.
@@ -173,6 +179,15 @@ def _names_of(value: Any) -> int:
     return _KEY_NAMES if args is not None or any(name in value for name in ("messages", "contents", "prompt")) else _NO_NAMES
 
 
+def _without_clear_keys(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """The inputs with the text under a _CLEAR_KEY_NAME hidden. Only at the top, below it is data of the application."""
+    hidden = {
+        name: _MARKER for name, field in inputs.items()
+        if isinstance(field, str) and not _is_empty_or_hidden(field) and _CLEAR_KEY_NAME.search(_spelled(name))
+    }
+    return {**inputs, **hidden} if hidden else inputs
+
+
 def _are_messages(value: Any) -> bool:
     """Messages given by position, as objects or as text such as ``ChatMessage(...)``."""
     if not isinstance(value, list) or not value:
@@ -188,6 +203,7 @@ def _is_tool_server(fields: Dict[str, Any]) -> bool:
     return (
         fields.get("type") in ("mcp", "mcp_server") or "server_url" in fields or "serverUrl" in fields
         or (fields.get("type") == "connector" and ("connector_id" in fields or "connectorId" in fields))
+        or (fields.get("type") == "stdio" and "command" in fields)
     )
 
 
@@ -226,6 +242,9 @@ def _clean_fields(fields: Dict[str, Any], names: int, connection: int, depth: in
         return None
     if _is_tool_server(fields):
         names, connection = _ALL_LEVELS, _SERVER
+    elif fields.get("type") == "openai_hosted":
+        # An environment that the provider runs. It has an ``env`` too.
+        connection = _CONNECTION
     if names == _ALL_LEVELS:
         nested = _ALL_LEVELS
     else:
@@ -241,6 +260,7 @@ def _clean_fields(fields: Dict[str, Any], names: int, connection: int, depth: in
             cleaned[name] = _hide_the_values(field)
         elif (
             folded in _AUTHENTICATION
+            or (folded == "auth" and isinstance(field, dict) and field.get("type") in _STORED_CREDENTIALS)
             or (names and _KEY_NAME.search(spelled))
             or (names >= _ALL_NAMES and _CREDENTIAL_WORD.search(spelled))
         ):

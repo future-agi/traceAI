@@ -131,6 +131,75 @@ def test_the_input_of_a_model_that_takes_a_key():
     assert json.loads(value) == {"prompt": "hello", "openai_api_key": HIDDEN, "hf_token": HIDDEN, "seed": 3}
 
 
+@pytest.mark.parametrize("key", [INPUT, "raw.input"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "api_key", "openai_api_key", "openaiApiKey", "X-Api-Key", "access_token", "hub_access_token", "hf_token", "auth_token",
+        "service_auth_token", "client_secret", "app_client_secret",
+    ],
+)
+def test_the_name_of_a_key_among_other_inputs(key, name):
+    inputs = {"audio_file": "https://example.com/a.wav", "seed": 3, "options": {name: TOKEN}, "rows": [{name: TOKEN}]}
+    assert json.loads(recorded(key, json.dumps({name: TOKEN, **inputs}))) == {name: HIDDEN, **inputs}
+    for field in (0, 5, 1.5, True, False, None, "", "**********", [TOKEN], {"a": TOKEN}):
+        value = json.dumps({name: field, **inputs})
+        assert recorded(key, value) == value
+    # The output of a step, and a list of inputs.
+    for other, value in (("output.value", {name: TOKEN}), (key, [{name: TOKEN}])):
+        assert recorded(other, json.dumps(value)) == json.dumps(value)
+
+
+def test_a_name_that_can_be_ordinary_data_among_other_inputs():
+    words = ("token", "auth", "secret", "password", "key", "credentials", "account_key", "private_key", "db_password", "refresh_token")
+    value = json.dumps({"question": "Where?", **{name: "NOUN" for name in words}, "api_keys": "two", "access_token_count": "5", "my_hf_token": "a"})
+    assert recorded(INPUT, value) == value
+
+
+STORED = [
+    {"type": "static_bearer", "mcp_server_url": "https://mcp.example.com", "token": TOKEN},
+    {"type": "mcp_oauth", "access_token": TOKEN, "expires_at": "2030-01-01T00:00:00Z", "refresh": {"refresh_token": TOKEN, "token_endpoint_auth": {"client_secret": TOKEN}}},
+    {"type": "environment_variable", "secret_name": "CRM", "secret_value": TOKEN},
+]
+
+
+@pytest.mark.parametrize("auth", STORED)
+def test_a_credential_that_the_provider_stores(auth):
+    call, kept = {"auth": auth, "name": "crm"}, {"auth": HIDDEN, "name": "crm"}
+    for key in (INPUT, "raw.input", PARAMETERS, "llm.invocation_parameters", TOOL):
+        assert json.loads(recorded(key, json.dumps(call))) == kept
+        assert json.loads(recorded(key, json.dumps({"list": [{"item": call}]}))) == {"list": [{"item": kept}]}
+    for state in ({"messages": MESSAGES}, {"question": "Where?"}, {"prompt": "hello"}):
+        assert json.loads(recorded(INPUT, json.dumps({**state, "account": call}))) == {**state, "account": kept}
+
+
+@pytest.mark.parametrize("auth", ["none", "static_bearer", ["mcp_oauth"], {"type": "two steps", "by": "mail"}, {"type": ["mcp_oauth"]}, {"type": None}, {"kind": "mcp_oauth"}])
+def test_another_auth_of_an_application_stays(auth):
+    for state in ({"auth": auth}, {"messages": MESSAGES, "auth": auth}, {"rows": [{"auth": auth}]}):
+        assert recorded(INPUT, json.dumps(state)) == json.dumps(state)
+
+
+def test_the_env_of_a_local_tool_server_and_of_a_hosted_environment():
+    def session(value):
+        local = {"type": "stdio", "command": "npx", "args": ["-y", "crm"], "cwd": "/srv", "env": {"TEAM": value}, "env_vars": ["HOME"]}
+        environment = {"type": "openai_hosted", "container_size": "small", "env": {"TEAM": value}, "packages": {"npm": ["crm"]}, "network": {"access": "disabled"}}
+        return {
+            "agent": {"model": "m", "tools": [{"type": "mcp", "server_label": "crm", "transport": local}, FUNCTION]},
+            "environment": environment, "default_environment": environment, "input": "hello",
+        }
+
+    for key in (INPUT, PARAMETERS):
+        assert json.loads(recorded(key, json.dumps(session(TOKEN)))) == session(HIDDEN)
+    tool, kept = (session(value)["agent"]["tools"][0] for value in (TOKEN, HIDDEN))
+    assert json.loads(recorded(TOOL, json.dumps(tool))) == kept
+    # Other objects with a type or an environment.
+    for state in (
+        {"environment": {"type": "self_hosted", "env": {"language": "en"}}}, {"job": {"type": "stdio", "env": {"language": "en"}}},
+        {"environment": {"type": "openai_hosted", "env": "production", "token": "NOUN"}}, {"env": {"language": "en"}, "command": "ls"},
+    ):
+        assert recorded(INPUT, json.dumps(state)) == json.dumps(state)
+
+
 def test_the_arguments_of_a_call_next_to_its_messages():
     call = {"messages": MESSAGES, "additional_kwargs": {"api_key": TOKEN, "headers": {"X-Team": TOKEN}, "tools": [FUNCTION]}}
     kept = {"messages": MESSAGES, "additional_kwargs": {"api_key": HIDDEN, "headers": NAMES_ONLY, "tools": [FUNCTION]}}
