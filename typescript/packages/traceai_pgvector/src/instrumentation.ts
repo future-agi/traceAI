@@ -127,13 +127,17 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
     patched.delete(prototype);
   }
 
+  private warn(message: string, error: unknown): void {
+    try { this._diag.warn(message, error); } catch { /* The logger belongs to the application and can throw. */ }
+  }
+
   /** Sends the query once, whatever happens to its span. */
   private wrapQuery(receiver: any, original: QueryFunction, given: any[]): any {
     let observed: ReturnType<PgVectorInstrumentation["observe"]>;
     try {
       observed = this.observe(receiver, given);
     } catch (error) {
-      this._diag.warn("A query is not traced", error);
+      this.warn("A query is not traced", error);
     }
     if (!observed) return original.apply(receiver, given);
     const { args, parent, span, finish, returnsPromise } = observed;
@@ -177,6 +181,21 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
       return undefined;
     }
 
+    // Do not mutate reusable or frozen query config objects.
+    let copy: any;
+    if (hasCallback && callbackIndex < 0 && !submittable) {
+      copy = Object.create(Object.getPrototypeOf(query), {
+        ...Object.getOwnPropertyDescriptors(query),
+        callback: { value: callback, writable: true, enumerable: true, configurable: true },
+      });
+      try {
+        // A getter of the class can need a private field, and the copy has none.
+        for (const key of ["text", "values", "name", "types", "rowMode"]) if (!Object.prototype.hasOwnProperty.call(query, key)) void copy[key];
+      } catch {
+        return undefined;
+      }
+    }
+
     const text = typeof query === "string" ? query : typeof query?.text === "string" ? query.text : "";
     if (this.vectorOnly && !isVectorOnlyQuery(text)) return undefined;
     const values = Array.isArray(args[1]) ? args[1] : query?.values;
@@ -208,7 +227,7 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
         }
         span.end();
       } catch (failure) {
-        this._diag.warn("The span of a query is not complete", failure);
+        this.warn("The span of a query is not complete", failure);
       }
     };
 
@@ -231,11 +250,8 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
       } else if (callbackIndex >= 0) {
         args[callbackIndex] = wrapped;
       } else {
-        // Do not mutate reusable or frozen query config objects.
-        args[0] = Object.create(Object.getPrototypeOf(query), {
-          ...Object.getOwnPropertyDescriptors(query),
-          callback: { value: wrapped, writable: true, enumerable: true, configurable: true },
-        });
+        copy.callback = wrapped;
+        args[0] = copy;
       }
     } else if (submittable) {
       const originalEmit = query.emit;

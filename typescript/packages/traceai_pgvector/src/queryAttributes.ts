@@ -69,7 +69,7 @@ function readSql(text: string): Sql {
   const parts: string[] = [], names: string[] = [];
   let uncertain = false;
   const onEscapedQuote = () => { uncertain = true; };
-  const start = new RegExp(NON_CODE_START), escapeFrom = escapeFinder(text);
+  const start = new RegExp(NON_CODE_START), lineEnd = /[\n\r]/g, escapeFrom = escapeFinder(text);
   const marks = { left: MAX_MARKS };
   let done = 0, open = 0, length = 0;
   const read = (cut: boolean): Sql => ({ code: parts.join(""), names, uncertain, cut });
@@ -85,8 +85,8 @@ function readSql(text: string): Sql {
     let end: number, instead = " ";
     marks.left--;
     if (mark === "--") {
-      end = text.indexOf("\n", content);
-      if (end < 0) end = text.length;
+      lineEnd.lastIndex = content;
+      end = lineEnd.exec(text)?.index ?? text.length;
     } else if (mark === "/*") {
       end = text.indexOf("*/", content) + 2;
       if (end < 2) end = -1;
@@ -111,18 +111,24 @@ function readSql(text: string): Sql {
   return read(!add(text.length));
 }
 
+// The code can be one word of a million characters, and it can come from the text of a user. So no pattern below may
+// read on from each place of a word or for each time a word is repeated: that takes seconds.
 // pgvector-only distance operators: cosine, L1, Hamming and Jaccard.
 const PGVECTOR_OPERATOR = /<=>|<\+>|<~>|<%>/;
-// A cast to, or constructor of, a pgvector type (tsvector is full-text search), or a
-// pgvector index.
-const PGVECTOR_TYPE = /::\s*(?:vector|halfvec|sparsevec)\b|\b(?:vector|halfvec|sparsevec)\s*\(|\bCREATE\s+INDEX\b[^;]*\bUSING\s+(?:hnsw|ivfflat)\b/i;
+// A cast to, or constructor of, a pgvector type (tsvector is full-text search).
+const PGVECTOR_TYPE = /::\s*(?:vector|halfvec|sparsevec)\b|\b(?:vector|halfvec|sparsevec)\s*\(/i;
+/** Whether a statement of the text creates a pgvector index. */
+const createsVectorIndex = (sql: string): boolean => sql.split(";").some(statement => {
+  const at = statement.search(/\bCREATE\s+INDEX\b/i);
+  return at >= 0 && /\bUSING\s+(?:hnsw|ivfflat)\b/i.test(statement.slice(at));
+});
 // L2 and inner-product distance share their operators with PostGIS and pg_trgm. They
 // count only on their own, not inside the longer pg_trgm word-distance operators
 // (<<->, <->>, <<<->, <->>>) or the PostGIS box-distance operators (<<->>, <<#>>).
 const SHARED_OPERATOR = /(?:^|[^<])(<->|<#>)(?!>)/;
 // PostGIS functions, geometric casts, a typed geometric literal or a text literal as
 // the other operand, trigram similarity functions, and full-text search functions.
-const OTHER_DISTANCE = /\bst_\w+\s*\(|::\s*(?:geometry|geography|box2d|box3d|box|point|polygon|circle)\b|(?:<->|<#>)\s*(?:geometry|geography|box2d|box3d|box|point|polygon|circle)\s*'|\b(?:strict_word_|word_)?similarity\s*\(|(?:<->|<#>)\s*'(?!\s*\[)|\w*to_ts(?:vector|query)\s*\(|::\s*ts(?:vector|query)\b/i;
+const OTHER_DISTANCE = /\bst_\w+\s*\(|::\s*(?:geometry|geography|box2d|box3d|box|point|polygon|circle)\b|(?:<->|<#>)\s*(?:geometry|geography|box2d|box3d|box|point|polygon|circle)\s*'|\b(?:strict_word_|word_)?similarity\s*\(|(?:<->|<#>)\s*'(?!\s*\[)|to_ts(?:vector|query)\s*\(|::\s*ts(?:vector|query)\b/i;
 
 /**
  * The table a statement reads or writes first. Undefined when that is not certain from the text: a function such as
@@ -154,7 +160,7 @@ function classifySql(text: unknown): { read: Sql; isVector: boolean; operator?: 
   const sql = read.code;
   const operator = sql.match(PGVECTOR_OPERATOR)?.[0]
     ?? (OTHER_DISTANCE.test(sql) ? undefined : sql.match(SHARED_OPERATOR)?.[1]);
-  const isVector = Boolean(operator) || PGVECTOR_TYPE.test(sql);
+  const isVector = Boolean(operator) || PGVECTOR_TYPE.test(sql) || createsVectorIndex(sql);
   return { read, isVector, operator };
 }
 

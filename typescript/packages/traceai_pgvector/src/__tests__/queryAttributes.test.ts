@@ -131,11 +131,33 @@ describe("vector query metadata", () => {
       queryAttributes(`SELECT ${part.repeat(4 * MB / part.length)}`, []);
       expect(performance.now() - start).toBeLessThan(3_000);
     }
-    for (const part of ["from ", 'from "', "with a as (", "extract(", "a.b.", "'a' ", "from a . "]) {
+    for (const part of ["from ", 'from "', "with a as (", "extract(", "a.b.", "'a' ", "from a . ", "a", "create index ", "using ", "st_", "$1"]) {
       const start = performance.now();
-      queryAttributes(`SELECT ${part.repeat(200_000 / part.length)}`, []);
+      queryAttributes(`SELECT ${part.repeat(800_000 / part.length)}`, []);
       expect(performance.now() - start).toBeLessThan(1_000);
     }
+  });
+
+  test("reads a file next to a text that ends with a backslash in a short time", () => {
+    const start = performance.now();
+    const { attributes } = queryAttributes(String.raw`INSERT INTO files (folder, data) VALUES ('C:\scans\', '${"ab".repeat(MB)}')`, []);
+    expect(attributes["db.operation.name"]).toBe("insert");
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  test.each([
+    ["CREATE INDEX ON docs USING hnsw (embedding vector_l2_ops)", true],
+    ["create  index\nif not exists i on docs using ivfflat (embedding)", true],
+    ["SELECT 1; CREATE INDEX ON docs USING hnsw (embedding)", true],
+    ["CREATE INDEX ON docs (id); SELECT * FROM a JOIN b USING (hnsw)", false],
+    ["CREATE INDEX ON docs (id); SELECT 'x' AS y USING hnsw", false],
+    ["CREATE INDEX ON docs USING gin (body)", false],
+  ])("knows a statement that creates a vector index: %s", (sql, vector) => {
+    expect(isVectorOnlyQuery(sql)).toBe(vector);
+  });
+
+  test("a comment ends at a carriage return", () => {
+    expect(queryAttributes("SELECT id -- it's\r, 'from private_word' FROM docs", []).attributes["db.collection.name"]).toBe("docs");
   });
 
   test("omits ambiguous limits and nonnumeric vector contents", () => {

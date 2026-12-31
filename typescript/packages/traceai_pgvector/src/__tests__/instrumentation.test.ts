@@ -1,4 +1,4 @@
-import { context, trace, SpanStatusCode } from "@opentelemetry/api";
+import { context, diag, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
   BasicTracerProvider,
@@ -273,6 +273,41 @@ for (const [version, pg] of versions) {
       expect(config.callback).toBe(callback);
       expect(callback).toHaveBeenCalledWith(null, result);
       expect(exporter.getFinishedSpans()).toHaveLength(1);
+    });
+
+    test("a callback config with private fields does the same as without tracing", () => {
+      class Config {
+        #text = sql;
+        get text() { return this.#text; }
+        callback = jest.fn();
+      }
+      const outcome = (query: Function) => {
+        const { client, submitted } = controlledClient(pg);
+        const config = new Config();
+        try { query.call(client, config); } catch (error) { return (error as Error).message; }
+        submitted[0].callback(null, result);
+        return [submitted[0].text, config.callback.mock.calls];
+      };
+      // The current pg copies the config itself and cannot read this one.
+      expect(outcome(pg.Client.prototype.query)).toEqual(outcome(originalQuery));
+    });
+
+    test("a logger that throws does not keep a query or its result from the application", async () => {
+      diag.setLogger({ verbose() {}, debug() {}, info() {}, warn() { throw new Error("logger failed"); }, error() {} }, { suppressOverrideMessage: true });
+      const getConfig = jest.spyOn(instrumentation, "getConfig").mockImplementation(() => { throw new Error("tracing failed"); });
+      try {
+        const { client, submitted } = controlledClient(pg);
+        const notTraced = client.query(sql);
+        submitted[0].callback(null, result);
+        expect(await notTraced).toBe(result);
+        getConfig.mockRestore();
+        const pending = client.query(sql);
+        submitted[1].callback(null, { ...result, get rows() { throw new Error("rows failed"); } });
+        expect((await pending).rowCount).toBe(1);
+      } finally {
+        getConfig.mockRestore();
+        diag.disable();
+      }
     });
 
     test("callback configs retain inherited and non-enumerable query fields", () => {
