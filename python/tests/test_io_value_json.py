@@ -1,6 +1,7 @@
 """The JSON of an input or output does not depend on the kind of its keys."""
 
 import json
+from datetime import date
 
 import pytest
 from pydantic import BaseModel, Field
@@ -18,6 +19,6 @@ def test_an_excluded_field_of_a_model_stays_out(attributes, name):
     cyclic = {"city": City()}
     cyclic["self"] = cyclic
     assert json.loads(attributes({"a": City()})[name]) == {"a": {"name": "Rome"}}
-    assert json.loads(attributes({(1, 2): City()})[name]) == {"(1, 2)": {"name": "Rome"}}
-    assert json.loads(attributes({(1, 2): [{"b": City()}]})[name]) == {"(1, 2)": [{"b": {"name": "Rome"}}]}
+    assert json.loads(attributes({date(2026, 1, 2): City()})[name]) == {"2026-01-02": {"name": "Rome"}}
+    assert json.loads(attributes({date(2026, 1, 2): [{"b": City()}]})[name]) == {"2026-01-02": [{"b": {"name": "Rome"}}]}
     assert json.loads(attributes(cyclic)[name]) == {"city": {"name": "Rome"}, "self": "<circular reference>"}
