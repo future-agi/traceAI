@@ -495,11 +495,47 @@ function redactCredentialFlags(text: string): string {
   );
 }
 
+const WORD = /[^\s"'`,;<>()[\]{}=:&?@/\\|]+/g;
+const MARKER_WORD = /^(?:REDACTED(?:_[A-Z]+)*|redacted)$/;
+/** `text` with every word replaced that `reference` does not show, or shows less often. */
+function onlyWordsOf(text: string, reference: string): string {
+  const lines = text.split("\n"),
+    references = reference.split("\n");
+  // Line by line, so that a number or a short word counts only where it stands.
+  if (lines.length > 1 && lines.length === references.length)
+    return lines.map((line, i) => onlyWordsOf(line, references[i])).join("\n");
+  const shown = new Map<string, number>();
+  for (const [word] of reference.matchAll(WORD))
+    shown.set(word, (shown.get(word) ?? 0) + 1);
+  const hidden = new Set<string>();
+  for (const [word] of text.matchAll(WORD)) {
+    const left = (shown.get(word) ?? 0) - 1;
+    shown.set(word, left);
+    if (left < 0 && !MARKER_WORD.test(word)) hidden.add(word);
+  }
+  return hidden.size
+    ? text.replace(WORD, (word) => (hidden.has(word) ? "[REDACTED]" : word))
+    : text;
+}
+/** Applies the rules to the text without the known credentials, so that no rule cuts one in two.
+ * A credential can also be a word that a rule looks for, such as a field name or a host. So nothing
+ * is shown that the same rules hide in the whole text. */
 function redactText(
   text: string,
   depth = 0,
   secrets: readonly string[] = [],
   contextKey: (key: string) => boolean = () => false,
+): string {
+  const out = applyRules(text, depth, secrets, contextKey);
+  if (!secrets.some((secret) => secret && text.includes(secret))) return out;
+  const whole = redactCredentialFlags(applyRules(text, depth, [], contextKey));
+  return onlyWordsOf(out, exactSecrets(whole, secrets));
+}
+function applyRules(
+  text: string,
+  depth: number,
+  secrets: readonly string[],
+  contextKey: (key: string) => boolean,
 ): string {
   let out = redactAssignments(
     exactSecrets(redactEmbeddedJson(text, depth, secrets, contextKey), secrets),
