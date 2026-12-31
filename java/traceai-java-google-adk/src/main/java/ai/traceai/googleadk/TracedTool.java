@@ -121,7 +121,7 @@ public final class TracedTool extends BaseTool {
                 Map<String, Object> attributes = AdkAttributes.tool(name(), description(), delegate.getClass().getSimpleName(),
                     args == null ? Map.of() : args, result, callId);
                 // The result of a failed call can carry the error's own text: it follows the same switch as every other error detail.
-                if ((error != null || AdkAttributes.toolResultFailed(result)) && tracer.getConfig().isHideErrorDetails()) {
+                if ((error != null || AdkAttributes.toolResultFailed(result)) && tracer.hidesErrorText()) {
                     attributes = AdkAttributes.withoutFailedOutput(attributes);
                 }
                 SpanAttributes.write(tracer, span, attributes);

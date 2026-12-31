@@ -5,7 +5,7 @@ Tracing for Google ADK for Java (1.0.0 to 1.15.0) in a manual setup.
 * `TracedLlm` wraps an ADK `BaseLlm` and records one LLM span per model call: the model, the input and output messages (tool calls and tool results included), the tool definitions and the token counts.
 * `TracedTool` wraps an ADK `BaseTool` and records one TOOL span per call: the tool's name and description, its arguments and its result. A wrapped built-in tool still shapes the model request.
 
-A call that throws is recorded with status `ERROR` and the type and the message of the exception (no stack trace); the application gets the exception unchanged. The message is kept out under `hideErrorDetails` and under any content hide setting (`hideInputs`, `hideOutputs`, `hideInputMessages`, `hideOutputMessages`).
+A call that throws is recorded with status `ERROR` and the type and the message of the exception (no stack trace); the application gets the exception unchanged. The message, and the text of an error that the model or the tool returns, are kept out under `hideErrorDetails` and under any content hide setting (`hideInputs`, `hideOutputs`, `hideInputMessages`, `hideOutputMessages`).
 
 ```java
 LlmAgent agent = LlmAgent.builder()
