@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime, time
@@ -277,6 +278,62 @@ def test_a_tool_error_is_found_in_the_output(exported, container):
     failed = ToolMessage("it failed", tool_call_id="1", status="error")
     step(lambda value: container(failed)).invoke({"question": "hello"})
     assert exported.status("step").description == "it failed"
+
+
+class Lazy:
+    """An object that loads what it stands for when it is asked for anything, also for its class. It cannot load."""
+
+    def _load(self, *args):
+        raise RuntimeError("synthetic")
+
+    __class__ = property(_load)
+    __str__ = __repr__ = __getattr__ = _load
+
+
+class Changing(dict):
+    """A dict that another thread changes while it is read."""
+
+    def items(self):
+        raise RuntimeError("dictionary changed size during iteration")
+
+    values = items
+
+
+@pytest.mark.parametrize("item,text", [
+    pytest.param(Lazy(), "<Lazy>", id="lazy"),
+    pytest.param(Changing(a=1), "<Changing>", id="changing"),
+])
+def test_an_object_that_cannot_be_read_costs_no_other_value(exported, item, text):
+    value = {"question": "hello", "item": item, "list": [item, 1], "last": {"n": 2}}
+    step(lambda given: value).invoke(value)
+    attributes = exported("step")
+    recorded = {"question": "hello", "item": text, "list": [text, 1], "last": {"n": 2}}
+    assert json.loads(attributes["input.value"]) == json.loads(attributes["output.value"]) == recorded
+
+
+@pytest.mark.parametrize("item", [
+    pytest.param(Lazy(), id="lazy"),
+    pytest.param(weakref.proxy(Store()), id="dead-reference"),
+    pytest.param(Changing(a=1), id="changing"),
+])
+def test_a_tool_error_is_found_next_to_an_object_that_cannot_be_read(exported, item):
+    failed = ToolMessage("it failed", tool_call_id="1", status="error")
+    step(lambda value: {"item": item, "messages": [item, failed], "after": 1}).invoke({"question": "hello"})
+    assert exported.status("step").description == "it failed"
+    assert json.loads(exported("step")["output.value"])["after"] == 1
+
+
+@pytest.mark.parametrize("message_id", [["a", 1], {"a": 1}, {1}], ids=["list", "dict", "set"])
+def test_a_failed_tool_call_with_an_id_of_any_kind(exported, message_id):
+    failed = {"type": "tool", "status": "error", "content": "it failed", "name": "f", "id": message_id, "tool_call_id": message_id}
+    step(lambda value: {"messages": [failed]}).invoke({"question": "hello"})
+    assert exported.status("step").description == "it failed"
+
+
+def test_an_earlier_failed_tool_call_with_an_id_of_any_kind(exported):
+    failed = {"type": "tool", "status": "error", "content": "it failed", "id": ["a", 1], "tool_call_id": ["a", 1]}
+    step(lambda value: {**value, "answer": "ok"}).invoke({"messages": [failed]})
+    assert exported.status("step").is_ok
 
 
 class Address(tuple):
