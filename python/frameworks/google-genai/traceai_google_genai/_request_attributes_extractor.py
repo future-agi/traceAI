@@ -28,6 +28,25 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+class _ToolName(str):
+    """A name that is written without quotes in the text of a configuration object."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _with_tool_names(config: Any) -> Any:
+    """The configuration as it is recorded, with the qualified name of each Python function among its tools."""
+    tools = config.get("tools") if isinstance(config, dict) else getattr(config, "tools", None)
+    if not isinstance(tools, (list, tuple)) or not any(callable(tool) for tool in tools):
+        return config
+    names = [
+        _ToolName(getattr(tool, "__qualname__", None) or type(tool).__qualname__) if callable(tool) else tool
+        for tool in tools
+    ]
+    return {**config, "tools": names} if isinstance(config, dict) else config.model_copy(update={"tools": names})
+
+
 class _RequestAttributesExtractor:
     __slots__ = ()
 
@@ -38,8 +57,11 @@ class _RequestAttributesExtractor:
         yield SpanAttributes.GEN_AI_SPAN_KIND, FiSpanKindValues.LLM.value
         yield SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.GOOGLE.value
         try:
+            recorded = dict(request_parameters)
+            if recorded.get("config"):
+                recorded["config"] = _with_tool_names(recorded["config"])
             yield from _as_input_attributes(
-                _io_value_and_type(request_parameters),
+                _io_value_and_type(recorded),
             )
         except Exception:
             logger.exception(
@@ -69,7 +91,7 @@ class _RequestAttributesExtractor:
             # config can either be a TypedDict or a pydantic object so we need to handle both cases
             if isinstance(config, dict):
                 system_instruction = config.get("system_instruction") or config.get("systemInstruction")
-                config_json = safe_json_dumps(config)
+                config_json = safe_json_dumps(_with_tool_names(config))
             else:
                 system_instruction = getattr(config, "system_instruction", None)
                 config_json = self._serialize_config_safely(config)
