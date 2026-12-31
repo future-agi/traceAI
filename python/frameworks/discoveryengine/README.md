@@ -4,6 +4,8 @@ Trace Google Discovery Engine (Vertex AI Search) retrieval, answers,
 conversation turns, ranking and grounding checks in Future AGI with the
 [official Python client](https://pypi.org/project/google-cloud-discoveryengine/).
 
+Status: alpha.
+
 ## Install
 
 ```bash
@@ -108,7 +110,9 @@ traces promptly; a plain `break` does not close an iterator.
 
 ## Control captured content
 
-By default, queries are captured but response content is not. To include a
+By default, queries are captured, and the spans never carry response content:
+no search results (titles, snippets, documents, summaries), answer text,
+citations or reference content. Only `capture_content=True` adds them, as a
 bounded projection of answer text, citations, reference chunks, search titles
 and snippets, conversation summaries, ranked records and grounded claims:
 

@@ -12,7 +12,7 @@ from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer
 
-from traceai_qdrant._context import context_attributes
+from traceai_qdrant._context import context_attributes, input_attribute
 
 logger = logging.getLogger(__name__)
 
@@ -160,12 +160,24 @@ class QueryPointsWrapper(BaseWrapper):
             if values.get(param) is not None:
                 attributes[f"db.vector.query.{attr}"] = values[param]
         for param in ("with_payload", "with_vectors"):
-            # Only literal flags have boolean semantics. Selectors may contain
-            # private field names or protobuf enable=False; never stringify them.
-            if isinstance(values.get(param), bool):
-                attributes[f"db.vector.query.{param}"] = values[param]
+            # Never stringify selector objects: protobuf enable=False is not False.
+            selector = values.get(param)
+            if isinstance(selector, bool):
+                attributes[f"db.vector.query.{param}"] = selector
+            elif isinstance(selector, (list, tuple)):
+                names = [name for name in selector if isinstance(name, str)]
+                attributes.update(
+                    input_attribute(self._config, f"db.vector.query.{param}", names)
+                )
         if values.get("query_filter") is not None:
             attributes["db.vector.query.has_filter"] = True
+            attributes.update(
+                input_attribute(
+                    self._config,
+                    "db.vector.query.filter",
+                    safe_json_dumps(values["query_filter"]),
+                )
+            )
         return attributes
 
     def _record_result(self, span: Any, result: Any) -> None:

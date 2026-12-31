@@ -12,6 +12,8 @@ host. This package is that webhook: it runs in your environment, checks the
 exports it to Future AGI with your own keys. Future AGI never sees your ElevenLabs
 signing secret.
 
+Status: alpha.
+
 ## Install
 
 ```bash

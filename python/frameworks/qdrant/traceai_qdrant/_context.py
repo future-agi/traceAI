@@ -43,6 +43,22 @@ def resolve_config(config: Any, tracer_provider: Any) -> Any:
     return _Settings(config, tracer_provider)
 
 
+def input_attribute(config: Any, key: str, value: Any) -> Dict[str, Any]:
+    """A value that the caller chose, redacted; nothing with a hide setting for inputs, or without settings."""
+    if config is None:
+        return {}
+    settings = config._current()
+    if (
+        settings.hide_inputs
+        or settings.hide_input_text
+        or settings.hide_input_messages
+        or settings.hide_input_images
+    ):
+        return {}
+    masked = settings.mask(key, value)
+    return {} if masked is None else {key: masked}
+
+
 def context_attributes(config: Any) -> Dict[str, Any]:
     """Attributes set with ``using_attributes`` and similar, each one masked by ``config``.
 

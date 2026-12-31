@@ -150,7 +150,8 @@ def test_http_options_and_mapping_survive_on_the_wire(collector, monkeypatch, pr
 
 
 @pytest.mark.parametrize("processor_class", [SimpleSpanProcessor, BatchSpanProcessor])
-def test_legacy_mapping_is_idempotent(monkeypatch, processor_class):
+def test_legacy_mapping_is_idempotent(monkeypatch, caplog, processor_class):
+    caplog.set_level("INFO", logger="traceai_pipecat.integration")
     exporter = HTTPSpanExporter(endpoint="http://127.0.0.1:9/v1/traces", timeout=1.25)
     provider = TracerProvider(shutdown_on_exit=False)
     processor = processor_class(exporter)
@@ -164,6 +165,10 @@ def test_legacy_mapping_is_idempotent(monkeypatch, processor_class):
         assert processor.span_exporter is mapped
         assert not enable_fi_attribute_mapping(Transport.GRPC)
         assert processor.span_exporter is mapped
+        assert caplog.messages == [
+            "Replaced HTTP exporter with mapped HTTP exporter",
+            "No grpc exporters found to replace",
+        ]
     finally:
         provider.shutdown()
 

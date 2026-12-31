@@ -15,6 +15,8 @@ from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import Span, SpanKind, StatusCode, Tracer
 
+from traceai_redis._errors import set_error_status
+
 logger = logging.getLogger(__name__)
 _VECTOR_SPAN_KEY = context_api.create_key("traceai_redis_vector_span")
 _KNN_QUERY = re.compile(r"\[\s*KNN\s+(?:\d+|\$[A-Za-z_]\w*)\s+@", re.IGNORECASE)
@@ -177,6 +179,7 @@ class BaseWrapper:
             return
         with self._tracer.start_as_current_span(
             self.span_name,
+            set_status_on_exception=False,
             kind=SpanKind.CLIENT,
             attributes=self._attributes(instance, args, kwargs),
         ) as span:
@@ -197,7 +200,12 @@ class BaseWrapper:
         if self._is_async:
             return self._async_call(wrapped, instance, args, kwargs)
         with self._span(instance, args, kwargs) as span:
-            result = wrapped(*args, **kwargs)
+            try:
+                result = wrapped(*args, **kwargs)
+            except Exception as error:
+                if span is not None:
+                    set_error_status(span, error)
+                raise
             self._finish(span, result)
             return result
 
@@ -214,6 +222,10 @@ class BaseWrapper:
                 if span is not None:
                     span.record_exception(error, escaped=True)
                     span.set_status(StatusCode.ERROR)
+                raise
+            except Exception as error:
+                if span is not None:
+                    set_error_status(span, error)
                 raise
             self._finish(span, result)
             return result

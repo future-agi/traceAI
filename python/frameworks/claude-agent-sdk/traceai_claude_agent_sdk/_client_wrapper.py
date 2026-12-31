@@ -17,6 +17,7 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from ._attachments import capture_tool_results, tool_result_ids
 from ._attributes import ClaudeAgentAttributes, ClaudeAgentSpanKind
+from ._errors import set_error_status
 from ._hooks import (
     NO_MESSAGE,
     ToolDeferrals,
@@ -307,6 +308,7 @@ def wrap_claude_sdk_client(
             # Create conversation span
             with self._tracer.start_as_current_span(
                 CONVERSATION_SPAN_NAME,
+                set_status_on_exception=False,  # set_error_status() does it
                 kind=SpanKind.CLIENT,
                 attributes=span_attributes,
             ) as conversation_span:
@@ -407,9 +409,7 @@ def wrap_claude_sdk_client(
                     conversation_span.set_status(Status(StatusCode.OK))
 
                 except Exception as e:
-                    conversation_span.set_status(
-                        Status(StatusCode.ERROR, str(e))
-                    )
+                    set_error_status(conversation_span, e)
                     conversation_span.record_exception(e)
                     raise
 
@@ -638,6 +638,7 @@ def wrap_claude_query(
 
         with tracer.start_as_current_span(
             CONVERSATION_SPAN_NAME,
+            set_status_on_exception=False,  # set_error_status() does it
             kind=SpanKind.CLIENT,
             attributes=span_attributes,
         ) as conversation_span:
@@ -700,7 +701,7 @@ def wrap_claude_query(
                 conversation_span.set_status(Status(StatusCode.OK))
 
             except Exception as e:
-                conversation_span.set_status(Status(StatusCode.ERROR, str(e)))
+                set_error_status(conversation_span, e)
                 conversation_span.record_exception(e)
                 raise
 

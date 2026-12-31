@@ -659,7 +659,8 @@ def test_explicit_config_and_default_error_details(telemetry, clients, monkeypat
         assert caught.value is error
         (span,) = exporter.get_finished_spans()
         assert len(span.events) == 1
-        assert (SECRET in (span.status.description or "")) is (not hide)
+        assert span.status.description == (None if hide else f"ValueError: {SECRET}")
+        assert span.attributes["error.type"] == "ValueError"
         instrumentor.uninstrument()
         exporter.clear()
 
