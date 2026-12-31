@@ -21,6 +21,7 @@ from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
 from fi_instrumentation import get_attributes_from_context
+from traceai_portkey._parameters import recorded_parameters, without_content
 from traceai_portkey._request_attributes_extractor import (
     _RequestAttributesExtractor,
 )
@@ -115,41 +116,16 @@ class _CompletionsWrapper(_WithTracer):
             parameters.update(parameters.pop("kwargs", {}))
         except (TypeError, ValueError):
             parameters = dict(kwargs)
-        # Only inference parameters belong in telemetry, not transport credentials
-        # (extra_headers, config, API keys, query strings or client objects).
-        allowed = {
-            "model",
-            "messages",
-            "prompt_id",
-            "variables",
-            "stream",
-            "temperature",
-            "max_tokens",
-            "max_completion_tokens",
-            "top_k",
-            "top_p",
-            "tools",
-            "tool_choice",
-            "functions",
-            "function_call",
-            "response_format",
-            "seed",
-            "stop",
-            "frequency_penalty",
-            "presence_penalty",
-            "n",
-            "stream_options",
-        }
-        # Leave one-shot iterables for the SDK; tracing must not consume messages/tools.
-        parameters = {
-            k: v
-            for k, v in parameters.items()
-            if k in allowed and not isinstance(v, Iterator)
-        }
         try:
+            parameters = recorded_parameters(parameters)
             attributes = dict(
                 self._request_extractor.get_attributes_from_request(parameters)
             )
+            config = getattr(self._tracer, "_self_config", None)
+            if getattr(config, "hide_input_text", False) or getattr(
+                config, "hide_input_messages", False
+            ):
+                parameters = without_content(parameters)
             extra = dict(
                 self._request_extractor.get_extra_attributes_from_request(parameters)
             )

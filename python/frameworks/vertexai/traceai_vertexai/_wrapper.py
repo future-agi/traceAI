@@ -150,17 +150,12 @@ class _Wrapper:
                     if images := _filter_input_images(extracted.get("input_images"), self._config):
                         span.set_attribute(INPUT_IMAGES, safe_json_dumps(images))
                     # Older cores do not mask the opaque value for all input flags.
-                    if not (
-                        self._config.hide_inputs
-                        or self._config.hide_input_messages
-                        or self._config.hide_input_text
-                        or self._config.hide_input_images
-                    ):
+                    if not _hides_input(self._config):
                         if value := extracted["eval_input"]:
                             span.set_attribute(INPUT_VALUE, safe_json_dumps(value))
-                        elif _has_only_image_parts(data.get("contents", [])):
-                            # Image-only spans historically use the SDK's request JSON.
-                            span.set_attribute(INPUT_VALUE, safe_json_dumps(data))
+                        elif _has_input(data):
+                            # Requests without text parts have the SDK's request JSON as input.
+                            span.set_attribute(INPUT_VALUE, _request_json(data, self._config))
             except Exception:
                 # Instrumentation must not replace the SDK result or export a raw fallback.
                 logger.debug("Could not extract Vertex request attributes")
@@ -433,7 +428,7 @@ def _(resp: GenerateContentResponse, span: Span, config: Optional[TraceConfig] =
 def _update_predict_request(
     req: Union[PredictRequest, v1beta1.PredictRequest], span: Span, config: TraceConfig
 ) -> None:
-    """Record only the typed prompts recognized by the legacy prediction API."""
+    """Record the typed prompts recognized by the legacy prediction API, else the request."""
     if req.endpoint:
         span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
         span.set_attribute("prediction.endpoint", req.endpoint)
@@ -455,6 +450,11 @@ def _update_predict_request(
         # The span applies the installed core's hide_inputs value and MIME policy.
         span.set_attribute(INPUT_VALUE, "\n".join(prompts))
         span.set_attribute(INPUT_MIME_TYPE, "text/plain")
+    elif not prompts and not _hides_input(config):
+        # A custom model has its own instance fields: the input is the whole request.
+        data = req.__class__.to_dict(req)
+        if _has_input(data):
+            span.set_attribute(INPUT_VALUE, _request_json(data, config))
 
 
 @_update_span.register(v1.PredictResponse)
@@ -685,28 +685,63 @@ def _role(role: str) -> str:
     return role
 
 
-def _has_only_image_parts(contents):
-    if not contents:
-        return False
-    for content in contents:
-        parts = content.get("parts")
-        if not parts:
-            return False
-        for part in parts:
-            file = part.get("file_data") or {}
-            inline = part.get("inline_data") or {}
-            if not (
-                (
-                    file.get("file_uri")
-                    and file.get("mime_type", "").startswith("image/")
-                )
-                or (
-                    inline.get("data")
-                    and inline.get("mime_type", "").startswith("image/")
-                )
-            ):
-                return False
-    return True
+def _hides_input(config: TraceConfig) -> bool:
+    return bool(
+        config.hide_inputs
+        or config.hide_input_messages
+        or config.hide_input_text
+        or config.hide_input_images
+    )
+
+
+def _has_input(data: Mapping[str, Any]) -> bool:
+    """Whether a request, as the SDK's dictionary, holds anything a user sent. 0 and False count."""
+    values = [*(data.get("instances") or ()), data.get("parameters")]
+    if any(value not in (None, "", [], {}) for value in values):
+        return True
+    if "contents" in data:
+        return any(
+            any(part.values())
+            for content in data["contents"]
+            for part in content.get("parts") or ()
+        )
+    # raw_predict, direct_predict and the like: the request is a body, not a list of messages.
+    return "instances" not in data
+
+
+def _request_json(data: Mapping[str, Any], config: TraceConfig) -> str:
+    return safe_json_dumps(_with_redacted_bodies(data, config))
+
+
+# Fields of prediction requests that hold bytes: base64 text in the SDK's dictionary.
+_BYTES_FIELDS = ("data", "input", "bytes_val")
+
+
+def _with_redacted_bodies(value: Any, config: TraceConfig) -> Any:
+    """Apply the redaction of the span to the text inside base64, which the span cannot see."""
+    if isinstance(value, Mapping):
+        return {
+            key: _with_redacted_body(member, config)
+            if key in _BYTES_FIELDS
+            else _with_redacted_bodies(member, config)
+            for key, member in value.items()
+        }
+    if isinstance(value, list):
+        return [_with_redacted_bodies(item, config) for item in value]
+    return value
+
+
+def _with_redacted_body(value: Any, config: TraceConfig) -> Any:
+    if isinstance(value, list):
+        return [_with_redacted_body(item, config) for item in value]
+    if not isinstance(value, str):
+        return _with_redacted_bodies(value, config)
+    try:
+        body = base64.b64decode(value, validate=True).decode("utf-8")
+    except ValueError:  # not base64, or not text
+        return value
+    redacted = config.mask(INPUT_VALUE, body)
+    return value if redacted == body else base64.b64encode(str(redacted).encode()).decode()
 
 
 def _extract_image_data(messages):

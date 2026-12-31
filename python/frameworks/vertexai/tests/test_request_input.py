@@ -59,9 +59,9 @@ def exported_request():
         ([{"prompt": "first"}], "first"),
         ([{"prompt": "first"}, {"prompt": "second"}], "first\nsecond"),
         ([{"prompt": "first"}, {"prompt": 7}, {}, {"prompt": "last"}], "first\nlast"),
-        ([{}, {"prompt": 7}, {"prompt": ""}], None),
+        ([{}, {}], None),
     ],
-    ids=["single", "double", "mixed", "no-recognized"],
+    ids=["single", "double", "mixed", "empty"],
 )
 def test_typed_prompts(exported_request, instances, expected):
     attrs = exported_request(instances, TraceConfig(), predict=True)
@@ -124,11 +124,10 @@ def test_image_only_request_keeps_its_json_and_image_uri(exported_request):
         [],
         [{"role": "user", "parts": []}],
         [{"role": "user", "parts": [{"text": ""}]}],
-        [{"role": "user", "parts": [{"function_call": {"name": "example"}}]}],
     ],
-    ids=["no-contents", "no-parts", "empty-text", "no-supported-input"],
+    ids=["no-contents", "no-parts", "empty-text"],
 )
-def test_no_extracted_input_omits_value(exported_request, contents):
+def test_empty_input_omits_value(exported_request, contents):
     attrs = exported_request(contents, TraceConfig())
     # Compare presence only: a failing assertion need not render span contents.
     has_value = _wrapper.INPUT_VALUE in attrs
