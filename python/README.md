@@ -170,6 +170,10 @@ This applies to the HTTP exporter that `register()`, `fi_instrumentation.init()`
 
 [Provider setup](fi_instrumentation/otel.py) · [Examples](examples/)
 
+### Evaluation setup at start
+
+`EvalTag(...)` and `register(eval_tags=...)` ask Future AGI about each evaluation before your program goes on. Every request waits up to 60 seconds for the connection, and then up to 60 seconds for the answer. If your network or server needs longer, set `FI_SETUP_TIMEOUT` to a higher number of seconds; it changes both limits.
+
 ## Troubleshooting: 401 Unauthorized when exporting traces
 
 - **Check the export URL.** Set `FI_BASE_URL` to the deployment you intend to use. The default HTTP exporter sends to `/tracer/v1/traces` and replaces any path in `FI_BASE_URL`; an explicit `HTTPSpanExporter(endpoint=...)` is used unchanged. A successful health check does not validate your export credentials.

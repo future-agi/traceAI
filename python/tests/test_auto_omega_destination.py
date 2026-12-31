@@ -3,9 +3,11 @@
 import json
 import signal
 import threading
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from urllib3.connectionpool import HTTPConnectionPool
 
 from auto_mock_server import MockServer, decode_spans
 from fi_instrumentation.auto import _manager
@@ -289,3 +291,40 @@ def test_omega_exporter_disables_redirects_and_never_leaks_token_to_redirect_tar
         redirect_server.server_close()
         target_server.shutdown()
         target_server.server_close()
+
+
+@pytest.mark.parametrize("batch", [True, False], ids=["batch", "simple"])
+@pytest.mark.parametrize(
+    "timeout, limit",
+    [(5, 5), ("5", 5), (" 2.5 ", 2.5), (Decimal("5.5"), 5.5), ("", 7), (None, 7), ("5s", 7), (True, 7), (float("inf"), 7), (float("nan"), 7), (-5, 7), (2147483647, 10**9), ("1e10", 10**9)],
+    ids=["int", "text", "text-spaces", "decimal", "blank", "none", "bad-text", "bool", "inf", "nan", "negative", "max-int32", "text-too-large"],
+)
+def test_init_omega_destination_reads_the_timeout_as_register_does(clean_manager, monkeypatch, timeout, limit, batch):
+    """The span arrives, and the request waits as long as the timeout says, or as the OpenTelemetry default for a bad value."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "7")
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", raising=False)
+    waits = []
+    urlopen = HTTPConnectionPool.urlopen
+
+    def urlopen_and_note(self, *args, **kwargs):
+        waits.append(kwargs["timeout"].connect_timeout)
+        return urlopen(self, *args, **kwargs)
+
+    monkeypatch.setattr(HTTPConnectionPool, "urlopen", urlopen_and_note)
+    with MockServer() as server:
+        provider = _manager.init(
+            destination="omega",
+            omega_endpoint=server.url,
+            omega_token="omega-timeout-token",
+            project_name="omega-py-timeout",
+            instrumentations=[],
+            batch=batch,
+            set_global_tracer_provider=False,
+            timeout=timeout,
+        )
+        with provider.get_tracer("test.omega.timeout").start_as_current_span("omega.py.timeout", attributes={"gen_ai.span.kind": "LLM"}):
+            pass
+        _manager.flush(timeout_millis=5000)
+        assert [span["name"] for span in decode_spans(server.collected)] == ["omega.py.timeout"]
+    # Newer OpenTelemetry releases send what is left of the limit.
+    assert waits == [pytest.approx(limit, abs=0.9)]

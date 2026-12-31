@@ -5,7 +5,6 @@ import inspect
 import ipaddress
 import json
 import logging
-import math
 import numbers
 import os
 import re
@@ -16,6 +15,7 @@ import time
 import uuid
 import warnings
 import weakref
+from decimal import Decimal
 from enum import Enum
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Type, Union
@@ -238,7 +238,9 @@ def register(
 
     Args:
         project_name, project_type, project_version_name, eval_tags, metadata:
-            Future AGI project/eval configuration.
+            Future AGI project/eval configuration. Eval tags are checked with Future AGI
+            here and when an `EvalTag` is made; `FI_SETUP_TIMEOUT` (seconds, default 60)
+            limits how long each request waits for a connection, and then for the answer.
         batch (bool): Use `BatchSpanProcessor` (default) vs `SimpleSpanProcessor`.
         set_global_tracer_provider (bool): Register as the global OTel provider.
         headers (dict): Extra headers sent to the collector.
@@ -263,10 +265,9 @@ def register(
             and may drop oversize spans; only exporters that are not `HTTPSpanExporter`
             (gRPC or other classes) are unchanged.
         timeout (float): Per-export timeout, in **seconds** (note: seconds here vs
-            milliseconds for the batch params above). Any real number other than bool
-            is read as an int or float. A value other than None that is not a finite
-            real number raises `ValueError` (code `invalid_timeout`) before
-            register() makes any request or builds any object.
+            milliseconds for the batch params above). A number, also as text such as
+            `"5"`. For a value that is not a number of seconds, 0 or more, the default is
+            used, with one warning. The longest limit is 1000000000. `init()` reads it the same way, for every destination.
         max_request_bytes (int): Largest uncompressed OTLP/HTTP request body, in bytes,
             the default HTTP exporter sends. A larger batch is split at span boundaries.
             Overrides `FI_OTLP_HTTP_MAX_REQUEST_BYTES`; default 15 MiB. Not used by gRPC.
@@ -282,7 +283,7 @@ def register(
     even when it is not global. That registry does not keep providers alive.
     """
 
-    # Refuse a bad timeout before any request to Future AGI or any provider, exporter or atexit hook.
+    # The exporter checks it again; a caller's own exporter does not, so a bad value is reported here.
     _check_export_timeout(timeout)
     remember_configured_keys()
 
@@ -925,24 +926,54 @@ class UnsupportedFutureAGIEndpointError(ValueError):
         self.code = code
 
 
-def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
-    """Return an exporter timeout as a builtin int or float; raise ValueError when it is not a finite number.
+# About 31 years. Sockets and gRPC count in nanoseconds and fail on a wait that ends more than some 290 years away or after 2262.
+_MOST_SECONDS = 1_000_000_000
 
-    Any ``numbers.Real`` other than bool is a number here (int, float, ``fractions.Fraction``, numpy
-    integer and floating types); ``decimal.Decimal`` and strings are not. The value is returned as an int
-    (for a ``numbers.Integral``) or a float, the types a socket timeout takes. None and 0 pass: OpenTelemetry
-    then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. The message names no value.
+
+def _seconds(value: Any) -> int | float | None:
+    """``value`` as a builtin int (for a ``numbers.Integral``) or float, the types a socket timeout takes, or None.
+
+    A number is any ``numbers.Real`` other than bool (int, float, ``fractions.Fraction``, numpy integer and
+    floating types), a ``decimal.Decimal``, or a text that ``float`` reads, such as ``"5"`` or ``" 2.5 "``.
+    One above ``_MOST_SECONDS`` is read as ``_MOST_SECONDS``. One below 0, infinity and nan are None.
     """
-    if timeout is None:
+    if isinstance(value, bool) or not isinstance(value, (numbers.Real, Decimal, str)):
         return None
-    if isinstance(timeout, numbers.Real) and not isinstance(timeout, bool):
-        try:
-            seconds = float(timeout)
-        except (OverflowError, TypeError, ValueError):  # too large for a float, or no usable float value
-            seconds = math.nan
-        if math.isfinite(seconds):
-            return int(timeout) if isinstance(timeout, numbers.Integral) else seconds
-    raise ValueError("The exporter timeout must be a finite number of seconds (code invalid_timeout).")
+    try:
+        number = float(value)
+    except OverflowError:  # a whole number or a fraction that is too large for a float
+        return _MOST_SECONDS if value > 0 else None
+    except (TypeError, ValueError):
+        return None
+    if not 0 <= number < float("inf"):  # also for nan
+        return None
+    if number > _MOST_SECONDS:
+        return _MOST_SECONDS
+    return int(value) if isinstance(value, numbers.Integral) else number
+
+
+_bad_timeout_warned = False
+
+
+def _check_export_timeout(timeout: Any) -> Optional[Union[int, float]]:
+    """Return an exporter timeout as a builtin int or float, or None for the default.
+
+    None and a blank text are the default: OpenTelemetry then reads ``OTEL_EXPORTER_OTLP_TIMEOUT``. 0 is passed on: over
+    gRPC, and over HTTP with OpenTelemetry 1.29.0, it is the default too, but the newest releases use it as given over HTTP.
+    Any other value that is not a usable number of seconds (see ``_seconds``) uses the default, with one warning per
+    process that names no value, because OpenTelemetry would keep such a value and then fail every export.
+    """
+    global _bad_timeout_warned
+    if timeout is None or (isinstance(timeout, str) and not timeout.strip()):
+        return None
+    seconds = _seconds(timeout)
+    if seconds is None and not _bad_timeout_warned:
+        _bad_timeout_warned = True
+        logger.warning(
+            "The exporter timeout is not a number of seconds, 0 or more, so the default is used: "
+            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT or OTEL_EXPORTER_OTLP_TIMEOUT, else 10 seconds."
+        )
+    return seconds
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
@@ -1753,6 +1784,13 @@ def _plain_text_origin(host: str, port: int, grpc: bool) -> str:
     return f"{'grpc' if grpc else 'http'}://{shown}:{port}"
 
 
+def _is_switched_on(option: Any) -> bool:
+    """True for True, 1 and the texts ``true``, ``1``, ``yes`` and ``on`` (any case, spaces around ignored), else False."""
+    if isinstance(option, str):
+        return option.strip().lower() in ("true", "1", "yes", "on")
+    return bool(option == 1)
+
+
 def _authorize_plain_text(host: str, port: int, allow: bool = False, session: Any = None, grpc: bool = False) -> None:
     """Allow Future AGI keys on a plain channel to ``host:port``, or raise UnsupportedFutureAGIEndpointError.
 
@@ -1760,7 +1798,8 @@ def _authorize_plain_text(host: str, port: int, allow: bool = False, session: An
 
     - a futureagi.com host is refused (``insecure_futureagi_http``, or ``insecure_futureagi_grpc`` for gRPC);
     - literal loopback (``localhost``, ``127.0.0.1``, ``::1``) is allowed with no setting;
-    - the ``allow_insecure_http`` option, or ``FI_ALLOW_INSECURE_HTTP=1`` (exactly ``1``), allows any other host;
+    - the ``allow_insecure_http`` option (see ``_is_switched_on``), or ``FI_ALLOW_INSECURE_HTTP=1`` (exactly ``1``), allows
+      any other host;
     - ``FI_ALLOW_INSECURE_HTTP=0`` (exactly ``0``) allows loopback only;
     - a private host (see ``_is_private_host``) is allowed by default;
     - any other host is refused (``insecure_self_hosted_target``).
@@ -1784,7 +1823,7 @@ def _authorize_plain_text(host: str, port: int, allow: bool = False, session: An
     setting = os.environ.get(_ALLOW_INSECURE_HTTP)
     reason = None
     if not loopback:
-        if allow is True or setting == "1":
+        if _is_switched_on(allow) or setting == "1":
             reason = f"allowed by {_ALLOW_INSECURE_HTTP} / the option"
         elif setting == "0":
             raise UnsupportedFutureAGIEndpointError(
@@ -1999,10 +2038,36 @@ def _secure_http_transport(exporter: Any, plain: bool, caller_session: Any) -> N
     _refuse_redirects(session)
 
 
+_SETUP_TIMEOUT_ENV = "FI_SETUP_TIMEOUT"
+_DEFAULT_SETUP_TIMEOUT = 60.0
+
+
+def _setup_timeout() -> float:
+    """Seconds an evaluation setup request waits for a connection, and then for the answer: ``FI_SETUP_TIMEOUT``, else 60."""
+    raw = os.environ.get(_SETUP_TIMEOUT_ENV)
+    if _is_blank(raw):
+        return _DEFAULT_SETUP_TIMEOUT
+    seconds = _positive_seconds(_seconds(raw))
+    if seconds is None:
+        logger.warning("%s must be a number of seconds above 0; using 60", _SETUP_TIMEOUT_ENV)
+        return _DEFAULT_SETUP_TIMEOUT
+    return seconds
+
+
+def _setup_error_text(error: Exception) -> str:
+    """The text of a failed evaluation setup request, with the setting to change when a wait ended it."""
+    text = str(error)
+    # Matched by text: requests reports an answer that stops halfway as a ConnectionError, not as a Timeout.
+    if isinstance(error, requests.RequestException) and "timed out" in text:
+        text += f". The limit is {_setup_timeout():g} seconds; set {_SETUP_TIMEOUT_ENV} to a higher number to wait longer."
+    return text
+
+
 def _post_with_keys(url: str, send_keys: bool, **kwargs: Any) -> Any:
     """``requests.post`` for a request of this package. One that carries Future AGI keys follows no redirect (a redirect
     raises ``_RedirectRefused``) and, on a plain channel, reads no proxy from the environment."""
-    kwargs.setdefault("timeout", (3, 10))
+    if "timeout" not in kwargs:
+        kwargs["timeout"] = _setup_timeout()
     if not send_keys:
         return requests.post(url, **kwargs)
     if urlsplit(url).scheme.lower() == "http":
@@ -2107,9 +2172,8 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         # register() replaces the provider's default exporter at once, so that one has nothing to say.
         temporary = kwargs.pop("_fi_temporary", False)
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
-        timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
-        if timeout is not None:
-            bound_args.arguments["timeout"] = timeout
+        if "timeout" in bound_args.arguments:
+            bound_args.arguments["timeout"] = _check_export_timeout(bound_args.arguments["timeout"])
         # Read once; gRPC metadata names are lower case.
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"), lower=True)
         if "headers" in bound_args.arguments:
@@ -2333,7 +2397,7 @@ class HTTPSpanExporter(_HTTPSpanExporter):
         bound_args = _get_class_signature(_HTTPSpanExporter, "http").bind_partial(*args, **kwargs)
         timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
         self._fi_timeout = timeout
-        if timeout is not None:
+        if "timeout" in bound_args.arguments:
             bound_args.arguments["timeout"] = timeout
         caller_headers = _materialize_headers(bound_args.arguments.get("headers"))
         if "headers" in bound_args.arguments:
@@ -2917,5 +2981,5 @@ def check_custom_eval_config_exists(
         return response.json().get("result", {}).get("exists", False)
 
     except Exception as e:
-        print(f"Failed to check custom eval config: {e}", file=sys.stderr)
+        print(f"Failed to check custom eval config: {_setup_error_text(e)}", file=sys.stderr)
         return False
