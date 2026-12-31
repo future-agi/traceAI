@@ -99,7 +99,7 @@ instrumentor.instrument(tracer_provider=trace_provider)
 instrumentor.uninstrument()
 
 # Check if instrumented
-is_active = instrumentor.is_instrumented()
+is_active = instrumentor.is_instrumented_by_opentelemetry
 ```
 
 ## Span Types
@@ -218,7 +218,7 @@ traceAI captures these attributes automatically:
 traceAI supports multiple naming conventions:
 
 ```python
-from fi_instrumentation.fi_types import SemanticConvention
+from fi_instrumentation import SemanticConvention, register
 
 trace_provider = register(
     semantic_convention=SemanticConvention.FI  # Default
@@ -237,7 +237,7 @@ trace_provider = register(
 Choose between HTTP and gRPC:
 
 ```python
-from fi_instrumentation.fi_types import Transport
+from fi_instrumentation import Transport, register
 
 # HTTP (default)
 trace_provider = register(

@@ -1,6 +1,7 @@
 """Destination-local projection of native spans; never start or mutate a span."""
 
 import logging
+import os
 from collections.abc import Mapping, Sequence
 
 from opentelemetry.sdk.resources import Resource
@@ -39,11 +40,60 @@ METADATA = frozenset(
         "llm.token_count.total",
     }
 )
-CONTENT = frozenset(
-    {"input.value", "output.value", "input.mime_type", "output.mime_type"}
-)
+INPUT = frozenset({"input.value", "input.mime_type"})
+OUTPUT = frozenset({"output.value", "output.mime_type"})
 # Free-form kwargs/error blobs and unknown fields stay private in both modes.
 MAX_CONTENT_CHARS = 65536
+HIDE_INPUT = ("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES")
+HIDE_OUTPUT = ("FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES")
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+_warned: set[str] = set()
+
+
+def _enabled(name: str) -> bool:
+    """Reads an opt-in: only a value that is known to mean yes turns it on."""
+    return os.getenv(name, "").strip().lower() in _TRUE
+
+
+def _hidden(name: str) -> bool | None:
+    """Reads a hide switch by the rule of the other traceAI packages.
+
+    None when it is unset or empty. A value that is not known turns it on, with one
+    warning per switch that does not repeat the value.
+    """
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return None
+    if value not in _TRUE | _FALSE and name not in _warned:
+        _warned.add(name)
+        logging.getLogger(__name__).warning(
+            "%s is not one of true, 1, yes, on, false, 0, no or off; "
+            "treating it as on, so the content it controls is hidden.",
+            name,
+        )
+    return value not in _FALSE
+
+
+def _content_keys(capture_content: bool) -> frozenset[str]:
+    """Content fields to export; the shared hide switches win over content capture."""
+    keys: frozenset[str] = frozenset()
+    if not capture_content:
+        return keys
+    # The input is one serialized text, so images cannot be left out on their own.
+    if not any(_hidden(name) for name in (*HIDE_INPUT, "FI_HIDE_INPUT_IMAGES")):
+        keys |= INPUT
+    if not any(_hidden(name) for name in HIDE_OUTPUT):
+        keys |= OUTPUT
+    return keys
+
+
+def _errors_hidden() -> bool:
+    """FI_HIDE_ERROR_DETAILS, else on when inputs or outputs are hidden: an error can quote them."""
+    explicit = _hidden("FI_HIDE_ERROR_DETAILS")
+    if explicit is not None:
+        return explicit
+    return any(_hidden(name) for name in HIDE_INPUT + HIDE_OUTPUT)
 
 
 def _context(context):
@@ -55,7 +105,7 @@ def _context(context):
 
 
 def _attributes(
-    attributes: Mapping | None, capture_content: bool, capture_errors: bool
+    attributes: Mapping | None, content: frozenset[str], capture_errors: bool
 ) -> dict:
     result = {}
     for key, value in (attributes or {}).items():
@@ -65,10 +115,7 @@ def _attributes(
         if key in {"session.id", "user.id"} and value == "":
             continue
         if key in METADATA or (
-            (
-                (capture_content and key in CONTENT)
-                or (capture_errors and key == "error.message")
-            )
+            (key in content or (capture_errors and key == "error.message"))
             and isinstance(value, str)
             and len(value) <= MAX_CONTENT_CHARS
         ):
@@ -77,9 +124,9 @@ def _attributes(
 
 
 def _project(
-    span: ReadableSpan, capture_content: bool, capture_errors: bool
+    span: ReadableSpan, content: frozenset[str], capture_errors: bool
 ) -> ReadableSpan:
-    attrs = _attributes(span.attributes, capture_content, capture_errors)
+    attrs = _attributes(span.attributes, content, capture_errors)
     events = []
     for event in span.events:
         # Unknown event names can contain user content, not just their attributes.
@@ -128,7 +175,8 @@ def _project(
 class GrafiExporter(SpanExporter):
     """Map and filter the dedicated provider's export without altering native spans.
 
-    Content and error messages are separate opt-ins. Stack fields and unknown
+    Content and error messages are separate opt-ins, and the FI_HIDE_* switches win
+    over both. Stack fields and unknown
     attributes are never exported. Names and metadata IDs are application-owned:
     use static component names and opaque identifiers, not user content.
     """
@@ -141,15 +189,14 @@ class GrafiExporter(SpanExporter):
         capture_errors: bool = False,
     ):
         self._inner = inner
-        self._capture_content = capture_content
-        self._capture_errors = capture_errors
+        self._content = _content_keys(capture_content)
+        self._capture_errors = capture_errors and not _errors_hidden()
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         # Projection failure is fail-closed: never fall back to the original batch.
         try:
             mapped = [
-                _project(span, self._capture_content, self._capture_errors)
-                for span in spans
+                _project(span, self._content, self._capture_errors) for span in spans
             ]
         except Exception:  # noqa: BLE001 - privacy boundary must fail closed
             # Do not log the exception or raw span: it can contain private content.

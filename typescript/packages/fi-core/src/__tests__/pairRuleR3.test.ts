@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Phase 2 round 3: the URL and data URI catalog runs first, then known secrets one at a time (longest first, equal lengths by
 // code point), then value shapes once over the assembled text, then the pair rule. Each expected text is what Reference.scrub

@@ -6,6 +6,7 @@ completion state, so their independent close paths can only export one span.
 
 import json
 from typing import Any
+from weakref import finalize
 
 import httpx
 from groq import AsyncStream, Stream
@@ -20,6 +21,7 @@ class _ResponseProxy(ObjectProxy):
         super().__init__(response)
         self._self_state = state
         self._self_streams = {}
+        self._self_finalizer = finalize(self, state.finish, incomplete=True)
 
     def _self_read_complete(self) -> bool:
         return self.__wrapped__.is_closed and not self._self_state.finished
@@ -56,6 +58,8 @@ class _ResponseProxy(ObjectProxy):
         key = id(parsed)
         if key not in self._self_streams:
             self._self_streams[key] = proxy_type(parsed, self._self_state)
+            # The parsed stream may outlive this response, and ends the span itself.
+            self._self_finalizer.detach()
         return self._self_streams[key]
 
 
@@ -119,7 +123,7 @@ class _RawResponse(_ResponseProxy):
         try:
             return self._self_call("close")
         finally:
-            self._self_state.finish()
+            self._self_state.finish(incomplete=True)
 
     def iter_bytes(self, *args: Any, **kwargs: Any) -> Any:
         return self._self_iterate("iter_bytes", *args, **kwargs)
@@ -220,7 +224,7 @@ class _AsyncRawResponse(_ResponseProxy):
         try:
             return await self._self_call("close")
         finally:
-            self._self_state.finish()
+            self._self_state.finish(incomplete=True)
 
     def iter_bytes(self, *args: Any, **kwargs: Any) -> Any:
         return self._self_iterate("iter_bytes", *args, **kwargs)

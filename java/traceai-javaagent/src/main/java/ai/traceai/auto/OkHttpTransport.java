@@ -9,6 +9,8 @@ import java.util.*;
 /** Loaded only after an application supplies OkHttp. OkHttp/Okio are not bundled in the agent. */
 final class OkHttpTransport implements Interceptor {
     private static final Map<Call, OtelBridge.Snapshot> CONTEXTS = Collections.synchronizedMap(new WeakHashMap<>());
+    /** The calls whose first try has been sent. */
+    private static final Set<Call> SENT = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Map<Call, WireCapture> CAPTURES = Collections.synchronizedMap(new WeakHashMap<>());
     static final class CredentialsObserver implements Interceptor {
         @Override public Response intercept(Chain chain) throws IOException {
@@ -66,8 +68,10 @@ final class OkHttpTransport implements Interceptor {
     }
     @Override public Response intercept(Chain chain) throws IOException {
         Request request = chain.request();
-        OtelBridge.Snapshot context = CONTEXTS.remove(chain.call());
+        // An interceptor of the client's own can send a call again: each try belongs to the context the call was made in, from its own start.
+        OtelBridge.Snapshot context = CONTEXTS.get(chain.call());
         if (context == null) context = OtelBridge.snapshot();
+        else if (!SENT.add(chain.call())) context = context.startingNow();
         Map<String, String> requestHeaders = headers(request.headers());
         WireCapture capture = TraceAIAuto.begin(request.method(), request.url().toString(), requestHeaders, context);
         if (capture == null) return chain.proceed(request);

@@ -2,7 +2,7 @@
 
 See each Oh My Pi prompt, model generation and tool call in Future AGI, grouped by conversation.
 
-Requires Oh My Pi 18.x (18.17.0 or later) and Bun 1.4.4 or later. The unified setup CLI requires Node.js 22.16+ (22.x) or 24.x. OMP must already have a working model configuration; Future AGI does not supply a model key.
+Requires Oh My Pi 18.17.0 or later, or 19.x, and Bun 1.4.4 or later. The unified setup CLI requires Node.js 22.16+ (22.x) or 24.x. OMP must already have a working model configuration; Future AGI does not supply a model key.
 
 ## Quick start
 

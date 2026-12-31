@@ -451,6 +451,33 @@ describe("failure isolation", () => {
     await expect(processor.shutdown()).resolves.toBeUndefined();
   });
 
+  it("batch: false loses nothing when many spans end together", async () => {
+    const arrived: string[] = [];
+    let open = 0;
+    // As the OTLP exporters of OpenTelemetry do it: 30 requests at a time, any further one is refused.
+    const exporter: SpanExporter = {
+      export(spans, done) {
+        if (open >= 30) return done({ code: ExportResultCode.FAILED, error: new Error("Concurrent export limit reached") });
+        open += 1;
+        setTimeout(() => {
+          open -= 1;
+          arrived.push(...spans.map((span) => span.name));
+          done({ code: ExportResultCode.SUCCESS });
+        }, 5);
+      },
+      shutdown: async () => undefined,
+    };
+    const processor = new FIVoltAgentSpanProcessor({ exporter, batch: false });
+    const { exporter: source, provider } = fiProvider();
+    for (let i = 0; i < 200; i += 1) provider.getTracer("application").startSpan(`span ${i}`).end();
+    await provider.forceFlush();
+    for (const span of source.getFinishedSpans()) processor.onEnd(span);
+    await processor.forceFlush();
+    expect(arrived).toHaveLength(200);
+    expect(new Set(arrived).size).toBe(200);
+    await processor.shutdown();
+  });
+
   it("an exporter that reports FAILED never breaks flush", async () => {
     const failing: SpanExporter = {
       export: (_spans, done) => done({ code: ExportResultCode.FAILED, error: new Error("503") }),

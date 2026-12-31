@@ -8,6 +8,7 @@ import {
   readProtected,
   updateJson,
   contentHash,
+  compatiblePlugin,
   deliveryStatePath,
   type DeliveryState,
   type CoreAdapter,
@@ -83,6 +84,15 @@ function locations(c: AdapterContext) {
     ),
   };
 }
+/** The scope whose Pi settings name our plugin: the scope of the call first, then the other visible one. */
+async function registeredScope(c: AdapterContext): Promise<AdapterContext["scope"] | undefined> {
+  for (const scope of [c.scope, c.scope === "project" ? "user" : "project"] as const) {
+    if (scope === "project" && c.config.issues.includes("PROJECT_CONFIG_IGNORED")) continue;
+    const settings = locations(c)[scope];
+    const current = settings ? await readJson<Settings>(settings, false) : undefined;
+    if (current?.packages?.some((p) => ourSource(sourceOf(p)))) return scope;
+  }
+}
 async function command(c: AdapterContext, args: string[]): Promise<string> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -95,7 +105,7 @@ async function command(c: AdapterContext, args: string[]): Promise<string> {
     const result = await exec("pi", args, {
       env,
       cwd: c.projectDir,
-      timeout: args[0] === "--version" ? 5000 : 120000,
+      timeout: args[0] === "--version" ? 15000 : 120000,
       maxBuffer: 256 * 1024,
     });
     return result.stdout;
@@ -113,7 +123,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
   const scopes = [paths.user, paths.project].filter((v): v is string => !!v);
   let count = 0,
     disabled = false,
-    installed = false,
+    installed: string | undefined,
     legacy = false;
   for (const path of scopes) {
     if (
@@ -140,10 +150,10 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
           false,
         );
         if (
-          native?.version === VERSION &&
-          native.pi?.extensions?.includes("./extension.mjs")
+          compatiblePlugin(native?.version, VERSION) &&
+          native?.pi?.extensions?.includes("./extension.mjs")
         )
-          installed = true;
+          installed = native.version;
         if (
           typeof p !== "string" &&
           !extensionEnabled(p, join(dirname(path), "npm/node_modules/@traceai/pi-plugin"))
@@ -167,7 +177,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
   } catch {
     /* not installed */
   }
-  const registered = count === 1 && installed && !disabled && !legacy;
+  const registered = count === 1 && !!installed && !disabled && !legacy;
   const delivery = await readJson<DeliveryState>(deliveryStatePath(c.config));
   const activated = registered && !!delivery?.activatedAt &&
     (!c.config.deliveryBinding || delivery.binding === c.config.deliveryBinding);
@@ -175,6 +185,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
     registered,
     activated,
     duplicate: count > 1 || legacy,
+    pluginVersion: installed,
     hostVersion: version,
     issues: [
       ...(!version ? ["PI_NOT_FOUND"] : !supportedPiVersion(version) ? ["PI_VERSION_NOT_QUALIFIED"] : []),
@@ -220,9 +231,17 @@ export const piAdapter: CoreAdapter = {
   },
   inspect,
   async install(c) {
+    // Setup keeps an installed plugin that still works; only an update replaces it.
+    const before = await inspect(c);
+    return before.registered ? before : piAdapter.update!(c);
+  },
+  async update(c) {
     const before = await inspect(c);
     if (before.duplicate || before.issues?.includes("EXTENSION_DISABLED")) return before;
-    if (before.registered) return before; // do not take ownership of a pre-existing native install
+    if (before.registered && before.pluginVersion === VERSION) return before; // do not take ownership of a pre-existing native install
+    // A project can have its own settings while the plugin is installed for the user.
+    // Replace it where it is; a second copy would count as a duplicate registration.
+    c = { ...c, scope: (await registeredScope(c)) ?? c.scope };
     const paths = locations(c),
       target = c.scope === "project" ? paths.project : paths.user;
     if (!target) throw new Error("PROJECT_DIRECTORY_REQUIRED");
@@ -270,7 +289,8 @@ export const piAdapter: CoreAdapter = {
       const owner = await readJson<Owned>(paths.owned);
       if (!owner || owner.scope !== scope)
         return { ...(await inspect(c)), detail: "NOT_OWNED_REMOVE_WITH_PI" };
-      if (owner.settings !== expected || owner.source !== PACKAGE_SOURCE)
+      // After a package upgrade the recorded source still names the version that is installed.
+      if (owner.settings !== expected || !ourSource(owner.source))
         throw new Error("REGISTRATION_CHANGED");
       const entry = entries[0];
       if (entries.length !== 1 || sourceOf(entry) !== owner.source ||

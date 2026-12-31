@@ -28,9 +28,7 @@ names used by Arize's separate instrumentor.
 
 ## Install
 
-**Release availability:** the command below is for tagged releases. Until the first
-`go/openai/v0.1.0` tag exists, use `@dev` instead of `@latest`. See the
-[Go SDK index](../README.md) for all modules and the release scheme.
+See the [Go SDK index](../README.md) for all modules.
 
 ```sh
 go get github.com/future-agi/traceAI/go/openai@latest

@@ -98,6 +98,8 @@ export interface SystemMessageLike {
   is_backgrounded?: boolean;
   /** task_updated: the TaskState fields that changed (sdk.d.ts SDKTaskUpdatedMessage). */
   patch?: { is_backgrounded?: boolean; status?: string };
+  /** background_tasks_changed: all background tasks that run now. An `ambient` one is housekeeping. */
+  tasks?: { ambient?: boolean }[];
 }
 
 export type SDKMessageLike =
@@ -130,6 +132,10 @@ export interface OptionsLike {
   /** Resume the transcript only up to this message uuid (sdk.d.ts:2101). */
   resumeSessionAt?: string;
   sessionId?: string;
+  /** Sessions kept outside this machine; the CLI then resumes from a copy. */
+  sessionStore?: unknown;
+  /** Further CLI flags, without the leading `--`. */
+  extraArgs?: Record<string, string | null>;
   mcpServers?: Record<string, unknown>;
   /** The CLI's working directory; rewritten to `[cwd]` in exported content. */
   cwd?: string;

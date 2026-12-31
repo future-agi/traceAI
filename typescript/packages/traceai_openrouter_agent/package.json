@@ -22,7 +22,8 @@
     "@opentelemetry/api": ">=1.9.0 <1.10.0",
     "@opentelemetry/sdk-trace-base": "^2.0.1",
     "@opentelemetry/resources": "^2.0.1",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.223.0"
+    "@opentelemetry/exporter-trace-otlp-http": "^0.223.0",
+    "@traceai/fi-core": "workspace:^"
   },
   "peerDependencies": {"@openrouter/agent": ">=0.11.0 <0.12.0"},
   "devDependencies": {

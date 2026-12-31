@@ -12,6 +12,7 @@ import java.util.*;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrivacyCatalogTest {
@@ -70,6 +71,11 @@ class PrivacyCatalogTest {
             prefix + R + "/ then " + prefix + "h/?s\\u0076=" + R + omitted, false);
         checkExports("FOO/FOO/", "FOO\\/FOO\\/FOO\\/", R, false);
         checkExports("PUBLIC/<redacted>tail", "PUBLIC\\/" + R + "tail", "PUBLIC\\/" + R + "tail", false);
+        checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d\"" + R + "\" tail", false);
+    }
+
+    @ExtendWith(PairRuleOn.class)
+    @Test void anEscapedSpellingInAPairIsReplacedWithTheRestOfThePairsValue() {
         checkExports("PRIVATE/123", "log password\\u003d\"PRIVATE\\/123\" tail", "log password\\u003d" + R, false);
     }
 
@@ -102,6 +108,7 @@ class PrivacyCatalogTest {
 
     /** The shared reference's escaped-spelling-joined goldens (generate_privacy_fixtures.py), each in prose and as {"message": ...} at
      *  a JSON site, with a second export that is byte-identical. */
+    @ExtendWith(PairRuleOn.class)
     @TestFactory Collection<DynamicTest> joinedEditsAndOverlapUnion() {
         String bs = "\\", longSecret = "ABCDEFGHIJ", shortSecret = "J0123456";
         String pathUrl = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b";
@@ -150,6 +157,7 @@ class PrivacyCatalogTest {
 
     /** I2: secrets that overlap neither each other nor a credential name export as without the union; where overlapping secrets run
      *  into a credential name, only the run before the separator changes and the pair rule's value is what it was. */
+    @ExtendWith(PairRuleOn.class)
     @Test void thePairRuleOutputIsUnchangedWhereNoSecretOverlapsAName() {
         var registry = new KnownSecrets();
         registry.register("ABCDEFGH"); registry.register("01234567");
@@ -165,6 +173,7 @@ class PrivacyCatalogTest {
 
     /** Monotonic second export: the union can leave a shorter name before the '=' that a second export reads as a credential name.
      *  The second export hides more, never less, and shows nothing the first export hid. */
+    @ExtendWith(PairRuleOn.class)
     @Test void aSecondExportHidesMoreNeverLess() {
         List<String> secrets = List.of("ABCDEFGH", "DEFGHmon");
         Object once = export(secrets, "ABCDEFGHmonkey=val", false);
@@ -174,6 +183,7 @@ class PrivacyCatalogTest {
         assertEquals(twice, export(secrets, twice, false));
     }
 
+    @ExtendWith(PairRuleOn.class)
     @Test void secretEndingAtPairSeparatorNeverExposesValue() {
         String eq = "\\u003d";
         Object[][] cases = {
@@ -267,6 +277,7 @@ class PrivacyCatalogTest {
         List<String> failures = new ArrayList<>();
         for (Object rule : WireCore.list(media.get("magic"))) {
             List<Object> tests = WireCore.list(WireCore.get(rule, "tests")); int minimum = 0;
+            int minChars = WireCore.get(rule, "min_chars") instanceof Number n ? n.intValue() : 0;
             for (Object test : tests) minimum = Math.max(minimum, ((Number)WireCore.get(test, "offset")).intValue() + HexFormat.of().parseHex((String)WireCore.get(test, "hex")).length);
             for (int size = minimum; size <= 2 * prefixBytes + 2; size++) {
                 byte[] bytes = new byte[size]; Arrays.fill(bytes, (byte)0xfb);
@@ -281,7 +292,9 @@ class PrivacyCatalogTest {
                         for (int i = 0; i < encoded.length(); i += 7) wrapped.add(encoded.substring(i, Math.min(encoded.length(), i + 7)));
                         String value = wrapped.toString();
                         String actual = PrivacyCatalog.INSTANCE.mediaString(value, "arbitrary", false, false, Map.of(), true);
-                        if (!PrivacyCatalog.INSTANCE.omitted(value.length()).equals(actual)) failures.add(WireCore.get(rule, "id") + " bytes=" + size + " value=" + value.replace("\r", "\\r").replace("\n", "\\n"));
+                        // A signature with min_chars leaves a shorter value readable.
+                        String expected = value.length() < minChars ? null : PrivacyCatalog.INSTANCE.omitted(value.length());
+                        if (!Objects.equals(expected, actual)) failures.add(WireCore.get(rule, "id") + " bytes=" + size + " value=" + value.replace("\r", "\\r").replace("\n", "\\n"));
                         checks++;
                     }
                 }

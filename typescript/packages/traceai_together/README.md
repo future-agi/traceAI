@@ -13,7 +13,7 @@ pnpm add @traceai/together
 ## Requirements
 
 - Node.js 18+
-- `together-ai` SDK version >= 0.6.0 and < 2 (0.5.x is a different SDK without `chat`, `completions` or `embeddings` resources)
+- `together-ai` SDK version >= 0.6.0 and < 2. The package also installs next to 0.5.x, a different SDK without `chat`, `completions` or `embeddings` resources: it gives no traces and one warning
 
 ## Quick Start
 

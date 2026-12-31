@@ -56,6 +56,8 @@ Metadata-only is the default. Recognized operational identifiers and numeric set
 
 Set `capture_content=True` in `configure` to include native messages and tool arguments/results, with `input.value` and `output.value` aliases. Known credential and stacktrace fields in structured content are redacted, including nested JSON strings. This is **not** a free-text secret detector: messages and tool output can contain personal data or credentials in prose. Enable content capture only for approved application data. Malformed, overly nested or oversized structured values (over 65,536 characters) are omitted. AgentScope 2.0.10 emits tool results as opaque object representations, which are also omitted; upgrade to 2.0.11 to capture structured tool output.
 
+With `fi-instrumentation-otel` newer than 1.5.2, the hide settings win over `capture_content`: the `FI_HIDE_*` variables, and the settings given to `register(trace_config=...)` for the provider that you pass to `configure`.
+
 Filtering applies only to this adapter's destination, before its export queue. AgentScope records content in memory unconditionally. Other processors on the global provider still receive the original native spans and need their own privacy controls.
 
 ## Provider and lifecycle

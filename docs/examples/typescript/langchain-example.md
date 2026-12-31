@@ -6,7 +6,7 @@ Trace LangChain applications in TypeScript.
 
 ```bash
 npm install @traceai/fi-core @traceai/langchain @traceai/openai
-npm install @langchain/core @langchain/openai @opentelemetry/instrumentation
+npm install @langchain/core @langchain/openai @opentelemetry/instrumentation@^0.202.0
 ```
 
 ## Full Example
@@ -276,7 +276,7 @@ const evalTags = [
         value: EvalSpanKind.LLM,
         eval_name: EvalName.COMPLETENESS,
         custom_eval_name: "response_completeness",
-        mapping: { output: "raw.output" },
+        mapping: { input: "raw.input", output: "raw.output" },
         model: ModelChoices.TURING_SMALL
     }),
     new EvalTag({
@@ -286,7 +286,7 @@ const evalTags = [
         custom_eval_name: "retrieval_relevance",
         mapping: {
             context: "raw.output",
-            query: "raw.input"
+            input: "raw.input"
         },
         model: ModelChoices.TURING_SMALL
     })

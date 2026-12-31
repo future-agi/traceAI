@@ -12,6 +12,8 @@ from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer
 
+from traceai_qdrant._context import context_attributes, input_attribute
+
 logger = logging.getLogger(__name__)
 
 # Suppress only direct SDK text-query delegation, not independent operations in
@@ -42,11 +44,15 @@ def _arguments(wrapped: Callable, args: tuple, kwargs: dict) -> dict:
 class BaseWrapper:
     _operation = "query"
 
-    def __init__(self, tracer: Tracer):
+    def __init__(self, tracer: Tracer, *, config: Any = None):
         self._tracer = tracer
+        # Privacy settings. Without them no context attributes are recorded.
+        self._config = config
 
     def _get_attributes(self, operation: str, collection_name: str) -> dict:
         return {
+            **context_attributes(self._config),
+            "gen_ai.span.kind": "VECTOR_DB",
             "db.system": "qdrant",
             "db.operation.name": operation,
             "db.namespace": collection_name,
@@ -109,8 +115,8 @@ class BaseWrapper:
 class QueryPointsWrapper(BaseWrapper):
     """Single, batch and grouped queries, including legacy text/search APIs."""
 
-    def __init__(self, tracer: Tracer, method_name: str = "query_points"):
-        super().__init__(tracer)
+    def __init__(self, tracer: Tracer, method_name: str = "query_points", *, config: Any = None):
+        super().__init__(tracer, config=config)
         self._method_name = method_name
 
     def _should_skip(self, instance: Any, caller: Any) -> bool:
@@ -154,12 +160,24 @@ class QueryPointsWrapper(BaseWrapper):
             if values.get(param) is not None:
                 attributes[f"db.vector.query.{attr}"] = values[param]
         for param in ("with_payload", "with_vectors"):
-            # Only literal flags have boolean semantics. Selectors may contain
-            # private field names or protobuf enable=False; never stringify them.
-            if isinstance(values.get(param), bool):
-                attributes[f"db.vector.query.{param}"] = values[param]
+            # Never stringify selector objects: protobuf enable=False is not False.
+            selector = values.get(param)
+            if isinstance(selector, bool):
+                attributes[f"db.vector.query.{param}"] = selector
+            elif isinstance(selector, (list, tuple)):
+                names = [name for name in selector if isinstance(name, str)]
+                attributes.update(
+                    input_attribute(self._config, f"db.vector.query.{param}", names)
+                )
         if values.get("query_filter") is not None:
             attributes["db.vector.query.has_filter"] = True
+            attributes.update(
+                input_attribute(
+                    self._config,
+                    "db.vector.query.filter",
+                    safe_json_dumps(values["query_filter"]),
+                )
+            )
         return attributes
 
     def _record_result(self, span: Any, result: Any) -> None:
@@ -227,8 +245,8 @@ class ScrollWrapper(BaseWrapper):
 class RecommendWrapper(QueryPointsWrapper):
     _operation = "recommend"
 
-    def __init__(self, tracer: Tracer, method_name: str = "recommend"):
-        super().__init__(tracer, method_name)
+    def __init__(self, tracer: Tracer, method_name: str = "recommend", *, config: Any = None):
+        super().__init__(tracer, method_name, config=config)
 
     def _request_attributes(self, values: dict) -> dict:
         attributes = super()._request_attributes(values)

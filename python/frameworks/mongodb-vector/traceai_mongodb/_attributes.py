@@ -6,16 +6,21 @@ from typing import Any
 from opentelemetry.trace import Span, Status, StatusCode
 from pymongo import monitoring
 
+from traceai_mongodb._context import context_attributes
+
 
 def _count(span: Span, name: str, value: Any) -> None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         span.set_attribute(name, value)
 
 
-def request_hook(span: Span, event: monitoring.CommandStartedEvent) -> None:
+def request_hook(span: Span, event: monitoring.CommandStartedEvent, config: Any = None) -> None:
+    """``config`` holds the privacy settings; without it no context attributes are recorded."""
     if not span.is_recording():
         return
     command = event.command
+    span.set_attributes(context_attributes(config))
+    span.set_attribute("gen_ai.span.kind", "VECTOR_DB")
     span.set_attribute("db.operation.name", event.command_name)
     collection = command.get("collection") if event.command_name == "getMore" else command.get(event.command_name)
     if isinstance(collection, str):

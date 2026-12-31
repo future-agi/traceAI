@@ -14,7 +14,7 @@ for (const unsafeVolume of [false, true]) test(`overlapping V2 activations share
   t.after(async () => { for (const [k, v] of Object.entries(previous)) v === undefined ? delete process.env[k] : process.env[k] = v; await rm(directory, { recursive: true, force: true }); });
   const project = join(directory, 'volume', 'project');
   await mkdir(project, { recursive: true });
-  if (unsafeVolume) await chmod(join(directory, 'volume'), 0o775);
+  if (unsafeVolume) await chmod(join(directory, 'volume'), 0o777);
   let registrations = 0, disposed = 0;
   const hook = async () => { registrations++; return { async dispose() { disposed++; } }; };
   const ctx = { app: { version: '2.2.6' }, location: { directory: project, project: { id: 'synthetic', directory: project, canonical: project } },

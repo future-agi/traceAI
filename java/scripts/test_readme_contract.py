@@ -61,8 +61,9 @@ class ReadmeContractTest(unittest.TestCase):
         self.assertIn(".build(), GlobalOpenTelemetry.get());", source)
 
     def test_immutable_releases_are_not_claimed_to_have_ownership_api(self):
-        # Keep the warning until a containing release passes --central --core-only.
-        self.assertRegex(self.readme, r"Unreleased; source build required")
+        # 1.4.1 on Central passes --central --core-only; older releases lack the API.
+        self.assertNotIn("source build required", self.readme)
+        self.assertIn("This section needs version `1.4.1` or later", self.readme)
         self.assertIn("Central `1.0.0` and `1.0.1` do not provide this overload", self.readme)
         self.assertIn("test_consumers.py --core-only", self.readme)
         self.assertIn("test_consumers.py --central --core-only", self.readme)

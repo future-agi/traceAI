@@ -521,16 +521,25 @@ class CapturedValueTest {
         }
     }
 
-    /** The catalog's unbounded JWT pattern, run by the backtracking engine with the shared reference's word boundary (Python's: a
-     *  Unicode letter or number or '_' is a word character), is the reference for the linear scan. */
+    /** The catalog's unbounded JWT pattern, run by the backtracking engine, is the reference for the linear scan: with the shared
+     *  reference's word boundary (Python's: a Unicode letter or number or '_' is a word character) while the pair rule runs, and with the
+     *  ASCII one while it does not. */
     private static final String JWT_REFERENCE = "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}";
     private static final java.util.regex.Pattern JWT_REFERENCE_PATTERN = PrivacyCatalog.pythonPattern(JWT_REFERENCE, 0);
+    private static final java.util.regex.Pattern JWT_ASCII_PATTERN = PrivacyCatalog.asciiPattern(JWT_REFERENCE, 0);
 
     private static String reference(String input) {
-        return JWT_REFERENCE_PATTERN.matcher(input).replaceAll(java.util.regex.Matcher.quoteReplacement("<redacted>"));
+        return (CredentialPairs.active() ? JWT_REFERENCE_PATTERN : JWT_ASCII_PATTERN).matcher(input).replaceAll(java.util.regex.Matcher.quoteReplacement("<redacted>"));
     }
 
-    private static void same(String input) { assertEquals(reference(input), PrivacyCatalog.INSTANCE.scrubValueShapes(input), input.length() > 200 ? "length " + input.length() : input); }
+    private static void same(String input) {
+        try {
+            for (boolean rule : new boolean[] {true, false}) {
+                CredentialPairs.setEnabledForTests(rule);
+                assertEquals(reference(input), PrivacyCatalog.INSTANCE.scrubValueShapes(input), (rule ? "" : "without the pair rule, ") + (input.length() > 200 ? "length " + input.length() : input));
+            }
+        } finally { CredentialPairs.setEnabledForTests(false); }
+    }
 
     @Test void theJwtScanMatchesTheReferenceOnJwtLikeTextBrokenAtEveryPosition() {
         String[] bases = {
@@ -565,7 +574,7 @@ class CapturedValueTest {
             same(input);
         }
         assertTrue(replaced > 50, "the generator must produce replacements: " + replaced);
-        // A non-ASCII letter next to eyJ: the word boundary is the engine's own on every Java version.
+        // A non-ASCII letter next to eyJ: the word boundary is the same on every Java version.
         for (String input : List.of("\u00e9eyJabcdefgh.abcdefgh.abcdefgh", "eyJabcdefgh.abcdefgh.abcdefgh\u00e9", "\u00c9eyJabcdefgh.abcdefgh.abcdefgh", "-eyJabcdefgh.abcdefgh.abcdefgh", "_eyJabcdefgh.abcdefgh.abcdefgh", "\u0660eyJabcdefgh.abcdefgh.abcdefgh")) same(input);
     }
 

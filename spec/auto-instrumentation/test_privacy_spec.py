@@ -24,6 +24,20 @@ generator = load("privacy_fixture_generator", SPEC / "generate_privacy_fixtures.
 sync = load("privacy_catalog_sync", SPEC / "sync.py")
 
 
+# Later than every phase of the pair rule: the MP3 signature got a minimum length (media.magic, min_chars), so the eight
+# characters of the bundle's MP3 sample stay readable. The guards of the earlier phases compare all other cases.
+MP3_SAMPLE_CASES = frozenset(
+    f"magic-mp3-frame-sync-{encoding}-{site}" for encoding in ("standard", "urlsafe", "unpadded", "wrapped")
+    for site in ("magic_bytes", "request_headers", "request_body", "response_body", "attribute_keys", "flattened_paths", "indexed_paths", "query"))
+
+
+def without_mp3_samples(changed):
+    """The changed cases of an earlier phase's guard, in order, without the MP3 samples, which must all be among them."""
+    changed = list(changed)
+    assert MP3_SAMPLE_CASES <= set(changed), sorted(MP3_SAMPLE_CASES - set(changed))
+    return [name for name in changed if name not in MP3_SAMPLE_CASES]
+
+
 class CatalogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -737,6 +751,7 @@ class PairRuleTests(unittest.TestCase):
                           if self.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs]
         self.assertEqual([], changed_inputs)
         actual = sorted(name for name, (_, expected) in base.items() if self.digest(self.bundle[name]["expected"]) != expected)
+        actual = without_mp3_samples(actual)
         self.assertEqual(sorted(diff["changed"]), actual)
         self.assertEqual(sorted(set(self.java) | set(self.data["fragment_targets"])), actual)
         for name, change in diff["changed"].items():
@@ -1052,6 +1067,7 @@ class PairRule1bTests(unittest.TestCase):
                           if PairRuleTests.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs]
         self.assertEqual([], changed_inputs)
         actual = sorted(name for name, (_, expected) in base.items() if PairRuleTests.digest(self.bundle[name]["expected"]) != expected)
+        actual = without_mp3_samples(actual)
         self.assertEqual(sorted(self.CHANGED), actual)
         self.assertEqual(sorted(diff["changed"]), actual)
         for name, change in diff["changed"].items():
@@ -1328,6 +1344,7 @@ class PairRule1cTests(unittest.TestCase):
                           if PairRuleTests.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs]
         self.assertEqual([], changed_inputs)
         actual = sorted(name for name, (_, expected) in base.items() if PairRuleTests.digest(self.bundle[name]["expected"]) != expected)
+        actual = without_mp3_samples(actual)
         self.assertEqual(sorted(self.CHANGED), actual)
         self.assertEqual(sorted(diff["changed"]), actual)
         self.assertEqual(sorted(self.data["changed"]), actual)
@@ -1536,7 +1553,7 @@ class PairRule1dTests(unittest.TestCase):
                           if PairRuleTests.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs]
         self.assertEqual([], changed_inputs)
         changed = sorted(name for name, (_, expected) in base.items() if PairRuleTests.digest(self.bundle[name]["expected"]) != expected)
-        self.assertEqual([], changed, "the changed list is empty")
+        self.assertEqual([], without_mp3_samples(changed), "the changed list is empty")
         self.assertEqual(({}, {}), (diff["changed"], self.data["changed"]))
 
     def test_new_cases_are_generated_with_their_literal_expectation(self):
@@ -1752,7 +1769,7 @@ class PairRule1eR2Tests(unittest.TestCase):
                           if PairRuleTests.digest({"covers": self.bundle[name]["covers"], "input": self.bundle[name]["input"]}) != inputs]
         self.assertEqual([], changed_inputs)
         changed = sorted(name for name, (_, expected) in base.items() if PairRuleTests.digest(self.bundle[name]["expected"]) != expected)
-        self.assertEqual([], changed, "the changed list is empty")
+        self.assertEqual([], without_mp3_samples(changed), "the changed list is empty")
         self.assertEqual(({}, {}, [], []), (diff["changed"], self.data["changed"], targets["changed"], targets["outside_classes"]))
         # Strictly more redacted, and no marker left, for every added case.
         unchanged = [name for name in diff["added"] if self.bundle[name]["input"]["value"] == self.bundle[name]["expected"]]
@@ -2079,7 +2096,7 @@ class PairRuleEscapedSepTests(unittest.TestCase):
         changed += [case["name"] for case in prior_literal_cases["new_cases"]
                     if self.bundle[case["name"]]["input"] != {"site": case["site"], "path": case["path"], "value": case["value"]}
                     or self.bundle[case["name"]]["expected"] != case["expected"]]
-        self.assertEqual([], changed, "the changed list is empty")
+        self.assertEqual([], without_mp3_samples(changed), "the changed list is empty")
         self.assertEqual(({}, {}), (diff["changed"], self.data["changed"]))
         unchanged = [name for name in diff["added"] if self.bundle[name]["input"]["value"] == self.bundle[name]["expected"]]
         self.assertEqual(diff["unchanged_added"], unchanged)

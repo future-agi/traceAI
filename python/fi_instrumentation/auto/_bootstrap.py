@@ -23,14 +23,8 @@ def start() -> None:
             logger.addHandler(handler)
             logger.propagate = False
             logger.setLevel(logging.WARNING)
-        import sys
-        from fi_instrumentation.auto._manager import _state, init
+        from fi_instrumentation.auto._manager import init
 
-        provider = init()
-        if provider is not None and _state.settings is not None and _state.settings.has_credentials:
-            from fi_instrumentation.otel import _normalized_endpoint
-
-            _, resolved_endpoint = _normalized_endpoint((getattr(_state.settings, "collector_base_url", None) or getattr(_state.settings, "traces_url", None) or _state.settings.base_url))
-            print(f"traceAI: exporting spans to {resolved_endpoint}", file=sys.stderr)
+        init()
     except Exception as error:
         logger.warning("traceAI: auto-instrumentation is off: %s", error)

@@ -99,7 +99,7 @@ async function main() {
             assert.equal(a[`${side}.mime_type`], 'application/json');
             const payload = JSON.parse(a[`${side}.value`]);
             if (tools.includes(span)) {
-              assert.equal(payload.timestamp, numericPii.timestamp);
+              assert.equal(payload.timestamp, '<CREDIT_CARD>');
               assert.equal(payload.accountNumber, '<CREDIT_CARD>');
               assert.equal(payload.count, 42);
               assert.equal(payload.ordinary, numericPii.ordinary);

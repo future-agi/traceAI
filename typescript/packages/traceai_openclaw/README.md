@@ -2,7 +2,7 @@
 
 Trace local OpenClaw model requests and tools using OpenClaw's official `diagnostics-otel` plugin. This package provides setup, a local launcher, privacy filtering and usage normalization; it does not instrument the model a second time or run a background service.
 
-Requires OpenClaw **2026.10.5 or later in the 2026.x line**, Node **24.16 or newer in the 24.x line**, and macOS or Linux. Use the matching `@traceai/agents` release.
+Requires OpenClaw **2026.10.5 or later**, including 2027 and later releases, Node **24.16 or newer in the 24.x line**, and macOS or Linux. Use the matching `@traceai/agents` release.
 
 ## Quick start
 
@@ -90,7 +90,7 @@ npx @traceai/agents uninstall openclaw
 
 Status separates plugin registration, observed exports and credential acceptance; it does not infer Cloud rendering from a successful POST. A fresh installation reports activation unobserved until spans are exported. `disable` needs no credentials or network and fences already-running exporters, including queued work. Requests already accepted by a server cannot be recalled.
 
-After upgrading `@traceai/agents`, run `npx @traceai/agents update openclaw`. If the bundled lifecycle plugin version changed, update stages the new version and asks you to review OpenClaw's native uninstall/install prompts. Headless update prints the exact interactive commands and leaves the old installation untouched until you approve replacement. Rerun update after completing them.
+Upgrade with `npm install -g @traceai/agents`. The launcher keeps working with the lifecycle plugin that OpenClaw has installed, and `status openclaw` names a newer version. To install that version too, run `npx @traceai/agents update openclaw`: update stages it and asks you to review OpenClaw's native uninstall/install prompts. Headless update prints the exact interactive commands and leaves the old installation untouched until you approve replacement. Rerun update after completing them.
 
 Uninstall restores only unchanged, owned diagnostics settings. Shared native plugins remain installed; without the explicit launcher they do not export through Future AGI. Modified settings are not overwritten.
 
@@ -104,7 +104,7 @@ The launcher owns network delivery so OpenClaw can exit without discarding compl
 
 ## Troubleshooting
 
-- **Unsupported host version:** use OpenClaw 2026.10.5 or later in the 2026.x line with Node 24.16+ in the 24.x line. Other major version lines are rejected explicitly. Unknown model observation shapes retain a structural span with `UNSUPPORTED_NATIVE_SPAN_SHAPE` instead of inventing content or usage.
+- **Unsupported host version:** use OpenClaw 2026.10.5 or later with Node 24.16+ in the 24.x line. Earlier versions are rejected explicitly. Unknown model observation shapes retain a structural span with `UNSUPPORTED_NATIVE_SPAN_SHAPE` instead of inventing content or usage.
 - **Project config ignored:** `PROJECT_CONFIG_IGNORED` means the repository config is malformed, shared-writable, or otherwise unsafe. Tracing continues with your protected user settings; move the project to an owner-controlled directory if you need project overrides.
 - **Existing exporter or preload:** do not run two tracing routes together. Keep your existing route or remove it explicitly before setting up this one. Setup never disables an active existing native exporter.
 - **Registered but no exports:** run through `fi-agent run openclaw -- agent --local ...`, not `agent exec` or an already-running Gateway. Check the selected agent/provider configuration with OpenClaw itself, then run `doctor`.

@@ -646,7 +646,7 @@ test("late terminal row settles beyond three seconds without losing the generati
 });
 test("shared external-volume project is ignored, reported, and does not suppress tracing", async (t) => {
   const f = await fixture(t);
-  await fs.chmod(f.repo, 0o775);
+  await fs.chmod(f.repo, 0o777);
   await put(path.join(f.repo, ".codex/futureagi.json"), {
     schemaVersion: 1,
     transport: { endpoint: "http://127.0.0.1:1/tracer/v1/traces" },

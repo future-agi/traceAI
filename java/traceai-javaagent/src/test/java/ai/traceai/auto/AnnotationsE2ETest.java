@@ -174,6 +174,28 @@ class AnnotationsE2ETest {
         Map<String, Object> failed = span("laterFails");
         assertEquals(2, ((Number)WireCore.map(failed.get("status")).get("code")).intValue());
     }
+    /** The program ends while a callback of its own still runs, before the agent's callback for the same future. */
+    @Test void theSpanOfAFutureThatCompletedJustBeforeTheProgramEndsIsSent() throws Exception {
+        assertTrue(run("agent", "async_last_callback", Map.of(), List.of("200")).contains("RESULT=later:q"));
+        assertEquals("later:q", json(attrs(span("later")).get("output.value")));
+    }
+    @Test void aCallbackThatNeverReturnsDoesNotKeepTheProgramRunning() throws Exception {
+        long start = System.nanoTime();
+        assertTrue(run("agent", "async_last_callback", Map.of(), List.of("600000")).contains("RESULT=later:q"));
+        // run() itself waits five seconds for a span that never comes.
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30), "the end of the program waits half a second at most");
+    }
+    @Test void anOpenMinimalStageDoesNotKeepOtherSpansFromBeingSent() throws Exception {
+        assertTrue(run("agent", "async_minimal", Map.of()).contains("RESULT=2"));
+        assertEquals(2, ((Number) json(attrs(span("count")).get("output.value"))).intValue());
+        assertEquals(1, spans.size(), "the open stage has no span yet");
+    }
+    /** One future of the application's own class stays open and one completes. */
+    @Test void aFutureThatCannotBeComparedOrAskedIsTracedLikeAnyOther() throws Exception {
+        assertTrue(run("agent", "async_own_future", Map.of()).contains("RESULT=2"));
+        assertEquals("own", json(attrs(span("own_future")).get("output.value")));
+        assertEquals(2, ((Number) json(attrs(span("count")).get("output.value"))).intValue());
+    }
     @Test void reactorMonoAndFluxSpansEndOnTermination() throws Exception {
         run("agent", "mono", Map.of());
         Map<String, Object> mono = span("mono");

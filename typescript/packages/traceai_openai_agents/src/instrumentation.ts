@@ -5,6 +5,7 @@
  * a TracingProcessor that captures agent runs, tool calls, and handoffs.
  */
 
+import { types } from "util";
 import {
   InstrumentationBase,
   InstrumentationNodeModuleDefinition,
@@ -16,7 +17,7 @@ import {
   context,
   trace,
 } from "@opentelemetry/api";
-import { FITracer, TraceConfigOptions } from "@traceai/fi-core";
+import { FITracer, TraceConfigOptions, withoutMcpCredentials } from "@traceai/fi-core";
 import {
   SemanticConventions,
   FISpanKind,
@@ -82,6 +83,50 @@ interface SpanData {
  */
 export const SUPPORTED_AGENTS_VERSIONS = [">=0.4.0 <0.22.0"];
 
+/** How long a trace without a trace end stays open once its workflow function has ended and no span is open. */
+const ENDED_WORKFLOW_WAIT_MS = 5 * 60 * 1000;
+const WORKFLOW_CHECK_MS = 30 * 1000;
+
+/** Open root spans kept when the SDK does not say whether their workflow still runs. */
+const MAX_UNKNOWN_ROOTS = 1000;
+
+/** How many root spans ended without a trace end are remembered, in case the trace continues. */
+const MAX_ENDED_ROOTS = 1024;
+
+const UNFINISHED_WORKFLOW = "The workflow ended with an error";
+
+/**
+ * The SDK's own record of a running `withTrace` or `run` call: `active` is true until its function has
+ * returned or thrown, however long that takes. It is shared between copies of the SDK under a global symbol.
+ */
+interface WorkflowContext {
+  trace?: unknown;
+  active?: unknown;
+}
+
+function currentWorkflow(): WorkflowContext | undefined {
+  try {
+    const storage = (globalThis as unknown as Record<symbol, { getStore?(): WorkflowContext | undefined } | undefined>)[
+      Symbol.for("openai.agents.core.asyncLocalStorage")
+    ];
+    const context = storage?.getStore?.();
+    return context?.trace && context.active === true ? context : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function runningWorkflow(agentTrace: AgentTrace): WorkflowContext | undefined {
+  const context = currentWorkflow();
+  return context?.trace === agentTrace ? context : undefined;
+}
+
+/** What `run()` gives for a stream. `error` is null as long as the run has not failed, also after `errorHandlers` have handled an error. */
+interface StreamedRun {
+  error?: unknown;
+  state?: { _trace?: { traceId?: string } | null };
+}
+
 interface TracingProcessor {
   onTraceStart(trace: AgentTrace): Promise<void>;
   onTraceEnd(trace: AgentTrace): Promise<void>;
@@ -127,7 +172,17 @@ export class FITracingProcessor implements TracingProcessor {
   private _traceOutputs: Map<string, unknown> = new Map();
   private _traceErrors: Map<string, string> = new Map();
   private _traceFallbackErrors: Map<string, string> = new Map();
+  /** Traces with an error after which an agent ended successfully. */
+  private _recoveredTraces: Set<string> = new Set();
   private _handoffs: Map<string, Map<string, string>> = new Map();
+  private _openSpans: Map<string, number> = new Map();
+  private _traces: Map<string, { trace: AgentTrace; workflow?: WorkflowContext; streamedRun?: StreamedRun }> = new Map();
+  /** Open traces without an open span, the longest quiet one first; see `_endFinishedWorkflows`. */
+  private _quietTraces: Map<string, { lastEnd: Date; endedSince?: number }> = new Map();
+  private _workflowCheck?: NodeJS.Timeout;
+  private _warnedLimit = false;
+  /** Root spans ended without a trace end, kept (bounded) in case the trace continues. */
+  private _endedRoots: Map<string, { span: Span; trace: AgentTrace }> = new Map();
   private readonly _traceMetadataKeys: readonly string[];
   private _shutdown = false;
 
@@ -138,6 +193,22 @@ export class FITracingProcessor implements TracingProcessor {
 
   async onTraceStart(agentTrace: AgentTrace): Promise<void> {
     if (this._shutdown || this._rootSpans.has(agentTrace.traceId)) return;
+    this._startRootSpan(agentTrace);
+    this._noteQuiet(agentTrace.traceId, new Date());
+  }
+
+  /**
+   * Keeps the result of a streamed run without a workflow around it until its trace ends. The SDK ends that trace also
+   * when the run fails, just as it ends the trace of a workflow that has caught an error; the result tells the two apart.
+   * It has no public way to its trace. A result without one is not kept, and the trace ends as OK.
+   * @internal
+   */
+  noteStreamedRun(run: StreamedRun | undefined): void {
+    const entry = this._traces.get(run?.state?._trace?.traceId ?? "");
+    if (entry) entry.streamedRun = run;
+  }
+
+  private _startRootSpan(agentTrace: AgentTrace, parent?: Span): Span {
     // Do not serialize the trace object: it can also carry exporter credentials.
     const traceMetadata = agentTrace.metadata ?? {};
     const metadata = Object.fromEntries(this._traceMetadataKeys
@@ -150,16 +221,102 @@ export class FITracingProcessor implements TracingProcessor {
         ...(agentTrace.groupId != null ? { [SemanticConventions.SESSION_ID]: agentTrace.groupId } : {}),
         ...(Object.keys(metadata).length ? { [SemanticConventions.METADATA]: safeJsonStringify(metadata) } : {}),
       },
-    });
+    }, parent && trace.setSpan(context.active(), parent));
     this._rootSpans.set(agentTrace.traceId, span);
+    this._traces.set(agentTrace.traceId, { trace: agentTrace, workflow: runningWorkflow(agentTrace) });
+    return span;
   }
 
   async onTraceEnd(agentTrace: AgentTrace): Promise<void> {
     if (this._shutdown) return;
-    const rootSpan = this._rootSpans.get(agentTrace.traceId);
-    if (!rootSpan) return;
+    this._endTrace(agentTrace.traceId);
+    this._endedRoots.delete(agentTrace.traceId);
+    this._openSpans.delete(agentTrace.traceId);
+  }
 
-    const input = this._traceInputs.get(agentTrace.traceId);
+  /** The trace has no open span now. */
+  private _noteQuiet(traceId: string, lastEnd: Date): void {
+    if (!this._rootSpans.has(traceId)) return;
+    this._quietTraces.delete(traceId); // To the end of the order.
+    this._quietTraces.set(traceId, { lastEnd });
+    if (this._workflowCheck === undefined) {
+      this._workflowCheck = setInterval(() => this._endFinishedWorkflows(), WORKFLOW_CHECK_MS);
+      // The check must not keep the application's process alive.
+      this._workflowCheck.unref?.();
+    }
+    if (this._traces.get(traceId)?.workflow) return;
+    const unknown = [...this._quietTraces.keys()].filter(id => !this._traces.get(id)?.workflow);
+    if (unknown.length <= MAX_UNKNOWN_ROOTS) return;
+    if (!this._warnedLimit) {
+      this._warnedLimit = true;
+      console.warn(`[@traceai/openai-agents] More than ${MAX_UNKNOWN_ROOTS} agent traces are open without a trace end. The oldest ones are ended now.`);
+    }
+    this._endUnfinished(unknown[0]);
+  }
+
+  /**
+   * The SDK reports no trace end when an error leaves the workflow, so its root span would stay open.
+   * A caught error looks the same to a processor, but there the workflow function still runs, and its
+   * root is never ended here, however long it waits. Once the function has ended, the root ends with
+   * the time of its last step. The wait is for an application that uses the same trace again.
+   */
+  private _endFinishedWorkflows(): void {
+    const now = Date.now();
+    for (const [traceId, quiet] of this._quietTraces) {
+      if (this._traces.get(traceId)?.workflow?.active !== false) continue;
+      quiet.endedSince ??= now;
+      if (now - quiet.endedSince >= ENDED_WORKFLOW_WAIT_MS) this._endUnfinished(traceId);
+    }
+    if (this._quietTraces.size === 0) this._stopWorkflowCheck();
+  }
+
+  private _stopWorkflowCheck(): void {
+    clearInterval(this._workflowCheck);
+    this._workflowCheck = undefined;
+  }
+
+  private _endUnfinished(traceId: string): void {
+    const span = this._rootSpans.get(traceId);
+    const agentTrace = this._traces.get(traceId)?.trace;
+    this._endTrace(traceId, this._quietTraces.get(traceId)?.lastEnd ?? new Date());
+    if (!span || !agentTrace) return;
+    this._endedRoots.set(traceId, { span, trace: agentTrace });
+    if (this._endedRoots.size > MAX_ENDED_ROOTS) {
+      this._endedRoots.delete(this._endedRoots.keys().next().value as string);
+    }
+  }
+
+  /** The root for a new top-level span. A trace that goes on after its root ended gets another one below it. */
+  private _rootFor(traceId: string): Span | undefined {
+    const root = this._rootSpans.get(traceId);
+    const ended = this._endedRoots.get(traceId);
+    if (root || !ended) return root;
+    this._endedRoots.delete(traceId);
+    return this._startRootSpan(ended.trace, ended.span);
+  }
+
+  private _endTrace(traceId: string, endTime?: Date): void {
+    const rootSpan = this._rootSpans.get(traceId);
+    if (rootSpan) this._finishRootSpan(rootSpan, traceId, endTime);
+
+    this._rootSpans.delete(traceId);
+    this._traces.delete(traceId);
+    this._quietTraces.delete(traceId);
+    this._traceInputs.delete(traceId);
+    this._traceOutputs.delete(traceId);
+    this._traceErrors.delete(traceId);
+    this._traceFallbackErrors.delete(traceId);
+    this._recoveredTraces.delete(traceId);
+    this._handoffs.delete(traceId);
+  }
+
+  /** The error of the trace's runs, or the one of a tool when no answer came after it. */
+  private _errorOf(traceId: string): string | undefined {
+    return this._traceErrors.get(traceId) ?? (this._traceOutputs.get(traceId) ? undefined : this._traceFallbackErrors.get(traceId));
+  }
+
+  private _finishRootSpan(rootSpan: Span, traceId: string, endTime?: Date): void {
+    const input = this._traceInputs.get(traceId);
     if (input) {
       if (typeof input === "string") {
         rootSpan.setAttribute(SemanticConventions.INPUT_VALUE, input);
@@ -172,7 +329,7 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    const output = this._traceOutputs.get(agentTrace.traceId);
+    const output = this._traceOutputs.get(traceId);
     if (output) {
       rootSpan.setAttribute(
         SemanticConventions.RAW_OUTPUT,
@@ -184,30 +341,28 @@ export class FITracingProcessor implements TracingProcessor {
       }
     }
 
-    const traceError = this._traceErrors.get(agentTrace.traceId);
-    const fallbackError = this._traceFallbackErrors.get(agentTrace.traceId);
-    const rootError = traceError ?? (!output ? fallbackError : undefined);
+    // A workflow function that has returned has dealt with the errors of its runs: the SDK reports no end for one that throws.
+    // A streamed run on its own has no such function; there the result of the run says whether it failed.
+    const { workflow, streamedRun } = this._traces.get(traceId) ?? {};
+    const returned = workflow !== undefined && streamedRun?.error == null;
+    const rootError = endTime !== undefined ? this._errorOf(traceId) ?? UNFINISHED_WORKFLOW
+      : returned || this._recoveredTraces.has(traceId) ? undefined : this._errorOf(traceId);
     if (rootError !== undefined) {
       rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: rootError });
     } else {
       rootSpan.setStatus({ code: SpanStatusCode.OK });
     }
-    rootSpan.end();
-
-    this._rootSpans.delete(agentTrace.traceId);
-    this._traceInputs.delete(agentTrace.traceId);
-    this._traceOutputs.delete(agentTrace.traceId);
-    this._traceErrors.delete(agentTrace.traceId);
-    this._traceFallbackErrors.delete(agentTrace.traceId);
-    this._handoffs.delete(agentTrace.traceId);
+    rootSpan.end(endTime);
   }
 
   async onSpanStart(agentSpan: AgentSpan): Promise<void> {
     if (this._shutdown || !agentSpan.startedAt || this._otelSpans.has(agentSpan.spanId)) return;
+    this._quietTraces.delete(agentSpan.traceId);
+    this._openSpans.set(agentSpan.traceId, (this._openSpans.get(agentSpan.traceId) ?? 0) + 1);
 
     const parentSpan = agentSpan.parentId
       ? this._otelSpans.get(agentSpan.parentId)
-      : this._rootSpans.get(agentSpan.traceId);
+      : this._rootFor(agentSpan.traceId);
 
     const parentContext = parentSpan
       ? trace.setSpan(context.active(), parentSpan)
@@ -219,11 +374,10 @@ export class FITracingProcessor implements TracingProcessor {
       {
         kind: SpanKind.INTERNAL,
         startTime: nativeTime(agentSpan.startedAt),
-        // Do not dump spanData into raw.input: it may already contain outputs,
-        // which would bypass hideOutputs. Capture directional fields at end.
         attributes: {
           [SemanticConventions.FI_SPAN_KIND]: getSpanKind(agentSpan.spanData),
           [SemanticConventions.LLM_PROVIDER]: LLMProvider.OPENAI,
+          [SemanticConventions.RAW_INPUT]: rawInput(agentSpan.spanData),
         },
       },
       parentContext
@@ -239,6 +393,8 @@ export class FITracingProcessor implements TracingProcessor {
 
     span.updateName(getSpanName(agentSpan));
     const data = agentSpan.spanData;
+    // The SDK fills in an agent's tools and handoffs, and the target of a handoff, while the span is open.
+    if (data.type === "agent" || data.type === "handoff") span.setAttribute(SemanticConventions.RAW_INPUT, rawInput(data));
 
     // Handle different span types
     if (data.type === "response") {
@@ -251,7 +407,7 @@ export class FITracingProcessor implements TracingProcessor {
       span.setAttribute("guardrail.triggered", data.triggered);
     } else if (data.type === "mcp_tools") {
       span.setAttribute(SemanticConventions.TOOL_NAME, "list_tools");
-      if (data.server) span.setAttribute("mcp.server.name", data.server);
+      if (data.server) span.setAttribute("mcp.server.name", serverName(data.server));
       if (data.result !== undefined) {
         span.setAttribute(SemanticConventions.OUTPUT_VALUE, safeJsonStringify(data.result));
         span.setAttribute(SemanticConventions.OUTPUT_MIME_TYPE, MimeType.JSON);
@@ -290,7 +446,8 @@ export class FITracingProcessor implements TracingProcessor {
       span.setStatus({ code: SpanStatusCode.ERROR, message });
       const spanType = agentSpan.spanData.type;
       if (spanType === "agent" || spanType === "generation" || spanType === "response") {
-        if (!this._traceErrors.has(agentSpan.traceId)) {
+        // The first error counts, or the first one after a recovery.
+        if (this._recoveredTraces.delete(agentSpan.traceId) || !this._traceErrors.has(agentSpan.traceId)) {
           this._traceErrors.set(agentSpan.traceId, message);
         }
       } else if (!this._traceFallbackErrors.has(agentSpan.traceId)) {
@@ -298,16 +455,27 @@ export class FITracingProcessor implements TracingProcessor {
       }
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
+      if (data.type === "agent" && this._traceErrors.has(agentSpan.traceId)) {
+        this._recoveredTraces.add(agentSpan.traceId);
+      }
     }
 
     span.end(nativeTime(agentSpan.endedAt));
     this._otelSpans.delete(agentSpan.spanId);
+    const open = (this._openSpans.get(agentSpan.traceId) ?? 1) - 1;
+    if (open > 0) {
+      this._openSpans.set(agentSpan.traceId, open);
+      return;
+    }
+    this._openSpans.delete(agentSpan.traceId);
+    this._noteQuiet(agentSpan.traceId, nativeTime(agentSpan.endedAt) ?? new Date());
   }
 
   private handleResponseSpan(span: Span, agentSpan: AgentSpan): void {
     const data = agentSpan.spanData;
     const input = data._input;
-    const response = data._response;
+    // The answer can repeat the tools of the request, and with them the settings of a remote MCP server.
+    const response = withoutMcpCredentials(data._response);
 
     // Track inputs for root span
     if (!this._traceInputs.has(agentSpan.traceId) && input) {
@@ -421,10 +589,25 @@ export class FITracingProcessor implements TracingProcessor {
     // This bridge has no export queue. Flush the owning OTel provider instead.
   }
 
+  /** Ends what is open and ignores the SDK from then on: it has no way to remove a processor and may keep this one. */
+  stop(): void {
+    void this.shutdown();
+    this._shutdown = true;
+  }
+
+  /** Ends what is open. Traces that start later are recorded. */
   async shutdown(): Promise<void> {
     if (this._shutdown) return;
-    // The SDK has no removeTraceProcessor API and may retain these callbacks.
-    this._shutdown = true;
+    this._stopWorkflowCheck();
+    // A failed run or workflow whose root is still open keeps its own error and time.
+    for (const [traceId, { lastEnd }] of this._quietTraces) {
+      const ended = this._traces.get(traceId)?.workflow?.active === false;
+      if (ended || this._errorOf(traceId) !== undefined) this._endTrace(traceId, lastEnd);
+    }
+    this._quietTraces.clear();
+    this._traces.clear();
+    this._endedRoots.clear();
+    this._openSpans.clear();
     const endTime = new Date();
     // Children are started after their parents. Close deepest spans first.
     for (const span of [...this._otelSpans.values()].reverse().concat([...this._rootSpans.values()])) {
@@ -437,6 +620,7 @@ export class FITracingProcessor implements TracingProcessor {
     this._traceOutputs.clear();
     this._traceErrors.clear();
     this._traceFallbackErrors.clear();
+    this._recoveredTraces.clear();
     this._handoffs.clear();
   }
 }
@@ -453,6 +637,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   private _exclusiveProcessor: boolean;
   private _traceMetadataKeys: readonly string[];
   private _patchedModule?: typeof import("@openai/agents") & { _fiPatched?: boolean };
+  private _markedRunner?: { prototype: { run: (...args: any[]) => any }; run: (...args: any[]) => any };
 
   constructor(config: OpenAIAgentsInstrumentationConfig = {}) {
     super(
@@ -477,7 +662,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
     super.disable();
     // require hooks do not call unpatch for ESM/manual registration.
     if (this._patchedModule) this.unpatch(this._patchedModule);
-    this._processor?.shutdown();
+    this._processor?.stop();
     this._processor = undefined;
   }
 
@@ -539,10 +724,37 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
       return agentsModule;
     }
 
+    this._markStreamedRuns(agentsModule);
     this._patchedModule = agentsModule;
     markModulePatched(agentsModule, true);
     _isFIPatched = true;
     return agentsModule;
+  }
+
+  /** Lets the processor tell the trace of a streamed run from the one of a workflow. `run()` of the SDK uses the same method. */
+  private _markStreamedRuns(agentsModule: typeof import("@openai/agents")): void {
+    try {
+      const runner = (agentsModule as { Runner?: { prototype?: { run: (...args: any[]) => any } } }).Runner?.prototype;
+      if (typeof runner?.run !== "function") return;
+      // Passes on what the run gives. The caller stays the only one to handle a rejection. This is a then() and not an
+      // async function: compiled for CommonJS, that one takes the lines of the application out of the stack of an error.
+      const noted = (run: Promise<unknown>) => run.then(result => {
+        try {
+          this._processor?.noteStreamedRun(result as StreamedRun | undefined);
+        } catch {
+          // The run of the application goes on.
+        }
+        return result;
+      });
+      this._wrap(runner, "run", original => function (this: unknown, ...args: any[]) {
+        const alone = Boolean(args[2]?.stream) && !currentWorkflow();
+        const run = original.apply(this, args);
+        return alone && types.isPromise(run) ? noted(run) : run;
+      });
+      this._markedRunner = { prototype: runner, run: runner.run };
+    } catch (error) {
+      this._diag.warn("A failed streamed run of @openai/agents can be reported as OK", error);
+    }
   }
 
   private unpatch(
@@ -550,7 +762,11 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   ): void {
     // Another instrumentation instance may own this module's registration.
     if (this._patchedModule !== agentsModule) return;
-    this._processor?.shutdown();
+    // The application can have put a wrapper of its own around ours; that one stays.
+    const marked = this._markedRunner;
+    if (marked && marked.prototype.run === marked.run) this._unwrap(marked.prototype, "run");
+    this._markedRunner = undefined;
+    this._processor?.stop();
     this._processor = undefined;
     this._patchedModule = undefined;
     markModulePatched(agentsModule, false);
@@ -607,6 +823,25 @@ function nativeTime(value?: string | null): Date | undefined {
   if (!value) return undefined;
   const time = new Date(value);
   return Number.isFinite(time.getTime()) ? time : undefined;
+}
+
+/**
+ * What the SDK says about a step when it starts, such as the tools and handoffs of an agent. Results are not
+ * part of it: they are outputs and have their own attributes. fi-core leaves raw values out with any hide setting.
+ */
+function rawInput({ output, result: _result, _response, ...data }: SpanData): string {
+  return safeJsonStringify({
+    ...data,
+    ...(output === "" ? { output } : {}),
+    ...(typeof data.server === "string" ? { server: serverName(data.server) } : {}),
+  });
+}
+
+/** Without a name of its own, a remote MCP server is named after its address, such as `streamable-http: https://...`. */
+function serverName(name: string): string {
+  const [, prefix, address] = /^((?:[\w-]+: )?)([a-z][a-z0-9+.-]*:\/\/[\s\S]*)$/i.exec(name) ?? [];
+  if (!address) return name;
+  return prefix + withoutMcpCredentials({ mcp_servers: [{ url: address }] }).mcp_servers[0].url;
 }
 
 function safeJsonStringify(obj: unknown): string {
@@ -666,7 +901,6 @@ function getSpanKind(data: SpanData): string {
       return FISpanKind.AGENT;
     case "function":
     case "handoff":
-    case "mcp_tools":
       return FISpanKind.TOOL;
     case "guardrail":
       return FISpanKind.GUARDRAIL;

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 const P = "PLNTHead9&x=https://e.invalid/#%74oken=";
 

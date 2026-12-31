@@ -2,26 +2,31 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { readFile, unlink } from 'node:fs/promises';
 import * as json5 from 'jju';
 import { withBootstrap } from './node-options';
 import { createLauncherDelivery } from './launcher-delivery';
 import {
-  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId,
+  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId, compatiblePlugin,
   type CoreAdapter, type AdapterContext, type AdapterInspection,
 } from '@traceai/agent-core';
 
 export const HOST_VERSION = '2026.10.5';
-/** The 2026 native diagnostics contract; individual payloads remain shape-gated. */
+/** The first release with this native diagnostics contract and every later one. OpenClaw
+ * numbers its releases by date (year.month.patch), so a new year is not a new major
+ * version; individual payloads remain shape-gated. */
 export function supportedHostVersion(version: unknown): version is string {
-  if (typeof version !== 'string') return false;
-  const match = /^2026\.(10|11|12)\.(\d+)$/.exec(version);
-  return !!match && (Number(match[1]) > 10 || Number(match[2]) >= 5);
+  if (typeof version !== 'string' || !/^\d{4}\.\d{1,2}\.\d+$/.test(version)) return false;
+  const [year, month, patch] = version.split('.').map(Number);
+  const [minYear, minMonth, minPatch] = HOST_VERSION.split('.').map(Number);
+  return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
-const VERSION = '0.1.0'; // x-release-please-version
+const VERSION = '0.1.1'; // x-release-please-version
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
 const PLUGIN = 'futureagi-openclaw';
+const BUSY_ATTEMPTS = 5;
 const exec = promisify(execFile);
 type HostConfig = Record<string, any>;
 interface Ownership { path: string; before?: unknown; installed: unknown }
@@ -76,10 +81,22 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     try {
       const result = await exec('openclaw', args, { env, timeout: 180000, maxBuffer: 1024 * 1024 });
       return result.stdout;
-    } catch { throw new Error('OPENCLAW_COMMAND_FAILED'); }
+    } catch (error) {
+      const { code, stdout, stderr } = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+      throw Object.assign(new Error(code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED'),
+        { busy: /retry when it finishes/.test(`${stdout}${stderr}`) });
+    }
   });
   async function plugin(id: string): Promise<any | undefined> {
-    try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; } catch { return undefined; }
+    for (let attempt = 1; ; attempt++) {
+      try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; }
+      catch (error) {
+        // OpenClaw locks its state for moments, also between two of our own calls,
+        // and asks the other command to retry. That says nothing about the plugin.
+        if (!(error as { busy?: boolean }).busy || attempt === BUSY_ATTEMPTS) return undefined;
+        await delay(1000);
+      }
+    }
   }
   async function inspect(context: AdapterContext): Promise<AdapterInspection> {
     const [official, lifecycle, record, hostOutput] = await Promise.all([
@@ -90,9 +107,9 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     const current = parseHost(await readProtected(nativePath(context), false));
     const registered = supportedHostVersion(hostVersion) && !!official?.enabled && official?.status === 'loaded' && supportedHostVersion(official?.version) &&
       official?.trustedOfficialInstall === true && !!lifecycle?.enabled && lifecycle?.status === 'loaded' &&
-      lifecycle?.packageName === '@traceai/futureagi-openclaw' && lifecycle?.version === VERSION && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
+      lifecycle?.packageName === '@traceai/futureagi-openclaw' && compatiblePlugin(lifecycle?.version, VERSION) && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
     return {
-      registered, activated: false, hostVersion,
+      registered, activated: false, hostVersion, pluginVersion: lifecycle?.version,
       trust: official?.enabled && lifecycle?.enabled ? 'confirmed' : 'unknown',
       duplicate: hasOtherExporter(current),
       detail: hasOtherExporter(current) ? 'EXISTING_OPENCLAW_EXPORTER' : registered ? undefined : 'OPENCLAW_SETUP_REQUIRED',
@@ -101,7 +118,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         : undefined,
     };
   }
-  return {
+  const adapter = {
     id: 'openclaw', version: VERSION, requiresWorker: false,
     diagnostics: {
       OPENCLAW_SETUP_REQUIRED: 'Native plugin registration missing, modified, or incompatible; run setup again. The native direct exporter is disabled.',
@@ -110,14 +127,22 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     setupErrors: {
       EXISTING_OPENCLAW_EXPORTER: EXPORTER_CONFLICT,
       OPENCLAW_REGISTRATION_MODIFIED: 'OpenClaw diagnostics settings changed since setup. Review your current route and restore the owned registration before retrying; no settings were overwritten.',
-      OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin in the 2026 version line; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_PLUGIN_REQUIRES_ATTENTION: 'Review diagnostics-otel in OpenClaw. This integration requires an enabled, trusted official plugin, version 2026.10.5 or later; it will not replace an untrusted or incompatible plugin.',
+      OPENCLAW_VERSION_NOT_QUALIFIED: 'This OpenClaw version is too old for tracing. Update to OpenClaw 2026.10.5 or later, then run setup again.',
       OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION: 'The futureagi-openclaw plugin ID belongs to another package. Review it in OpenClaw; setup will not replace it.',
+    },
+    reasons: {
+      OPENCLAW_NOT_FOUND: 'Install OpenClaw and make sure the openclaw command is on PATH, then run setup again.',
+      OPENCLAW_COMMAND_FAILED: 'OpenClaw did not answer. Run openclaw --version to see the cause, then run setup again.',
+      OPENCLAW_PLUGIN_INSTALL_FAILED: 'OpenClaw could not install its official diagnostics-otel plugin from ClawHub. Check the network, run openclaw plugins install clawhub:@openclaw/diagnostics-otel to see the cause, then run setup again.',
     },
     async detect() {
       const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
       return { supported: supportedHostVersion(version), version, reason: supportedHostVersion(version) ? undefined : 'OPENCLAW_VERSION_NOT_QUALIFIED' };
     },
-    async install(context) {
+    // Setup keeps an installed plugin that still fits; only an update replaces it.
+    update(context: AdapterContext): Promise<AdapterInspection> { return adapter.install(context, true); },
+    async install(context: AdapterContext, replace = false): Promise<AdapterInspection> {
       const path = nativePath(context);
       const original = parseHost(await readProtected(path, false));
       if (hasOtherExporter(original)) throw new Error('EXISTING_OPENCLAW_EXPORTER');
@@ -128,13 +153,14 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       if (!official) {
         const hostVersion = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
         if (!supportedHostVersion(hostVersion)) throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
-        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`]);
+        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`])
+          .catch(() => { throw new Error('OPENCLAW_PLUGIN_INSTALL_FAILED'); });
       } else if (!supportedHostVersion(official.version) || !official.enabled || official.trustedOfficialInstall !== true)
         throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
       const lifecycle = await plugin(PLUGIN);
       if (lifecycle && lifecycle.packageName !== '@traceai/futureagi-openclaw')
         throw new Error('OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION');
-      if (!lifecycle || lifecycle.version !== VERSION) {
+      if (!lifecycle || (replace ? lifecycle.version !== VERSION : !compatiblePlugin(lifecycle.version, VERSION))) {
         const distribution = join(context.config.paths.configDir, 'openclaw-lifecycle', VERSION);
         for (const name of ['package.json', 'openclaw.plugin.json', 'index.cjs']) {
           const asset = await readFile(join(__dirname, '..', 'native', name), 'utf8');
@@ -147,8 +173,11 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         const remove = lifecycle ? `run openclaw plugins uninstall ${PLUGIN} interactively, then ` : '';
         const quoted = "'" + distribution.replace(/'/g, "'\\''") + "'";
         const detail = `Review ${distribution}, then ${remove}run openclaw plugins install ${quoted} interactively, run openclaw plugins enable ${PLUGIN}, and rerun setup/update.`;
+        const pending = async (): Promise<AdapterInspection> => ({
+          ...(await inspect(context)), trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail,
+        });
         if (!process.stdin.isTTY || !process.stdout.isTTY || process.argv.includes('--json'))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
         const installEnv = { ...process.env };
         delete installEnv.FI_API_KEY; delete installEnv.FI_SECRET_KEY;
         const confirmed = (args: string[]) => new Promise<boolean>((done) => {
@@ -156,14 +185,15 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
           child.once('error', () => done(false));
           child.once('close', (code) => done(code === 0));
         });
-        if (lifecycle && !(await confirmed(['plugins', 'uninstall', PLUGIN])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+        // OpenClaw also ends with exit code 0 when the user answers no.
+        if (lifecycle && (!(await confirmed(['plugins', 'uninstall', PLUGIN])) || (await plugin(PLUGIN))))
+          return pending();
         if (!(await confirmed(['plugins', 'install', distribution])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
         // OpenClaw can preserve a disabled entry across uninstall/reinstall.
         // Enable only our reviewed plugin through the native consent-aware command.
         if (!(await confirmed(['plugins', 'enable', PLUGIN])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
       }
       // Installer owns plugins.allow; never replace or create an exclusive allowlist.
       // Re-read after it writes and preserve JSON5 comments and all unrelated settings.
@@ -244,6 +274,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         await unlink(temp).catch(() => {});
       }
     },
-  };
+  } satisfies CoreAdapter;
+  return adapter;
 }
 export const openclawAdapter = createOpenClawAdapter();

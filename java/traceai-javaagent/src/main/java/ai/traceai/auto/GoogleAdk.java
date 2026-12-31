@@ -54,7 +54,8 @@ public final class GoogleAdk {
     static void install(Instrumentation instrumentation) {
         try {
             if (Runtime.version().feature() > 24) System.setProperty("net.bytebuddy.experimental", "true");
-            new AgentBuilder.Default().disableClassFormatChanges()
+            // Byte Buddy leaves out synthetic methods by default, and a lambda is one; every method below is matched by its name.
+            new AgentBuilder.Default(new net.bytebuddy.ByteBuddy().ignore(none())).disableClassFormatChanges()
                 .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .ignore(nameStartsWith(OtelJavaAgent.PREFIX))
                 .or(any(), loader -> loader != null && loader.getClass().getName().startsWith(OtelJavaAgent.PREFIX))
@@ -77,6 +78,12 @@ public final class GoogleAdk {
                 .type(named("com.google.adk.telemetry.Tracing"))
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(TraceAdvice.class)
                     .on(namedOneOf("traceAgentInvocation", "traceToolExecution", "traceCallLlm").and(isStatic()).and(isPublic()))))
+                // The request of a model call that fails: ADK reports no content for it. The code of callLlm that starts the call's span is a
+                // lambda, and the request builder it is given is the one the failure is handled with.
+                .type(named("com.google.adk.flows.llmflows.BaseLlmFlow"))
+                .transform((builder, type, loader, module, domain) -> builder
+                    .visit(Advice.to(ModelCallAdvice.class).on(nameStartsWith("lambda$callLlm$").and(hasParameters(whereAny(hasType(named(REQUEST_BUILDER)))))))
+                    .visit(Advice.to(ModelErrorAdvice.class).on(named("handleOnModelErrorCallback").and(takesArguments(4)))))
                 .installOn(instrumentation);
         } catch (Throwable ignored) { TraceAIAuto.integrationFailed(INTEGRATION); }
     }
@@ -96,6 +103,24 @@ public final class GoogleAdk {
         @Advice.OnMethodEnter(suppress = Throwable.class)
         public static void enter(@Advice.Origin("#m") String method, @Advice.AllArguments Object[] arguments) throws Exception {
             ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("trace", String.class, Object[].class).invoke(null, method, arguments);
+        }
+    }
+
+    public static class ModelCallAdvice {
+        @Advice.OnMethodEnter(suppress = Throwable.class)
+        public static void enter(@Advice.AllArguments Object[] arguments) throws Exception {
+            ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("modelCallStarts", Object[].class).invoke(null, (Object) arguments);
+        }
+        @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
+        public static void exit() throws Exception {
+            ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("modelCallStarts", Object[].class).invoke(null, (Object) null);
+        }
+    }
+
+    public static class ModelErrorAdvice {
+        @Advice.OnMethodEnter(suppress = Throwable.class)
+        public static void enter(@Advice.AllArguments Object[] arguments) throws Exception {
+            ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("modelFailed", Object[].class).invoke(null, (Object) arguments);
         }
     }
 
@@ -226,6 +251,8 @@ public final class GoogleAdk {
         private volatile boolean failed;
         private volatile String inputText, outputText;
         private volatile Throwable thrown;
+        /** This call's request, from the moment its model fails until ADK reports an answer after all or the span ends. */
+        private volatile FailedCall failedCall;
 
         AdkSpan(Object delegate, String name, Api api, Object context, long startEpochNanos, long startNanos, Map<String, Object> started) {
             this.delegate = delegate; this.name = name; this.api = api; this.startEpochNanos = startEpochNanos;
@@ -256,7 +283,11 @@ public final class GoogleAdk {
             this.snapshot = captured; this.shadow = span; this.state = runtime;
             // Only a call the agent records is registered, before ADK assembles the request, so a client that sends at assembly
             // time or on a thread of its own executor is covered; removed when ADK ends the span, or if no proxy is returned.
-            if (span != null && "LLM".equals(kind)) registerInFlight(flight, parentSpan);
+            if (span != null && "LLM".equals(kind)) {
+                registerInFlight(flight, parentSpan);
+                Object requestBuilder = STARTING.get();
+                if (requestBuilder != null) { STARTING.remove(); CALLS.put(requestBuilder, this); }
+            }
         }
 
         void deregister() { IN_FLIGHT_LLM.remove(flight); }
@@ -292,7 +323,7 @@ public final class GoogleAdk {
                 switch (methodName) {
                     case "setAttribute" -> { if (args.length == 2) synchronized (attributes) { record(attributes, args[0], args[1]); } }
                     case "setStatus" -> { if (args.length >= 1 && args[0] != null && String.valueOf(args[0]).equals("ERROR")) { failed = true; if (args.length == 2) errorText = String.valueOf(args[1]); } }
-                    case "recordException" -> { if (args.length >= 1 && args[0] instanceof Throwable t) { failed = true; thrown = t; } }
+                    case "recordException" -> { if (args.length >= 1 && args[0] instanceof Throwable t) { failed = true; thrown = t; refused(t); } }
                     default -> { }
                 }
             } catch (Throwable ignored) { }
@@ -310,9 +341,21 @@ public final class GoogleAdk {
         void llm(Map<String, Object> request, Map<String, Object> response, String session, Throwable error) {
             // The model has answered: its HTTP call is done, so nothing after this is that call's.
             answered = true; IN_FLIGHT_LLM.remove(flight);
+            // Values of credential fields are remembered, as the wire capture does with a request body. Once: for a streamed answer ADK
+            // reports the same request with every part.
+            if (this.request == null) KnownSecrets.PROCESS.observeWhole(request);
             this.request = request; this.response = response;
             if (session != null) sessionId = session;
             if (error != null) { failed = true; thrown = error; }
+        }
+        /** ADK records the error of a model call on its span, the model's own or one from the application's error callback, and reports no content. */
+        private void refused(Throwable error) throws ReflectiveOperationException {
+            FailedCall call = failedCall;
+            if (call == null || request != null) return;
+            modelCall(this, call.invocationContext(), call.request(), null, error);
+            // After an error ADK ends the enclosing spans before this one, so they learn the prompt now.
+            Map<String, Object> mapped = mapped();
+            for (AdkSpan up = parent; up != null && ("AGENT".equals(up.kind) || "CHAIN".equals(up.kind)); up = up.parent) up.child(this, mapped);
         }
         void tool(String name, String description, String type, Object arguments, Object result, String callId, Throwable error) {
             toolName = name; toolDescription = description; toolType = type; toolArguments = arguments; toolResult = result; toolCallId = callId;
@@ -332,6 +375,7 @@ public final class GoogleAdk {
             IN_FLIGHT_LLM.remove(flight);
             try {
                 Map<String, Object> mapped = withheld(mapped());
+                failedCall = null;
                 if (parent != null) parent.child(this, mapped);
                 if (skipped && !shadowUsed) {
                     // No span of the agent's refers to it: it is closed and never exported.
@@ -374,7 +418,14 @@ public final class GoogleAdk {
         private Map<String, Object> mapped() {
             Map<String, Object> out;
             switch (kind) {
-                case "LLM" -> out = AdkAttributes.llm(request, response);
+                case "LLM" -> {
+                    out = AdkAttributes.llm(request, response);
+                    Long status = httpStatus(thrown);
+                    FailedCall call = failedCall;
+                    // The application's error callback can fail with an exception of its own, which does not hold the provider's status.
+                    if (status == null && failed && call != null) status = call.httpStatus();
+                    if (status != null) { out = new LinkedHashMap<>(out); out.put("http.response.status_code", status); }
+                }
                 case "TOOL" -> out = AdkAttributes.tool(toolName != null ? toolName : toolNameFromSpan(), toolDescription, toolType, toolArguments, toolResult, toolCallId);
                 case "AGENT" -> out = AdkAttributes.agent(agentName != null ? agentName : agentNameFromSpan(), agentDescription);
                 default -> out = AdkAttributes.invocation();
@@ -402,6 +453,9 @@ public final class GoogleAdk {
             return space >= 0 ? name.substring(space + 1) : name;
         }
 
+        /** The attributes that hold the arguments and the result of a tool call ({@link AdkAttributes#tool}). */
+        private static final List<String> TOOL_CONTENT = List.of("gen_ai.tool.call.arguments", "input.value", "gen_ai.tool.call.result", "output.value");
+
         private void emit(Map<String, Object> attrs, long endEpochNanos) {
             AutoConfig config = state.config();
             var resource = snapshot.resource() == null ? state.resource : TraceAIAuto.withRouting(snapshot.resource(), state.resource);
@@ -412,6 +466,11 @@ public final class GoogleAdk {
                 // A failed call's output can carry the error's own text; withheld as on the wire path.
                 attrs = AdkAttributes.withoutFailedOutput(attrs);
             }
+            // The arguments and the result of a tool call go through the credential pair rule before the span holds them, as in ToolSpans.
+            // The two attributes of each hold one text, which is read once.
+            Map<String, String> cleaned = new HashMap<>();
+            if ("TOOL".equals(kind)) for (String key : TOOL_CONTENT)
+                if (attrs.get(key) instanceof String text) attrs.put(key, cleaned.computeIfAbsent(text, t -> CredentialPairs.cleanCaptured(key, t, config)));
             try {
                 int samplingSlots = shadow instanceof io.opentelemetry.sdk.trace.ReadableSpan readable
                     && readable.getAttribute(io.opentelemetry.api.common.AttributeKey.doubleKey("fi.sampling.ratio")) != null ? 1 : 0;
@@ -428,8 +487,9 @@ public final class GoogleAdk {
                 }
                 if (fails) {
                     boolean hide = TraceAIAuto.hidesErrorText(config);
+                    // The error text goes through the credential pair rule before the span holds it, as for an annotated method.
                     String text = failure != null ? failure : errorText;
-                    shadow.setStatus(StatusCode.ERROR, hide || text == null ? "" : text);
+                    shadow.setStatus(StatusCode.ERROR, hide || text == null ? "" : CredentialPairs.cleanCaptured("error.message", text, config));
                     if (thrown != null) shadow.setAttribute("error.type", thrown.getClass().getName());
                 } else shadow.setStatus(StatusCode.OK);
             } finally { WireResourceProcessor.end(shadow, endEpochNanos, resource, limit); }
@@ -451,12 +511,8 @@ public final class GoogleAdk {
             switch (method) {
                 case "traceCallLlm" -> {
                     // (span, invocationContext, eventId, llmRequest, llmResponse[, error])
-                    Throwable error = args.length > 5 && args[5] instanceof Throwable t ? t : null;
-                    ClassLoader loader = args[3].getClass().getClassLoader();
-                    span.llm(adkJson(requestShape(args[3]), loader), adkJson(args[4], loader), sessionOf(args[1]), error);
-                    if (skipWrappedCalls() && modelIsWrapper(args[1])) span.skip();
-                    String user = userOf(args[1]);
-                    if (user != null) span.agent(null, null, null, user);
+                    span.failedCall = null;
+                    modelCall(span, args[1], args[3], args[4], args.length > 5 && args[5] instanceof Throwable t ? t : null);
                 }
                 case "traceToolExecution" -> {
                     // (span, toolName, toolDescription, toolType, args, functionResponseEvent, error)
@@ -480,6 +536,53 @@ public final class GoogleAdk {
                 default -> { }
             }
         } catch (Throwable error) { TraceAIAuto.debug("google-adk content not read (" + error.getClass().getSimpleName() + ")"); }
+    }
+
+    /** {@code response} is null for a call that failed. */
+    private static void modelCall(AdkSpan span, Object invocationContext, Object request, Object response, Throwable error) throws ReflectiveOperationException {
+        ClassLoader loader = request.getClass().getClassLoader();
+        span.llm(adkJson(requestShape(request), loader), adkJson(response, loader), sessionOf(invocationContext), error);
+        if (skipWrappedCalls() && modelIsWrapper(invocationContext)) span.skip();
+        String user = userOf(invocationContext);
+        if (user != null) span.agent(null, null, null, user);
+    }
+
+    /** What a model call that failed was sent with, and the status the provider answered with, or null. */
+    private record FailedCall(Object invocationContext, Object request, Long httpStatus) {}
+
+    /**
+     * The span of each model call, by the request builder ADK makes for that call alone: calls can share an exception, a thread or a
+     * session, never their builder. Weak: an entry goes with ADK's call.
+     */
+    private static final Map<Object, AdkSpan> CALLS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final String REQUEST_BUILDER = "com.google.adk.models.LlmRequest$Builder";
+    /** The request builder of the call whose span this thread is about to start. */
+    private static final ThreadLocal<Object> STARTING = new ThreadLocal<>();
+
+    /** Called reflectively around the code that starts a model call: with its arguments, then with null. */
+    public static void modelCallStarts(Object[] args) {
+        STARTING.remove();
+        if (args != null) for (Object arg : args) if (isInstanceOfClassNamed(arg, REQUEST_BUILDER)) STARTING.set(arg);
+    }
+
+    /**
+     * Called reflectively when a model call has failed, before ADK asks the application's error callbacks: the call's span keeps the request.
+     * (invocationContext, llmRequestBuilder, event, error)
+     */
+    public static void modelFailed(Object[] args) {
+        try {
+            AdkSpan span = CALLS.get(args[1]);
+            if (span != null && args[3] instanceof Throwable error) span.failedCall = new FailedCall(args[0], invoke(args[1], "build"), httpStatus(error));
+        } catch (Throwable error) { TraceAIAuto.debug("google-adk failed request not read (" + error.getClass().getSimpleName() + ")"); }
+    }
+
+    /** The status the provider answered with, which google-genai's ApiException holds; null for any other error. */
+    private static Long httpStatus(Throwable error) {
+        try {
+            for (int depth = 0; error != null && depth < 8; error = error.getCause(), depth++)
+                if (isInstanceOfClassNamed(error, "com.google.genai.errors.ApiException")) return ((Number) invoke(error, "code")).longValue();
+        } catch (Throwable ignored) { }
+        return null;
     }
 
     /** ADK's own trace shape of a request: the model, the generation config and the contents. */

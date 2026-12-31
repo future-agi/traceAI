@@ -211,7 +211,7 @@ eval_tags = [
         custom_eval_name="retriever_relevance",
         mapping={
             "context": "raw.output",
-            "query": "raw.input"
+            "input": "raw.input"
         },
         model=ModelChoices.TURING_SMALL
     ),
@@ -222,7 +222,7 @@ eval_tags = [
         eval_name=EvalName.GROUNDEDNESS,
         custom_eval_name="response_groundedness",
         mapping={
-            "context": "raw.input",
+            "input": "raw.input",
             "output": "raw.output"
         },
         model=ModelChoices.TURING_SMALL
@@ -234,7 +234,7 @@ eval_tags = [
         eval_name=EvalName.DETECT_HALLUCINATION,
         custom_eval_name="hallucination_check",
         mapping={
-            "context": "raw.input",
+            "input": "raw.input",
             "output": "raw.output"
         },
         model=ModelChoices.TURING_LARGE

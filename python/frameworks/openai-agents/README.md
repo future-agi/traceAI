@@ -48,7 +48,7 @@ Open **openai_agents_app** in Future AGI to inspect the workflow and its child s
 
 `exclusive_processor=True` is the default. Instrumentation replaces **all existing SDK trace processors**, including the default OpenAI tracing exporter. Set `exclusive_processor=False` to preserve them; those processors continue sending data to their configured destinations. This changes tracing destinations, not model API calls.
 
-Configure instrumentation once before running agents. Do not also instrument the underlying OpenAI client for these calls: the Agents processor already records model spans, and a second instrumentor can produce duplicates. The SDK does not provide a public per-processor removal API; `uninstrument()` does not restore processors that were replaced.
+Configure instrumentation once before running agents. Do not also instrument the underlying OpenAI client for these calls: the Agents processor already records model spans, and a second instrumentor can produce duplicates. The SDK does not provide a public per-processor removal API; `uninstrument()` stops new spans but does not restore processors that were replaced.
 
 Call `provider.force_flush()` after a short script or before terminating your application. Processor `force_flush()` and `shutdown()` also flush the supplied provider. They do not shut it down, because other integrations may share it. Call `provider.shutdown()` only when your application owns that provider and all producers have stopped. Direct users of `FiTracingProcessor(tracer)` can pass `tracer_provider=provider` to enable lifecycle forwarding.
 
@@ -99,7 +99,10 @@ or `traceai.init(attachment_config=...)`). Tool media is tool output and
 potential model input, so every input and output hide flag
 (`hide_inputs`, `hide_outputs` and their message/text variants),
 `hide_input_images` for images, and `pii_redaction` deny the upload; they
-cannot be relaxed by the server or the core. Only typed inline bytes are
+cannot be relaxed by the server or the core. Uploads follow the
+`trace_config=` of the call that gets `attachment_config=`, and the
+`FI_HIDE_*` and `FI_PII_REDACTION` variables: give `register()` the same
+`trace_config` that you give `init()`. Only typed inline bytes are
 read, and only after the manager admitted them; URLs, file IDs, resource URIs
 and local paths are never fetched or opened. Call the manager's `flush()`
 before a short process exits. Upload completion means "transferred for

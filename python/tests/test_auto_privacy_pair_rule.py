@@ -12,6 +12,14 @@ import pytest
 PARAMS = "value, path, framed, secrets, expected"
 
 
+@pytest.fixture(autouse=True)
+def text_rule(monkeypatch):
+    """The text rule is on for every test of this file; what a release with the rule off sends is in test_auto_privacy_text.py."""
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_text_rule", True)
+
+
 def _check(value, path, framed, secrets, expected):
     from fi_instrumentation.auto import _privacy
 

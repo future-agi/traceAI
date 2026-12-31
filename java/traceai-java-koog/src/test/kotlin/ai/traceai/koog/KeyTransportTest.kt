@@ -19,22 +19,30 @@ class KeyTransportTest {
 
     @BeforeEach
     fun noAmbientOptIn() {
-        assumeFalse(System.getenv("FI_ALLOW_INSECURE_HTTP") == "1", "the process environment opts in to plaintext http")
+        assumeFalse(System.getenv("FI_ALLOW_INSECURE_HTTP") == "0", "the process environment refuses plaintext http")
     }
 
     @Test
-    fun `plaintext http to a remote host is refused unless FI_ALLOW_INSECURE_HTTP is 1`() {
-        val error = assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", *keys))
-        }
-        assertFalse(error.message.orEmpty().contains("collector.example.com"), "the refusal must not name the target")
-        assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", "FI_ALLOW_INSECURE_HTTP" to "true", *keys))
-        }
+    fun `plaintext http to a remote host works`() {
+        val plain = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", *keys))
+        assertEquals("http://collector.example.com/tracer/v1/traces", plain.tracesEndpoint)
 
         val optedIn = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to "http://collector.example.com", "FI_ALLOW_INSECURE_HTTP" to "1", *keys))
         assertEquals("http://collector.example.com/tracer/v1/traces", optedIn.tracesEndpoint)
         FutureAgiTelemetry.Config("http://collector.example.com", "k", "s", "p", allowInsecureHttp = true)
+    }
+
+    @Test
+    fun `a host name with an underscore works and a user name is left out`() {
+        for ((address, endpoint) in listOf(
+            "http://otel_collector:4318" to "http://otel_collector:4318/tracer/v1/traces",
+            "http://name:password@collector:4318/base/" to "http://collector:4318/base/tracer/v1/traces",
+            "https://token@collector.example.com" to "https://collector.example.com/tracer/v1/traces",
+        )) {
+            val config = FutureAgiTelemetry.Config.fromEnv(env("FI_BASE_URL" to address, *keys))
+            assertEquals(endpoint, config.tracesEndpoint)
+            assertFalse(config.toString().contains("password") || config.toString().contains("token"))
+        }
     }
 
     @Test
@@ -43,7 +51,7 @@ class KeyTransportTest {
             FutureAgiTelemetry.Config(url, "k", "s", "p")
         }
         assertFailsWith<IllegalArgumentException> {
-            FutureAgiTelemetry.Config("http://api.futureagi.com", "k", "s", "p", allowInsecureHttp = true)
+            FutureAgiTelemetry.Config("http://api.futureagi.com:8080", "k", "s", "p", allowInsecureHttp = true)
         }
     }
 
@@ -74,7 +82,8 @@ class KeyTransportTest {
     @Test
     fun `a successful export reaches only the approved collector`() {
         RecordingOtlpReceiver().use { receiver ->
-            val exporter = FutureAgiTelemetry.otlpExporter(FutureAgiTelemetry.Config(receiver.baseUrl, "k1234567", "s1234567", "p"))
+            val address = receiver.baseUrl.replace("http://", "http://john.doe:pass@")
+            val exporter = FutureAgiTelemetry.otlpExporter(FutureAgiTelemetry.Config(address, "k1234567", "s1234567", "p"))
             try {
                 assertTrue(exporter.export(listOf(span())).join(10, TimeUnit.SECONDS).isSuccess)
                 assertTrue(exporter.flush().join(10, TimeUnit.SECONDS).isSuccess)
@@ -87,6 +96,7 @@ class KeyTransportTest {
             assertEquals("k1234567", request.headers["x-api-key"])
             assertEquals("s1234567", request.headers["x-secret-key"])
             assertEquals("application/x-protobuf", request.headers["content-type"])
+            for (absent in listOf("upgrade", "http2-settings", "authorization")) assertFalse(absent in request.headers, absent)
         }
     }
 

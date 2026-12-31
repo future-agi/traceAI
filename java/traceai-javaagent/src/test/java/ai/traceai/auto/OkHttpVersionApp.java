@@ -32,7 +32,16 @@ public final class OkHttpVersionApp {
             @Override public long contentLength() { return outgoing.length; }
             @Override public void writeTo(okio.BufferedSink sink) throws IOException { sink.write(outgoing); }
         };
-        OkHttpClient client = new OkHttpClient.Builder().build();
+        OkHttpClient.Builder builder = new OkHttpClient.Builder();
+        // Scenario "okhttp_version_again": the application's own interceptor sends a call again, after a while, when the server is busy.
+        if (args[2].startsWith("okhttp_version_again")) builder.addInterceptor(chain -> {
+            Response response = chain.proceed(chain.request());
+            if (response.code() != 503) return response;
+            response.close();
+            try { Thread.sleep(300); } catch (InterruptedException e) { throw new IOException(e); }
+            return chain.proceed(chain.request());
+        });
+        OkHttpClient client = builder.build();
         // How many interceptors the zero-code agent added to this client, read through OkHttp's own API.
         System.out.println("AGENT_INTERCEPTORS=" + java.util.stream.Stream.concat(client.interceptors().stream(), client.networkInterceptors().stream())
             .filter(interceptor -> interceptor.getClass().getName().startsWith("ai.traceai.auto.")).count());

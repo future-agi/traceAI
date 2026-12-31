@@ -178,7 +178,7 @@ func (in *instrumentor) handle(req *http.Request, next option.MiddlewareNext) (*
 		c.span.SetAttributes(keyHTTPStatusCode.Int(res.StatusCode))
 	}
 	if res.StatusCode >= 400 {
-		c.recordAPIError(res)
+		c.recordAPIError(res, requestSecrets(req))
 		return res, nil
 	}
 	switch mediaType(res) {
@@ -303,7 +303,7 @@ func (c *call) recordRequest(ctx context.Context, req *http.Request, body []byte
 			c.set(keyAnthropicTruncated.Bool(true))
 		}
 		if tools := bytes.TrimSpace(r.Tools); len(tools) > 0 && !bytes.Equal(tools, []byte("null")) {
-			c.set(keyToolDefinitions.String(string(tools)))
+			c.set(keyToolDefinitions.String(sanitizeInputValue(tools, cfg)))
 		}
 	}
 	if !cfg.inputMessagesHidden() {
@@ -400,8 +400,9 @@ type apiError struct {
 
 // recordAPIError records an error status. The span gets error.type (the API's
 // error type, such as rate_limit_error, or the status code), never the error
-// message: the message goes to output.value only, which FI_HIDE_OUTPUTS hides.
-func (c *call) recordAPIError(res *http.Response) {
+// message: the message goes to output.value only, which FI_HIDE_OUTPUTS hides,
+// with the request's credentials scrubbed.
+func (c *call) recordAPIError(res *http.Response, secrets []string) {
 	data, _ := readResponseBody(res)
 	typ := strconv.Itoa(res.StatusCode)
 	var e apiError
@@ -411,10 +412,26 @@ func (c *call) recordAPIError(res *http.Response) {
 	if c.in.cfg.HideOutputs {
 		c.set(keyOutputValue.String(redactedValue))
 	} else if len(data) > 0 {
-		v, _ := capValue(string(data))
+		text := string(data)
+		for _, secret := range secrets {
+			text = strings.ReplaceAll(text, secret, redactedValue)
+		}
+		v, _ := capValue(text)
 		c.set(keyOutputValue.String(v), keyOutputMimeType.String(mimeJSON))
 	}
 	c.fail(typ)
+}
+
+// requestSecrets returns the credentials on the request.
+func requestSecrets(req *http.Request) []string {
+	var secrets []string
+	_, token, _ := strings.Cut(req.Header.Get("Authorization"), " ")
+	for _, v := range []string{token, req.Header.Get("X-Api-Key")} {
+		if v = strings.TrimSpace(v); len(v) >= 8 {
+			secrets = append(secrets, v)
+		}
+	}
+	return secrets
 }
 
 // fail marks the span failed with an error type and, for a span that the

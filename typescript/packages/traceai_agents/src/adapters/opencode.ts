@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath, lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
-import { readJson, updateJson, safeParents, type AdapterContext, type AdapterInspection, type CoreAdapter } from "@traceai/agent-core";
+import { readJson, updateJson, safeParents, sharedWritable, type AdapterContext, type AdapterInspection, type CoreAdapter } from "@traceai/agent-core";
 
 interface Ownership { schemaVersion: 1; target?: string; directory?: string }
 const ownershipPath = (context: AdapterContext): string => join(context.config.paths.configDir, "opencode-registration.json");
@@ -41,7 +41,7 @@ async function entries(path: string): Promise<unknown[]> {
   try {
     fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     const st = await fd.stat();
-    if (!st.isFile() || st.nlink !== 1 || st.size > 1024 * 1024 || (st.mode & 0o022) ||
+    if (!st.isFile() || st.nlink !== 1 || st.size > 1024 * 1024 || sharedWritable(st) ||
         (process.getuid && st.uid !== process.getuid()) || await realpath(path) !== path)
       throw new Error("UNSAFE_OPENCODE_CONFIG");
     const errors: ParseError[] = [];

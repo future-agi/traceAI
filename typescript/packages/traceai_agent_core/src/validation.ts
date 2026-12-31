@@ -63,7 +63,8 @@ export function postOtlp(options: PostOptions): Promise<DeliveryResult> {
           "Content-Length": Buffer.byteLength(options.body),
           "X-Api-Key": options.credentials.apiKey,
           "X-Secret-Key": options.credentials.secretKey,
-          "X-Project-Name": options.projectName,
+          // Node writes one byte per character, so this sends the name as UTF-8.
+          "X-Project-Name": Buffer.from(options.projectName).toString("latin1"),
         },
       },
       (res) => {
@@ -162,7 +163,8 @@ export function postOtlp(options: PostOptions): Promise<DeliveryResult> {
     req.on("error", () => finish({ code: "TRANSPORT_AMBIGUOUS" }));
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    else req.end(options.body);
+    // Bytes, because Node encodes the headers together with a string body.
+    else req.end(Buffer.from(options.body));
   });
 }
 export async function validateCredentials(

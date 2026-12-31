@@ -130,6 +130,7 @@ const configCredentials = new WeakMap<Config, readonly unknown[]>();
 // Host rules describe private topology: never spread them into config/report/debug.
 const outgoingPolicies = new WeakMap<Config, OutgoingPolicy>();
 let warnedOutgoingPolicy = false;
+let warnedDestination = false;
 export function outgoingPolicyForConfig(config: Config): OutgoingPolicy {
   return outgoingPolicies.get(config) ?? compileOutgoingPolicy("none", undefined);
 }
@@ -156,6 +157,9 @@ function credentialPair(sources: { source: string; apiKey: unknown; secretKey: u
     if (key || secret) incomplete.push(`${source}: missing ${key ? "FI_SECRET_KEY" : "FI_API_KEY"}`);
   }
   return { pair: {}, incomplete };
+}
+function isHttpUrl(value: string): boolean {
+  try { return ["http:", "https:"].includes(new URL(value).protocol); } catch { return false; }
 }
 function flag(value: unknown): boolean { return value === true || typeof value === "string" && value.trim().toLowerCase() === "true"; }
 function mastraProducer(value: unknown): "exporter" | "bridge" {
@@ -212,11 +216,7 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
   const normalizedDestination = typeof rawDestination === "string" ? rawDestination.trim().toLowerCase() : "";
   let destination: Destination = "futureagi";
   let destinationProblem: string | undefined;
-  if (normalizedDestination === "omega") {
-    destination = "omega";
-  } else if (normalizedDestination !== "" && normalizedDestination !== "futureagi") {
-    destinationProblem = "Unsupported destination; expected \"futureagi\" or \"omega\". Auto-instrumentation is disabled.";
-  }
+  if (normalizedDestination === "omega") destination = "omega";
 
   const explicitConfigFile = Boolean(options.configFile ?? env.FI_CONFIG_FILE);
   const pickString = (...candidates: Array<{ readonly val: unknown; readonly source: string }>): { readonly value?: string; readonly source?: string } => {
@@ -244,6 +244,16 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     { val: env.OMEGA_OTLP_TOKEN_HEADER, source: "env" },
     { val: file.omega_token_header, source: "file" }
   );
+  if (normalizedDestination !== "" && normalizedDestination !== "futureagi" && normalizedDestination !== "omega") {
+    // Other tools use these names too. Only a choice made in code or an Omega address shows
+    // that the traces were meant to go elsewhere; then they are not sent to Future AGI.
+    if (options.destination != null || omegaEndpointPicked.value !== undefined) {
+      destinationProblem = "Unsupported destination; expected \"futureagi\" or \"omega\". Auto-instrumentation is disabled.";
+    } else if (!warnedDestination) {
+      warnedDestination = true;
+      try { console.warn("[traceai:auto] Ignoring an unknown destination (TRACEAI_DESTINATION, FI_DESTINATION or \"destination\" in the config file); expected \"futureagi\" or \"omega\". Traces go to Future AGI."); } catch { /* No raw values in diagnostics. */ }
+    }
+  }
   if (
     destination === "omega" &&
     !destinationProblem &&
@@ -257,6 +267,18 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
 
   // Strict opt-in, separate from destination policy: "all" is not activation.
   const rawAdapters = value("propagateOutgoingAdapters", "propagate_outgoing_adapters", "TRACEAI_PROPAGATE_OUTGOING_ADAPTERS");
+  // The agent only sends traces, so the collector named apart from the platform API wins, as in fi-core:
+  // it is a base URL or the full address, `/v1/traces` or `/tracer/v1/traces`. The path is written out here, because
+  // `baseUrl` may be a full URL. A value without a host stays as it is and is reported below.
+  const tracesUrl = env.FI_TRACES_URL?.trim().replace(/^(https?:\/\/[^/?#\\]+)([^?#]*?)(?:(?:\/tracer)?\/v1\/traces)?\/*(\?[^#]*)?(?:#.*)?$/i, "$1$2/tracer/v1/traces$3");
+  // The first address that is given; null and a blank text are not.
+  const addresses: [unknown, NonNullable<Config["baseUrlSource"]>][] = [[options.baseUrl, "code"], [tracesUrl, "environment"], [env.FI_BASE_URL?.trim(), "environment"],
+    [file.base_url, "config file"], ...profiles.map((p): [unknown, "profile"] => [p.base_url, "profile"]), ["https://api.futureagi.com", "default"]];
+  const [baseUrl, baseUrlSource] = addresses.find(([address]) => typeof address === "string" && address.trim() !== "") as [string, NonNullable<Config["baseUrlSource"]>];
+  const sdkDisabled = bool(env.OTEL_SDK_DISABLED, false);
+  if (destination === "futureagi" && !destinationProblem && !sdkDisabled && baseUrlSource === "environment" && !isHttpUrl(baseUrl)) {
+    destinationProblem = `No traces are exported: the address in ${tracesUrl ? "FI_TRACES_URL" : "FI_BASE_URL"} cannot be used. Set it to an http or https URL. Auto-instrumentation is disabled; the application will continue.`;
+  }
   const config: Config = {
     destination,
     ...(omegaEndpointPicked.value !== undefined ? { omegaEndpoint: omegaEndpointPicked.value } : {}),
@@ -266,8 +288,7 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     propagateOutgoingAdapters: rawAdapters === true || rawAdapters === "true",
     propagateOutgoing: outgoing.mode,
     ...pair,
-    baseUrl: value("baseUrl", "base_url") ?? profiles.find(p => typeof p.base_url === "string")?.base_url ?? "https://api.futureagi.com",
-    baseUrlSource: options.baseUrl != null ? "code" : env.FI_BASE_URL != null ? "environment" : file.base_url != null ? "config file" : profiles.some(p => typeof p.base_url === "string") ? "profile" : "default",
+    baseUrl, baseUrlSource,
     projectName: value("projectName", "project_name") ?? env.OTEL_SERVICE_NAME ?? profiles.find(p => typeof p.project === "string")?.project ?? (basename(process.cwd()) || "DEFAULT_PROJECT_NAME"),
     projectType: String(value("projectType", "project_type") ?? "observe").toLowerCase() === "experiment" ? "experiment" : "observe",
     instrumentations: names(value("instrumentations", "instrumentations")), disabledInstrumentations: names(value("disabledInstrumentations", "disabled_instrumentations")),
@@ -277,7 +298,7 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     sampleRateExplicit: rawSample != null,
     mastraSpanProducer: mastraProducer(value("mastraSpanProducer", "mastra_span_producer")),
     debug: bool(value("debug", "debug", "FI_AUTO_DEBUG"), false), configFile,
-    sdkDisabled: bool(env.OTEL_SDK_DISABLED, false), traceConfig,
+    sdkDisabled, traceConfig,
   };
   outgoingPolicies.set(config, outgoing);
   configCredentials.set(config, [

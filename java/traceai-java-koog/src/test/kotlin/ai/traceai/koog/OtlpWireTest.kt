@@ -5,18 +5,52 @@ import ai.koog.prompt.executor.clients.openai.OpenAILLMClient
 import ai.koog.prompt.executor.llms.MultiLLMPromptExecutor
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.utils.io.use
+import ai.traceai.privacy.KnownSecrets
 import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest
 import io.opentelemetry.proto.trace.v1.Status.StatusCode
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Real Koog -> maintained adapter -> real Java exporter -> localhost protobuf receiver. */
 class OtlpWireTest {
     private val marker = "WIREMARK93"
+
+    @Test
+    fun `with content on a refused key and a key in the prompt appear nowhere`() {
+        val key = "koogcontentkey0123456789"
+        KnownSecrets.process().register(key)
+        val exporter = CollectingExporter()
+        val telemetry = FutureAgiTelemetry(
+            FutureAgiTelemetry.Config("http://localhost:1", "fi-api-key-123", "fi-secret-456", "p", captureContent = true), exporter)
+        suspend fun ask(baseUrl: String): String {
+            val client = OpenAILLMClient(apiKey = key, settings = OpenAIClientSettings(baseUrl = baseUrl))
+            return weatherAgent(MultiLLMPromptExecutor(LLMProvider.OpenAI to client), customModel("fake-model"), WeatherTools(key), telemetry)
+                .use { it.run("my key is $key keep it") }
+        }
+        runBlocking {
+            try {
+                val refusing = RefusingOpenAI(key)
+                val error = assertFails { ask(refusing.baseUrl) }
+                refusing.close()
+                assertTrue(generateSequence(error) { it.cause }.any { key in it.message.orEmpty() }, "the application keeps its own error")
+                val answering = FakeOpenAI(key)
+                assertTrue(key in ask(answering.baseUrl), "the application keeps its own answer")
+                answering.close()
+            } finally {
+                telemetry.shutdown()
+            }
+        }
+        val all = exporter.spans.joinToString("\n") { "${it.name} ${it.attributes} ${it.status} ${it.events}" }
+        assertTrue("my key is <redacted> keep it" in all, all)
+        assertTrue("Incorrect API key provided: <redacted>" in all, all)
+        assertFalse(key in all, all)
+    }
 
     @ParameterizedTest
     @CsvSource("false,false", "true,false", "false,true", "true,true")

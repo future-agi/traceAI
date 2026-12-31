@@ -7,7 +7,7 @@ Get started with traceAI in your TypeScript AI application in under 5 minutes.
 ### 1. Install Dependencies
 
 ```bash
-npm install @traceai/fi-core @traceai/openai openai @opentelemetry/instrumentation
+npm install @traceai/fi-core @traceai/openai openai @opentelemetry/instrumentation@^0.202.0
 ```
 
 ### 2. Set Environment Variables
@@ -33,10 +33,12 @@ const tracerProvider = register({
 });
 
 // 2. Register instrumentations BEFORE creating clients
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
+instrumentation.manuallyInstrument(OpenAI); // The import above loads OpenAI before the hook
 
 // 3. Now create and use OpenAI client
 const openai = new OpenAI({
@@ -61,7 +63,7 @@ async function main() {
 main();
 ```
 
-**Important**: Register instrumentations BEFORE importing/creating framework clients!
+**Important**: Imports run before the rest of the file, so the library is loaded before the instrumentation is registered. Pass it to `manuallyInstrument()` before you create a client, as above. With CommonJS, register the instrumentation before `require("openai")` instead.
 
 ## Multiple Frameworks
 
@@ -129,7 +131,7 @@ const evalTags = [
         value: EvalSpanKind.LLM,
         eval_name: EvalName.TOXICITY,
         custom_eval_name: "toxicity_check",
-        mapping: { output: "raw.output" },
+        mapping: { input: "raw.output" }, // The text to check
         model: ModelChoices.TURING_SMALL
     }),
     new EvalTag({
@@ -217,10 +219,12 @@ const tracerProvider = register({
     projectType: ProjectType.OBSERVE,
 });
 
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
+instrumentation.manuallyInstrument(OpenAI);
 
 const openai = new OpenAI();
 const app = express();

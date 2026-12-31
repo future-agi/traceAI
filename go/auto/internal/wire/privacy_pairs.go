@@ -10,9 +10,21 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
+
+// textRule turns on the credential pair rule and the catalog's vocabulary words. It is off: credential handling inside texts is
+// as in go/auto v0.2.1. Every site reads it at call time, and what is compiled at load exists for both states.
+var textRule atomic.Bool
+
+// SetTextRule turns the text rule on or off for the process and returns a function that puts the previous state back. It is for
+// this module's tests.
+func SetTextRule(on bool) (restore func()) {
+	previous := textRule.Swap(on)
+	return func() { textRule.Store(previous) }
+}
 
 const (
 	pairNameCap     = 128 // a bounded name is read through its last pairNameCap characters
@@ -720,7 +732,7 @@ func (p *pairScan) jsonValueEnd(start int, listHeader bool, quote string) int {
 }
 
 // pairName is a credential name for the pair rule, with the command-line and bracket spellings undone first: --password,
-// -Ddb.password and user[password].
+// -Ddb.password and user[password]. The vocabulary words are names here.
 func pairName(name string) bool {
 	if name == "" {
 		return false
@@ -730,7 +742,7 @@ func pairName(name string) bool {
 		stripped = stripped[1:]
 	}
 	stripped = strings.NewReplacer("[", ".", "]", ".").Replace(stripped)
-	return stripped != "" && (credentialName(stripped) || credentialName(name))
+	return stripped != "" && (credentialName(stripped, true) || credentialName(name, true))
 }
 
 // pairScan is one run of the pair rule over one text.
@@ -1061,12 +1073,21 @@ func ExportKey(s string) string    { return (PrivacyEmitter{}).Key(s) }
 type PrivacyEmitter struct {
 	Registered []string
 	TakeText   func(int) bool
+	Pairs      bool         // the values were walked by KnownValues.PairRuleValue
+	known      *KnownValues // the index of the snapshot (KnownValues.Emitter); without it, Registered is indexed at each call
+}
+
+func (e PrivacyEmitter) values() *KnownValues {
+	if e.known != nil {
+		return e.known
+	}
+	return IndexKnownValues(e.Registered)
 }
 
 func (e PrivacyEmitter) emit(value any, key bool) any {
 	b := newPrivacyBudget()
-	b.takeEmitText = e.TakeText
-	return b.emitRoot(value, e.Registered, key)
+	b.takeEmitText, b.pairs = e.TakeText, e.Pairs
+	return b.emitRoot(value, e.values(), key)
 }
 
 func (e PrivacyEmitter) String(s string) string { return e.emit(s, false).(string) }
@@ -1082,19 +1103,19 @@ func (e PrivacyEmitter) Value(value any) any { return e.emit(value, false) }
 // exports the whole enclosing value as the placeholder, not only this leaf.
 func (e PrivacyEmitter) Leaf(s string, key bool) (string, bool) {
 	b := newPrivacyBudget()
-	b.takeEmitText = e.TakeText
-	result, exceeded := b.emitChecked(s, e.Registered, key)
+	b.takeEmitText, b.pairs = e.TakeText, e.Pairs
+	result, exceeded := b.emitChecked(s, e.values(), key)
 	return result.(string), exceeded
 }
 
-func (b *privacyBudget) emitRoot(value any, registered []string, key bool) any {
+func (b *privacyBudget) emitRoot(value any, registered *KnownValues, key bool) any {
 	result, _ := b.emitChecked(value, registered, key)
 	return result
 }
 
 // emitChecked is emitRoot that also reports whether a budget was exhausted
 // (the result is then the placeholder).
-func (b *privacyBudget) emitChecked(value any, registered []string, key bool) (result any, exceeded bool) {
+func (b *privacyBudget) emitChecked(value any, registered *KnownValues, key bool) (result any, exceeded bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			switch r.(type) {
@@ -1113,7 +1134,7 @@ func (b *privacyBudget) emitChecked(value any, registered []string, key bool) (r
 	return clean, false
 }
 
-func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {
+func (b *privacyBudget) emitText(s string, secrets *KnownValues, key bool) string {
 	pieces := !key && hasPieceMarker(s)
 	escaped := strings.Contains(s, `\`)
 	if !pieces && !escaped {
@@ -1131,7 +1152,7 @@ func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {
 		edits = b.spellingEdits(s, secrets)
 		pieces = pieces || !key && len(edits) > 0 && strings.Contains(s, `"`)
 	}
-	if pieces || strings.Contains(s, escapedSeparator) {
+	if b.pairRule() && (pieces || strings.Contains(s, escapedSeparator)) {
 		p := newPairScan(s, nil)
 		var sweep []sourceEdit
 		p.scanSweep(document, pieces, edits, p.sweepValueEnd, func(e sourceEdit) { sweep = append(sweep, e) })
@@ -1313,9 +1334,9 @@ func (p *pairScan) scanSweep(document, pieces bool, pending []sourceEdit, valueE
 	}
 }
 
-// sweepPairsEdits collects the escaped-separator sweep edits on s (non-document, no decoded-piece markers).
-func sweepPairsEdits(s string) []sourceEdit {
-	if !strings.Contains(s, escapedSeparator) {
+// sweepPairsEdits collects the escaped-separator sweep edits on s (non-document, no decoded-piece markers); none without rule.
+func sweepPairsEdits(s string, rule bool) []sourceEdit {
+	if !rule || !strings.Contains(s, escapedSeparator) {
 		return nil
 	}
 	p := newPairScan(s, nil)
@@ -1391,14 +1412,14 @@ func separatorTouchedPairs(s string, pairEdits []sourceEdit, secretSpans [][2]in
 	return kept
 }
 
-// basePairs replaces the value of every credential-named pair with the placeholder, in one left-to-right pass. skip holds the
-// spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts inside one is left as the
-// catalog wrote it. An omission span shields nothing.
-func basePairs(s string, skip []pairSpan) string { return basePairsEdits(s, skip, nil) }
-
-// basePairsEdits is basePairs that also appends each of its writes to *edits (when edits is not nil), as a source edit on s in
-// bytes, in order: a value it replaces (an empty one included) and the text it writes there.
-func basePairsEdits(s string, skip []pairSpan, edits *[]sourceEdit) string {
+// basePairsEdits replaces the value of every credential-named pair with the placeholder, in one left-to-right pass; without rule
+// it returns s. skip holds the spans (rune positions) the catalog itself replaced in a whole URL value: a pair whose value starts
+// inside one is left as the catalog wrote it. An omission span shields nothing. Each write is appended to *edits (when edits is
+// not nil), as a source edit on s in bytes, in order: a value it replaces (an empty one included) and the text it writes there.
+func basePairsEdits(s string, skip []pairSpan, edits *[]sourceEdit, rule bool) string {
+	if !rule {
+		return s
+	}
 	p := newPairScan(s, skip)
 	t := p.t
 	length, copied, i := len(t), 0, 0

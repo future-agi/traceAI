@@ -10,13 +10,14 @@ Unless noted, precedence is **code option → environment → `futureagi.toml` �
 
 | Environment | `init()` option | Default and behavior |
 | --- | --- | --- |
-| `TRACEAI_DESTINATION` / `FI_DESTINATION` | `destination` | `futureagi`; set to `omega` for the opt-in Omega OTLP/HTTP JSON trace preset (no FI credentials required; FI keys are never sent to Omega). Unsupported values disable initialization rather than falling back to Future AGI. File key: `destination` |
+| `TRACEAI_DESTINATION` / `FI_DESTINATION` | `destination` | `futureagi`; set to `omega` for the opt-in Omega OTLP/HTTP JSON trace preset (no FI credentials required; FI keys are never sent to Omega). Another value in a variable or the file gives one warning and is ignored, so traces go to Future AGI. Together with an Omega endpoint, or passed to `init()`, it disables initialization instead. File key: `destination` |
 | `OMEGA_OTLP_ENDPOINT` / `OMEGA_OTLP_TRACES_ENDPOINT` | `omegaEndpoint` | Unset; required when `destination` is `omega`. Accepts `https://` or literal loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`) without embedded credentials, queries or fragments; defaults an empty or `/` path to `/v1/traces`. An implicit `futureagi.toml` cannot redirect a token supplied from code or environment. File key: `omega_endpoint` |
 | `OMEGA_OTLP_TOKEN` / `OMEGA_TRACE_TOKEN` | `omegaToken` | Unset; required non-empty single-line auth token when `destination` is `omega` (masked in reports and registered for secret redaction). File key: `omega_token` |
 | `OMEGA_OTLP_TOKEN_HEADER` | `omegaTokenHeader` | `authorization` (sent as `Bearer <token>`); optional single-token header name (for example `x-bridge-trace-token`) when `destination` is `omega`. Forbidden headers such as `x-api-key` and `x-secret-key` are rejected. File key: `omega_token_header` |
 | `FI_API_KEY` | `apiKey` | Unset; resolved as a pair with the secret key |
 | `FI_SECRET_KEY` | `secretKey` | Unset; required with API key only for the default FI route |
 | `FI_BASE_URL` | `baseUrl` | `https://api.futureagi.com`; base or full collector endpoint. Falls back to the selected project/user profile's `base_url` before the default |
+| `FI_TRACES_URL` | `baseUrl` | Unset; the trace collector when it is separate from the platform API. Wins over `FI_BASE_URL`, the config file and profiles; `baseUrl` in code wins over it. A base URL, or the full address of the collector ending in `/v1/traces` or `/tracer/v1/traces`; traces go to `/tracer/v1/traces` in each case |
 | `FI_PROJECT_NAME` | `projectName` | After code/env/file: `OTEL_SERVICE_NAME` → profile `project` → working-directory basename → `DEFAULT_PROJECT_NAME` |
 | `FI_PROJECT_TYPE` | `projectType` | `observe`; `experiment` is opt-in |
 | `FI_INSTRUMENTATIONS` | `instrumentations` | Empty list means all eligible integrations except `http`, which is on only when this list names it; e.g. `openai,wire` |
@@ -64,7 +65,7 @@ These are read by fi-core or the underlying OpenTelemetry SDK, not from `futurea
 
 An explicit `sampleRate`, `FI_SAMPLE_RATE` or file `sample_rate` wins; otherwise an agent-created provider honors `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` using the OTel SDK's `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off` and `parentbased_traceidratio` samplers. Ratio arguments default to `1` when unset/blank. With no sampler set, the default is `ParentBased(TraceIdRatio(1))`; invalid names or invalid/out-of-range ratio arguments use that same fallback with one agent warning. Parent-based samplers preserve local/remote parent decisions; dropped spans are not exported or marked sampled. An application-owned provider always keeps its own sampler.
 
-Use `FI_BASE_URL` for the default HTTP export route; gRPC transport, generic OTel exporter selection and exporter headers are not `init()` options. To choose those, supply an exporter or processor configured for your destination. The auto agent explicitly disables fi-core verbose provider/exporter logs; use `FI_AUTO_DEBUG` for its report.
+Use `FI_BASE_URL`, or `FI_TRACES_URL` for a separate trace collector, for the default HTTP export route; gRPC transport, generic OTel exporter selection and exporter headers are not `init()` options. To choose those, supply an exporter or processor configured for your destination. The auto agent explicitly disables fi-core verbose provider/exporter logs; use `FI_AUTO_DEBUG` for its report.
 
 ### Credentials and profiles
 
@@ -287,7 +288,7 @@ Incoming HTTP `SERVER` spans are off by default. Add `http` to `FI_INSTRUMENTATI
 
 When the agent enables `@traceai/pgvector`, `@traceai/redis` or `@traceai/mongodb`, they trace only vector operations: pgvector queries that use vector operators or casts, Redis `FT.SEARCH`/`FT.AGGREGATE` with `KNN` and `FT.CREATE` with a `VECTOR` field, and MongoDB `aggregate` with a vector search stage. Other database calls create no span. An installed release without this option is reported as `manual` and not enabled.
 
-Standard `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` preserve application identity; FI project routing does not replace `service.name`. The default FI exporter uses `FI_BASE_URL`, not `OTEL_EXPORTER_OTLP_ENDPOINT`. Standard OTel attribute-count/value limits still apply (`OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` / `OTEL_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` / `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT`). Native host loss can withhold the FI content view rather than retain a partial value.
+Standard `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` preserve application identity; FI project routing does not replace `service.name`. The default FI exporter uses `FI_TRACES_URL` or `FI_BASE_URL`, not `OTEL_EXPORTER_OTLP_ENDPOINT`. Standard OTel attribute-count/value limits still apply (`OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` / `OTEL_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` / `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT`). Native host loss can withhold the FI content view rather than retain a partial value.
 
 ## Lifecycle API
 

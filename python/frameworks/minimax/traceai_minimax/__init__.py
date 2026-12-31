@@ -82,7 +82,7 @@ class MiniMaxInstrumentor(BaseInstrumentor):
                 wrap_function_wrapper(
                     "openai.resources.chat.completions",
                     "Completions.create",
-                    _ChatCompletionWrapper(tracer=self._tracer),
+                    _ChatCompletionWrapper(tracer=self._tracer, config=config),
                 )
 
             # Async client
@@ -93,7 +93,7 @@ class MiniMaxInstrumentor(BaseInstrumentor):
                 wrap_function_wrapper(
                     "openai.resources.chat.completions",
                     "AsyncCompletions.create",
-                    _AsyncChatCompletionWrapper(tracer=self._tracer),
+                    _AsyncChatCompletionWrapper(tracer=self._tracer, config=config),
                 )
         except Exception as e:
             logger.warning(f"Failed to instrument OpenAI for MiniMax: {e}")

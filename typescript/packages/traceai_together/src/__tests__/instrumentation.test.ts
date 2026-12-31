@@ -41,6 +41,21 @@ describe("TogetherInstrumentation", () => {
     });
   });
 
+  it("says once that together-ai 0.5 gives no traces", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // The automatic loader and manual setup both reach it; 0.5 exports only another client class.
+      const loader = (instrumentation as any).init();
+      expect(loader.supportedVersions).toEqual([">=0.5.0 <2"]);
+      const sdk = { default: class Together { inference() {} } };
+      expect(loader.patch(sdk, "0.5.2")).toBe(sdk);
+      instrumentation.manuallyInstrument(sdk);
+      expect(warn.mock.calls).toEqual([[expect.stringContaining("Update together-ai to 0.6 or later")]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   describe("isPatched", () => {
     it("should return false initially", () => {
       // Create a fresh instrumentation to test initial state

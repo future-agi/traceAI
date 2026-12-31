@@ -1,6 +1,7 @@
 package ai.traceai.cohere;
 
 import ai.traceai.*;
+import ai.traceai.privacy.RequestFields;
 import com.cohere.api.Cohere;
 import com.cohere.api.requests.*;
 import com.cohere.api.types.*;
@@ -9,7 +10,6 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -83,9 +83,9 @@ public class TracedCohereClient {
             // Capture input message
             tracer.setInputValue(span, request.getMessage());
             List<Map<String, String>> inputMessages = new ArrayList<>();
-            inputMessages.add(FITracer.message("user", request.getMessage()));
+            request.getPreamble().ifPresent(preamble -> inputMessages.add(FITracer.message("system", preamble)));
 
-            // Capture chat history if present
+            // The history comes before the new message, as the model reads it.
             request.getChatHistory().ifPresent(history -> {
                 for (Message msg : history) {
                     String role = extractMessageRole(msg);
@@ -93,6 +93,7 @@ public class TracedCohereClient {
                     inputMessages.add(FITracer.message(role, content));
                 }
             });
+            inputMessages.add(FITracer.message("user", request.getMessage()));
             tracer.setInputMessages(span, inputMessages);
 
             // Capture preamble/system prompt if present
@@ -109,8 +110,10 @@ public class TracedCohereClient {
 
             // Capture output
             if (response.getText() != null) {
-                tracer.setOutputValue(span, response.getText());
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("assistant", response.getText())));
+                List<Map<String, Object>> toolCalls = new ArrayList<>();
+                response.getToolCalls().ifPresent(calls -> calls.forEach(call -> toolCalls.add(
+                    FITracer.toolCall(null, call.getName(), tracer.toJson(call.getParameters())))));
+                tracer.setOutputMessage(span, FITracer.toolCallMessage("assistant", response.getText(), toolCalls));
             }
 
             // Capture finish reason
@@ -186,8 +189,10 @@ public class TracedCohereClient {
             span.setAttribute(SemanticConventions.LLM_PROVIDER, "cohere");
 
             // Set model
-            request.getModel().ifPresent(model ->
-                span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, model));
+            request.getModel().ifPresent(model -> {
+                span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, model);
+                span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, model);
+            });
 
             // Capture input texts
             request.getTexts().ifPresent(texts -> {
@@ -209,7 +214,7 @@ public class TracedCohereClient {
             request.getInputType().ifPresent(inputType ->
                 span.setAttribute("cohere.input_type", inputType.toString()));
 
-            tracer.setRawInput(span, request);
+            tracer.setRawInput(span, RequestFields.withoutCredentials(tracer.toJson(request)));
 
             // Execute request
             EmbedResponse response = client.embed(request);
@@ -289,7 +294,7 @@ public class TracedCohereClient {
             request.getTopN().ifPresent(topN ->
                 span.setAttribute(SemanticConventions.GEN_AI_RERANKER_TOP_N, topN.longValue()));
 
-            tracer.setRawInput(span, request);
+            tracer.setRawInput(span, RequestFields.withoutCredentials(tracer.toJson(request)));
 
             // Execute request
             RerankResponse response = client.rerank(request);

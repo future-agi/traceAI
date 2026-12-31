@@ -64,7 +64,8 @@ fs.mkdirSync(dir, { recursive: true });
 const file = path.join(dir, "settings.json");
 const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
 const sourceOf = p => typeof p === "string" ? p : p.source;
-settings.packages = (settings.packages || []).filter(p => sourceOf(p) !== args[1]);
+const nameOf = source => source.replace(/@\\d[^@/]*$/, "");
+settings.packages = (settings.packages || []).filter(p => nameOf(sourceOf(p)) !== nameOf(args[1]));
 if (args[0] === "install") {
   settings.packages.push(args[1]);
   const root = path.join(dir, "npm/node_modules/@traceai/pi-plugin");
@@ -183,6 +184,55 @@ for (const scope of ["user", "project"]) {
     assert.equal((await piAdapter.uninstall(otherScope)).registered, false);
   });
 }
+
+/** What an older release of this package has left: its version in Pi's settings and in our record. */
+async function olderRelease(f) {
+  const older = "npm:@traceai/pi-plugin@0.0.9";
+  const owned = path.join(f.context.config.paths.configDir, "pi-registration-user.json");
+  const record = JSON.parse(await fs.readFile(owned, "utf8"));
+  await fs.writeFile(f.settings, JSON.stringify({ theme: "dark", packages: ["npm:unrelated", older] }));
+  await fs.writeFile(owned, JSON.stringify({ ...record, source: older, entryHash: c.contentHash(JSON.stringify(older)) }));
+  await fs.writeFile(
+    path.join(f.host, "npm/node_modules/@traceai/pi-plugin/package.json"),
+    JSON.stringify({ version: "0.0.9", pi: { extensions: ["./extension.mjs"] } }),
+  );
+}
+
+test("uninstall removes the plugin that an older release installed", async (t) => {
+  const f = await fixture(t);
+  await nativeHost(t, f);
+  await piAdapter.install(f.context);
+  await olderRelease(f);
+  const result = await piAdapter.uninstall(f.context);
+  assert.equal(result.registered, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.settings, "utf8")), { theme: "dark", packages: ["npm:unrelated"] });
+});
+
+test("uninstall still refuses a record that names another package", async (t) => {
+  const f = await fixture(t);
+  await nativeHost(t, f);
+  await piAdapter.install(f.context);
+  const owned = path.join(f.context.config.paths.configDir, "pi-registration-user.json");
+  const record = JSON.parse(await fs.readFile(owned, "utf8"));
+  await fs.writeFile(owned, JSON.stringify({ ...record, source: "npm:unrelated" }));
+  const settings = await fs.readFile(f.settings, "utf8");
+  await assert.rejects(piAdapter.uninstall(f.context), /REGISTRATION_CHANGED/);
+  assert.equal(await fs.readFile(f.settings, "utf8"), settings);
+});
+
+test("update in a project replaces the plugin that is installed for the user", async (t) => {
+  const f = await fixture(t);
+  await nativeHost(t, f);
+  await piAdapter.install(f.context);
+  await olderRelease(f);
+  const result = await piAdapter.update({ ...f.context, scope: "project" });
+  assert.equal(result.registered, true);
+  assert.equal(result.duplicate, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.settings, "utf8")).packages, ["npm:unrelated", PACKAGE_SOURCE]);
+  await assert.rejects(fs.access(path.join(f.project, ".pi/settings.json")));
+  assert.equal((await piAdapter.uninstall({ ...f.context, scope: "project" })).registered, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.settings, "utf8")).packages, ["npm:unrelated"]);
+});
 
 test("cross-scope uninstall still preserves edited owned registrations", async (t) => {
   const f = await fixture(t);

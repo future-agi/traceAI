@@ -82,6 +82,13 @@ func TestMagicMediaPartialQuantum(t *testing.T) {
 			for n := (signatureBytes*8 + 5) / 6; n < len(full); n++ {
 				prefix := full[:n]
 				for _, value := range []string{prefix, prefix[:2] + "\r\n" + prefix[2:]} {
+					if len(value) < privacyRules.Media.Magic[r].MinChars {
+						// Too short for this signature: a name or a path, and not cut here.
+						if got := PrivacyValue(value, "app.blob", nil, nil); magicMedia(value) || got != value {
+							t.Fatalf("rule %d, cut %d: short value read as media: %q", r, n, got)
+						}
+						continue
+					}
 					if !magicMedia(value) {
 						t.Fatalf("rule %d, cut %d: complete magic not recognized: %q", r, n, value)
 					}

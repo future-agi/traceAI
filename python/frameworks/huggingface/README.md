@@ -122,9 +122,9 @@ with an error status.
 Text-generation token counts and finish reasons require `details=True` and the
 corresponding metadata in the server response. Chat token counts are captured when
 the provider sends usage, including a final usage-only chunk. Tool-call argument
-fragments are merged by choice and tool index. Streaming `output.value` is a JSON
-response containing the accumulated text or chat choices; readable message text
-is also available under `gen_ai.output.messages`.
+fragments are merged by choice and tool index. Streaming `output.value` is the
+accumulated text of the first answer, or the response as JSON when it has no text.
+Every answer and its tool calls are under `gen_ai.output.messages`.
 
 
 ```python

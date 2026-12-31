@@ -97,6 +97,41 @@ test("a bracketed marker at a credential-named path is not learned, so later mar
   );
   assert.ok(["[REDACTED]", "<redacted>"].includes(first.session), first.session);
 });
+test("a finished span gets its input, output, usage and outcome in one write", async (t) => {
+  // fi-core checks everything on a span at every write. A hook has little time before its host stops it.
+  const { FITracer } = require("@traceai/fi-core");
+  const start = FITracer.prototype.startSpan;
+  const writes = [];
+  FITracer.prototype.startSpan = function (...args) {
+    const span = start.apply(this, args);
+    for (const name of ["setAttribute", "setAttributes"]) {
+      const write = span[name];
+      span[name] = function (...values) {
+        writes.push(name);
+        return write.apply(this, values);
+      };
+    }
+    return span;
+  };
+  t.after(() => { FITracer.prototype.startSpan = start; });
+  const f = await fixture(t),
+    tracer = c.createTurnTracer({ config: f.config });
+  const turn = tracer.startTurn({ sessionId: "writes", turnId: "writes", input: "question", usagePlan: "request" });
+  const child = turn.child({ id: "g", kind: "llm", fidelity: "native-request", timing: "native", input: "prompt" });
+  writes.length = 0;
+  child.end({
+    output: "answer", timeToFirstTokenMs: 5,
+    usage: { input: 10, output: 2, cacheRead: 3, reasoning: 1, cacheInInput: true, reasoningInOutput: true, costUsd: 0.5 },
+  });
+  assert.deepEqual(writes, ["setAttributes"]);
+  turn.end({ output: "answer" });
+  await tracer.shutdown();
+  const generation = attrs(spans(f).find((span) => span.parentSpanId));
+  assert.equal(generation["input.value"], "prompt");
+  assert.equal(generation["output.value"], "answer");
+  assert.equal(Number(generation["gen_ai.usage.input_tokens"]), 10);
+  assert.equal(generation["fi.agent.outcome"], "success");
+});
 test("a JSON list of many redacted paths is exported with its attributes while several secrets are registered", async (t) => {
   const { registerSecret } = require("@traceai/fi-core");
   for (let i = 0; i < 12; i++)

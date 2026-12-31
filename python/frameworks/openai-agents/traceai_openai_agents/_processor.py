@@ -18,6 +18,7 @@ from agents.tracing.span_data import (
     SpanData,
 )
 from fi_instrumentation import safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     FiLLMProviderValues,
     FiLLMSystemValues,
@@ -64,6 +65,11 @@ from typing_extensions import assert_never
 
 logger = logging.getLogger(__name__)
 
+_CONTENT_SETTINGS = (
+    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images",
+    "hide_outputs", "hide_output_messages", "hide_output_text",
+)
+
 
 class FiTracingProcessor(TracingProcessor):
     _MAX_HANDOFFS_IN_FLIGHT = 1000
@@ -95,6 +101,11 @@ class FiTracingProcessor(TracingProcessor):
         self._span_inputs: dict[str, dict[str, AttributeValue]] = {}
         self._span_outputs: dict[str, dict[str, AttributeValue]] = {}
         self._reverse_handoffs_dict: OrderedDict[str, str] = OrderedDict()
+        self._stopped = False
+
+    def stop(self) -> None:
+        """Start no more spans. Spans that are already open still end with their run."""
+        self._stopped = True
 
     def on_trace_start(self, trace: Trace) -> None:
         """Called when a trace is started.
@@ -102,6 +113,8 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             trace: The trace that started.
         """
+        if self._stopped:
+            return
         export_fn = getattr(trace, "export", None)
         trace_data = (export_fn() if callable(export_fn) else None) or {}
         attributes = {GEN_AI_SPAN_KIND: FiSpanKindValues.AGENT.value}
@@ -155,8 +168,15 @@ class FiTracingProcessor(TracingProcessor):
         Args:
             span: The span that started.
         """
-        if not span.started_at:
+        if self._stopped or not span.started_at:
             return
+        if self._is_below_open_spans(span) and isinstance(
+            span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)
+        ):
+            # The workflow goes on after its earlier errors. The end of a span does not
+            # show that: older SDKs end the agent span of a failed run without an error.
+            self._trace_errors.pop(span.trace_id, None)
+            self._trace_fallback_errors.pop(span.trace_id, None)
         start_time = datetime.fromisoformat(span.started_at)
         parent_span = (
             self._otel_spans.get(span.parent_id)
@@ -175,11 +195,23 @@ class FiTracingProcessor(TracingProcessor):
             },
         )
         if isinstance(span.span_data, CustomSpanData):
-            otel_span.set_attribute(INPUT_VALUE, safe_json_dumps(span.span_data.data))
-            otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(INPUT_VALUE, INPUT_MIME_TYPE, span.span_data))
         self._otel_spans[span.span_id] = otel_span
         self._parents[span.span_id] = span.parent_id
         self._tokens[span.span_id] = attach(set_span_in_context(otel_span))
+
+    def _is_below_open_spans(self, span: Span[Any]) -> bool:
+        """Whether every span above ``span`` is still open.
+
+        It is not so for work that is left over from a run that has ended, such as the
+        agent of a guardrail.
+        """
+        parent_id = span.parent_id
+        while parent_id:
+            if parent_id not in self._otel_spans:
+                return False
+            parent_id = self._parents.get(parent_id)
+        return True
 
     def on_span_end(self, span: Span[Any]) -> None:
         """Called when a span is finished. Should not block or raise exceptions.
@@ -310,8 +342,7 @@ class FiTracingProcessor(TracingProcessor):
         elif isinstance(data, GuardrailSpanData):
             otel_span.set_attribute("guardrail.triggered", data.triggered)
         elif isinstance(data, CustomSpanData):
-            otel_span.set_attribute(OUTPUT_VALUE, safe_json_dumps(data.data))
-            otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(OUTPUT_VALUE, OUTPUT_MIME_TYPE, data))
         elif isinstance(data, HandoffSpanData):
             for field in ("from_agent", "to_agent"):
                 if (value := getattr(data, field)) is not None:
@@ -351,6 +382,18 @@ class FiTracingProcessor(TracingProcessor):
             otel_span.set_attributes(dict(_get_attributes_from_audio(data)))
         if (metadata := getattr(data, "metadata", None)) is not None:
             otel_span.set_attribute(METADATA, safe_json_dumps(metadata))
+
+    def _custom_data(self, value_key: str, mime_type_key: str, data: CustomSpanData) -> dict[str, AttributeValue]:
+        """The data of a custom span. It can hold input and output, so each of the settings that hide one covers it."""
+        # The provider has the settings given to register(), else those of the environment. The environment does not
+        # count here: a configuration given to the instrumentor in code decides instead of it.
+        given, environment = getattr(self._tracer_provider, "trace_config", None), TraceConfig()
+        hidden = any(
+            getattr(self._trace_config, setting, False) is True
+            or (getattr(given, setting, False) is True and getattr(environment, setting, False) is not True)
+            for setting in _CONTENT_SETTINGS
+        )
+        return {value_key: REDACTED_VALUE if hidden else safe_json_dumps(data.data), mime_type_key: JSON}
 
     def _propagate_model_io(
         self,

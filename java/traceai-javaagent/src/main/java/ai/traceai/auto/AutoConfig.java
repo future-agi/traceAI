@@ -90,6 +90,11 @@ public final class AutoConfig {
         resolvePair(result, file, "config file", credentialValues);
         resolvePair(result, environment, "environment", credentialValues);
         resolvePair(result, explicit, "explicit arguments", credentialValues);
+        // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
+        String traces = ai.traceai.TracesUrl.base(environment.get(ai.traceai.TracesUrl.VARIABLE));
+        result.remove(ai.traceai.TracesUrl.VARIABLE);
+        if (explicit.containsKey("FI_BASE_URL")) traces = null;
+        if (traces != null) result.put("FI_BASE_URL", traces);
         result.putIfAbsent("FI_BASE_URL", "https://api.futureagi.com");
         String directory = "DEFAULT_PROJECT_NAME";
         try { Path name = Path.of(System.getProperty("user.dir", "")).toAbsolutePath().getFileName(); if (name != null && !name.toString().isBlank()) directory = name.toString(); } catch (RuntimeException ignored) { }
@@ -102,10 +107,9 @@ public final class AutoConfig {
         result.putIfAbsent("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "false");
         result.put("FI_CONFIG_FILE", path);
         AutoConfig built = new AutoConfig(result, credentialValues);
-        built.insecureOptIn = "1".equals(environment.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING)) || explicitOptIn(explicit.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING));
-        Map<String, String> headerVariables = new LinkedHashMap<>();
-        for (String name : List.of("OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS")) if (environment.get(name) != null) headerVariables.put(name, environment.get(name));
-        built.ambient = Map.copyOf(headerVariables);
+        built.tracesUrl = traces;
+        String insecure = result.get(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING);
+        built.insecureHttp = insecure == null ? "" : insecure.equals("true") ? "1" : insecure;
         if (unusable != null) built.reportUnusableFile(path, unusable);
         return built;
     }
@@ -229,24 +233,16 @@ public final class AutoConfig {
         return line;
     }
     String get(String key) { return values.get(key); }
-    /** The explicit option: a boolean true (as the text "true") or the text "1"; the environment variable is exactly "1". */
-    private static boolean explicitOptIn(String value) { return "1".equals(value) || "true".equals(value); }
-    /** The opt-in for plaintext to another host: FI_ALLOW_INSECURE_HTTP=1 in the environment or the explicit option, never a file. */
-    private boolean insecureOptIn;
-    /** The ambient OTLP header variables, as the process environment had them. */
-    private Map<String, String> ambient = Map.of();
-    /** The settings KeyTransport reads the opt-in from. */
-    Map<String, String> insecureSettings() { return insecureOptIn ? Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, "1") : Map.of(); }
-    /**
-     * Refuses a target, or ambient OTLP headers, that may not receive the keys. Run once at startup and again before each send.
-     * The message names no value.
-     */
-    void checkKeyTransport() {
-        ai.traceai.KeyTransport.check(get("FI_BASE_URL"), credentials(), insecureSettings(), false);
-        List<String> keys = new ArrayList<>(credentialValues);
-        for (String name : List.of("FI_API_KEY", "FI_SECRET_KEY")) if (get(name) != null) keys.add(get(name));
-        ai.traceai.KeyTransport.checkAmbientHeaders(ambient, keys);
-    }
+    /** The resolved FI_ALLOW_INSECURE_HTTP or allow_insecure_http: 1 (or true) leaves out the warning for plaintext http, 0 (or false) refuses it. */
+    private String insecureHttp = "";
+    /** The base URL that FI_TRACES_URL gave, or null when the address comes from another setting. */
+    private String tracesUrl;
+    /** The approved collector; a refusal names FI_TRACES_URL when the address came from it. */
+    ai.traceai.KeyTransport.Target target() { return ai.traceai.TracesUrl.check(get("FI_BASE_URL"), tracesUrl, credentials(), insecureSettings(), false); }
+    /** The settings KeyTransport reads FI_ALLOW_INSECURE_HTTP from. */
+    Map<String, String> insecureSettings() { return Map.of(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING, insecureHttp); }
+    /** Refuses a target that may not receive the keys. Run once at startup and again before each send. The message names no value. */
+    void checkKeyTransport() { target(); }
     boolean flag(String key) { return "true".equalsIgnoreCase(get(key)); }
     boolean credentials() { return WireCore.truth(get("FI_API_KEY")) && WireCore.truth(get("FI_SECRET_KEY")); }
     boolean enabled(String name) {
@@ -261,5 +257,10 @@ public final class AutoConfig {
         copy.replaceAll((k, v) -> PrivacyCatalog.INSTANCE.credentialName(k) ? "<masked>" : privacy.text(k.equals("FI_BASE_URL") ? safeUrl(v) : v));
         return copy;
     }
-    private static String safeUrl(String value) { try { java.net.URI u = java.net.URI.create(value); return new java.net.URI(u.getScheme(), null, u.getHost(), u.getPort(), u.getPath(), null, null).toString(); } catch (Exception ignored) { return "<invalid URL>"; } }
+    /** A plain host name and port, behind any user information: how java.net.URI leaves a host with an underscore. */
+    private static final java.util.regex.Pattern PLAIN_HOST = java.util.regex.Pattern.compile("(?:.*@)?([A-Za-z0-9._-]+(?::[0-9]{1,5})?)");
+    private static String safeUrl(String value) { try { java.net.URI u = java.net.URI.create(value);
+        var plain = PLAIN_HOST.matcher(String.valueOf(u.getRawAuthority()));
+        if (u.getHost() == null && u.getRawAuthority() != null && plain.matches()) return new java.net.URI(u.getScheme(), plain.group(1), u.getPath(), null, null).toString();
+        return new java.net.URI(u.getScheme(), null, u.getHost(), u.getPort(), u.getPath(), null, null).toString(); } catch (Exception ignored) { return "<invalid URL>"; } }
 }

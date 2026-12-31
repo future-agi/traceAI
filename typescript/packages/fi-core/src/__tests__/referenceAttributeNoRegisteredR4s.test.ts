@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A quoted JSON-string attribute (a JSON text that is one string) with NO registered value, whose raw bytes write characters with escapes:
 // scrubAttribute hides every character of a planted credential value that scrubValue hides on the same text, and its output is still one

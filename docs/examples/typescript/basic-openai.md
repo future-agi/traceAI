@@ -5,7 +5,7 @@ A complete example of tracing OpenAI chat completions in TypeScript.
 ## Prerequisites
 
 ```bash
-npm install @traceai/fi-core @traceai/openai openai @opentelemetry/instrumentation
+npm install @traceai/fi-core @traceai/openai openai @opentelemetry/instrumentation@^0.202.0
 ```
 
 ## Full Example
@@ -23,10 +23,12 @@ const tracerProvider = register({
 });
 
 // 2. Register instrumentations BEFORE creating client
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
+instrumentation.manuallyInstrument(OpenAI); // The import above loads OpenAI before the hook
 
 // 3. NOW create OpenAI client
 const openai = new OpenAI({
@@ -193,7 +195,7 @@ const evalTags = [
         value: EvalSpanKind.LLM,
         eval_name: EvalName.TOXICITY,
         custom_eval_name: "toxicity_check",
-        mapping: { output: "raw.output" },
+        mapping: { input: "raw.output" }, // The text to check
         model: ModelChoices.PROTECT_FLASH
     }),
     new EvalTag({
@@ -201,7 +203,7 @@ const evalTags = [
         value: EvalSpanKind.LLM,
         eval_name: EvalName.IS_HELPFUL,
         custom_eval_name: "helpfulness_check",
-        mapping: { output: "raw.output" },
+        mapping: { input: "raw.input", output: "raw.output" },
         model: ModelChoices.TURING_SMALL
     })
 ];
@@ -249,10 +251,12 @@ const tracerProvider = register({
     projectType: ProjectType.OBSERVE,
 });
 
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
+instrumentation.manuallyInstrument(OpenAI);
 
 // Then create clients
 const openai = new OpenAI();
@@ -310,10 +314,12 @@ function initTracing() {
         projectType: ProjectType.OBSERVE,
     });
 
+    const instrumentation = new OpenAIInstrumentation();
     registerInstrumentations({
         tracerProvider,
-        instrumentations: [new OpenAIInstrumentation()],
+        instrumentations: [instrumentation],
     });
+    instrumentation.manuallyInstrument(OpenAI);
 
     openai = new OpenAI();
     initialized = true;

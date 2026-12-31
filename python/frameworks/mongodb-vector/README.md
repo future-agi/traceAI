@@ -20,10 +20,11 @@ Instrument **before creating clients**. PyMongo attaches command listeners when 
 import os
 
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from pymongo import MongoClient
 from traceai_mongodb import MongoDBInstrumentor
 
-trace_provider = register(project_name="my-rag-app")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-rag-app")
 MongoDBInstrumentor().instrument(tracer_provider=trace_provider)
 
 with MongoClient(os.environ["MONGODB_URI"]) as client:
@@ -64,6 +65,8 @@ Each span covers one actual MongoDB command, including commands issued by sync a
 - Standard MongoDB attributes describe the database, collection and server address. `db.operation.name` contains the command name.
 - `db.vector.*` attributes add vector search metadata and server-reported insert, update and delete counts. Query result counts describe the returned batch, not the whole cursor.
 - Filters, document bodies, query vectors and server error messages are not captured. Error spans contain a generic description and a numeric server code when available. Database, collection, index and field names remain visible.
+- Every command span has the attribute `gen_ai.span.kind` with the value `VECTOR_DB`, ordinary commands included.
+- On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values. `register()` may come before or after `instrument()`.
 - These are database command spans, not LLM calls: no tokens, costs, retrieved document contents or relevance scores are inferred.
 
 **Migrating from method-based tracing:** the `MongoDBInstrumentor` entry point is unchanged, but span names now follow `<database>.<command>` (for example, `mydb.insert` instead of `mongodb insert_many`). Update dashboards that match the old names or per-method operation values. Use the upstream database/collection attributes instead of the old collection-valued `db.namespace`. Batched writes and cursor pagination can produce multiple command spans. Server selection failures before a command is sent do not produce command spans.

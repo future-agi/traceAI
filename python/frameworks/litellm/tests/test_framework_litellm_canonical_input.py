@@ -80,10 +80,6 @@ def test_completion_preserves_canonical_conversation(monkeypatch, function_name,
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
         # Assert the final exported value, not an earlier set_attribute call.
-        # input.value is the structured chat input: {"model": ..., "messages": [...]}.
-        assert json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE]) == {
-            "model": "gpt-4o-mini",
-            "messages": original_messages,
-        }
+        assert json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE]) == original_messages
     finally:
         provider.shutdown()

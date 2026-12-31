@@ -24,9 +24,7 @@ model provider is behind it. It does not replace or use Eino's own Langfuse, APM
 
 ## Install
 
-**Release availability:** the command below is for tagged releases. Until the first
-`go/eino/v0.1.0` tag exists, use `@dev` instead of `@latest`. See the
-[Go SDK index](../README.md) for all modules and the release scheme.
+See the [Go SDK index](../README.md) for all modules.
 
 ```sh
 go get github.com/future-agi/traceAI/go/eino@latest
@@ -160,7 +158,8 @@ covers the whole run. An ADK `ChatModelAgent` also shows Eino's internal ReAct g
   the Go type of the innermost error (for example `*openai.APIError`), or `error` for a plain error. A later
   `OnEnd` for the same run is a no-op; concurrent `OnEnd` and `OnError` end it once.
 - `error.message` is the first line of the error with URLs, email addresses, file paths, IP addresses,
-  `host:port` pairs, and this machine's host name, user name and home directory replaced. It is dropped when
+  `host:port` pairs, credential-shaped words (API keys, JSON web tokens, `Bearer` values), and this machine's
+  host name, user name and home directory replaced. It is dropped when
   inputs or outputs are hidden; with `go/eino/auto` it is replaced by `__REDACTED__` under every content switch, as on
   the agent's wire spans. The handler records no exception event and no stack trace.
 - A stream that fails part-way ends its span ERROR. An agent whose event stream carries an error ends ERROR.

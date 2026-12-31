@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // The whole-leaf class of the r4i differential against the d2dab4e8 Reference. A string leaf, one or more object levels down (or inside a JSON text of
 // such objects), begins as a JSON object or array and is not one JSON value. Reference.unreadable() (version 6, round 3; called from

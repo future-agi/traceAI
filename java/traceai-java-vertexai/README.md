@@ -43,7 +43,7 @@ Initialize TraceAI once per application. Its HTTP exporter sends OTLP to `https:
 
 The span stays open until iteration observes the end of the stream or fails. It records the first candidate's combined text, finish reason and final token usage when the SDK supplies them. Returned response objects are unchanged. Once fully consumed, the SDK's response-history replay still works and does not emit another span.
 
-Use the Java `Stream` API in try-with-resources when you may stop early, including `findFirst()` and `limit()`. Closing records the partial answer and marks `fi.stream.incomplete` without reporting a successful completion. The legacy SDK does not expose RPC cancellation through `ResponseStream`; closing the Java stream ends tracing, not the underlying request. A plain iterator must be consumed to exhaustion to finish its span.
+Use the Java `Stream` API in try-with-resources when you may stop early, including `findFirst()` and `limit()`. Closing records the partial answer and marks `fi.stream.incomplete` without reporting a successful completion. The legacy SDK does not expose RPC cancellation through `ResponseStream`; closing the Java stream ends tracing, not the underlying request. When you leave a plain loop early, the span ends when the stream is garbage collected, and in `TraceAI.shutdown()` at the latest; its end time is that of the last part you read. If you gave the wrapper a tracer of your own OpenTelemetry SDK, call `TraceAI.shutdown()` before you close that SDK.
 
 Streaming telemetry retains at most 32,000 characters of answer text and 32,000 characters of raw chunk JSON. Omitted raw chunks set `fi.stream.raw_output_truncated`. These bounds do not change the SDK's own response history or the responses your application receives.
 

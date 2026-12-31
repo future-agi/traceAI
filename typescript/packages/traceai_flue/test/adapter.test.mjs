@@ -127,6 +127,52 @@ test('invalid settings and another native registration never leak an exit handle
   } finally { await sink.close(); }
 });
 
+test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async (t) => {
+  const traces = await recorder();
+  const api = await recorder();
+  const saved = { FI_TRACES_URL: process.env.FI_TRACES_URL, FI_BASE_URL: process.env.FI_BASE_URL };
+  const send = async (extra) => {
+    const handle = configure(settings(api, extra));
+    try { const fixture = events(); fixture.start(); fixture.end(); } finally { await handle.shutdown(); }
+  };
+  try {
+    process.env.FI_TRACES_URL = traces.url;
+    process.env.FI_BASE_URL = api.url;
+    await send({ baseUrl: undefined });
+    assert.deepEqual([traces.requests.length, api.requests.length], [1, 0]);
+    await send();
+    assert.deepEqual([traces.requests.length, api.requests.length], [1, 1]);
+    for (const [suffix, expected] of [['/behind/a/path/', '/behind/a/path/tracer/v1/traces'],
+      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/behind/a/path/tracer/v1/traces/', '/behind/a/path/tracer/v1/traces'],
+      ['/v1/traces', '/tracer/v1/traces'], ['/otel/v1/traces/?tenant=a', '/otel/tracer/v1/traces?tenant=a']]) {
+      process.env.FI_TRACES_URL = `${traces.url}${suffix}`;
+      await send({ baseUrl: undefined });
+      assert.equal(traces.requests.at(-1).url, expected);
+    }
+    // null and a blank text count as not given.
+    process.env.FI_TRACES_URL = ' ';
+    for (const baseUrl of [null, '', ' ']) await send({ baseUrl });
+    assert.equal(api.requests.length, 4);
+    // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
+    const sent = traces.requests.length;
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', `${api.url}?query=1`],
+      ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
+      delete process.env.FI_TRACES_URL;
+      process.env[name] = address;
+      const warnings = t.mock.method(console, 'warn', () => {});
+      await send({ baseUrl: undefined });
+      assert.equal(warnings.mock.callCount(), 1);
+      assert.match(warnings.mock.calls[0].arguments[0], new RegExp(`No traces are exported: the address in ${name} cannot be used`));
+      warnings.mock.restore();
+    }
+    assert.deepEqual([traces.requests.length, api.requests.length], [sent, 4]);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await traces.close(); await api.close();
+  }
+});
+
 test('background export failure is diagnosed without breaking execution', async () => {
   const sink = await recorder({ hang: true });
   const messages = [];

@@ -21,15 +21,17 @@ from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
 from fi_instrumentation import get_attributes_from_context
+from traceai_portkey._parameters import recorded_parameters, without_content
 from traceai_portkey._request_attributes_extractor import (
     _RequestAttributesExtractor,
 )
 from traceai_portkey._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
+from traceai_portkey._recorded import is_recorded, recorded_request
 from traceai_portkey._utils import _finish_tracing
 from traceai_portkey._with_span import _WithSpan
-from traceai_portkey._stream import _Stream, _AsyncStream, _suppress_nested
+from traceai_portkey._stream import _Stream, _AsyncStream
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -115,41 +117,16 @@ class _CompletionsWrapper(_WithTracer):
             parameters.update(parameters.pop("kwargs", {}))
         except (TypeError, ValueError):
             parameters = dict(kwargs)
-        # Only inference parameters belong in telemetry, not transport credentials
-        # (extra_headers, config, API keys, query strings or client objects).
-        allowed = {
-            "model",
-            "messages",
-            "prompt_id",
-            "variables",
-            "stream",
-            "temperature",
-            "max_tokens",
-            "max_completion_tokens",
-            "top_k",
-            "top_p",
-            "tools",
-            "tool_choice",
-            "functions",
-            "function_call",
-            "response_format",
-            "seed",
-            "stop",
-            "frequency_penalty",
-            "presence_penalty",
-            "n",
-            "stream_options",
-        }
-        # Leave one-shot iterables for the SDK; tracing must not consume messages/tools.
-        parameters = {
-            k: v
-            for k, v in parameters.items()
-            if k in allowed and not isinstance(v, Iterator)
-        }
         try:
+            parameters = recorded_parameters(parameters)
             attributes = dict(
                 self._request_extractor.get_attributes_from_request(parameters)
             )
+            config = getattr(self._tracer, "_self_config", None)
+            if getattr(config, "hide_input_text", False) or getattr(
+                config, "hide_input_messages", False
+            ):
+                parameters = without_content(parameters)
             extra = dict(
                 self._request_extractor.get_extra_attributes_from_request(parameters)
             )
@@ -199,11 +176,14 @@ class _CompletionsWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
             return wrapped(*args, **kwargs)
         with self._start(wrapped, args, kwargs) as span:
             try:
-                with _suppress_nested():
+                with recorded_request():
                     response = wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._error(span, exception)
@@ -219,11 +199,14 @@ class _AsyncCompletionsWrapper(_CompletionsWrapper):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
             return await wrapped(*args, **kwargs)
         with self._start(wrapped, args, kwargs) as span:
             try:
-                with _suppress_nested():
+                with recorded_request():
                     response = await wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._error(span, exception)

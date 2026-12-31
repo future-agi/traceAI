@@ -40,7 +40,8 @@ class TestEnvironmentVariableGetters:
 
     def test_get_env_grpc_collector_endpoint_default(self, clean_env, monkeypatch):
         """Test default gRPC collector endpoint."""
-        monkeypatch.delenv("FI_GRPC_URL", raising=False)
+        for name in ("FI_GRPC_URL", "FI_BASE_URL", "FI_TRACES_URL"):
+            monkeypatch.delenv(name, raising=False)
         result = get_env_grpc_collector_endpoint()
         assert result == "https://grpc.futureagi.com"
 

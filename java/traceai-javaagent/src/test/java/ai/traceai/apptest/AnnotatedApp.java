@@ -46,6 +46,25 @@ public final class AnnotatedApp {
                 try { service.laterFails().get(10, TimeUnit.SECONDS); System.out.println("NO_EXCEPTION"); }
                 catch (java.util.concurrent.ExecutionException expected) { System.out.println("CAUGHT=" + expected.getCause().getMessage()); }
             }
+            case "async_last_callback" -> {
+                // The program waits for its own callback, not for the future. Callbacks run in the reverse order of their registration, so this
+                // one runs before the agent's, and the agent's has not started when the program ends.
+                var answered = new java.util.concurrent.CountDownLatch(1);
+                service.later("q").whenComplete((value, error) -> {
+                    System.out.println("RESULT=" + value); answered.countDown();
+                    try { Thread.sleep(Long.parseLong(args[1])); } catch (InterruptedException ignored) { }
+                });
+                if (!answered.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("no answer");
+            }
+            // These two return before the flush below: the spans are sent by the end of the program alone.
+            case "async_minimal" -> { service.minimal(); System.out.println("RESULT=" + service.count(1)); System.out.println("DONE"); return; }
+            case "async_own_future" -> {
+                service.ownFuture();
+                service.ownFuture().complete("own");
+                System.out.println("RESULT=" + service.count(1));
+                System.out.println("DONE");
+                return;
+            }
             case "mono" -> System.out.println("RESULT=" + service.mono("m").block(java.time.Duration.ofSeconds(10)));
             case "flux" -> System.out.println("RESULT=" + service.flux(3).collectList().block(java.time.Duration.ofSeconds(10)));
             case "credential_text" -> System.out.println("RESULT=" + service.audit(new Account(), new KeyHolder(), new Csv(), new Wrapped(), new Quoted()) + service.audit(new BasicHolder(), new CharsHolder(), new ParenHolder(), new QuoteHolder(), new FlagHolder()));
@@ -224,6 +243,19 @@ public final class AnnotatedApp {
 
         @Chain(name = "never_completes")
         public java.util.concurrent.CompletableFuture<String> neverCompletes(String q) { return new java.util.concurrent.CompletableFuture<>(); }
+
+        /** An open stage that offers only the methods of CompletionStage; its isDone throws. */
+        @Chain(name = "minimal")
+        public java.util.concurrent.CompletionStage<String> minimal() { return new CompletableFuture<String>().minimalCompletionStage(); }
+
+        /** A future the application defines, which cannot be compared or asked for its state. */
+        public static final class OwnFuture extends CompletableFuture<String> {
+            @Override public boolean isDone() { throw new IllegalStateException("isDone"); }
+            @Override public boolean equals(Object other) { throw new IllegalStateException("equals"); }
+            @Override public int hashCode() { throw new IllegalStateException("hashCode"); }
+        }
+        @Chain(name = "own_future")
+        public OwnFuture ownFuture() { return new OwnFuture(); }
 
         @Span(kind = " ")
         public String blank() { return "b"; }

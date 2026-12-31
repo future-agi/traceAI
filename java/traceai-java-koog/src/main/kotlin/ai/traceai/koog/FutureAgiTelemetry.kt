@@ -2,14 +2,13 @@ package ai.traceai.koog
 
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetryConfig
 import ai.traceai.KeyTransport
+import ai.traceai.TracesUrl
 import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.kotlin.OpenTelemetry
 import io.opentelemetry.kotlin.createOpenTelemetry
 import io.opentelemetry.kotlin.export.TelemetryCloseable
-import io.opentelemetry.kotlin.tracing.export.batchSpanProcessor
 import io.opentelemetry.kotlin.tracing.export.toOtelKotlinSpanExporter
 import io.opentelemetry.sdk.trace.export.SpanExporter
-import java.net.URI
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,43 +45,48 @@ class FutureAgiTelemetry(
         /** Off by default. When true, prompts, responses, tool arguments/results and raw error text are exported. */
         val captureContent: Boolean = false,
         /**
-         * Allows plaintext http to a host other than localhost/127.0.0.1/::1, as FI_ALLOW_INSECURE_HTTP=1 does.
-         * Future AGI hosts always require https.
+         * Says that plaintext http to a host other than localhost/127.0.0.1/::1 is intended, as FI_ALLOW_INSECURE_HTTP=1
+         * does: it leaves out the warning. Future AGI hosts are always sent to over https.
          */
         val allowInsecureHttp: Boolean = false,
     ) {
         init {
             require(apiKey.isNotBlank() && secretKey.isNotBlank()) { "Both FI_API_KEY and FI_SECRET_KEY are required." }
             require(projectName.isNotBlank()) { "FI_PROJECT_NAME is required." }
-            val uri = runCatching { URI(baseUrl) }.getOrNull()
-            require(uri != null && uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
-                && uri.userInfo == null && uri.query == null && uri.fragment == null) {
-                "FI_BASE_URL must be an HTTP(S) origin or base path, without credentials, query or fragment."
+            // The host and a user name in front of it are judged by KeyTransport, below.
+            require(Regex("(?i)https?://[^?#]+(\\?[^#]*)?").matches(baseUrl)) {
+                "FI_BASE_URL must be an HTTP(S) origin or base path, without fragment."
             }
         }
 
         /** The approved key target: the same rule as the rest of traceAI Java. The refusal never names the URL or a key. */
         internal val exportTarget: KeyTransport.Target =
-            KeyTransport.check(baseUrl, true, System.getenv(), allowInsecureHttp)
+            TracesUrl.check(baseUrl, true, System.getenv(), allowInsecureHttp)
 
-        /** Future AGI's OTLP/HTTP traces endpoint. */
-        val tracesEndpoint: String get() = baseUrl.trimEnd('/') + "/tracer/v1/traces"
+        /** Future AGI's OTLP/HTTP traces endpoint, without a user name and password. */
+        val tracesEndpoint: String get() = exportTarget.endpoint("/tracer/v1/traces").toString()
 
         override fun toString(): String =
-            "Config(endpoint=$tracesEndpoint, projectName=$projectName, serviceName=$serviceName, captureContent=$captureContent)"
+            "Config(endpoint=${tracesEndpoint.substringBefore('?')},projectName=$projectName, serviceName=$serviceName, captureContent=$captureContent)"
 
         companion object {
             const val DEFAULT_BASE_URL = "https://api.futureagi.com"
 
-            fun fromEnv(env: (String) -> String? = System::getenv): Config = Config(
-                baseUrl = env("FI_BASE_URL")?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL,
-                apiKey = env("FI_API_KEY").orEmpty(),
-                secretKey = env("FI_SECRET_KEY").orEmpty(),
-                projectName = env("FI_PROJECT_NAME").orEmpty(),
-                serviceName = env("OTEL_SERVICE_NAME")?.takeIf { it.isNotBlank() } ?: "koog-agent",
-                captureContent = env("FI_KOOG_CAPTURE_CONTENT").equals("true", ignoreCase = true),
-                allowInsecureHttp = env(KeyTransport.ALLOW_INSECURE_SETTING) == "1",
-            )
+            fun fromEnv(env: (String) -> String? = System::getenv): Config {
+                val allowInsecureHttp = env(KeyTransport.ALLOW_INSECURE_SETTING) == "1"
+                val traces = env(TracesUrl.VARIABLE)
+                // Checked here first, so that a refusal names the variable.
+                TracesUrl.base(traces)?.let { TracesUrl.check(it, traces, true, System.getenv(), allowInsecureHttp) }
+                return Config(
+                    baseUrl = TracesUrl.fromEnvironment(env)?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL,
+                    apiKey = env("FI_API_KEY").orEmpty(),
+                    secretKey = env("FI_SECRET_KEY").orEmpty(),
+                    projectName = env("FI_PROJECT_NAME").orEmpty(),
+                    serviceName = env("OTEL_SERVICE_NAME")?.takeIf { it.isNotBlank() } ?: "koog-agent",
+                    captureContent = env("FI_KOOG_CAPTURE_CONTENT").equals("true", ignoreCase = true),
+                    allowInsecureHttp = allowInsecureHttp,
+                )
+            }
         }
     }
 
@@ -100,7 +104,7 @@ class FutureAgiTelemetry(
                     "project_type" to "observe",
                 )
             )
-            export { batchSpanProcessor(spanExporter.toOtelKotlinSpanExporter()) }
+            export { QueuedSpanProcessor(spanExporter.toOtelKotlinSpanExporter()) }
         }
     }
 

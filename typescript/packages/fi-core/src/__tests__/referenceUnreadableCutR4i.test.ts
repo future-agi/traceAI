@@ -1,5 +1,8 @@
 import { describe, expect, it } from "@jest/globals";
 import { scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Rows from the r4i differential against the gate Reference d2dab4e8 (spec/auto-instrumentation/generate_privacy_fixtures.py sha256 4dbcc945...2c5192c6,
 // privacy.json sha256 32ba1dbb...18f669775). Each row is [source row id, input, known secrets, param depth, framed, d2 Reference output]:

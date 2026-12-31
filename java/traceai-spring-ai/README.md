@@ -138,7 +138,7 @@ For a wrapper stream subscribed on another thread, bind an explicit parent and T
 
 ## Tool call spans for callers without native tracing
 
-`TracedToolCallback` wraps a `ToolCallback` and records one `execute_tool <tool name>` span per call, for both `call(String)` and `call(String, ToolContext)`: an INTERNAL span, child of the current span and current while the tool runs, with `fi.span.kind=TOOL`, `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.description`, the arguments as `input.value` and the result as `output.value`. Spring AI does not give a callback its call id, so `gen_ai.tool.call.id` is not set. A failure is recorded with status `ERROR` and the original exception is rethrown.
+`TracedToolCallback` wraps a `ToolCallback` and records one `execute_tool <tool name>` span per call, for both `call(String)` and `call(String, ToolContext)`: an INTERNAL span, child of the current span and current while the tool runs, with `fi.span.kind=TOOL`, `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.description`, the arguments as `input.value` and the result as `output.value`. Spring AI does not give a callback its call id, so `gen_ai.tool.call.id` is not set. A failure is recorded with status `ERROR`, the type and the message of the exception (no stack trace), and the original exception is rethrown.
 
 ```java
 List<ToolCallback> callbacks = TracedToolCallback.wrapAll(

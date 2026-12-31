@@ -46,6 +46,7 @@ import {
   rememberProviderResponse,
   safelyJSONStringify,
   TraceConfigOptions,
+  withoutMcpCredentials,
 } from "@traceai/fi-core";
 import {
   ResponseCreateParamsBase,
@@ -107,6 +108,17 @@ function getExecContext(span: Span) {
   }
   return execContext;
 }
+
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/openai: could not record part of a call", error);
+    return {};
+  }
+}
+
 /**
  * @param instrumentationConfig The config for the instrumentation @see {@link InstrumentationConfig}
  * @param traceConfig The FI trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
@@ -231,6 +243,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<ChatCompletionCreateType>
         ) {
           const body = args[0];
+          // The SDK reports a missing request itself.
+          if (!body) return original.apply(this, args);
           // Prediction text is input content, captured only in maskable payloads.
           const { messages: _messages, prediction: _prediction, ...invocationParameters } = body;
 
@@ -258,9 +272,10 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   JSON.stringify(invocationParameters),
                 [SemanticConventions.LLM_PROVIDER]: providerForResource(this),
                 [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-                ...getLLMInputMessagesAttributes(body),
-                ...getLLMToolsJSONSchema(body),
+                ...readAttributes(() => getLLMInputMessagesAttributes(body)),
+                ...readAttributes(() => getLLMToolsJSONSchema(body)),
                 [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
+                ...getChatMcpRequestAttributes(body),
               },
             },
           );
@@ -295,15 +310,16 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           const wrappedPromise = observeAPIPromise(execPromise, (result) => {
             if (!span.isRecording()) return result;
             if (isChatCompletionResponse(result) && !hasResponseError(result)) {
+              const completion = result;
               const responseAttributes = {
                 [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                 [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
                 [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify(
-                  result.choices.map((c) => c.finish_reason).filter(Boolean),
+                  result.choices.map((c) => c?.finish_reason).filter(Boolean),
                 ),
-                ...getChatCompletionLLMOutputMessagesAttributes(result),
+                ...readAttributes(() => getChatCompletionLLMOutputMessagesAttributes(completion)),
                 ...getUsageAttributes(result),
                 [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
               };
@@ -340,6 +356,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<CompletionsCreateType>
         ) {
           const body = args[0];
+          if (!body) return original.apply(this, args);
           // Suffix is input text, not an unmasked tuning parameter.
           const { prompt: _prompt, suffix: _suffix, ...invocationParameters } = body;
           const span = instrumentation.fiTracer.startSpan(
@@ -392,7 +409,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                 [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                 [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
                 [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify(
-                  result.choices.map((c) => c.finish_reason).filter(Boolean),
+                  result.choices.map((c) => c?.finish_reason).filter(Boolean),
                 ),
                 ...getCompletionOutputValueAndMimeType(result),
                 ...getUsageAttributes(result),
@@ -405,12 +422,12 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                 span.setAttributes({
                   ...getStreamMetadataAttributes(chunks),
                   [SemanticConventions.OUTPUT_VALUE]: chunks
-                    .map((chunk) => chunk.choices.find((choice) => choice.index === 0)?.text ?? "")
+                    .map((chunk) => chunk?.choices?.find((choice) => choice?.index === 0)?.text ?? "")
                     .join(""),
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
                   [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(chunks) ?? "",
                 });
-                span.setStatus({ code: SpanStatusCode.OK });
+                setStreamStatus(span, chunks);
               }, args[1]?.signal);
             } else {
               endNonStreamResponseSpan(span, result);
@@ -435,6 +452,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
           ...args: Parameters<EmbeddingsCreateType>
         ) {
           const body = args[0];
+          if (!body) return original.apply(this, args);
           const { input } = body;
           const isStringInput = typeof input === "string";
           const span = instrumentation.fiTracer.startSpan(`OpenAI Embeddings`, {
@@ -493,7 +511,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: result.usage.total_tokens,
                 }),
                 // Do not record the output data as it can be large
-                ...getEmbeddingEmbeddingsAttributes(result),
+                ...readAttributes(() => getEmbeddingEmbeddingsAttributes(result)),
                 [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
               });
             }
@@ -524,13 +542,14 @@ export class OpenAIInstrumentation extends InstrumentationBase{
             const body = args[0] as ResponseCreateParamsBase & {
               prompt?: { id: string; version?: string; variables?: Record<string, unknown> };
             };
+            if (!body) return original.apply(this, args);
             // Telemetry-only copy: MCP credentials must never reach any exported
             // duplicate, but the original SDK request must remain untouched.
-            const telemetryBody = {
+            const telemetryBody = withoutMcpCredentials({
               ...body,
-              ...(body.tools && { tools: sanitizeToolDefinitions(body.tools) }),
+              ...(body.tools && { tools: recordedTools(body.tools) }),
               ...(body.input && { input: sanitizeResponsesInput(body.input) }),
-            };
+            });
             const { input: _messages, instructions: _instructions, prompt, ...parameters } = telemetryBody;
             const invocationParameters = {
               ...parameters,
@@ -551,8 +570,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.PROMPT_TEMPLATE_VARIABLES]: safelyJSONStringify(prompt?.variables) ?? undefined,
                   [SemanticConventions.LLM_PROVIDER]: providerForResource(this),
                   [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-                  ...getResponsesInputMessagesAttributes(body),
-                  ...getLLMToolsJSONSchema(body),
+                  ...readAttributes(() => getResponsesInputMessagesAttributes(body)),
+                  ...readAttributes(() => getLLMToolsJSONSchema(body)),
                   [SemanticConventions.RAW_INPUT]: safelyJSONStringify(telemetryBody) ?? "",
                 },
               },
@@ -597,8 +616,8 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                   [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
                   [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-                  ...getResponsesOutputMessagesAttributes(result),
-                  ...getResponsesUsageAttributes(result),
+                  ...readAttributes(() => getResponsesOutputMessagesAttributes(result)),
+                  ...readAttributes(() => getResponsesUsageAttributes(result)),
                   [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(output) ?? "",
                 });
                 if (["failed", "incomplete", "cancelled"].includes(result.status ?? "") || result.error) {
@@ -708,17 +727,25 @@ function observeStream<T>(
   retainChunk: (chunk: T) => boolean = () => true,
 ): Stream<T> {
   // Modern SDK helpers (notably tee) call the iterator factory directly.
-  // OpenAI 4.0 instead implements only Symbol.asyncIterator.
+  // OpenAI 4.0 instead implements only Symbol.asyncIterator. Newer Chat resources
+  // also install Symbol.asyncIterator on the instance: some releases read the
+  // factory from there, later ones decode the response without calling it.
   const sdkStream = stream as unknown as { iterator?: () => AsyncIterator<T> };
-  const hasIteratorFactory = typeof sdkStream.iterator === "function";
-  const originalIterator = hasIteratorFactory
-    ? sdkStream.iterator!.bind(stream)
-    : stream[Symbol.asyncIterator].bind(stream);
+  const originalFactory = typeof sdkStream.iterator === "function"
+    ? sdkStream.iterator.bind(stream)
+    : undefined;
+  const originalPublicIterator =
+    !originalFactory || Object.prototype.hasOwnProperty.call(stream, Symbol.asyncIterator)
+      ? stream[Symbol.asyncIterator].bind(stream)
+      : undefined;
+  // Once the factory runs it records the chunks; the public iterator above it
+  // then only observes, so no chunk is recorded twice.
+  let factoryOpened = false;
   const signals = [stream.controller?.signal, requestSignal].filter(
     (signal): signal is AbortSignal => signal != null,
   );
   let ended = false;
-  let awaitingNext = false;
+  let awaitingNext = 0;
   let firstTokenRecorded = false;
   const finish = () => {
     if (ended) return;
@@ -726,35 +753,39 @@ function observeStream<T>(
     for (const signal of signals) signal.removeEventListener("abort", onAbort);
     span.end();
   };
-  const onAbort = () => {
+  // The SDK swallows AbortError and does not forward the request's reason to
+  // its own controller. Inspect the original signal before treating EOF as OK.
+  const findDeadline = () => signals.find(signal => signal.aborted && signal.reason?.name === "TimeoutError");
+  const finishAborted = () => {
     if (ended) return;
-    // The SDK swallows AbortError and does not forward the request's reason to
-    // its own controller. Inspect the original signal before treating EOF as OK.
-    const deadline = signals.find(signal => signal.aborted && signal.reason?.name === "TimeoutError");
+    const deadline = findDeadline();
     if (deadline) {
       span.recordException(deadline.reason);
       span.setStatus({ code: SpanStatusCode.ERROR, message: deadline.reason.message });
     }
-    // An SDK parser/transport error can abort its controller in finally before
-    // next() rejects. Let that rejection reach our catch before ending the span.
-    if (!deadline && awaitingNext) return;
     // Other aborts include the SDK's automatic cancellation on a consumer's
     // early return. End them as UNSET, not successful generations or failures.
     finish();
   };
+  const onAbort = () => {
+    // An SDK parser/transport error can abort its controller in finally before
+    // next() rejects. Let that rejection reach our catch before ending the span.
+    if (awaitingNext > 0 && !findDeadline()) return;
+    finishAborted();
+  };
   for (const signal of signals) signal.addEventListener("abort", onAbort, { once: true });
   if (signals.some(signal => signal.aborted)) onAbort();
-  const observedIterator = async function* () {
+  const observe = async function* (open: () => AsyncIterator<T>, records: () => boolean) {
     const chunks: T[] = [];
     try {
       const source = {
         [Symbol.asyncIterator]: () => {
-          const iterator = originalIterator();
+          const iterator = open();
           return {
             next: async () => {
-              awaitingNext = true;
+              awaitingNext++;
               try { return await iterator.next(); }
-              finally { awaitingNext = false; }
+              finally { awaitingNext--; }
             },
             return: iterator.return?.bind(iterator),
             throw: iterator.throw?.bind(iterator),
@@ -762,7 +793,7 @@ function observeStream<T>(
         },
       };
       for await (const chunk of source) {
-        if (!ended && !firstTokenRecorded) {
+        if (!ended && !firstTokenRecorded && records()) {
           // Timestamp before classification/aggregation and before yielding to the
           // consumer. Responses retention keeps only terminal events, so timing
           // must run before retainChunk. The request clock includes provider wait.
@@ -777,11 +808,20 @@ function observeStream<T>(
             }
           } catch { /* Timing observation must not change SDK delivery. */ }
         }
-        if (!ended && retainChunk(chunk)) chunks.push(chunk);
+        try {
+          if (!ended && records() && retainChunk(chunk)) chunks.push(chunk);
+        } catch { /* Retention must not change SDK delivery. */ }
         yield chunk;
       }
-      if (signals.some(signal => signal.aborted)) onAbort();
-      if (!ended) await onComplete(chunks);
+      // This iterator has settled. A public iterator above it can still be waiting
+      // for it, so do not apply the pending-read rule for abort events here.
+      if (signals.some(signal => signal.aborted)) finishAborted();
+      if (!ended) {
+        // The consumer already has every chunk. A chunk we cannot read must not
+        // turn a complete answer into an error.
+        try { await onComplete(chunks); }
+        catch (error) { diag.warn(`@traceai/openai: could not record the streamed response: ${error}`); }
+      }
     } catch (error) {
       if (!ended) {
         const exception = error instanceof Error ? error : new Error(String(error));
@@ -793,8 +833,15 @@ function observeStream<T>(
       finish();
     }
   };
-  if (hasIteratorFactory) sdkStream.iterator = observedIterator;
-  else stream[Symbol.asyncIterator] = observedIterator;
+  if (originalFactory) {
+    sdkStream.iterator = () => {
+      factoryOpened = true;
+      return observe(originalFactory, () => true);
+    };
+  }
+  if (originalPublicIterator) {
+    stream[Symbol.asyncIterator] = () => observe(originalPublicIterator, () => !factoryOpened);
+  }
   return stream;
 }
 
@@ -837,14 +884,30 @@ function hasResponseError(response: unknown): response is { error: Record<string
 /** Preserve unexpected parsed bodies without inventing output or consuming them. */
 function endNonStreamResponseSpan(span: Span, response: unknown): void {
   if (hasResponseError(response)) {
-    const error = new Error(typeof response.error.message === "string"
-      ? response.error.message : "Provider returned an error");
-    // Use the same exception.type event attribute as SDK exceptions.
-    if (typeof response.error.type === "string") error.name = response.error.type;
-    endSpanWithError(span, error);
+    endSpanWithError(span, toProviderError(response));
   } else {
     span.end();
   }
+}
+
+function toProviderError(response: { error: Record<string, unknown> }): Error {
+  const error = new Error(typeof response.error.message === "string"
+    ? response.error.message : "Provider returned an error");
+  // Use the same exception.type event attribute as SDK exceptions.
+  if (typeof response.error.type === "string") error.name = response.error.type;
+  return error;
+}
+
+/** Early SDK releases deliver a provider's error event as an ordinary chunk. */
+function setStreamStatus(span: Span, chunks: unknown[]): void {
+  const failed = chunks.find(hasResponseError);
+  if (!failed) {
+    span.setStatus({ code: SpanStatusCode.OK });
+    return;
+  }
+  const error = toProviderError(failed);
+  span.recordException(error);
+  span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
 }
 
 function isResponseCreateResponse(
@@ -911,8 +974,10 @@ function sanitizeMcpServerURL(serverURL: string): string {
 
 /** Remove MCP credentials from telemetry without mutating transport objects. */
 function sanitizeToolDefinitions(tools: { type: string }[]): { type: string }[] {
+  // Anything else than a list cannot be checked for credentials, so it is not recorded.
+  if (!Array.isArray(tools)) return [];
   return tools.map((tool) => {
-    if (tool.type !== "mcp") return tool;
+    if (tool?.type !== "mcp") return tool;
     // MCP arrived after the SDK build floor. All headers are omitted because
     // custom header names can carry credentials too.
     const { authorization: _authorization, headers: _headers, ...definition } =
@@ -926,19 +991,57 @@ function sanitizeToolDefinitions(tools: { type: string }[]): { type: string }[] 
   });
 }
 
-/** SDK 4 predates tool search; sanitize its loaded definitions when present. */
+const innerTools = (tool: unknown): { type: string }[] | undefined => {
+  const inner = (tool as { tools?: { type: string }[] } | null | undefined)?.tools;
+  return Array.isArray(inner) ? inner : undefined;
+};
+
+/** Tool definitions for a span, also those inside a namespace tool. */
+function recordedTools(tools: { type: string }[]): { type: string }[] {
+  return sanitizeToolDefinitions(tools).map((tool) => {
+    const inner = innerTools(tool);
+    return inner ? { ...tool, tools: recordedTools(inner) } : tool;
+  });
+}
+
+/** Some servers with the chat API take MCP tools or `mcp_servers` too. Their request is recorded without the credentials. */
+function getChatMcpRequestAttributes(body: ChatCompletionCreateParamsBase): Attributes {
+  const tools: { type: string }[] | undefined = Array.isArray(body.tools) ? body.tools : undefined;
+  const hasMcpTools = tools?.some((tool) => tool?.type === "mcp" || innerTools(tool));
+  const recorded = withoutMcpCredentials(
+    tools && hasMcpTools ? ({ ...body, tools: recordedTools(tools) } as ChatCompletionCreateParamsBase) : body,
+  );
+  if (recorded === body) return {};
+  const { messages: _messages, prediction: _prediction, ...invocationParameters } = recorded;
+  return {
+    [SemanticConventions.INPUT_VALUE]: JSON.stringify(recorded),
+    [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
+    [SemanticConventions.RAW_INPUT]: safelyJSONStringify(recorded) ?? "",
+  };
+}
+
+/** The tools that a `configuration_update` item adds, or puts in place of the others. */
+function recordedToolUpdate(update: { add?: unknown; replace?: unknown }): object {
+  const entries = (list: unknown[]) => list.map((entry) => {
+    const definition = (entry as { definition?: { type: string } } | null | undefined)?.definition;
+    return definition ? { ...(entry as object), definition: recordedTools([definition])[0] } : entry;
+  });
+  return {
+    ...update,
+    ...(Array.isArray(update.add) && { add: entries(update.add) }),
+    ...(Array.isArray(update.replace) && { replace: entries(update.replace) }),
+  };
+}
+
+/** SDK 4 predates tools in the items of the input; read their definitions in every item that has them. */
 function sanitizeResponsesInput(
   input: ResponseCreateParamsBase["input"],
 ): ResponseCreateParamsBase["input"] {
   if (!Array.isArray(input)) return input;
   return input.map((item) => {
-    if (item && typeof item === "object") {
-      const loaded = item as { type: string; tools?: { type: string }[] };
-      if (loaded.type === "tool_search_output" && Array.isArray(loaded.tools)) {
-        return { ...item, tools: sanitizeToolDefinitions(loaded.tools) } as unknown as typeof item;
-      }
-    }
-    return item;
+    const tools = (item as { tools?: unknown } | null | undefined)?.tools;
+    if (!tools || typeof tools !== "object") return item;
+    return { ...item, tools: Array.isArray(tools) ? recordedTools(tools) : recordedToolUpdate(tools) } as unknown as typeof item;
   });
 }
 
@@ -952,7 +1055,8 @@ function getLLMToolsJSONSchema(
     return {};
   }
   return {
-    [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(sanitizeToolDefinitions(body.tools)) ?? "[]",
+    [SemanticConventions.LLM_TOOLS]:
+      safelyJSONStringify(withoutMcpCredentials({ tools: recordedTools(body.tools) }).tools) ?? "[]",
   };
 }
 
@@ -1081,13 +1185,15 @@ function getStreamMetadataAttributes(chunks: (ChatCompletionChunk | Completion)[
   const attributes: Attributes = {};
   const finishReasons = new Map<number, string>();
   for (const chunk of chunks) {
+    // Compatible servers also send events without choices, such as keep-alives.
+    if (!chunk) continue;
     if (chunk.model) {
       attributes[SemanticConventions.GEN_AI_RESPONSE_MODEL] = chunk.model;
     }
     if (chunk.id) attributes[SemanticConventions.GEN_AI_RESPONSE_ID] = chunk.id;
     if (chunk.usage) Object.assign(attributes, getUsageAttributes(chunk));
-    for (const choice of chunk.choices) {
-      if (choice.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
+    for (const choice of chunk.choices ?? []) {
+      if (choice?.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
     }
   }
   if (finishReasons.size) {
@@ -1234,14 +1340,14 @@ async function consumeChatCompletionStreamChunks(
   const allChunks: ChatCompletionChunk[] = [];
   for await (const chunk of stream) {
     allChunks.push(chunk);
-    const choice = chunk.choices.find((choice) => choice.index === 0);
-    if (!choice) continue;
-    streamResponse += choice.delta.content ?? "";
-    for (const tool of choice.delta.tool_calls ?? []) {
+    const delta = chunk?.choices?.find((choice) => choice?.index === 0)?.delta;
+    if (!delta) continue;
+    streamResponse += delta.content ?? "";
+    for (const tool of delta.tool_calls ?? []) {
       accumulateToolCall(tools, tool);
     }
-    functionName += choice.delta.function_call?.name ?? "";
-    functionArguments += choice.delta.function_call?.arguments ?? "";
+    functionName += delta.function_call?.name ?? "";
+    functionArguments += delta.function_call?.arguments ?? "";
   }
   const outputMessage: Record<string, unknown> = {
     role: "assistant",
@@ -1265,5 +1371,5 @@ async function consumeChatCompletionStreamChunks(
   // Chunks stay buffered until this one export; the shared boundary joins by choice index.
   rememberProviderResponse(span.spanContext(), { "raw.output": responseAttributes[SemanticConventions.RAW_OUTPUT] }, "openai.chat");
   span.setAttributes(responseAttributes);
-  span.setStatus({ code: SpanStatusCode.OK });
+  setStreamStatus(span, allChunks);
 }

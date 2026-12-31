@@ -1,6 +1,5 @@
-"""pgvector enrichment over the maintained OpenTelemetry PostgreSQL drivers."""
+"""Spans for the pgvector commands that a program sends with psycopg or psycopg2."""
 
-import importlib
 import logging
 from collections.abc import Collection
 from typing import Any
@@ -10,8 +9,8 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import unwrap
 from wrapt import wrap_function_wrapper
 
-from traceai_pgvector._privacy import DriverTracerProvider
-from traceai_pgvector._wrappers import enrich_cursor_factory
+from traceai_pgvector._context import settings_tracer
+from traceai_pgvector._tracing import CursorTracing
 from traceai_pgvector.package import _instruments
 from traceai_pgvector.version import __version__
 
@@ -20,102 +19,54 @@ logger.addHandler(logging.NullHandler())
 
 
 class PgVectorInstrumentor(BaseInstrumentor):
-    """Instrument new psycopg2 and psycopg3 sync/async connections.
+    """One span for each command with a pgvector operator.
 
-    Install before opening connections. Do not enable a separate OTel psycopg
-    instrumentor: this entry point owns that instrumentation and adds metadata
-    to its single database span. SQL, parameters and error details are omitted.
+    psycopg connections may be open already. psycopg2 cursors are C types, so
+    there only connections opened after ``instrument()`` are traced. The
+    OpenTelemetry instrumentors of both drivers can be enabled as well.
     """
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
 
     def _instrument(self, **kwargs: Any) -> None:
-        drivers = []
-        for module_name, class_name in (
-            ("psycopg2", "Psycopg2Instrumentor"),
-            ("psycopg", "PsycopgInstrumentor"),
-        ):
-            try:
-                module = importlib.import_module(module_name)
-            except ImportError:
-                continue
-            implementation = importlib.import_module(
-                "opentelemetry.instrumentation." + module_name
-            )
-            driver = getattr(implementation, class_name)()
-            if driver.is_instrumented_by_opentelemetry:
-                raise RuntimeError(
-                    f"{class_name} is already enabled; disable it before enabling "
-                    "PgVectorInstrumentor to avoid duplicate database spans."
-                )
-            targets = [(module, "connect", False)]
-            if module_name == "psycopg":
-                targets.extend(
-                    [
-                        (module.Connection, "connect", False),
-                        (module.AsyncConnection, "connect", True),
-                    ]
-                )
-            drivers.append((driver, targets))
-        if not drivers:
-            raise RuntimeError("Install psycopg2-binary or psycopg[binary] first.")
-
-        self._provider = DriverTracerProvider(
-            kwargs.get("tracer_provider") or trace.get_tracer_provider()
+        provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
+        tracer = trace.get_tracer(__name__, __version__, provider)
+        self._tracing = tracing = CursorTracing(
+            settings_tracer(tracer, kwargs.get("config"), provider)
         )
-        self._drivers = []
-        self._connections = []
+        targets = []
         try:
-            for driver, targets in drivers:
-                driver.instrument(
-                    tracer_provider=self._provider,
-                    capture_parameters=False,
-                    enable_commenter=False,
-                )
-                if not driver.is_instrumented_by_opentelemetry:
-                    raise RuntimeError(f"Could not enable {type(driver).__name__}")
-                self._drivers.append(driver)
-                for target, name, asynchronous in targets:
-                    wrapper = self._connection_wrapper(asynchronous)
-                    wrap_function_wrapper(target, name, wrapper)
-                    self._connections.append((target, name))
+            import psycopg
+
+            targets += [
+                (psycopg.Cursor, "execute", tracing.execute),
+                (psycopg.Cursor, "executemany", tracing.executemany),
+                (psycopg.AsyncCursor, "execute", tracing.execute_async),
+                (psycopg.AsyncCursor, "executemany", tracing.executemany_async),
+            ]
+        except ImportError:
+            logger.debug("psycopg is not available")
+        try:
+            import psycopg2
+
+            targets.append((psycopg2, "connect", tracing.connect_psycopg2))
+        except ImportError:
+            logger.debug("psycopg2 is not available")
+        self._patched = []
+        try:
+            for target, name, wrapper in targets:
+                wrap_function_wrapper(target, name, wrapper)
+                self._patched.append((target, name))
         except Exception:
             self._uninstrument()
             raise
 
-    def _connection_wrapper(self, asynchronous):
-        # Capture this installation's provider. Re-enabling must not reactivate
-        # old cursors or change the provider they export to.
-        provider = self._provider
-
-        def enrich(connection):
-            connection.cursor_factory = enrich_cursor_factory(
-                connection.cursor_factory,
-                provider.is_enabled,
-                asynchronous=asynchronous,
-            )
-            return connection
-
-        if asynchronous:
-
-            async def connect(wrapped, instance, args, kwargs):
-                return enrich(await wrapped(*args, **kwargs))
-        else:
-
-            def connect(wrapped, instance, args, kwargs):
-                return enrich(wrapped(*args, **kwargs))
-
-        return connect
-
     def _uninstrument(self, **kwargs: Any) -> None:
-        self._provider.disable()
-        for target, name in reversed(self._connections):
+        self._tracing.enabled = False  # for the psycopg2 cursors that exist
+        for target, name in reversed(self._patched):
             unwrap(target, name)
-        self._connections.clear()
-        for driver in reversed(self._drivers):
-            driver.uninstrument()
-        self._drivers.clear()
+        self._patched.clear()
 
 
 __all__ = ["PgVectorInstrumentor", "__version__"]

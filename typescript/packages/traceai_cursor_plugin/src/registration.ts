@@ -12,6 +12,7 @@ import {
 import {
   contentHash,
   safeParents,
+  sharedWritable,
   withFileLock,
   writeProtectedUnderLock,
   readProtected,
@@ -154,7 +155,7 @@ export async function editHostFile(
   await withFileLock(path, async (assertHeld) => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await readProtected(path, false);
-      if (before !== undefined && (await fs.lstat(path)).mode & 0o022)
+      if (before !== undefined && sharedWritable(await fs.lstat(path)))
         throw new Error("UNSAFE_HOOK_FILE_MODE");
       const next = edit(before);
       if (next === before) return;

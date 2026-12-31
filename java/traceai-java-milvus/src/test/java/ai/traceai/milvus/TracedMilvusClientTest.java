@@ -53,28 +53,35 @@ class TracedMilvusClientTest {
         provider.close();
     }
 
-    @Test
-    void preservesSdkExceptionIdentity() {
-        var client = mock(MilvusClientV2.class);
-        var request = SearchReq.builder().collectionName("books").topK(2).build();
+    @ParameterizedTest
+    @ValueSource(strings = {"search", "query", "get", "insert", "upsert", "delete"})
+    void syncExceptionsNameTheOperationAndKeepTheSdkErrorAsCause(String operation) {
         var failure = failure();
-        when(client.search(request)).thenThrow(failure);
+        var client = mock(MilvusClientV2.class, invocation -> { throw failure; });
         var traced = new TracedMilvusClient(client, tracer);
-        assertThatThrownBy(() -> traced.search(request)).isSameAs(failure);
+        Throwable thrown = catchThrowable(() -> syncCall(operation, traced));
+        assertThat(thrown).isExactlyInstanceOf(RuntimeException.class).hasMessage("Milvus " + operation + " failed");
+        assertThat(thrown.getCause()).isSameAs(failure);
+        assertError(MilvusClientException.class);
+    }
+
+    @Test
+    void hybridSearchKeepsTheSdkException() {
+        var failure = failure();
+        var client = mock(MilvusClientV2.class, invocation -> { throw failure; });
+        assertThatThrownBy(() -> syncCall("hybridSearch", new TracedMilvusClient(client, tracer))).isSameAs(failure);
         assertError(MilvusClientException.class);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"search", "hybridSearch", "query", "get", "insert", "upsert", "delete"})
-    void syncExceptionsAndErrorsAreNotReplaced(String operation) {
-        for (Throwable failure : List.of(failure(), new AssertionError("synthetic error"))) {
-            exporter.reset();
-            var client = mock(MilvusClientV2.class, invocation -> { throw failure; });
-            var traced = new TracedMilvusClient(client, tracer);
-            assertThatThrownBy(() -> syncCall(operation, traced)).isSameAs(failure);
-            assertError(failure.getClass());
-            assertThat(Span.current().getSpanContext().isValid()).isFalse();
-        }
+    void syncErrorsAreNotReplaced(String operation) {
+        var failure = new AssertionError("synthetic error");
+        var client = mock(MilvusClientV2.class, invocation -> { throw failure; });
+        var traced = new TracedMilvusClient(client, tracer);
+        assertThatThrownBy(() -> syncCall(operation, traced)).isSameAs(failure);
+        assertError(AssertionError.class);
+        assertThat(Span.current().getSpanContext().isValid()).isFalse();
     }
 
     @ParameterizedTest

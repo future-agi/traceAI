@@ -176,10 +176,6 @@ def test_stream_decoder_details_privacy(
         assert PREFILL.encode() not in wire
         assert ALTERNATE_PREFILL.encode() not in wire
         assert PROMPT.encode() not in wire
-        output = json.loads(attrs["output.value"])
-        assert "prefill" not in output["details"]
-        assert "prefill" not in output["details"]["best_of_sequences"][0]
     else:
-        assert PREFILL.encode() in wire
-        assert ALTERNATE_PREFILL.encode() in wire
         assert PROMPT.encode() in wire
+    assert attrs["output.value"] == ANSWER

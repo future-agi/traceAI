@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   BoundedSpanProcessor,
   collectionEnabled,
+  compatiblePlugin,
   controlPaths,
   deliveryStatePath,
   ensurePrivateDirectory,
@@ -79,7 +80,7 @@ async function detect(): Promise<{
   try {
     const result = await exec("copilot", ["--no-auto-update", "--version"], {
       env: childEnvironment(process.env),
-      timeout: 3000,
+      timeout: 15000,
       maxBuffer: 4096,
     });
     const version = hostVersionFromOutput(result.stdout);
@@ -101,9 +102,11 @@ async function inspection(c: AdapterContext): Promise<AdapterInspection> {
   const host = await detect();
   return {
     registered:
-      saved?.version === VERSION &&
+      compatiblePlugin(saved?.version, VERSION) &&
       saved?.mechanism === "native-pipe" &&
       host.supported,
+    // This package is the launcher: every run already uses the version that is installed here.
+    pluginVersion: saved && VERSION,
     hostVersion: host.version,
     trust: "unknown",
     detail: host.supported ? undefined : host.reason,
@@ -301,7 +304,10 @@ export async function runCopilot(
 }
 async function removeRegistration(path: string): Promise<AdapterInspection> {
   const old = await readJson<{ version: string; mechanism: string }>(path);
-  if (old?.version === VERSION && old?.mechanism === "native-pipe")
+  if (
+    compatiblePlugin(old?.version, VERSION) &&
+    old?.mechanism === "native-pipe"
+  )
     await rm(path);
   return {
     registered: false,

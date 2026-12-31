@@ -91,6 +91,7 @@ def create_omega_exporter(settings: Any, kwargs: Mapping[str, Any]) -> Any:
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
     from fi_instrumentation.otel import (
+        _check_export_timeout,
         _pin_http_headers,
         _refuse_redirects,
         _requests_session_of,
@@ -103,7 +104,7 @@ def create_omega_exporter(settings: Any, kwargs: Mapping[str, Any]) -> Any:
     exporter = OTLPSpanExporter(
         endpoint=endpoint,
         headers=headers,
-        timeout=kwargs.get("timeout"),
+        timeout=_check_export_timeout(kwargs.get("timeout")),
         session=session,
     )
     _pin_http_headers(exporter, headers)

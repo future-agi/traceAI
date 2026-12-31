@@ -1,6 +1,7 @@
 """Exercise the real Groq SDK against synthetic SSE, never a model endpoint."""
 
 import asyncio
+import gc
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -238,6 +239,57 @@ async def test_async_explicit_close_finishes_once(tracing, method, consume):
     assert body.closes == 1
     span = single_span(memory)
     assert span.attributes["output.value"] == (OUTPUT if consume else "")
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("consume", [False, True])
+def test_dropped_stream_ends_its_span(tracing, raw, consume):
+    memory, _ = tracing
+
+    def leave_early(client):
+        if raw:
+            stream = client.chat.completions.with_raw_response.create(**PARAMS).parse()
+        else:
+            stream = client.chat.completions.create(**PARAMS)
+        gc.collect()
+        assert not memory.get_finished_spans()
+        for _ in stream if consume else ():
+            return
+
+    with sync_client(SyncBody()) as client:
+        leave_early(client)
+        gc.collect()
+        span = single_span(memory)
+    assert span.attributes["groq.stream.incomplete"] is True
+    assert span.attributes["output.value"] == (OUTPUT if consume else "")
+
+
+@pytest.mark.asyncio
+async def test_dropped_async_stream_ends_its_span(tracing):
+    memory, _ = tracing
+
+    async def leave_early(client):
+        async for _ in await client.chat.completions.create(**PARAMS):
+            return
+
+    async with async_client(AsyncBody()) as client:
+        await leave_early(client)
+        gc.collect()
+        span = single_span(memory)
+    assert span.attributes["groq.stream.incomplete"] is True
+    assert span.attributes["output.value"] == OUTPUT
+
+
+@pytest.mark.parametrize("leave", ["close", "end"])
+def test_only_a_stream_left_early_is_incomplete(tracing, leave):
+    memory, _ = tracing
+    with sync_client(SyncBody()) as client:
+        stream = client.chat.completions.create(**PARAMS)
+        if leave == "end":
+            list(stream)
+        stream.close()
+    marked = "groq.stream.incomplete" in single_span(memory).attributes
+    assert marked is (leave == "close")
 
 
 def test_sync_exhaustion_and_parent_context(tracing):

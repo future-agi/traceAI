@@ -1,5 +1,6 @@
 """Real SDK + MockTransport contracts. No API keys or network are used."""
 
+import gc
 import json
 from importlib.util import find_spec
 
@@ -303,6 +304,59 @@ async def test_async_stream_context_and_close(tracing, kind, consume):
     attrs, _ = attributes(tracing)
     if consume:
         assert attrs["gen_ai.output.messages.0.message.content"] == "private-"
+
+
+def assert_incomplete(exporter, content):
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["cerebras.stream.incomplete"] is True
+    assert span.attributes["gen_ai.output.messages.0.message.content"] == content
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("consume", [False, True])
+def test_dropped_stream_ends_its_span(tracing, kind, consume):
+    def leave_early(client):
+        stream = resource(client, kind).create(**params(kind, True))
+        for _ in stream if consume else ():
+            return
+
+    with Cerebras(
+        api_key="offline-fixture",
+        http_client=httpx.Client(transport=transport(kind, True)),
+    ) as client:
+        leave_early(client)
+        gc.collect()
+        assert_incomplete(tracing, "private-" if consume else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", KINDS)
+async def test_dropped_async_stream_ends_its_span(tracing, kind):
+    async def leave_early(client):
+        async for _ in await resource(client, kind).create(**params(kind, True)):
+            return
+
+    async with AsyncCerebras(
+        api_key="offline-fixture",
+        http_client=httpx.AsyncClient(transport=transport(kind, True)),
+    ) as client:
+        await leave_early(client)
+        gc.collect()
+        assert_incomplete(tracing, "private-")
+
+
+@pytest.mark.parametrize("leave", ["close", "end"])
+def test_only_a_stream_left_early_is_incomplete(tracing, leave):
+    with Cerebras(
+        api_key="offline-fixture",
+        http_client=httpx.Client(transport=transport("chat", True)),
+    ) as client:
+        stream = client.chat.completions.create(**params("chat", True))
+        if leave == "end":
+            list(stream)
+        stream.close()
+    (span,) = tracing.get_finished_spans()
+    assert ("cerebras.stream.incomplete" in span.attributes) is (leave == "close")
 
 
 @pytest.mark.parametrize(

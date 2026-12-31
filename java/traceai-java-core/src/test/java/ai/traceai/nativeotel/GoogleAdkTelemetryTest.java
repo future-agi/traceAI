@@ -48,11 +48,32 @@ class GoogleAdkTelemetryTest {
         assertEquals("http://localhost:4318/tracer/v1/traces", CONFIG.tracesEndpoint());
         assertFalse(CONFIG.toString().contains("test-key"));
         assertFalse(CONFIG.toString().contains("test-secret"));
-        for (String url : List.of("not-a-url", "https://user:password@localhost", "https://localhost?q=secret", "ftp://localhost")) {
+        for (String url : List.of("not-a-url", "ftp://localhost", "https://", "https://localhost:port", "http://api.futureagi.com:8080")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> new GoogleAdkTelemetry.Config(url, "key", "secret", "project"));
             assertFalse(error.toString().contains(url));
+            var environment = java.util.Map.of("FI_TRACES_URL", url, "FI_BASE_URL", "http://localhost", "FI_API_KEY", "key",
+                    "FI_SECRET_KEY", "secret", "FI_PROJECT_NAME", "project");
+            error = assertThrows(IllegalArgumentException.class, () -> GoogleAdkTelemetry.Config.fromEnv(environment::get));
+            assertTrue(error.getMessage().startsWith("FI_TRACES_URL: "), error.getMessage());
+            assertFalse(error.toString().contains(url));
         }
+        // The address follows the rule of the rest of traceAI Java.
+        for (String[] address : new String[][] {
+                {"http://otel_collector:4318/base", "http://otel_collector:4318/base/tracer/v1/traces"},
+                {"https://john.doe:password@collector.example", "https://collector.example/tracer/v1/traces"},
+                {"http://api.futureagi.com", "https://api.futureagi.com/tracer/v1/traces"}}) {
+            assertEquals(address[1], new GoogleAdkTelemetry.Config(address[0], "key", "secret", "project").tracesEndpoint());
+        }
+        for (String variable : List.of("FI_BASE_URL", "FI_TRACES_URL")) {
+            var off = java.util.Map.of(variable, "http://collector:4318", "FI_ALLOW_INSECURE_HTTP", "0", "FI_API_KEY", "key",
+                    "FI_SECRET_KEY", "secret", "FI_PROJECT_NAME", "project");
+            var error = assertThrows(IllegalArgumentException.class, () -> GoogleAdkTelemetry.Config.fromEnv(off::get));
+            assertTrue(error.getMessage().contains("FI_ALLOW_INSECURE_HTTP"), error.getMessage());
+        }
+        assertEquals("http://localhost/otel/tracer/v1/traces?tenant=a", GoogleAdkTelemetry.Config.fromEnv(java.util.Map.of(
+                "FI_TRACES_URL", "http://localhost/otel/v1/traces?tenant=a", "FI_API_KEY", "key", "FI_SECRET_KEY", "secret",
+                "FI_PROJECT_NAME", "project")::get).tracesEndpoint());
         assertThrows(IllegalArgumentException.class,
                 () -> new GoogleAdkTelemetry.Config("http://localhost", "key", "secret", " "));
     }
@@ -109,6 +130,40 @@ class GoogleAdkTelemetryTest {
             assertEquals(0, projected.getTotalRecordedEvents());
         }
         assertEquals(1, destination.shutdowns);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void aRefusedKeyIsReplacedInErrorTextAndAKnownKeyInAllContent(boolean captureContent) {
+        String known = "adkcontentkey0123456789", formed = "sk-proj-Synthetic0123456789Synthetic0123456789";
+        ai.traceai.privacy.KnownSecrets.process().register(known);
+        Capture capture = new Capture();
+        OpenTelemetrySdk sdk = GoogleAdkTelemetry.build(CONFIG, capture, captureContent);
+        Span span = sdk.getTracer("gcp.vertex.agent").spanBuilder("call_llm").startSpan();
+        span.setAttribute("gcp.vertex.agent.llm_request", "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"my key is " + known + " keep it\"}]}]}");
+        span.setAttribute("gcp.vertex.agent.llm_response", "{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"noted " + known + "\"}]}}");
+        span.setAttribute("error.message", "401: " + formed);
+        span.setStatus(StatusCode.ERROR, "401: Incorrect API key provided: " + formed + " or " + known);
+        span.recordException(new IllegalStateException("401: " + formed, new RuntimeException("cause " + known)));
+        span.addEvent("plain", io.opentelemetry.api.common.Attributes.of(AttributeKey.stringKey("note"), "ordinary text"));
+        span.end();
+        GoogleAdkTelemetry.shutdown(sdk);
+
+        SpanData data = capture.spans.get(0);
+        String all = data.getAttributes() + " " + data.getStatus() + " " + data.getEvents();
+        assertFalse(all.contains(known), all);
+        assertFalse(all.contains(formed), all);
+        assertEquals(captureContent ? 2 : 0, data.getEvents().size());
+        if (captureContent) {
+            assertEquals("401: Incorrect API key provided: <redacted> or <redacted>", data.getStatus().getDescription());
+            assertEquals("401: <redacted>", value(data, "error.message"));
+            assertTrue(value(data, "gen_ai.input.messages").contains("my key is <redacted> keep it"));
+            assertTrue(value(data, "gen_ai.output.messages").contains("noted <redacted>"));
+            var exception = data.getEvents().get(0).getAttributes();
+            assertEquals("401: <redacted>", exception.get(AttributeKey.stringKey("exception.message")));
+            assertEquals("java.lang.IllegalStateException", exception.get(AttributeKey.stringKey("exception.type")));
+            assertTrue(exception.get(AttributeKey.stringKey("exception.stacktrace")).contains("\tat "));
+            assertEquals("ordinary text", data.getEvents().get(1).getAttributes().get(AttributeKey.stringKey("note")));
+        }
     }
 
     @Test void mapsToolsRatherThanEmptyAdkLlmPlaceholdersAndPreservesExistingInput() {
@@ -185,6 +240,31 @@ class GoogleAdkTelemetryTest {
         assertEquals("user-1", value(capture.spans.get(1), "user.id"));
         assertEquals("native-session", value(capture.spans.get(2), "session.id"));
         assertNull(value(capture.spans.get(2), "user.id"));
+    }
+
+    @Test void registerSendsToTheCollectorAndDoesNotFollowARedirectToAnotherHost() throws Exception {
+        GlobalOpenTelemetry.resetForTest();
+        List<String> requests = new CopyOnWriteArrayList<>();
+        var collector = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        collector.createContext("/", exchange -> {
+            var headers = exchange.getRequestHeaders();
+            requests.add(exchange.getRequestURI() + " " + headers.getFirst("X-Api-Key") + " " + headers.getFirst("X-Secret-Key") + " " + headers.getFirst("fi-project-name"));
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("Location", "http://localhost:" + exchange.getLocalAddress().getPort() + "/elsewhere");
+            exchange.sendResponseHeaders(307, -1);
+            exchange.close();
+        });
+        collector.start();
+        try {
+            OpenTelemetrySdk sdk = GoogleAdkTelemetry.register(new GoogleAdkTelemetry.Config(
+                    "http://127.0.0.1:" + collector.getAddress().getPort() + "/base?tenant=a", "test-key", "test-secret", "Prüfung 1"));
+            sdk.getTracer("gcp.vertex.agent").spanBuilder("invocation").startSpan().end();
+            GoogleAdkTelemetry.shutdown(sdk);
+        } finally {
+            collector.stop(0);
+            GlobalOpenTelemetry.resetForTest();
+        }
+        assertEquals(List.of("/base/tracer/v1/traces?tenant=a test-key test-secret Pr%C3%BCfung%201"), requests);
     }
 
     @Test void lateRegistrationClosesRejectedExporterAndDoesNotReplaceTheGlobal() {

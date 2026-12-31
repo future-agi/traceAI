@@ -75,7 +75,9 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
             from agents import add_trace_processor
 
             add_trace_processor(processor)
+        self._processor = processor
 
     def _uninstrument(self, **kwargs: Any) -> None:
-        # TODO : OpenAI Agents does not support uninstrumentation currently
-        pass
+        # The SDK has no public call to remove one processor, so ours stays registered
+        # and records nothing.
+        self._processor.stop()

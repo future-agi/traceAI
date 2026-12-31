@@ -45,7 +45,8 @@ type privacyCatalog struct {
 		Replacement string
 		Other       string `json:"other_replacement"`
 		Magic       []struct {
-			Tests []struct {
+			MinChars int `json:"min_chars"`
+			Tests    []struct {
 				Offset    int
 				Hex, Mask string
 			}
@@ -112,7 +113,10 @@ type compiledPrivacy struct {
 	fold       *strings.Replacer
 	exclusions []nameExclusion
 	contextual []*regexp.Regexp
-	shapes     []*regexp.Regexp
+	// catalogShapes are the value shapes as the catalog writes them; shapeRuns uses them while textRule is off. shapes reads
+	// them as the shared reference does and belongs to the text rule.
+	catalogShapes []*regexp.Regexp
+	shapes        []*regexp.Regexp
 	// wordShapes are the value shapes as read at a --name's value start: anchored there, with no leading word boundary.
 	wordShapes []*regexp.Regexp
 	// shapeBounds says, per shape, whether it starts and whether it ends with \b. RE2's \b is ASCII only; the reference's word
@@ -171,6 +175,7 @@ func loadPrivacyCatalog() *compiledPrivacy {
 		if flags != "" {
 			flags = "(?" + flags + ")"
 		}
+		p.catalogShapes = append(p.catalogShapes, regexp.MustCompile(flags+shape.Regex))
 		pattern := shapePattern(shape.Regex, strings.ContainsRune(shape.Flags, 'i'))
 		p.shapes = append(p.shapes, regexp.MustCompile(flags+pattern))
 		p.shapeBounds = append(p.shapeBounds, [2]bool{strings.HasPrefix(shape.Regex, `\b`),
@@ -326,9 +331,12 @@ func (p *compiledPrivacy) excluded(s string) bool {
 // redactValueShapes replaces every catalog credential value shape (provider
 // keys, access key IDs, JWTs, authorization values, private-key PEM) in text,
 // whatever key the text sits under. The replacement marker matches no shape.
-func redactValueShapes(s string) string {
+func redactValueShapes(s string) string { return redactShapes(s, textRule.Load()) }
+
+// redactShapes is redactValueShapes with rule as in shapeRuns.
+func redactShapes(s string, rule bool) string {
 	for k := range privacyRules.shapes {
-		runs := shapeRuns(k, s)
+		runs := shapeRuns(k, s, rule)
 		if len(runs) == 0 {
 			continue
 		}
@@ -368,9 +376,17 @@ func pyBoundary(s string, x int) bool {
 // finds each candidate (its ASCII \b holds wherever Python's does, so no Python match is skipped); a candidate whose leading or
 // trailing \b does not hold as Python reads it is dropped and the search goes on from the next character. The catalog shapes
 // that end with \b have one length per start, so no shorter match at the same start needs to be tried.
-func shapeRuns(k int, s string) [][2]int {
-	shape, bounds := privacyRules.shapes[k], privacyRules.shapeBounds[k]
+//
+// Without rule (the text rule), the spans are those of the catalog's expression itself (RE2, ASCII \s and \b).
+func shapeRuns(k int, s string, rule bool) [][2]int {
 	var runs [][2]int
+	if !rule {
+		for _, loc := range privacyRules.catalogShapes[k].FindAllStringIndex(s, -1) {
+			runs = append(runs, [2]int{loc[0], loc[1]})
+		}
+		return runs
+	}
+	shape, bounds := privacyRules.shapes[k], privacyRules.shapeBounds[k]
 	for pos := 0; pos <= len(s); {
 		loc := shape.FindStringIndex(s[pos:])
 		if loc == nil {
@@ -414,19 +430,21 @@ func CredentialAttributeKey(name string) bool {
 	if len(pathParts(name)) > privacyRules.Limits.Depth {
 		return true
 	}
-	return credentialNameRule(name)
+	return credentialNameRule(name, textRule.Load())
 }
 
 // credentialName is CredentialAttributeKey inside an export: a name of more
 // than limits.max_depth components raises pathBudgetExceeded.
-func credentialName(name string) bool {
+// words is as in credentialNameRule.
+func credentialName(name string, words bool) bool {
 	pathBudget(name)
-	return credentialNameRule(name)
+	return credentialNameRule(name, words)
 }
 
-// credentialNameRule tests the catalog patterns and vocabulary words per path
-// component, then on the whole name; an excluded component is not tested.
-func credentialNameRule(name string) bool {
+// credentialNameRule tests the catalog patterns and, with words, the vocabulary
+// words per path component, then on the whole name; an excluded component is
+// not tested.
+func credentialNameRule(name string, words bool) bool {
 	p := privacyRules
 	excluded := false
 	var context []string
@@ -442,7 +460,7 @@ func credentialNameRule(name string) bool {
 		}
 		if local {
 			excluded = true
-		} else if p.pattern(folded) || vocabulary(part) {
+		} else if p.pattern(folded) || words && vocabulary(part) {
 			return true
 		}
 	}
@@ -450,15 +468,15 @@ func credentialNameRule(name string) bool {
 		return false
 	}
 	folded := p.normalize(name)
-	return !p.excluded(folded) && (p.pattern(folded) || vocabulary(name))
+	return !p.excluded(folded) && (p.pattern(folded) || words && vocabulary(name))
 }
 func queryCredentialKey(name string) bool {
 	return privacyRules.signed[privacyRules.normalize(name)] || CredentialAttributeKey(name)
 }
 
 // queryName is queryCredentialKey inside an export (see credentialName).
-func queryName(name string) bool {
-	return privacyRules.signed[privacyRules.normalize(name)] || credentialName(name)
+func queryName(name string, words bool) bool {
+	return privacyRules.signed[privacyRules.normalize(name)] || credentialName(name, words)
 }
 
 func base64Alphabet(s string) bool {
@@ -499,8 +517,9 @@ func magicMedia(value string) bool {
 	if len(decoded) > count {
 		decoded = decoded[:count]
 	}
-	for _, rule := range privacyRules.magic {
-		matched := true
+	for r, rule := range privacyRules.magic {
+		// The original value counts, CR/LF included. A cut value has its own rule, magicPrefix.
+		matched := len(value) >= privacyRules.Media.Magic[r].MinChars
 		for _, test := range rule {
 			if test.offset+len(test.expected) > len(decoded) {
 				matched = false
@@ -779,13 +798,27 @@ func ImageHint(name, value string) bool {
 // PrivacyValue sanitizes JSON-compatible typed values on a detached copy. The
 // same walk is used for parsed bodies and native OTel trees. Unknown values are
 // represented by their type without invoking String/MarshalJSON/user code.
-func PrivacyValue(value any, path string, siblings map[string]any, secrets []string) any {
+func PrivacyValue(value any, path string, siblings map[string]any, secrets []string) (out any) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyValue(value, path, siblings, secrets)
+}
+func privacyValue(value any, path string, siblings map[string]any, secrets []string) any {
 	return privacyWalk(value, path, secrets, newPrivacyBudget(), 0, mediaHint{}, indexHints(siblings, "", nil), true)
 }
-func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any {
-	budget := newPrivacyBudget()
-	budget.mask, budget.registered = mask, registered
-	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
+func PrivacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) (out any) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyValueWithMasker(value, path, siblings, mask, registered...)
+}
+func privacyValueWithMasker(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any {
+	return IndexKnownValues(registered).Value(value, path, siblings, mask, nil)
 }
 
 // MediaRisk describes an attribute object whose MIME/type context may be
@@ -814,12 +847,16 @@ func MediaRiskScope(key string) string { return hintParent(key) }
 // value under a catalog media-capable path is omitted. Truncated strings also
 // omit every 8+ base64 run and data: fragment without reconstructing context;
 // shorter prefixes consistent with catalog magic remain protected too.
-func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any {
-	budget := newPrivacyBudget()
-	budget.mask, budget.registered = mask, registered
-	budget.degraded = true
-	budget.risk = risk
-	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
+func PrivacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) (out any) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyValueFailClosed(value, path, siblings, mask, risk, registered...)
+}
+func privacyValueFailClosed(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any {
+	return IndexKnownValues(registered).Value(value, path, siblings, mask, &risk)
 }
 
 // atRisk reports a path inside a scope whose MIME/type context may be lost.
@@ -1055,7 +1092,7 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 	if !budget.take(0, depth) {
 		panic("traceai privacy structure budget")
 	}
-	if credentialName(path) {
+	if credentialName(path, budget.pairRule()) {
 		return CredentialRedacted
 	}
 	switch x := value.(type) {
@@ -1151,6 +1188,15 @@ func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, 
 			_, array := parsed.([]any)
 			return budget.text(x, secrets, framed, object || array)
 		}
+	}
+	if !budget.pairRule() {
+		// JSON string tokens of unparseable (for example cut) JSON are decoded
+		// and walked on their own first, then the text with their results in it.
+		text := partialPrivacy(x, secrets, budget, depth+1)
+		if budget.degraded && (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) {
+			text = failClosedPartial(text, path, budget)
+		}
+		return budget.text(text, secrets, framed, false)
 	}
 	// The shared text rule reads the text as it is; JSON string tokens of
 	// unparseable (for example cut) JSON are then decoded and walked on their

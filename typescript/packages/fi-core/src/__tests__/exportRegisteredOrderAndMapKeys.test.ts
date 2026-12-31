@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { exportText, exportValue, scrubText } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 describe("registered values with escaped spellings and colliding map keys", () => {
   test.each([

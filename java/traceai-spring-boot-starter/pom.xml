@@ -10,12 +10,18 @@
 
     <artifactId>traceai-spring-boot-starter</artifactId>
     <name>TraceAI Spring Boot Starter</name>
-    <description>Spring Boot FITracer configuration; no framework instrumentation</description>
+    <description>Spring Boot auto-configuration for TraceAI Java SDK</description>
 
     <dependencies>
         <dependency>
             <groupId>com.futureagi</groupId>
             <artifactId>traceai-java-core</artifactId>
+        </dependency>
+        <!-- The Spring AI wrappers. Spring AI itself is not included: the application brings its own version. -->
+        <dependency>
+            <groupId>com.futureagi</groupId>
+            <artifactId>traceai-spring-ai</artifactId>
+            <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

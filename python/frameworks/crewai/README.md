@@ -130,6 +130,9 @@ markers:
 - `token`, `secret`, `password`, `passwd`, `passphrase`, `credential`, `auth`,
   `cookie`, `session`, `signature`, `bearer`, `jwt`, `otp`.
 
+The span attribute `session.id`, set with `using_session` or `using_attributes`,
+is kept so that Future AGI can group a session's traces.
+
 `pin` matches a whole normalized component only. Adjacent components are also
 combined for the eight `*key` markers above, so `client.api.key` and
 `client[private][key]` match their single-field equivalents.

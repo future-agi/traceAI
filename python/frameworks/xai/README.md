@@ -60,7 +60,7 @@ response = client.chat.completions.create(
 
 ## Requirements
 
-- Python >= 3.9
+- Python >= 3.10
 - openai >= 1.0.0
 - fi-instrumentation-otel >= 0.1.0
 - opentelemetry-api >= 1.0.0

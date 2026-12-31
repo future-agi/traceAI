@@ -5,8 +5,8 @@
     "rootDir": ".",
     "baseUrl": "./src"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["src/**/*.e2e.test.ts", "src/**/e2e.test.ts"],
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts", "src/**/__tests__/**"],
   "references": [
     { "path": "../fi-core" },
     { "path": "../fi-semantic-conventions" }

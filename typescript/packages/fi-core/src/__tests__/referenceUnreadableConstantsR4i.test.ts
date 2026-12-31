@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A text that is one JSON value apart from NaN, Infinity or -Infinity. The d2dab4e8 Reference (spec/auto-instrumentation/
 // generate_privacy_fixtures.py sha256 4dbcc945...2c5192c6, Reference.unreadable(), version 6 round 3) reads it with those spelled as

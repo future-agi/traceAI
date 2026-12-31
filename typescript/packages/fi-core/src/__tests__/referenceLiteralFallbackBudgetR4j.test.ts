@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A JSON string literal in a text that holds a JSON text, in a value whose other members use most of the node budget. The reference
 // charges such a literal as one node, as it charges any string, so the value is exported whole up to the node budget whatever the

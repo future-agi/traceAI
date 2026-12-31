@@ -43,7 +43,7 @@ try {
 
 The OpenAI SDK is a **provided** dependency: your application supplies its version.
 The adapter uses the HTTP interfaces shared by 0.8.0 and 4.96.0, not generated model
-classes. The legacy facade below still uses the 0.8 model packages.
+classes. `TracedOpenAIClient` below still uses the 0.8 model packages.
 
 ## Streaming and asynchronous calls
 
@@ -89,7 +89,8 @@ MCP tool definitions omit `authorization` and the entire `headers` map from tele
 regardless of content settings, including when a compatible server echoes the tool
 definitions. `hideInputs(true)` or `hideInputMessages(true)` also omits echoed
 Responses `instructions` (strings or message lists) from raw output. Hidden fields
-are omitted, not replaced with placeholder text. These rules affect only telemetry;
+are omitted, not replaced with placeholder text; only `TracedOpenAIClient` writes
+`__REDACTED__` as `output.value` under `hideOutputMessages(true)`. These rules affect only telemetry;
 requests sent to the provider and responses delivered to the application are unchanged.
 Permitted model output, status and token usage remain available.
 
@@ -102,9 +103,9 @@ tool-call deltas and secondary chat choices are not aggregated into output messa
 ## Existing 0.8 applications
 
 `TracedOpenAIClient` keeps its constructor and original method descriptors. Its
-`streamChatCompletion` method now returns a lazy, single-use iterable instead of a
-buffered list. Complete iteration closes it. Prefer the additive closeable API for
-early termination:
+`streamChatCompletion` method reads the whole stream, closes it and returns a list that
+you can read more than once. To handle each chunk while the answer is still being
+written, or to stop early, use `streamChatCompletionResponse`:
 
 ```java
 try (var response = traced.streamChatCompletionResponse(params)) {
@@ -113,6 +114,6 @@ try (var response = traced.streamChatCompletionResponse(params)) {
 }
 ```
 
-The legacy facade and the HTTP adapter suppress duplicate spans if combined.
+`TracedOpenAIClient` and the HTTP adapter suppress duplicate spans if combined.
 For OpenAI Java 4.x, use `TracingHttpClient` and the SDK's current model imports
-instead of the legacy facade.
+instead of `TracedOpenAIClient`.

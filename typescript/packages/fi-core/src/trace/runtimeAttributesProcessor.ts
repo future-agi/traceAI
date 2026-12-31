@@ -3,7 +3,7 @@ import type { Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances, runtimeSpans } from "../runtime-metadata";
 import { runtimeAttributesEnabled } from "./runtimeAttributesEnabled";
 import { rememberAutoSpanSink } from "../auto-span-delivery";
-import { maskAttributes } from "./trace-config/maskingRules";
+import { maskAttributesInOrder } from "./trace-config/maskingRules";
 import { generateTraceConfig } from "./trace-config/traceConfig";
 import type { TraceConfig, TraceConfigOptions } from "./trace-config/types";
 
@@ -122,7 +122,7 @@ export class FutureAGIRuntimeAttributesSpanProcessor implements SpanProcessor {
       if (hit) return hit;
     }
     const { attributes: raw, cacheable } = normalizeRuntimeAttributes(source);
-    const result = { raw, masked: maskAttributes({ config: this.config, attributes: raw }) };
+    const result = { raw, masked: maskAttributesInOrder({ config: this.config, attributes: raw }) };
     if (cacheable) this.cache.set(source as object, result);
     return result;
   }

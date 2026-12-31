@@ -1,8 +1,11 @@
-import { ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanStatusCode, trace, type Tracer } from "@opentelemetry/api";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
+  type ReadableSpan,
+  type Sampler,
+  type SpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import {
   ContactFilteringSpanProcessor,
@@ -15,6 +18,7 @@ import {
   parentBasedContactSampler,
 } from "../sampling";
 import { setAttributes, setSession } from "../trace/contextAttributes";
+import { FITracer } from "../trace/trace-config/FITracer";
 
 function findContactWithBucket(predicate: (bucket: number) => boolean, prefix = "contact"): string {
   for (let i = 0; i < 50_000; i += 1) {
@@ -311,5 +315,152 @@ describe("ContactFilteringSpanProcessor", () => {
     } finally {
       await provider.shutdown();
     }
+  });
+});
+
+describe("traces in which only the root names the contact", () => {
+  const TRACES = 60;
+  const expectedKept = Array.from({ length: TRACES }, (_, i) => `root-only-${i}`).filter(id => contactSampleBucket(id) < 5_000);
+  const tracers: Record<string, (tracer: Tracer) => Tracer> = {
+    "an OpenTelemetry tracer": tracer => tracer,
+    // Its span wrapper does not show the attributes of the parent.
+    "an FITracer": tracer => new FITracer({ tracer }) as unknown as Tracer,
+  };
+  const contactOn = ["when the root starts", "after the root started"] as const;
+
+  /** root > child > grandchild, and a second grandchild whose parent has already ended. */
+  function record(tracer: Tracer, when: (typeof contactOn)[number]) {
+    for (let i = 0; i < TRACES; i += 1) {
+      const contact = { [DEFAULT_CONTACT_ATTRIBUTE]: `root-only-${i}` };
+      const root = tracer.startSpan("root", when === contactOn[0] ? { attributes: contact } : {}, ROOT_CONTEXT);
+      if (when === contactOn[1]) root.setAttributes(contact);
+      const inRoot = trace.setSpan(ROOT_CONTEXT, root);
+      const child = tracer.startSpan("child", {}, inRoot);
+      const inChild = trace.setSpan(inRoot, child);
+      tracer.startSpan("grandchild", {}, inChild).end();
+      child.end();
+      tracer.startSpan("late grandchild", {}, inChild).end();
+      root.end();
+    }
+  }
+  function byTrace(spans: ReadableSpan[]): ReadableSpan[][] {
+    const traces = new Map<string, ReadableSpan[]>();
+    for (const span of spans) {
+      const { traceId } = span.spanContext();
+      traces.set(traceId, [...(traces.get(traceId) ?? []), span]);
+    }
+    return [...traces.values()];
+  }
+
+  describe.each(Object.keys(tracers))("with %s", name => {
+    describe.each(contactOn)("and the contact set %s", when => {
+      async function run(options: { processors?: SpanProcessor[]; sampler?: Sampler }) {
+        const exporter = new InMemorySpanExporter();
+        const provider = new BasicTracerProvider({
+          sampler: options.sampler,
+          spanProcessors: options.processors ?? [new SimpleSpanProcessor(exporter)],
+        });
+        record(tracers[name](provider.getTracer("root-contact")), when);
+        const spans = [...exporter.getFinishedSpans()];
+        await provider.shutdown();
+        return spans;
+      }
+
+      test.each([{}, { stampBucket: false }, { fallbackToTraceId: false }, { salt: "prod" }])(
+        "the filter keeps or drops whole traces: %j", async options => {
+          const kept: ReadableSpan[] = [];
+          const collect = { onStart() {}, onEnd: (span: ReadableSpan) => { kept.push(span); }, forceFlush: async () => {}, shutdown: async () => {} };
+          await run({ processors: [new ContactFilteringSpanProcessor({ delegate: collect, rate: 0.5, ...options })] });
+          const traces = byTrace(kept);
+          expect(traces.every(spans => spans.length === 4)).toBe(true);
+          const contacts = traces.map(spans => spans.find(span => span.name === "root")?.attributes[DEFAULT_CONTACT_ATTRIBUTE]);
+          const expected = options.salt === undefined ? expectedKept
+            : Array.from({ length: TRACES }, (_, i) => `root-only-${i}`).filter(id => contactSampleBucket(id, options.salt) < 5_000);
+          expect(contacts.sort()).toEqual([...expected].sort());
+        });
+
+      test("the bucket processor gives every descendant the bucket of the contact", async () => {
+        const spans: ReadableSpan[] = [];
+        const collect = { onStart() {}, onEnd: (span: ReadableSpan) => { spans.push(span); }, forceFlush: async () => {}, shutdown: async () => {} };
+        await run({ processors: [new SampleBucketSpanProcessor(), collect] });
+        for (const traceSpans of byTrace(spans)) {
+          const root = traceSpans.find(span => span.name === "root") as ReadableSpan;
+          const bucket = contactSampleBucket(String(root.attributes[DEFAULT_CONTACT_ATTRIBUTE]));
+          const buckets = traceSpans.filter(span => span !== root).map(span => span.attributes[SAMPLE_BUCKET_ATTRIBUTE]);
+          expect(buckets).toEqual([bucket, bucket, bucket]);
+          // A root that started before its contact was known keeps the bucket of the trace ID.
+          expect(root.attributes[SAMPLE_BUCKET_ATTRIBUTE]).toBe(when === contactOn[0] ? bucket : contactSampleBucket(root.spanContext().traceId));
+        }
+      });
+
+      test.each([true, false])("the sampler keeps or drops whole traces, fallbackToTraceId=%s", async fallbackToTraceId => {
+        const traces = byTrace(await run({ sampler: new ContactSampler({ rate: 0.5, fallbackToTraceId }) }));
+        expect(traces.every(spans => spans.length === 4)).toBe(true);
+        if (when === contactOn[0]) expect(traces).toHaveLength(expectedKept.length);
+      });
+
+      test.each([0.5, 1])("the sampler gives a descendant the contact's bucket or none, rate %s", async rate => {
+        for (const spans of byTrace(await run({ sampler: new ContactSampler({ rate }) }))) {
+          const root = spans.find(span => span.name === "root") as ReadableSpan;
+          const bucket = contactSampleBucket(String(root.attributes[DEFAULT_CONTACT_ATTRIBUTE]));
+          // FITracer does not show the parent's attributes to a sampler.
+          const expected = name === "an FITracer" ? undefined : bucket;
+          expect(spans.filter(span => span !== root).map(span => span.attributes[SAMPLE_BUCKET_ATTRIBUTE])).toEqual([expected, expected, expected]);
+        }
+      });
+
+      test.each([0.5, 1])("the filter behind a sampler of rate %s keeps or drops whole traces", async rate => {
+        const kept: ReadableSpan[] = [];
+        const collect = { onStart() {}, onEnd: (span: ReadableSpan) => { kept.push(span); }, forceFlush: async () => {}, shutdown: async () => {} };
+        await run({ sampler: new ContactSampler({ rate }), processors: [new ContactFilteringSpanProcessor({ delegate: collect, rate: 0.5 })] });
+        const traces = byTrace(kept);
+        expect(traces.length).toBeGreaterThan(0);
+        expect(traces.every(spans => spans.length === 4)).toBe(true);
+        if (when === contactOn[0] || rate === 1) expect(traces).toHaveLength(expectedKept.length);
+      });
+    });
+  });
+
+  test("a child with a contact of its own is still judged by that contact", async () => {
+    const kept = findContactWithBucket(b => b < 5_000);
+    const dropped = findContactWithBucket(b => b >= 5_000);
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new ContactFilteringSpanProcessor({ delegate: new SimpleSpanProcessor(exporter), rate: 0.5 })],
+    });
+    const tracer = provider.getTracer("own-contact");
+    const root = tracer.startSpan("root", { attributes: { [DEFAULT_CONTACT_ATTRIBUTE]: kept } }, ROOT_CONTEXT);
+    const inRoot = trace.setSpan(ROOT_CONTEXT, root);
+    tracer.startSpan("other contact", { attributes: { [DEFAULT_CONTACT_ATTRIBUTE]: dropped } }, inRoot).end();
+    tracer.startSpan("in a session", {}, setSession(inRoot, { sessionId: dropped })).end();
+    tracer.startSpan("child", {}, inRoot).end();
+    root.end();
+    expect(exporter.getFinishedSpans().map(span => span.name)).toEqual(["child", "root"]);
+    await provider.shutdown();
+  });
+
+  test("a span under a remote parent uses the trace ID, and nothing without the fallback", async () => {
+    const remote = trace.setSpanContext(ROOT_CONTEXT, { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1, isRemote: true });
+    for (const fallbackToTraceId of [true, false]) {
+      const exporter = new InMemorySpanExporter();
+      const provider = new BasicTracerProvider({
+        spanProcessors: [new SampleBucketSpanProcessor({ fallbackToTraceId }), new SimpleSpanProcessor(exporter)],
+      });
+      provider.getTracer("remote").startSpan("server", {}, remote).end();
+      expect(exporter.getFinishedSpans()[0].attributes[SAMPLE_BUCKET_ATTRIBUTE])
+        .toBe(fallbackToTraceId ? contactSampleBucket("1".repeat(32)) : undefined);
+      await provider.shutdown();
+    }
+  });
+
+  test("filtered spans leave the filter's own list when they end", async () => {
+    const filter = new ContactFilteringSpanProcessor({ delegate: new SimpleSpanProcessor(new InMemorySpanExporter()), rate: 0, stampBucket: false });
+    const provider = new BasicTracerProvider({ spanProcessors: [filter] });
+    const tracer = provider.getTracer("release");
+    for (let i = 0; i < 100; i += 1) tracer.startSpan("filtered", {}, ROOT_CONTEXT).end();
+    const open = tracer.startSpan("open", {}, ROOT_CONTEXT);
+    expect((filter as unknown as { pendingBuckets: Map<string, number> }).pendingBuckets.size).toBe(1);
+    open.end();
+    await provider.shutdown();
   });
 });

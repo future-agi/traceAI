@@ -82,8 +82,10 @@ to avoid duplicate operation spans.
 Coverage is limited to the operations above. Document, record/search, inference,
 assistant, index-management, namespace-management, and import APIs are not
 instrumented. Multi-namespace helpers have no aggregate span; any supported query
-they invoke may produce its own span. Legacy `async_req=True` and
-`async_threadpool_executor=True` calls pass through without a span. Dedicated gRPC
+they invoke may produce its own span. With clients before 9, the span of a call with
+`async_req=True` or `async_threadpool_executor=True` ends when the background call
+has started: it has the attributes of the request, but not the result or an error
+of that call. Dedicated gRPC
 `*_async` future APIs have no future-lifecycle coverage; use awaited REST methods
 or synchronous gRPC methods when you need end-to-end operation spans.
 
@@ -166,13 +168,14 @@ only when exposed by the SDK; the instrumentor does not infer names from hosts.
 
 ```python
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_pinecone import PineconeInstrumentor
 from traceai_openai import OpenAIInstrumentor
 import pinecone
 import openai
 
 # Register tracer
-trace_provider = register(project_name="rag-pipeline")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="rag-pipeline")
 
 # Instrument both Pinecone and OpenAI
 PineconeInstrumentor().instrument(tracer_provider=trace_provider)
@@ -243,7 +246,7 @@ python basic_rag.py
 - [Pinecone Documentation](https://docs.pinecone.io/)
 - [TraceAI Documentation](https://docs.futureagi.com/)
 - [OpenTelemetry Database Conventions](https://opentelemetry.io/docs/specs/semconv/database/)
-- [Vector DB Guide](../../docs/VECTOR_DB_GUIDE.md)
+- [Vector DB Guide](../../../docs/VECTOR_DB_GUIDE.md)
 
 ## License
 

@@ -43,12 +43,19 @@ def _start_capture_server(status_code: int = 200):
     return server, received
 
 
-def test_zero_code_fi_instrument_honors_fi_traces_url_and_prints_endpoint(tmp_path):
+@pytest.mark.parametrize("start_in_code", ["", (
+    "import logging\n"
+    "logging.basicConfig(level=logging.INFO)\n"
+    "import fi_instrumentation\n"
+    "fi_instrumentation.init()\n"
+)], ids=["fi-instrument", "init"])
+def test_spans_go_to_fi_traces_url_and_the_start_writes_nothing(tmp_path, start_in_code):
     api_srv, api_hits = _start_capture_server(status_code=404)
     col_srv, col_hits = _start_capture_server(status_code=200)
     try:
         script = tmp_path / "app.py"
         script.write_text(
+            start_in_code +
             "from opentelemetry import trace\n"
             "from fi_instrumentation.auto import flush\n"
             "tracer = trace.get_tracer(\"demo\")\n"
@@ -63,8 +70,11 @@ def test_zero_code_fi_instrument_honors_fi_traces_url_and_prints_endpoint(tmp_pa
         env["FI_SECRET_KEY"] = "test_secret_12345"
         env["FI_BASE_URL"] = f"http://127.0.0.1:{api_srv.server_port}"
         env["FI_TRACES_URL"] = f"http://127.0.0.1:{col_srv.server_port}"
-        env["FI_AUTO_INSTRUMENT"] = "true"
-        env["PYTHONPATH"] = str(REPO_ROOT / "python" / "fi_instrumentation" / "auto" / "_sitecustomize") + os.pathsep + str(REPO_ROOT / "python")
+        env["PYTHONPATH"] = str(REPO_ROOT / "python")
+        env.pop("FI_AUTO_INSTRUMENT", None)
+        if not start_in_code:
+            env["FI_AUTO_INSTRUMENT"] = "true"
+            env["PYTHONPATH"] = str(REPO_ROOT / "python" / "fi_instrumentation" / "auto" / "_sitecustomize") + os.pathsep + env["PYTHONPATH"]
 
         proc = subprocess.run(
             [sys.executable, str(script)],
@@ -75,9 +85,9 @@ def test_zero_code_fi_instrument_honors_fi_traces_url_and_prints_endpoint(tmp_pa
             check=False,
         )
         assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
-        expected_url = f"http://127.0.0.1:{col_srv.server_port}/tracer/v1/traces"
-        assert f"traceAI: exporting spans to {expected_url}" in proc.stderr
-        assert len(col_hits) >= 1, f"Expected spans at FI_TRACES_URL ({expected_url}), got none. api_hits={len(api_hits)}"
+        # A program that reads this one's output gets its output and nothing else.
+        assert (proc.stdout, proc.stderr) == ("", "")
+        assert {path for path, _, _ in col_hits} == {"/tracer/v1/traces"}, f"api_hits={len(api_hits)}"
         assert len(api_hits) == 0, f"Spans must NOT be sent to FI_BASE_URL when FI_TRACES_URL is set"
     finally:
         api_srv.shutdown()

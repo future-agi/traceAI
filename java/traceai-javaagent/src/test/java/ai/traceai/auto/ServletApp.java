@@ -30,26 +30,18 @@ public final class ServletApp {
         endpoint = args[1];
         List<String[]> requests = new ArrayList<>();
         for (int i = 2; i < args.length; i++) requests.add(args[i].split("\\|", -1));
-        boolean counting = "1".equals(System.getenv("SERVLET_APP_COUNT_ADVICE")) && countAdvice();
         if (args[0].equals("tomcat")) tomcat(requests); else javax(requests);
-        if (counting) System.out.println("ADVICE_ENTERS=" + ADVICE_ENTERS.get() + " ADVICE_EXITS=" + ADVICE_EXITS.get());
+        if ("1".equals(System.getenv("SERVLET_APP_WRITE_PROPERTIES"))) writeProperties();
         System.out.println("DONE");
     }
 
-    static final java.util.concurrent.atomic.AtomicInteger ADVICE_ENTERS = new java.util.concurrent.atomic.AtomicInteger(), ADVICE_EXITS = new java.util.concurrent.atomic.AtomicInteger();
-    static volatile java.lang.reflect.Method[] published;
-    /** Puts counting handles in front of the agent's published servlet advice entry; false when the agent published none. */
-    static boolean countAdvice() throws NoSuchMethodException {
-        Object handles = System.getProperties().get("traceai.auto.servlet.advice");
-        System.out.println("ADVICE_HANDLES=" + (handles instanceof java.lang.reflect.Method[]));
-        if (!(handles instanceof java.lang.reflect.Method[] methods)) return false;
-        published = methods;
-        System.getProperties().put("traceai.auto.servlet.advice", new java.lang.reflect.Method[] {
-            ServletApp.class.getMethod("countedEnter", Object.class), ServletApp.class.getMethod("countedExit", Object.class)});
-        return true;
+    /** What applications and diagnostic tools do with the system properties; each call needs every key and value to be text. */
+    static void writeProperties() throws IOException {
+        java.io.ByteArrayOutputStream stored = new java.io.ByteArrayOutputStream(), listed = new java.io.ByteArrayOutputStream();
+        System.getProperties().store(stored, "system properties");
+        System.getProperties().list(new java.io.PrintStream(listed, true));
+        System.out.println("PROPERTIES_STORED=" + (stored.size() > 0) + " PROPERTIES_LISTED=" + (listed.size() > 0));
     }
-    public static Object countedEnter(Object request) throws ReflectiveOperationException { ADVICE_ENTERS.incrementAndGet(); return published[0].invoke(null, request); }
-    public static void countedExit(Object token) throws ReflectiveOperationException { ADVICE_EXITS.incrementAndGet(); published[1].invoke(null, token); }
 
     /** One chat call through the JDK HttpClient. The test orders exported spans by start time. */
     static void callProvider(String label) throws IOException, InterruptedException {

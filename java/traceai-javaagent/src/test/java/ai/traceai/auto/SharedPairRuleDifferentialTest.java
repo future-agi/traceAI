@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * with and without it, and the two outputs are byte-equal except where the rule's output holds the placeholder.
  */
 class SharedPairRuleDifferentialTest {
-    @AfterEach void restore() { CredentialPairs.setEnabledForTests(true); }
+    @AfterEach void restore() { CredentialPairs.setEnabledForTests(false); }
 
     /**
      * A placeholder written inside the quote spelling of a quoted credential name: a double quote, an apostrophe, an escaped quote
@@ -108,7 +108,7 @@ class SharedPairRuleDifferentialTest {
     @Test void thePositiveControlDiffersWithTheRuleAndIsAcceptedOnlyAsAReplacedRun() {
         // the same export path as the wire attributes: a plain string, and a JSON-dumped map the way WireCore.dump writes a structured value
         assertPositiveControl("input.value", "please log in with password=TAILV1 and then retry");
-        assertPositiveControl("output.value", "log in as \"password\": \"TAILV2\" and go on"); // a quoted name: the placeholder is quoted too
+        assertPositiveControl("output.value", "log in as 'password': 'TAILV2' and go on"); // a quoted name: the placeholder is quoted too
         assertPositiveControl("output.value", WireCore.dump(Map.of("note", "go on", "text", "token: TAILV3 then stop")));
     }
 
@@ -291,7 +291,8 @@ class SharedPairRuleDifferentialTest {
         assertTrue(failures.isEmpty(), failures.size() + " differences outside a replaced pair\n" + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
     }
 
-    @Test void nothingInTheAgentSwitchesThePairRuleOff() throws Exception {
+    /** The rule is off for exported texts until a test turns it on: no code of the agent, no setting and no environment variable does. */
+    @Test void nothingInTheAgentSwitchesThePairRuleOn() throws Exception {
         Path main = Path.of("src", "main", "java");
         int visited = 0;
         boolean sawCredentialPairs = false;
@@ -317,7 +318,7 @@ class SharedPairRuleDifferentialTest {
                         int lineStart = source.lastIndexOf('\n', assignments.start()) + 1;
                         String line = source.substring(lineStart, source.indexOf('\n', assignments.start()));
                         if (assignments.start() > open && assignments.start() < close) insideSetter++;
-                        else if (line.matches("\\s*(?:private\\s+)?static\\s+volatile\\s+boolean\\s+enabled\\s*=\\s*true;.*")) declarations++;
+                        else if (line.matches("\\s*(?:private\\s+)?static\\s+volatile\\s+boolean\\s+enabled\\s*=\\s*false;.*")) declarations++;
                         else fail("enabled is written outside setEnabledForTests: " + line.trim());
                     }
                     assertEquals(1, declarations, "the field declaration");
@@ -351,12 +352,15 @@ class SharedPairRuleDifferentialTest {
         return value;
     }
 
+    /** A whole text that is one quoted pair, as WireCore.dump writes it: "password": "&lt;redacted&gt;". */
+    private static final java.util.regex.Pattern HELD_CONTAINER = java.util.regex.Pattern.compile("(?<=\")\\\\\"password\\\\\": ?\\\\\"<redacted>\\\\\"(?=\")");
+
     @Test void everySharedPrivacyFixtureIsCleanedUnchangedExceptInCredentialPairs() throws Exception {
         List<Object> cases;
         try (var in = WirePrivacy.class.getResourceAsStream("privacy-fixtures.json")) {
             cases = WireCore.list(WireCore.get(WireCore.parse(new String(Objects.requireNonNull(in).readAllBytes(), StandardCharsets.UTF_8)), "cases"));
         }
-        int replaced = 0;
+        int replaced = 0, whole = 0, lines = 0;
         List<String> failures = new ArrayList<>();
         for (Object fixture : cases) {
             var input = WireCore.map(WireCore.get(fixture, "input"));
@@ -376,10 +380,20 @@ class SharedPairRuleDifferentialTest {
             // and the string keeps its own spacing. The text without the rule is compared in the form the export writes it.
             if (!outputs[0].equals(outputs[1])) outputs[0] = WireCore.dump(compact(cleaned[0]));
             if (!outputs[0].equals(outputs[1])) replaced++;
+            // Without the rule, a text in which a quoted credential name holds an object or an array is replaced whole; with it, the pair is.
+            if (outputs[0].equals(HELD_CONTAINER.matcher(outputs[1]).replaceAll("<redacted>")) && !outputs[0].equals(outputs[1])) { whole++; continue; }
+            // Without the rule, a base64 data URI also holds the line after it when that line could be base64: its omission covers the line.
+            if (String.valueOf(WireCore.get(fixture, "name")).matches("pair-rule-1e-k4-(?:flag|dash|pair)-line-(?:prose|json)")) {
+                lines++;
+                assertTrue(outputs[0].contains("log <omitted: ") && !outputs[0].contains("\\n"), outputs[0]);
+                continue;
+            }
             if (!equalExceptReplacedPairs(outputs[0], outputs[1])) failures.add(WireCore.get(fixture, "name") + "\n  without: " + outputs[0] + "\n  with:    " + outputs[1]);
         }
-        System.out.println("pair rule differential, privacy fixtures: " + cases.size() + " cases, " + replaced + " differ");
+        System.out.println("pair rule differential, privacy fixtures: " + cases.size() + " cases, " + replaced + " differ, " + whole + " replaced whole without the rule");
         assertTrue(cases.size() >= 6238);
+        assertEquals(16, whole, "texts replaced whole without the rule");
+        assertEquals(6, lines, "data URIs that hold the line after them");
         assertTrue(failures.isEmpty(), failures.size() + " differences outside a replaced pair\n" + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
     }
 }

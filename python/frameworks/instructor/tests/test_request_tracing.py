@@ -290,12 +290,11 @@ def test_positional_generated_hooks(traces):
     assert sum(map(len, hooks._handlers.values())) == 1
 
 
-@pytest.mark.skipif(version("instructor") == "1.0.0", reason="Hooks unavailable at floor")
 def test_legacy_per_call_hooks_without_mutating_registrations(traces):
     try:
         from instructor.core.hooks import Hooks
     except ImportError:
-        from instructor.hooks import Hooks
+        Hooks = pytest.importorskip("instructor.hooks").Hooks  # from Instructor 1.6
     exporter, _, _ = traces
     hooks = Hooks()
     seen = []
@@ -304,9 +303,26 @@ def test_legacy_per_call_hooks_without_mutating_registrations(traces):
         create = instructor.patch(create=raw.chat.completions.create, mode=instructor.Mode.JSON)
         assert create(**PARAMS, hooks=hooks).name == "Ada"
     span, = exporter.get_finished_spans()
-    assert span.attributes["instructor.attempts"] == 1
     assert seen == ["offline"]
     assert sum(map(len, hooks._handlers.values())) == 1
+    if hasattr(Hooks, "emit"):
+        assert span.attributes["instructor.attempts"] == 1
+
+
+def test_hooks_that_cannot_be_combined_stay_the_applications():
+    from fi_instrumentation import FITracer
+    from opentelemetry import trace
+    from traceai_instructor._wrappers import _RequestWrapper
+
+    class EarlyHooks:  # Instructor 1.6.0: no emit(), get_hook_name() or __add__
+        def on(self, name, handler):
+            raise AssertionError("the application's hooks were changed")
+
+    hooks = EarlyHooks()
+    config = TraceConfig()
+    tracer = FITracer(trace.get_tracer("test"), config=config)
+    wrapper = _RequestWrapper(tracer, EarlyHooks, config=config)
+    assert wrapper(lambda **kwargs: kwargs["hooks"], None, (), {"hooks": hooks}) is hooks
 
 
 def test_generated_callables_are_disabled_on_uninstrument(traces):
@@ -361,15 +377,13 @@ def test_narrow_output_privacy_covers_streams(traces, flag):
         assert span.attributes["instructor.stream.chunks"] == len(chunks)
 
 
-def test_declared_floor_supports_partial_and_installs_provider_dependencies():
-    import tomllib
+def test_declared_minimum_is_the_one_that_is_checked_at_run_time():
+    import re
     from pathlib import Path
-    from packaging.requirements import Requirement
-    from packaging.version import Version
-    metadata = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
-    requirement = Requirement("instructor" + metadata["tool"]["poetry"]["dependencies"]["instructor"])
-    assert any(spec.operator == ">=" and Version(spec.version) >= Version("1.10.0")
-               for spec in requirement.specifier)
+    from traceai_instructor import _instruments
+    text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    minimum = re.search(r'^instructor = ">=([\d.]+)"$', text, re.MULTILINE)[1]
+    assert _instruments == (f"instructor >= {minimum}",)
 
 
 def test_instructor_chain_span_sets_usage_contribution_none():

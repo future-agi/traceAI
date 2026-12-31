@@ -199,7 +199,11 @@ jobs:
         working-directory: ${{ matrix.package.dir }}
         run: |
           python -m venv .venv
-          .venv/bin/pip install -e ".[dev]"
+          # A package can need the core of this commit before it is on PyPI. Poetry packages
+          # name it as a development dependency; here it is offered on the same command.
+          core=()
+          grep -q 'fi-instrumentation-otel>=1.5.3' pyproject.toml && core=("$GITHUB_WORKSPACE/python")
+          .venv/bin/pip install "${core[@]}" -e ".[dev]"
           # The shared test toolset: missing tools are added at pinned versions. pip may move a pytest
           # already present to satisfy them (pytest-asyncio 0.24.0, for one, needs pytest below 9).
           for pin in pytest==8.4.2 pytest-asyncio==0.24.0 pytest-mock==3.14.0; do

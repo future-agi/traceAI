@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import {
   ensurePrivateDirectory,
+  readHideSwitch,
   readJson,
   writeProtected,
   type AdapterContext,
@@ -131,6 +132,10 @@ export function createMuseAdapter(binary = "muse"): CoreAdapter {
         : !approved
           ? "Review hooks, then run muse plugins approve futureagi-tracing; restart Muse."
           : `MUSE_PREVIEW_ONLY; host payloads over 256 KiB are never delivered. ${gap?.lastGap ?? "Full transcript enrichment is not qualified."}`,
+      recovery:
+        ours && !approved
+          ? "Review the hooks, run muse plugins approve futureagi-tracing and restart Muse."
+          : undefined,
     };
   }
   return {
@@ -206,15 +211,14 @@ export function createMuseAdapter(binary = "muse"): CoreAdapter {
           "FI_HIDE_INPUT_TEXT",
           "FI_HIDE_INPUT_MESSAGES",
           "FI_HIDE_INPUT_IMAGES",
-        ].some((k) => ["true", "1"].includes(process.env[k] ?? "")),
+        ].some((k) => readHideSwitch(process.env[k]) === true),
         hideOutputs: [
           "FI_HIDE_OUTPUTS",
           "FI_HIDE_OUTPUT_TEXT",
           "FI_HIDE_OUTPUT_MESSAGES",
-        ].some((k) => ["true", "1"].includes(process.env[k] ?? "")),
-        hideErrorDetails: ["true", "1"].includes(
-          process.env.FI_HIDE_ERROR_DETAILS ?? "",
-        ),
+        ].some((k) => readHideSwitch(process.env[k]) === true),
+        hideErrorDetails:
+          readHideSwitch(process.env.FI_HIDE_ERROR_DETAILS) === true,
       };
       for (const event of EVENTS)
         await writeProtected(

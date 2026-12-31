@@ -1,7 +1,7 @@
 import logging
 import sys
 from enum import Enum
-from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 from fi_instrumentation import safe_json_dumps
@@ -53,6 +53,42 @@ def is_minimax_client(instance: Any) -> bool:
     except Exception:
         pass
     return False
+
+
+def _is_raw_response(response: Any) -> bool:
+    """Whether this is the container that `with_raw_response` and `with_streaming_response` return."""
+    return callable(getattr(type(response), "parse", None))
+
+
+def _reusable_messages(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The same arguments, with a one-time iterable of messages as a list that tracing and the SDK can both read."""
+    messages = arguments.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple, str, Mapping)):
+        return {**arguments, "messages": list(messages)}
+    return arguments
+
+
+def _readable_attributes(attributes: Iterable[Tuple[str, AttributeValue]]) -> Dict[str, AttributeValue]:
+    """The attributes up to the first that cannot be read. Tracing never makes the application's call fail."""
+    result: Dict[str, AttributeValue] = {}
+    try:
+        for key, value in attributes:
+            result[key] = value
+    except Exception as error:
+        logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return result
+
+
+def _masked_alias(
+    config: Any, standard_key: str, alias_key: str, value: AttributeValue
+) -> Iterator[Tuple[str, AttributeValue]]:
+    """A `minimax.*` attribute that follows the hide settings of the standard attribute it repeats.
+
+    The core masks by attribute key and does not know the `minimax.*` keys.
+    """
+    masked = value if config is None else config.mask(standard_key, value)
+    if masked is not None:
+        yield alias_key, masked
 
 
 def _to_dict(obj: Any) -> Dict[str, Any]:
