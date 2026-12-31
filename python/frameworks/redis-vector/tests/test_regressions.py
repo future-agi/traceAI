@@ -483,7 +483,7 @@ def test_uninstrument_does_not_clobber_later_application_patch(telemetry, client
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("command_first", [False, True])
-def test_maintained_command_instrumentation_does_not_duplicate_search(
+def test_command_spans_of_another_instrumentation_stay_under_the_search(
     telemetry, clients, asynchronous, command_first
 ):
     instrumentor, provider, exporter = telemetry
@@ -498,8 +498,10 @@ def test_maintained_command_instrumentation_does_not_duplicate_search(
             asyncio.run(clients[1].ft("documents").search(Query("*")))
         else:
             clients[0].ft("documents").search(Query("*"))
-        (span,) = exporter.get_finished_spans()
+        command_span, span = exporter.get_finished_spans()
         assert span.name == "redis ft_search"
+        assert command_span.instrumentation_scope.name == "opentelemetry.instrumentation.redis"
+        assert command_span.parent.span_id == span.context.span_id
         exporter.clear()
         instrumentor.uninstrument()
         # Removing traceAI must leave independently installed command tracing on.

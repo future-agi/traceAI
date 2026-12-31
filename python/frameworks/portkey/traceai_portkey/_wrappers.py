@@ -28,9 +28,10 @@ from traceai_portkey._request_attributes_extractor import (
 from traceai_portkey._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
+from traceai_portkey._recorded import is_recorded, recorded_request
 from traceai_portkey._utils import _finish_tracing
 from traceai_portkey._with_span import _WithSpan
-from traceai_portkey._stream import _Stream, _AsyncStream, _suppress_nested
+from traceai_portkey._stream import _Stream, _AsyncStream
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -175,11 +176,14 @@ class _CompletionsWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
             return wrapped(*args, **kwargs)
         with self._start(wrapped, args, kwargs) as span:
             try:
-                with _suppress_nested():
+                with recorded_request():
                     response = wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._error(span, exception)
@@ -195,11 +199,14 @@ class _AsyncCompletionsWrapper(_CompletionsWrapper):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
             return await wrapped(*args, **kwargs)
         with self._start(wrapped, args, kwargs) as span:
             try:
-                with _suppress_nested():
+                with recorded_request():
                     response = await wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._error(span, exception)

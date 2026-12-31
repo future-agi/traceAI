@@ -14,6 +14,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -98,7 +99,7 @@ def resource(kind, response=None, error=None, asynchronous=False):
     obj = cls.__new__(cls)
 
     def transport(*args, **kwargs):
-        assert context.get_value(context._SUPPRESS_INSTRUMENTATION_KEY)
+        assert is_instrumentation_enabled()
         assert trace.get_current_span().get_span_context().is_valid
         if error:
             raise error
@@ -139,7 +140,7 @@ class FakeStream:
         return self
 
     def __next__(self):
-        assert context.get_value(context._SUPPRESS_INSTRUMENTATION_KEY)
+        assert is_instrumentation_enabled()
         assert trace.get_current_span().get_span_context().is_valid
         try:
             return next(self.chunks)
@@ -232,7 +233,6 @@ def test_sync_stream_lifecycle(tracing, kind, failure):
         for chunk in CHUNKS:
             assert next(stream) is chunk
             assert trace.get_current_span() is parent
-            assert not context.get_value(context._SUPPRESS_INSTRUMENTATION_KEY)
             assert not exporter.get_finished_spans()
         with pytest.raises(RuntimeError if failure else StopIteration):
             next(stream)
@@ -254,7 +254,6 @@ async def test_async_stream_lifecycle(tracing, kind, failure):
     assert not exporter.get_finished_spans()
     for chunk in CHUNKS:
         assert await stream.__anext__() is chunk
-        assert not context.get_value(context._SUPPRESS_INSTRUMENTATION_KEY)
         assert not trace.get_current_span().get_span_context().is_valid
         assert not exporter.get_finished_spans()
     with pytest.raises(RuntimeError if failure else StopAsyncIteration):

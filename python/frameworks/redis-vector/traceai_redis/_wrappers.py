@@ -6,13 +6,12 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any
 
 from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
-from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import Span, SpanKind, StatusCode, Tracer
 
 logger = logging.getLogger(__name__)
@@ -32,7 +31,6 @@ def _collection_size(value: Any) -> int | None:
 class BaseWrapper:
     operation = ""
     span_name = ""
-    suppress_commands = False
 
     def __init__(self, tracer: Tracer, *, is_async: bool = False) -> None:
         self._tracer = tracer
@@ -133,11 +131,8 @@ class BaseWrapper:
             yield None
             return
         # RedisVL query calls search on the same index, then redis-py FT.SEARCH.
-        # Do not suppress independent nested operations such as load -> search.
-        # Suppress maintained command tracing only at the FT boundary.
-        commands = (
-            suppress_instrumentation() if self.suppress_commands else nullcontext()
-        )
+        # Do not suppress independent nested operations such as load -> search, nor
+        # the command spans of another Redis instrumentation.
         parent = context_api.get_value(_VECTOR_SPAN_KEY)
         internal_search = (
             self.operation == "search"
@@ -169,8 +164,7 @@ class BaseWrapper:
                 else None
             )
             try:
-                with commands:
-                    yield None
+                yield None
             finally:
                 if token is not None:
                     context_api.detach(token)
@@ -186,8 +180,7 @@ class BaseWrapper:
                 )
             )
             try:
-                with commands:
-                    yield span
+                yield span
             finally:
                 context_api.detach(token)
 
@@ -237,16 +230,13 @@ class SearchIndexQueryWrapper(BaseWrapper):
 class FTSearchWrapper(BaseWrapper):
     operation = "ft_search"
     span_name = "redis ft_search"
-    suppress_commands = True
 
 
 class FTCreateWrapper(BaseWrapper):
     operation = "ft_create"
     span_name = "redis ft_create"
-    suppress_commands = True
 
 
 class FTDropIndexWrapper(BaseWrapper):
     operation = "ft_dropindex"
     span_name = "redis ft_dropindex"
-    suppress_commands = True

@@ -5,6 +5,7 @@ import weakref
 from contextlib import contextmanager
 from enum import Enum
 from functools import wraps
+from threading import get_ident
 from typing import (
     Any,
     AsyncIterator,
@@ -59,6 +60,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.util.types import AttributeValue
+from traceai_litellm._recorded import is_recorded, recorded_request
 from traceai_litellm._responses import ResponseEvents, as_dict, response_messages
 from traceai_litellm.package import _instruments
 from traceai_litellm.version import __version__
@@ -890,7 +892,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     def _call(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
             return original(*args, **kwargs)
         request = self._request(name, args, kwargs)
         span = self._tracer.start_span(
@@ -899,7 +901,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            with _provider_context(span):
+            with _provider_context(span, get_ident()):
                 result = original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__next__"):
@@ -917,7 +919,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _acall(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
             return await original(*args, **kwargs)
         request = self._request(name, args, kwargs)
         span = self._tracer.start_span(
@@ -1016,19 +1018,13 @@ def _observe(function, *args):
 
 
 @contextmanager
-def _provider_context(span):
+def _provider_context(span, thread=None):
     # Keep a span current only during provider work, never across a yielded chunk.
-    # Suppress nested LiteLLM/OpenAI instrumentation for the same request.
+    # Nested LiteLLM/OpenAI instrumentation passes over the same request.
     with trace_api.use_span(
         span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-    ):
-        token = context_api.attach(
-            context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, True)
-        )
-        try:
-            yield
-        finally:
-            context_api.detach(token)
+    ), recorded_request(thread):
+        yield
 
 
 # Arguments whose value a provider or gateway can repeat in its error text.
@@ -1315,7 +1311,7 @@ class StreamingIteratorWrapper(_StreamWrapper):
             # event); anything the provider still yields passes through.
             return next(self.__wrapped__)
         try:
-            with _provider_context(self.span):
+            with _provider_context(self.span, get_ident()):
                 chunk = next(self.__wrapped__)
         except StopIteration:
             self._finish()
@@ -1335,7 +1331,7 @@ class StreamingIteratorWrapper(_StreamWrapper):
         try:
             close = _stream_close_method(self.__wrapped__)
             if close is not None:
-                with _provider_context(self.span):
+                with _provider_context(self.span, get_ident()):
                     close()
         except BaseException as error:
             self._finish(error)
