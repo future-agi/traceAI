@@ -1,10 +1,9 @@
 """An object of the application is recorded with its text; types of LangChain, LangGraph and pydantic as JSON."""
 
-import dataclasses
 import json
-from collections.abc import Mapping
+import sys
 from datetime import datetime
-from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,80 +14,12 @@ from langchain_core.tools import tool
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel
 
 from traceai_langchain import LangChainInstrumentor
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
-@dataclasses.dataclass(eq=False)
-class Store:
-    region: str = "eu"
-    size: int = dataclasses.field(default=3, repr=False)
-
-
-class Client:
-    def __str__(self):
-        return "client"
-
-    def __repr__(self):
-        return "Client(...)"
-
-    def to_dict(self):
-        return {"size": 3}
-
-    dict = model_dump = to_dict
-
-
-class Settings(Mapping):
-    def __getitem__(self, name):
-        return 3
-
-    def __iter__(self):
-        return iter(["size"])
-
-    def __len__(self):
-        return 1
-
-    def __repr__(self):
-        return "Settings(...)"
-
-
-class City(BaseModel):
-    name: str
-
-
-class Report(BaseModel):
-    size: int
-
-    def __str__(self):
-        return "a report"
-
-    def __repr__(self):
-        return "Report(...)"
-
-
-class Holder(BaseModel):
-    item: Any
-
-
-class NoText:
-    def __repr__(self):
-        raise RuntimeError("synthetic")
-
-
-class Color(Enum):
-    RED = "red"
-
-
-# The object, its str() and its repr(), which Python uses inside a message or a model.
-OBJECTS = [
-    (Store(), "Store(region='eu')", "Store(region='eu')"),
-    (Client(), "client", "Client(...)"),
-    (Settings(), "Settings(...)", "Settings(...)"),
-    (Report(size=3), "a report", "Report(...)"),
-    (NoText(), "<NoText>", "<NoText>"),
-]
-NAMES = ["dataclass", "client", "mapping", "model-with-own-text", "without-text"]
+from harness.application_objects import OBJECTS, City, Client, Color, Holder, assert_not_opened  # noqa: E402
 
 
 @pytest.fixture
@@ -101,6 +32,7 @@ def exported():
 
     def read(name):
         (span,) = [span for span in exporter.get_finished_spans() if span.name == name]
+        assert_not_opened(span.attributes)
         return span.attributes
 
     yield read
@@ -112,7 +44,7 @@ def step(function=lambda value: "ok"):
     return RunnableLambda(function).with_config(run_name="step")
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_in_the_input_and_the_output_of_a_step(exported, item, text, inside):
     value = {"question": "hello", "item": item, "list": [item, (item, {"item": item})]}
     step(lambda value: value).invoke(value)
@@ -120,7 +52,7 @@ def test_an_object_in_the_input_and_the_output_of_a_step(exported, item, text, i
     assert json.loads(exported("step")["input.value"]) == json.loads(exported("step")["output.value"]) == recorded
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_inside_a_message_a_document_and_a_model(exported, item, text, inside):
     step().invoke({
         "messages": [HumanMessage("hello", additional_kwargs={"item": item}), ToolMessage("ok", tool_call_id="1", artifact=[item])],
@@ -135,7 +67,7 @@ def test_an_object_inside_a_message_a_document_and_a_model(exported, item, text,
     assert recorded["holder"] == {"item": inside}
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_in_the_metadata(exported, item, text, inside):
     step().invoke({"question": "hello"}, config={"metadata": {"item": item, "tenant": "acme"}})
     attributes = exported("step")
@@ -143,7 +75,7 @@ def test_an_object_in_the_metadata(exported, item, text, inside):
     assert (attributes["item"], attributes["tenant"]) == (text, "acme")
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_of_a_tool(exported, item, text, inside):
     @tool
     def lookup(question: str):
@@ -154,14 +86,14 @@ def test_an_object_of_a_tool(exported, item, text, inside):
     assert json.loads(exported("lookup")["output.value"]) == {"output": {"item": text}}
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_that_is_the_whole_input(exported, item, text, inside):
     step().invoke(item)
     attributes = exported("step")
     assert json.loads(attributes["input.value"]) == {"input": text}
 
 
-@pytest.mark.parametrize("item,text,inside", OBJECTS, ids=NAMES)
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_in_the_state_of_a_graph(exported, item, text, inside):
     pytest.importorskip("langgraph")
     from langgraph.graph import START, StateGraph
