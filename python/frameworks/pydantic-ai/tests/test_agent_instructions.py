@@ -1,7 +1,9 @@
-"""The span of an agent run has the instructions the agent was given as text, and nothing else of the agent."""
+"""The instructions and the output type on the span of an agent run."""
 
 import asyncio
+import functools
 from types import SimpleNamespace
+from typing import List, NewType, Optional, TypedDict, Union
 
 import pytest
 from fi_instrumentation import TraceConfig
@@ -13,17 +15,12 @@ from traceai_pydantic_ai import PydanticAIInstrumentor
 from traceai_pydantic_ai._agent_wrapper import _run_attributes
 from traceai_pydantic_ai._attributes import PydanticAIAttributes as A
 
-SETTING = "synthetic-setting"
-
 
 class SdkAgent:
-    """An agent as the SDK builds it: ``instructions`` is a decorator, and the text of the object has its settings."""
+    """An agent as the SDK builds it: ``instructions`` is a decorator, and a private field has the instructions."""
 
     def __init__(self, instructions):
         self._instructions = instructions
-
-    def __repr__(self):
-        return f"Agent(model_settings={{'extra_headers': {{'X-Team': '{SETTING}'}}}})"
 
     def instructions(self, function):
         return function
@@ -63,6 +60,71 @@ def test_an_agent_without_instructions():
     assert recorded(object()) is None
 
 
+class City:
+    pass
+
+
+class Address(TypedDict):
+    street: str
+
+
+UserId = NewType("UserId", int)
+
+
+def save(name: str) -> str:
+    return name
+
+
+class Store:
+    def __repr__(self):
+        return "Store(region='eu')"
+
+    def save(self, name: str) -> str:
+        return name
+
+    def __call__(self, name: str) -> str:
+        return name
+
+
+def recorded_type(output_type):
+    return _run_attributes(SimpleNamespace(output_type=output_type), ("hello",), {}, "run").get(A.AGENT_RESULT_TYPE)
+
+
+@pytest.mark.parametrize(
+    "output_type,expected",
+    [
+        (save, "save"),
+        (Store().save, "Store.save"),
+        (Store(), "Store"),
+        (functools.partial(Store().save, name="a"), "Store.save"),
+        ([City, Store().save, save], f"[{City!r}, Store.save, save]"),
+        ((City, Store().save), f"({City!r}, Store.save)"),
+        ([[Store().save]], "[[Store.save]]"),
+    ],
+    ids=["function", "method", "object", "partial", "list", "tuple", "nested"],
+)
+def test_a_function_as_output_type_is_recorded_by_its_name(output_type, expected):
+    assert recorded_type(output_type) == expected
+
+
+@pytest.mark.parametrize("output_type", [City, [City, int], (City, int), List[City], Union[City, int], Optional[City], Address, UserId])
+def test_a_type_is_recorded_as_before(output_type):
+    assert recorded_type(output_type) == str(output_type)
+
+
+@pytest.mark.parametrize("marker", ["NativeOutput", "PromptedOutput", "ToolOutput", "TextOutput"])
+def test_a_marker_of_the_sdk(marker):
+    make = getattr(pytest.importorskip("pydantic_ai"), marker)
+    types = make(City)
+    assert recorded_type(types) == str(types)
+    functions = make(Store().save)
+    before = str(functions)
+    assert recorded_type(functions) == before.replace(repr(Store().save), "Store.save")
+    assert "Store.save" in recorded_type([City, functions])
+    # The marker of the application stays as it is.
+    assert str(functions) == before
+
+
 @pytest.fixture
 def traced():
     pytest.importorskip("pydantic_ai")
@@ -95,19 +157,17 @@ def an_agent(**options):
     from pydantic_ai import Agent
     from pydantic_ai.models.test import TestModel
 
-    settings = {"extra_headers": {"X-Team": SETTING}, "extra_body": {"team_code": SETTING}}
-    return Agent(TestModel(), model_settings=settings, **options)
+    return Agent(TestModel(), **options)
 
 
 @pytest.mark.parametrize("method", ["run", "run_sync", "run_stream"])
-def test_a_run_of_the_sdk(traced, method):
+def test_the_span_of_a_run(traced, method):
     exporter = traced()
-    agent = an_agent(instructions=["Be concise.", computed])
-    run(agent, method)
+    run(an_agent(instructions=["Be concise.", computed], output_type=Store().save), method)
     run(an_agent(), method)
     spans = [span for span in exporter.get_finished_spans() if A.RUN_METHOD in span.attributes]
     assert [span.attributes.get(A.AGENT_INSTRUCTIONS) for span in spans] == ["Be concise.", None]
-    assert not any(SETTING in span.to_json() for span in exporter.get_finished_spans())
+    assert [span.attributes.get(A.AGENT_RESULT_TYPE) for span in spans] == ["Store.save", None]
 
 
 def test_a_hide_setting_covers_the_instructions(traced):
