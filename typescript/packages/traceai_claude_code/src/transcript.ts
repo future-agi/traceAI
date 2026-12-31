@@ -9,6 +9,11 @@ export const TESTED_HOST = "2.1.318";
 // Updates within the qualified major line retain the hook/transcript contract.
 export const supportedHost = (version: unknown): version is string =>
   typeof version === "string" && /^2\.\d+\.\d+$/.test(version);
+/** The first version whose hooks and transcripts give a complete turn. */
+const OLDEST_HOST = "2.1.300";
+export const hostTooOld = (version: unknown): boolean =>
+  supportedHost(version) &&
+  version.localeCompare(OLDEST_HOST, "en", { numeric: true }) < 0;
 export interface ChildCursor {
   path?: string;
   offset: number;
@@ -88,6 +93,7 @@ interface Row {
   type?: string;
   subtype?: string;
   isMeta?: boolean;
+  isCompactSummary?: boolean;
   promptSource?: string;
   turnOrigin?: string;
   promptId?: string;
@@ -155,6 +161,8 @@ export const isHumanPrompt = (row: Row): boolean =>
   row.type === "user" &&
   !isInterruption(row) &&
   !row.isMeta &&
+  // The summary of a compaction has the ID of the prompt that was being answered.
+  !row.isCompactSummary &&
   row.promptSource !== "system" &&
   row.turnOrigin !== "task_notification" &&
   !blocks(row).some((b) => b.type === "tool_result");

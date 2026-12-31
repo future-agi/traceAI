@@ -360,6 +360,8 @@ export async function handleHook(event: HookEvent): Promise<void> {
                 // snapshots remain fixed so repeated Stops recreate parent contexts.
                 state.childCursors = { ...state.childCursors, ...children };
                 await lease.assertHeld();
+                // A prompt that waited for the earlier turn starts at the time of its row.
+                if (state.promptId !== promptId) state.start = undefined;
                 state.promptId = promptId;
                 state.checkpoint = ids;
                 if (finalize) {
@@ -447,9 +449,20 @@ export async function handleHook(event: HookEvent): Promise<void> {
         const row = source.rows.find(
           (r) => r.type === "user" && r.promptId === event.prompt_id,
         );
-        if (!row || isHumanPrompt(row)) await exportTurn(true);
+        if (!row || isHumanPrompt(row)) {
+          // Claude Code can submit a prompt twice. This one begins now, so it is not
+          // finished together with the earlier ones.
+          state.pendingPrompts = state.pendingPrompts?.filter(
+            (id) => id !== event.prompt_id,
+          );
+          await exportTurn(true);
+        }
       }
-      if (state.promptId && !state.ended) {
+      if (
+        state.promptId &&
+        !state.ended &&
+        !state.completed.includes(state.promptId)
+      ) {
         state.pendingPrompts = [
           ...new Set([...(state.pendingPrompts ?? []), event.prompt_id]),
         ].slice(-16);
@@ -463,7 +476,8 @@ export async function handleHook(event: HookEvent): Promise<void> {
           privacyPending: privateNow,
           privateTurn: privateNow,
           promptId: event.prompt_id,
-          start: Date.now(),
+          // The hook of a queued prompt runs late; its row has the time it began.
+          start: queuedPrompt ? undefined : Date.now(),
           ended: false,
           stopped: false,
           tools: {},
