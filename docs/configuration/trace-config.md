@@ -257,7 +257,7 @@ The model, messages, prompts, settings, tool names and schemas stay. What the mo
 - Directly next to `messages`, `contents` or `prompt`, more names count, such as `account_key`, `private_key` or `db_password`, also for ordinary data: a customer number under `account_key` shows `<redacted>`.
 - The settings of a language model under the name `lm`, a connector (`type: connector` with a `connector_id`) and a tool server (`type: mcp` or `mcp_server`, a `server_url`, or `type: stdio` with a `command`) are read wherever they are, also in the state of an application.
 - The output of a step that returns the state of an application is recorded as it is, also where the input shows `<redacted>`, unless the state has `model`, `tools` or `tool_choice` next to `messages`: then the rules for an input apply to it too.
-- DSPy: for a key that is given for one call, such as in `config` or `lm_kwargs`, and with DSPy 3.5 also for `extra_body` and the cloud credentials of the language model, use a version of `traceAI-DSPy` later than 0.1.11.
+- DSPy: with `traceAI-DSPy` 0.1.11, a key that is given for one single call, such as in `config` or `lm_kwargs`, can stay readable; with DSPy 3.5 also `extra_body` and the cloud credentials of the language model. The `api_key` of `dspy.LM(...)` shows `<redacted>`, so give the key there.
 
 ## Best Practices
 
