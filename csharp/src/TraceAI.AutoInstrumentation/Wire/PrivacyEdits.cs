@@ -66,7 +66,9 @@ internal static partial class PrivacyCatalog
         private void Read(string text,bool framed,bool media,bool audio,List<SourceEdit> edits,bool raw)
         {
             char first=FirstCharacter(text,out int at);
-            if(first is '{' or '[' or '"')
+            // A text without its closing bracket is cut, however long: it is no document.
+            int last=text.Length-1; while(last>at&&CredentialRule.Space(text[last])) last--;
+            if(last>at&&(first,text[last]) is ('{','}') or ('[',']') or ('"','"'))
             {
                 if(JsonPart.Parse(text,at,Node,out bool over) is {} root)
                 {

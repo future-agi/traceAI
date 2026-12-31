@@ -168,6 +168,16 @@ internal static partial class CredentialRule
         private string wordText=""; private int wordStart,wordEnd,wordLimit=-1;
         internal int KnownWordEnd(string text,int at,int limit)=>limit==wordLimit&&at>=wordStart&&at<=wordEnd&&ReferenceEquals(text,wordText)?wordEnd:-1;
         internal void RememberWord(string text,int start,int end,int limit) { wordText=text; wordStart=start; wordEnd=end; wordLimit=limit; }
+        // Where the last look for each closing quote started and what it found. A look that starts inside it, not after a backslash, ends
+        // at the same place.
+        private readonly (string Text,int Start,int Limit,int Close)[] closes=new (string,int,int,int)[3];
+        private static int QuoteIndex(char quote)=>quote switch { '"'=>0,'\''=>1,_=>2 };
+        internal bool KnownClose(string text,char quote,int at,int limit,out int close)
+        {
+            var last=closes[QuoteIndex(quote)]; close=last.Close;
+            return ReferenceEquals(text,last.Text)&&limit==last.Limit&&at>=last.Start&&(close<0||at<=close)&&(at==last.Start||text[at-1]!='\\')&&quote is '"' or '\'' or '`';
+        }
+        internal void RememberClose(string text,char quote,int start,int limit,int close) { if(quote is '"' or '\'' or '`') closes[QuoteIndex(quote)]=(text,start,limit,close); }
         // The last cookie header without a credential, and its last blank. One that starts after a blank inside it has the same parts.
         private string cookieText=""; private int cookieStart,cookieEnd=-1,cookieBlank;
         internal bool NoCookie(string text,int at,int end)=>end==cookieEnd&&at>cookieStart&&at<cookieBlank&&Blank(text[at-1])&&ReferenceEquals(text,cookieText);

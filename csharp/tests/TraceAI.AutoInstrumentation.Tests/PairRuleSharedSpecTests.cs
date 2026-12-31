@@ -256,6 +256,22 @@ public class PairRuleSharedSpecTests : InitIsolation
         Assert.Equal(log + "\napi_key=" + R, Export(log + "\napi_key=q7Xk2LmP9vRt4WzB8nYc"));
     }
 
+    // Long ordinary documents in one line, cut and inside a sentence: read like short ones.
+    [Theory]
+    [InlineData("{\"paths\":{", "\"/a\":{\"parameters\":[{\"name\":\"token\",\"in\":\"query\"}],\"description\":\"a or \\\"b\\\"\",\"properties\":{\"password\":{\"type\":\"string\",\"minLength\":8}}},", "")]
+    [InlineData("The file: {\"paths\":{", "\"/a\":{\"parameters\":[{\"name\":\"token\",\"in\":\"query\"}],\"description\":\"a or \\\"b\\\"\",\"properties\":{\"password\":{\"type\":\"string\",\"minLength\":8}}},", "\"x\":{}}} is long.")]
+    [InlineData("The file: \"", "client = OpenAI(api_key=os.environ[\\\"KEY\\\"] or \\\"none\\\")\\n", "\" is long.")]
+    public void ALongDocumentInOneLineIsRead(string open, string unit, string close)
+    {
+        string text = open + Repeat("", unit, unit.Length * 4000) + close, credential = "\napi_key=q7Xk2LmP9vRt4WzB8nYc";
+        string actual = Export(text + credential);
+        Assert.EndsWith("\napi_key=" + R, actual);
+        // What stays of one unit stays of all of them.
+        string one = Export(open + unit + close + credential), two = Export(open + unit + unit + close + credential);
+        Assert.Equal(one.Length + 3999 * (two.Length - one.Length), actual.Length);
+        Assert.True(two.Length - one.Length > unit.Length / 2);
+    }
+
     [Theory]
     [InlineData("name=\"password\"\r\n\r\nhunter2\r\n--b", "name=\"password\"\r\n\r\n" + R + "\r\n--b")]
     [InlineData("name=\"password\"; x=y\nContent-Type: text/plain\nA: b\n\nhunter2\n--b", "name=\"password\"; x=y\nContent-Type: text/plain\nA: b\n\n" + R + "\n--b")]

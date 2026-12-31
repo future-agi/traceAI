@@ -41,14 +41,16 @@ internal static partial class CredentialRule
     private static int CloseOf(Scan scan,string text,string quote,int at,int limit)
     {
         int first=at,lines=0; bool one=quote.Length==1;
+        if(one&&scan.KnownClose(text,quote[0],at,limit,out int known)) return known;
         while(at<limit)
         {
             char c=text[at];
             if(one&&c=='\n'&&++lines>3) break;
-            if(c==quote[0]&&(one||StartsAt(text,at,quote))) { scan.Charge(at-first); return at; }
+            if(c==quote[0]&&(one||StartsAt(text,at,quote))) { scan.Charge(at-first); if(one) scan.RememberClose(text,quote[0],first,limit,at); return at; }
             at+=one&&c=='\\'?2:1;
         }
         scan.Charge(at-first);
+        if(one&&at>=limit) scan.RememberClose(text,quote[0],first,limit,-1);
         return -1;
     }
     private static int SeparatorAt(string text,int at)
@@ -254,7 +256,8 @@ internal static partial class CredentialRule
     }
 
     // ---- Values with a default, brackets, the lines below ------------------------------------------------------------------------
-    /// <summary>password = os.getenv("X", "secret"), = a or "secret", = SecretStr("secret").</summary>
+    /// <summary>password = os.getenv("X", "secret"), = a or "secret", = SecretStr("secret"). A default is read up to 2,000 characters
+    /// after the name.</summary>
     private static List<SourceEdit> Statement(Page page,int start,int line,Kind kind)
     {
         string text=page.Text; List<SourceEdit> result=[];
@@ -263,7 +266,7 @@ internal static partial class CredentialRule
         while(next<line)
         {
             var match=page.NextDefault(next,line);
-            if(!match.Success) break;
+            if(!match.Success||match.Index+match.Length>start+2000) break;
             page.Scan.Charge(match.Index-at+8*match.Length+128);
             for(;at<match.Index;at++) level+=text[at] is '(' or '[' or '{'?1:text[at] is ')' or ']' or '}'?-1:0;
             if(level==0||match.ValueSpan[0] is not (' ' or '?')) Add(match.Groups[2]);
@@ -289,6 +292,7 @@ internal static partial class CredentialRule
         if(Schema.IsMatch(value)||value[0]=='('&&!StringGroup.IsMatch(value)) return [];                          // a JSON schema, an expression
         var strings=BracketString.Matches(value).Where(static m=>!m.Groups[3].Success).Select(static m=>m.Groups[2].Value).ToArray();
         bool bad;
+        page.Scan.Charge(128*strings.Length);
         if(strings.Length>0) bad=strings.Any(item=>item.Length>1&&InQuotes(item,kind)&&(kind.Class!=NameClass.Clear||!item.Contains(' ')));
         else
         {
