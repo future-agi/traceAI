@@ -2295,8 +2295,9 @@ function mapKey(name: string, secrets: readonly string[], incomplete = false): s
   return withForcedSecrets(secrets, () => {
     const media = mediaReplacement(name, "", noHints, true);
     if (media !== undefined) return media;
-    // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
-    const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
+    // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key. While the
+    // text rule is off, a key of a JSON part of a larger text does too.
+    const union = unionReading && textRule.on ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
     if (!union) return text(name, secrets, true, incomplete, true);
     const clean = union.close(text(union.text, secrets, true, incomplete, true));
     return textRule.on ? clean : withRulesRead(name, clean, () => text(name, [], true, incomplete, true));
@@ -2698,7 +2699,8 @@ function imageOf(placed: ReadPlacement, p: number, end: boolean): number {
  * A run that meets (overlaps by one character or more) an opaque token (opaqueTokens, as ranges of `source`) takes the whole token.
  * Images that overlap are written as one placeholder; images that touch stay apart. Where the output cannot be placed in the source
  * (placeRead), a run of two occurrences or more, one with an escaped occurrence or one that meets an opaque token makes the whole text
- * the placeholder; a run of one raw occurrence is left as the passes wrote it. */
+ * the placeholder; a run of one raw occurrence is left as the passes wrote it. While the text rule is off, an output that a pass wrote again
+ * as JSON (so it has no place in the source) is kept where it shows nothing of a run (runsHidden). */
 function closeRuns(source: string, output: string, runs: readonly UnionRun[], opaque: readonly [number, number][]): string {
   const spans: { start: number; end: number; count: number; escaped: boolean; met: boolean }[] = [];
   let t = 0;
@@ -2709,7 +2711,7 @@ function closeRuns(source: string, output: string, runs: readonly UnionRun[], op
     spans.push({ start, end, count: run.count, escaped: run.escaped, met });
   }
   const placed = placeRead(source, output);
-  if (!placed) return spans.some(span => span.count > 1 || span.escaped || span.met) ? replacement : output;
+  if (!placed) return spans.some(span => span.count > 1 || span.escaped || span.met) && (textRule.on || !runsHidden(source, output, spans)) ? replacement : output;
   const writes: [number, number][] = [];
   for (const span of spans) {
     // One marker stands for the whole run (it was inside one replacement); a single raw occurrence the markers of one stretch stand for
@@ -2726,6 +2728,20 @@ function closeRuns(source: string, output: string, runs: readonly UnionRun[], op
     else edits.push([start, end, replacement]);
   }
   return writeRanges(output, edits.filter(([start, end]) => output.slice(start, end) !== replacement));
+}
+/** Whether `output` shows no 4 characters together of a run of `source` that `source` does not show outside its runs too, both read as
+ * bareText reads them. Linear. */
+function runsHidden(source: string, output: string, runs: readonly { start: number; end: number }[]): boolean {
+  let held = "", rest = "", at = 0;
+  for (const { start, end } of runs) {
+    held += replacement + source.slice(start, end);
+    if (start > at) rest += source.slice(at, start);
+    rest += replacement;
+    at = Math.max(at, end);
+  }
+  const windows = keyTable([bareText(held)]), shown = keyTable([bareText(output)], key => windows.has(key));
+  windowKeys(bareText(rest + source.slice(at)), key => { shown.mark(key); return true; });
+  return shown.allMarked();
 }
 /** The joined edits and the overlap union of one text the export text rules read on its own (not a JSON document: each of its strings
  * is read on its own; `container` false reads a map key, which is never one). `text` is what the passes read (the joined edits written)
@@ -3650,6 +3666,14 @@ function splitsSequence(value: string, range: SourceRange): boolean {
   while (range.end - 1 - after >= range.start && value[range.end - 1 - after] === "\\") after++;
   return before % 2 === 1 || after % 2 === 1;
 }
+/** Whether the range stands inside one string of the JSON owner. The strings of an owner are located once. */
+const ownerStrings = new WeakMap<TextOwner, SourceRange[]>();
+function inOneString(value: string, owner: TextOwner, range: SourceRange): boolean {
+  let strings = ownerStrings.get(owner);
+  if (!strings) ownerStrings.set(owner, strings = stringLiterals(value.slice(owner.start, owner.end)).map(([start, end]) => ({ start: owner.start + start, end: owner.start + end })));
+  const string = firstEnding(strings, range.start);
+  return !!string && string.start < range.start && range.end < string.end;
+}
 /** Reconcile original credential ranges with owners before any replacement
  * moves delimiters. JSON-contained matches stay with that owner; crossing
  * matches consume the whole intersected owner plus overlapping prose bytes. */
@@ -3669,9 +3693,9 @@ function crossOwnerEdits(value: string, ranges: SourceRange[], owners: TextOwner
     const enclosing = owners[ownerIndex];
     // A secret inside a JSON string is replaced by the owner, in the string's own encoding. One that holds a quote or a control
     // character, or a bracket, or starts or ends inside a backslash sequence, is not a piece of one string, so it takes the owner out whole, as the owner redacts itself, before any later read
-    // of the text changes the owner.
+    // of the text changes the owner. While the text rule is off, one that holds a bracket and stands in one string is a piece of it.
     const enclosed = !!enclosing && enclosing.start <= range.start && enclosing.end >= range.end;
-    if (enclosed && enclosing.kind === "json" && (/["\u0000-\u001f[\]{}]/.test(value.slice(range.start, range.end)) || splitsSequence(value, range))) {
+    if (enclosed && enclosing.kind === "json" && (/["\u0000-\u001f]/.test(value.slice(range.start, range.end)) || /[[\]{}]/.test(value.slice(range.start, range.end)) && (textRule.on || !inOneString(value, enclosing, range)) || splitsSequence(value, range))) {
       const before = edits.at(-1);
       const startRun = () => enclosing.start === range.start && !!secretRun?.(value.slice(Math.max(0, enclosing.start - 3), enclosing.start + 1));
       const endRun = () => enclosing.end === range.end && !!secretRun?.(value.slice(enclosing.end - 1, enclosing.end + 3));
@@ -4337,16 +4361,51 @@ function onlyAdds(original: string, budget: PrivacyBudget | undefined, read: (bu
 }
 /** While the text rule is off: the read of a text that holds a known secret, joined with its read with no known secret, so a secret that
  * takes out part of a name, a separator or a key never leaves the rest of what they hide. The read with the secrets is kept where it
- * shows nothing that the other hides (quotes and blanks aside); else both are joined by position; else the text is the placeholder, as it is
- * where the second read runs out of a budget. */
+ * shows nothing that the other hides (quotes, blanks and the spelling of escapes aside, bareText: either read can have written a JSON
+ * part again); else both are joined by position; else the text is the placeholder, as it is where the second read runs out of a budget. */
 function withRulesRead(original: string, known: string, read: () => string): string {
   if (known === replacement) return known;
   let rules: string;
   try { rules = read(); }
   catch (error) { if (error instanceof Error && /^Privacy .*budget$/.test(error.message)) return replacement; throw error; }
   if (rules === original) return known;
-  const bare = (text: string) => text.replace(QUOTING, "");
-  return hidesAtLeast(bare(known), bare(rules)) && windowsWithin(known, rules) ? known : positionalUnion(original, known, rules) ?? replacement;
+  return showsWithin(known, rules) ? known : positionalUnion(original, known, rules) ?? respelledUnion(original, bareText(known), bareText(rules)) ?? replacement;
+}
+/** Whether the read `a` shows no character and no 4 characters together that the read `b` of the same text does not show (hidesAtLeast,
+ * windowsWithin); while the text rule is off, both as bareText reads them. */
+function showsWithin(a: string, b: string): boolean {
+  if (!textRule.on) { a = bareText(a); b = bareText(b); }
+  return hidesAtLeast(a, b) && windowsWithin(a, b);
+}
+/** What a read that writes JSON again can move or spell anew: quotes, backslashes, blanks and escapes. An omission marker holds a blank
+ * and is kept as it is. */
+const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])|["\\\s]/g;
+/** What stands for one match of RESPELLED in the bare text: the marker, the character of a \u escape, or nothing. */
+const respelled = (found: string, hex?: string): string => found[0] === "<" ? found : hex ? String.fromCharCode(parseInt(hex, 16)).replace(/["\\\s]/, "") : "";
+/** `text` without what RESPELLED finds, so a text and the same text written again as JSON (with or without blanks) read the same. */
+const bareText = (text: string): string => text.replace(RESPELLED, respelled);
+/** positionalUnion for two reads that cannot be placed in `original` as it is written: both are given as bareText reads them and are placed in
+ * the bare text of `original`, and `original` is written once with what either hides replaced. Undefined where that has no place either. */
+function respelledUnion(original: string, first: string, second: string): string | undefined {
+  const from: number[] = [], to: number[] = [];
+  let bare = "", at = 0;
+  const keep = (text: string, start: number, size: number) => { for (let i = 0; i < text.length; i++) { from.push(start + i * size); to.push(start + (i + 1) * size); } bare += text; };
+  for (const match of original.matchAll(RESPELLED)) {
+    keep(original.slice(at, match.index), at, 1);
+    const text = respelled(match[0], match[1]);
+    keep(text, match.index, text === match[0] ? 1 : match[0].length);
+    at = match.index + match[0].length;
+  }
+  keep(original.slice(at), at, 1);
+  const a = hiddenBy(bare, first)?.hidden, b = a && hiddenBy(bare, second)?.hidden;
+  if (!a || !b) return undefined;
+  const edits: [number, number, string][] = [];
+  for (let i = 0, j; i < bare.length; i = j) {
+    const hide = a[i] | b[i];
+    for (j = i + 1; j < bare.length && (a[j] | b[j]) === hide; j++);
+    if (hide) edits.push([from[i], to[j - 1], replacement]);
+  }
+  return writeRanges(original, edits);
 }
 function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget,framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   if (depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
@@ -4710,14 +4769,22 @@ const QUOTING = /["\\ \t\r\n]/g;
  * every character it hides (hidesAtLeast) and show no 4 characters together that it does not show (windowsWithin). Otherwise the
  * quoted placeholder: no read is kept that shows what another read hides. Linear in the texts (one window table per read). */
 function keptWithin(kept: string, dropped: readonly string[], text: string, value: string): string {
-  const k = decodedRead(kept), placeholder = JSON.stringify(replacement);
+  const placeholder = JSON.stringify(replacement);
+  let k = decodedRead(kept);
+  // While the text rule is off, a kept read that shows more than a dropped one is joined with it by position first (respelledUnion).
+  const joined = (d: string): boolean => {
+    const union = textRule.on ? undefined : respelledUnion(text, bareText(k), bareText(d));
+    if (union === undefined) return false;
+    k = union; kept = JSON.stringify(union);
+    return true;
+  };
   for (const read of dropped) {
     const d = decodedRead(read);
     if (!PLACEHOLDERS[0].test(d)) continue;
     // Placed as it is written, or with a placeholder written with the quotes of the pair value it replaces (SPELLED_PLACEHOLDERS).
     const place = (source: string, output: string) => hiddenBy(source, output) ?? hiddenBy(source, output, SPELLED_PLACEHOLDERS);
     const byText = place(text, d), by = byText ?? place(value, read), source = byText ? text : value;
-    if (!by) { if (!hidesAtLeast(k, d) || !windowsWithin(k, d)) return placeholder; continue; }
+    if (!by) { if (!showsWithin(k, d) && !joined(d)) return placeholder; continue; }
     // What the dropped read shows, as written and with its JSON escapes read (the kept read is read as the string it encodes).
     const shownRead = byText ? d : read;
     // The runs the dropped read hides, as spelled in the source and with their JSON escapes read.
@@ -4731,14 +4798,14 @@ function keptWithin(kept: string, dropped: readonly string[], text: string, valu
     // the dropped read's JSON escapes as written or read (a read written again writes \u0071 as q).
     if (short) {
       const shown = k.replace(QUOTING, "");
-      if (!hidesAtLeast(shown, d.replace(QUOTING, "")) && !hidesAtLeast(shown, unescapedRun(d).replace(QUOTING, ""))) return placeholder;
+      if (!hidesAtLeast(shown, d.replace(QUOTING, "")) && !hidesAtLeast(shown, unescapedRun(d).replace(QUOTING, ""))) { if (joined(d)) continue; return placeholder; }
     }
     // The windows of the hidden runs that the kept read shows; each must be shown by the dropped read too. The tables hold only the
     // hidden runs' windows and those of them the kept read shows; the kept and the dropped read are each read once in order.
     const hidden = keyTable([runs]), shown = keyTable([k], key => hidden.has(key));
     if (shown.empty) continue;
     for (const t of [shownRead, unescapedRun(shownRead)]) windowKeys(t, key => { shown.mark(key); return true; });
-    if (!shown.allMarked()) return placeholder;
+    if (!shown.allMarked() && !joined(d)) return placeholder;
   }
   return kept;
 }
@@ -4833,7 +4900,7 @@ function quotedRoot(value: string, parsed: string, secrets: readonly string[], i
   const spelledUnion = bytes === placeholder ? undefined : decodedUnion(value, text, [bytes, rules, JSON.stringify(heldOccurrences(text, secrets))], [heldOccurrences(value, secrets)]);
   if (spelledUnion !== undefined) return spelledUnion;
   const b = decodedRead(bytes), r = decodedRead(rules);
-  return hidesAtLeast(b, r) && windowsWithin(b, r) ? bytes : JSON.stringify(replacement);
+  return showsWithin(b, r) ? bytes : JSON.stringify(replacement);
 }
 /** `result`, a read of a quoted root, joined by position with `read`, a read of its raw bytes: on the raw bytes where both can be placed
  * there (kept one JSON string, rootString), otherwise as the strings they encode (decodedUnion); where neither can be made, `result`. */

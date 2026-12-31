@@ -527,7 +527,8 @@ terminating the process; the auto agent manages its own bounded exit/signal drai
 In URLs, the value of a credential-named pair is replaced with `<redacted>` in the query, after the
 `#`, after a second `?` and, behind `http://` or `https://`, in a path segment (`/password=…/`,
 `;password=…`, `%3D`). The marker for a known key, `<API_KEY>`, is written last. In free text, a line
-after a base64 data URI that begins with a name and `=` or `:` is not a part of the data URI.
+after a base64 data URI that begins with a name and `=` or `:` is not a part of the data URI. The word
+behind a name such as `Token:` or `password:` is replaced in free text, also in a sentence.
 Object keys equal after scrubbing collapse to the first key, in its place, with the value
 `<redacted>`. A path or key of more than 32 components (`limits.max_depth`) is not read: the whole
 exported value becomes `<redacted>`.
