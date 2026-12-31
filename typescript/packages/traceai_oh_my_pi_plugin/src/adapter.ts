@@ -15,10 +15,10 @@ export const HOST_VERSION = "18.17.0";
 export const PACKAGE_NAME = "@traceai/oh-my-pi-plugin";
 export const PACKAGE_SOURCE = `npm:${PACKAGE_NAME}@${VERSION}`;
 const exec = promisify(execFile);
-/** Qualify the 18.x extension contract, not one auto-updating patch release. */
+/** Qualify the 18.x and 19.x extension contract, not one auto-updating patch release. */
 export function supportedHostVersion(version: string): boolean {
-  const match = /^18\.(\d+)\.(\d+)$/.exec(version);
-  return !!match && Number(match[1]) >= 17;
+  const match = /^(18|19)\.(\d+)\.(\d+)$/.exec(version);
+  return !!match && (match[1] === "19" || Number(match[2]) >= 17);
 }
 interface NativePlugin {
   name: string;
@@ -104,6 +104,9 @@ export const ohMyPiAdapter: CoreAdapter = {
   id: "oh-my-pi",
   version: VERSION,
   requiresWorker: false,
+  diagnostics: {
+    OMP_VERSION_NOT_QUALIFIED: "Use Oh My Pi 18.17 or later, or 19.x.",
+  },
   async detect(c) {
     try {
       const version = (await command(c, ["--version"]))
