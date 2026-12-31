@@ -3898,27 +3898,29 @@ function stringLiterals(text: string): [number, number][] {
   }
   return found;
 }
-/** The runs of four code points of each known secret, as the secrets were given (a reader reads code points, not code units). Read once per
- * secrets array and kept while it holds the same secrets. */
-let codePointRunSets = new WeakMap<object, { input: readonly unknown[]; runs: ReadonlySet<string> }>();
+/** The runs of four code points of each known secret, as the secrets were given (a reader reads code points, not code units), or as bareText
+ * reads them while the text rule is off. Both are read once per secrets array and kept while it holds the same secrets. */
+let codePointRunSets = new WeakMap<object, { input: readonly unknown[]; bare?: ReadonlySet<string>; given?: ReadonlySet<string> }>();
 let codePointRunAdmissions = 0;
 function codePointRuns(secrets: readonly string[]): ReadonlySet<string> {
-  const input = Array.from(secrets as readonly unknown[]);
+  const input = Array.from(secrets as readonly unknown[]), kind = textRule.on ? "given" : "bare";
   const keyed = secrets !== null && (typeof secrets === "object" || typeof secrets === "function");
   const cached = keyed ? codePointRunSets.get(secrets) : undefined;
-  if (cached && cached.input.length === input.length && input.every((secret, i) => secret === cached.input[i])) return cached.runs;
+  const same = cached && cached.input.length === input.length && input.every((secret, i) => secret === cached.input[i]) ? cached : undefined;
+  if (same?.[kind]) return same[kind];
   const runs = new Set<string>();
   for (const secret of input) {
     if (typeof secret !== "string") continue;
-    const points = Array.from(secret);
+    const points = Array.from(textRule.on ? secret : bareText(secret));
     for (let i = 0; i + 4 <= points.length; i++) runs.add(points.slice(i, i + 4).join(""));
   }
-  if (keyed) {
+  if (same) same[kind] = runs;
+  else if (keyed) {
     if (!cached) {
       if (codePointRunAdmissions >= 64) { codePointRunSets = new WeakMap(); codePointRunAdmissions = 0; }
       codePointRunAdmissions++;
     }
-    codePointRunSets.set(secrets, { input: input.map(secret => typeof secret === "string" ? secret.split("").join("") : secret), runs });
+    codePointRunSets.set(secrets, { [kind]: runs, input: input.map(secret => typeof secret === "string" ? secret.split("").join("") : secret) });
   }
   return runs;
 }
@@ -3972,13 +3974,40 @@ function shownRuns(literal: string, runs: ReadonlySet<string>): Map<string, numb
   return shown;
 }
 /** Whether no reading of `clean` shows a run of a known secret more often than a reading of the fallback read's output does (both within
- * their bounds). The fallback is read only where `clean` shows a run. */
+ * their bounds). The fallback is read only where `clean` shows a run. While the text rule is off, the secrets and both reads are compared
+ * as bareText reads them: either read can have written a JSON part again, so its quotes and blanks are no part of a secret. */
 function lessShown(clean: string, secrets: readonly string[], fallback: () => string): boolean {
-  const runs = codePointRuns(secrets), shown = shownRuns(clean, runs);
+  const read = textRule.on ? (text: string) => text : bareText;
+  const runs = codePointRuns(secrets), shown = shownRuns(read(clean), runs);
   if (shown === undefined) return false;
   if (!shown.size) return true;
-  const hidden = shownRuns(fallback(), runs);
+  const hidden = shownRuns(read(fallback()), runs);
   return hidden !== undefined && [...shown].every(([run, count]) => count <= (hidden.get(run) ?? 0));
+}
+/** Quotes, brackets and the numbers that a placeholder took, or took a part of, in a JSON text. A run of backslashes is one match. */
+const NUMBER_MARKS = /\\+"?|"|([:,[]\s*(?:\\+[nrt]\s*)*)([-+.\deE]*(?:<redacted>[-+.\deE]*)+)(?=\s*(?:\\+[nrt]\s*)*(?:[,}\]]|$))|[[{\]}]/g;
+/** `json`, a JSON text (or a member of one) whose known secrets were replaced on its bytes, with each number a placeholder took a part of
+ * written as a string, as the read of its leaves writes it, so it is JSON again; the same in the JSON that its strings hold. `level` counts
+ * the strings open at a place: a quote with n backslashes before it opens or closes the string at the level given by the zero bits that end
+ * n + 1. Linear. */
+function numbersQuoted(json: string): string {
+  if (textRule.on) return json;
+  const open = [1];
+  let level = 0;
+  return json.replace(NUMBER_MARKS, (found: string, before: string | undefined, digits: string) => {
+    if (before) {
+      if (before[0] === "[") open[level]++;
+      const quote = "\\".repeat(2 ** level - 1) + '"';
+      return open[level] > 0 ? before + quote + digits + quote : found;
+    }
+    if (found.endsWith('"')) {
+      const at = 31 - Math.clz32(found.length & -found.length);
+      if (at < level) level = at;
+      else if (at === level) open[++level] = 0;
+    } else if (found === "[" || found === "{") open[level]++;
+    else if (found === "]" || found === "}") open[level]--;
+    return found;
+  });
 }
 /** While the text rule is off: the known secrets a text is read without from the start, by position: one that is written with escapes, so an
  * assignment cannot end inside it, and those that overlap, as one range. What an owner holds whole is left to the read of that owner,
@@ -4380,11 +4409,11 @@ function showsWithin(a: string, b: string): boolean {
 }
 /** What a read that writes JSON again can move or spell anew: quotes, backslashes, blanks and escapes. An omission marker holds a blank
  * and is kept as it is. A run of backslashes is one match, with or without an escape behind it, so a long run is read once. */
-const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])?|["\s]/g;
+const RESPELLED = /<omitted(?:: [^<>\n]*)?>|\\+(?:u([0-9a-fA-F]{4})|[bfnrt])?|["\s]+/g;
 /** What stands for one match of RESPELLED in the bare text: the marker, the character of a \u escape, or nothing. */
 const respelled = (found: string, hex?: string): string => found[0] === "<" ? found : hex ? String.fromCharCode(parseInt(hex, 16)).replace(/["\\\s]/, "") : "";
 /** `text` without what RESPELLED finds, so a text and the same text written again as JSON (with or without blanks) read the same. */
-const bareText = (text: string): string => text.replace(RESPELLED, respelled);
+const bareText = (text: string): string => text.includes("\\") || text.includes("<omitted") ? text.replace(RESPELLED, respelled) : text.replace(/["\s]+/g, "");
 /** positionalUnion for two reads that cannot be placed in `original` as it is written: both are given as bareText reads them and are placed in
  * the bare text of `original`, and `original` is written once with what either hides replaced. Undefined where that has no place either. */
 function respelledUnion(original: string, first: string, second: string): string | undefined {
@@ -4556,7 +4585,9 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
             const bytes: PrivacyBudget = { nodes: catalog.limits.max_nodes, text: budget.text, seen: budget.seen };
             let escaped: string | undefined, kept = false;
             const escapedRead = () => {
-              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(read, parsed, secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
+              let source = numbersQuoted(read), node: unknown = parsed;
+              try { if (source !== read) node = JSON.parse(source); } catch { source = read; }
+              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(source, node, secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
               catch (error) { throw error instanceof Error && error.message === "Privacy structure budget" ? escapedRead : error; }
             };
             try { kept = lessShown(clean, secrets, escapedRead); } catch (error) { if (error !== escapedRead) throw error; }
@@ -4585,7 +4616,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
         const bytesRead = () => {
           if (fallback !== undefined) return fallback;
           let bytes: unknown;
-          try { bytes = JSON.parse(replaced); } catch { bytes = undefined; }
+          try { bytes = JSON.parse(replaced = numbersQuoted(replaced)); } catch { bytes = undefined; }
           return fallback = bytes !== null && typeof bytes === "object" ? scrubJSON(replaced, bytes, secrets, below(bytes), rest, false, false, incomplete, incompleteURLs, payloadRole) : JSON.stringify(replacement);
         };
         // The fallback is read before the budget is written back, so it is charged also where the decoded read's readings passed their bound.
@@ -4616,10 +4647,10 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
       let fallback: string | undefined;
       const bytesRead = () => {
         if (fallback !== undefined) return fallback;
-        const pair = /^("(?:[^"\\]|\\.)*")(\s*:\s*)([\s\S]*)$/.exec(replaced);
+        const source = numbersQuoted(replaced), pair = /^("(?:[^"\\]|\\.)*")(\s*:\s*)([\s\S]*)$/.exec(source);
         let key: unknown, parsedValue: unknown;
         try { if (pair) { key = JSON.parse(pair[1]); parsedValue = JSON.parse(pair[3]); } } catch { key = undefined; }
-        return fallback = pair && typeof key === "string" ? readField(replaced, key, pair[1].length, pair[1].length + pair[2].length, parsedValue, rest) : JSON.stringify(replacement);
+        return fallback = pair && typeof key === "string" ? readField(source, key, pair[1].length, pair[1].length + pair[2].length, parsedValue, rest) : JSON.stringify(replacement);
       };
       const kept = lessShown(field, secrets, bytesRead), read = kept ? field : bytesRead(), chosen = kept ? decoded : rest;
       budget.nodes = chosen.nodes; budget.text = chosen.text;
@@ -4860,7 +4891,7 @@ function quotedRoot(value: string, parsed: string, secrets: readonly string[], i
   let fallback: string | undefined;
   const bytesRead = () => {
     if (fallback !== undefined) return fallback;
-    const bytes = knownSecretText(catalogText(value, incompleteURLs, [])[0], secrets);
+    const bytes = numbersQuoted(knownSecretText(catalogText(value, incompleteURLs, [])[0], secrets));
     let node: unknown;
     try { node = JSON.parse(bytes); } catch { node = undefined; }
     return fallback = typeof node === "string" ? read(bytes, node) : JSON.stringify(replacement);
