@@ -150,8 +150,7 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<SSN>",
   },
   {
-    regex:
-      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\d[ \-]*?){13,19}\b/g,
+    regex: /\b(?:\d[ \-]*?){13,19}\b/g,
     replacement: "<CREDIT_CARD>",
   },
   {
@@ -160,8 +159,10 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "<IP_ADDRESS>",
   },
   {
+    // The first form has no left edge: it also covers the last ten digits of a
+    // number written with its country code and no plus sign, such as a chat user id.
     regex:
-      /(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}\b|(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b)/g,
+      /(?:\+?1[\s\-.]?)?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b|(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}\b/g,
     replacement: "<PHONE_NUMBER>",
   },
 ];
@@ -169,22 +170,12 @@ const PII_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
 // The scan runs for every attribute key. Python leaves session, user and conversation
 // identifiers out of it (pii_redaction.key_carries_free_text).
 
-function luhnOk(digits: string): boolean {
-  let total = 0;
-  for (let i = 0; i < digits.length; i++) {
-    let digit = digits.charCodeAt(digits.length - 1 - i) - 48;
-    if (i % 2 === 1) {
-      digit *= 2;
-      if (digit > 9) digit -= 9;
-    }
-    total += digit;
-  }
-  return total % 10 === 0;
-}
-
 // ---------------------------------------------------------------------------
-// The card step: the run pass (redactCreditCards), then the baseline card rule
-// (redactBaselineCardCandidates) over the text the run pass leaves.
+// The card step: the run pass (redactCreditCards) replaces the whole digit run
+// around each number that passes the card checksum. The card pattern in
+// PII_PATTERNS then replaces every other number that is long enough for a card,
+// whatever its checksum: a mistyped card and an account number are private too.
+// Python replaces checksum-valid numbers only.
 //
 // Card digit groups are joined by a hyphen, a tab or a space: the ASCII space or
 // one of the Unicode space separators (category Zs: no-break, figure, narrow
@@ -222,8 +213,8 @@ const CARD_CANDIDATE = new RegExp(
 );
 
 // A maximal run of decimal digit groups joined by card group separators. Its
-// edges match the baseline card rule's ASCII-only word boundary so every run
-// covers any baseline card match adjacent to a non-ASCII digit; CARD_CANDIDATE
+// edges match the ASCII-only word boundary of the card pattern in PII_PATTERNS so
+// every run covers any match of it beside a non-ASCII digit; CARD_CANDIDATE
 // keeps the stricter \p{Nd} edges. A separate regex object from CARD_CANDIDATE:
 // each keeps its own forward cursor.
 const RUN_START = String.raw`(?:(?<![A-Za-z0-9_])(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))`;
@@ -483,51 +474,6 @@ function redactCreditCards(text: string): string {
 }
 
 /**
- * The baseline card rule: the card candidates (the card pattern in PII_PATTERNS)
- * and card check of the card step before the run pass, kept exactly as they are
- * and run over the text the run pass leaves. Every candidate it confirms is
- * replaced too, so the card step never leaves a card this rule would replace.
- * Its candidates hold only ASCII digits, spaces and hyphens, so none reaches
- * into a token.
- */
-function redactBaselineCardCandidates(text: string, regex: RegExp): string {
-  regex.lastIndex = 0;
-  const parts: string[] = [];
-  let copiedUntil = 0;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
-    const match = m[0];
-    const start = m.index;
-    const end = start + match.length;
-    const digits = match.replace(/[^0-9]/g, "");
-    if (digits.length >= 13 && digits.length <= 19 && luhnOk(digits)) {
-      parts.push(text.slice(copiedUntil, start), "<CREDIT_CARD>");
-      copiedUntil = end;
-      continue;
-    }
-    const fourByFour = /^(\d{4}(?:[ \-]\d{4}){3})([ \-]\d{1,3})$/.exec(match);
-    if (fourByFour && luhnOk(fourByFour[1].replace(/[^0-9]/g, ""))) {
-      parts.push(text.slice(copiedUntil, start), "<CREDIT_CARD>", fourByFour[2]);
-      copiedUntil = end;
-      continue;
-    }
-    // Advance to the next digit group inside this failed match so a preceding short digit run
-    // (e.g. "2026-12-09 4111111111111111" or "12 4111 1111 1111 1111") never masks a following card.
-    let nextStart = end;
-    for (let i = 1; i < match.length; i++) {
-      if (match[i] >= "0" && match[i] <= "9" && (match[i - 1] === " " || match[i - 1] === "-")) {
-        nextStart = start + i;
-        break;
-      }
-    }
-    regex.lastIndex = nextStart > start ? nextStart : start + 1;
-  }
-  if (copiedUntil === 0) return text;
-  parts.push(text.slice(copiedUntil));
-  return parts.join("");
-}
-
-/**
  * Scan `text` for credential/token patterns only and replace each match.
  */
 export function redactSecretsInString(text: string): string {
@@ -625,11 +571,7 @@ export function redactPiiInString(text: string): string {
       if (!hasSecret) continue;
     } else if (replacement === "<CREDIT_CARD>") {
       if (!hasCardRun) continue;
-      regex.lastIndex = 0;
-      // The card step: the whole joined digit run around each card, then every
-      // card the baseline card rule confirms in the text left over.
-      result = redactBaselineCardCandidates(redactCreditCards(result), regex);
-      continue;
+      result = redactCreditCards(result);
     } else if (replacement === "<IP_ADDRESS>") {
       if (!hasDot) continue;
     } else if (!hasAsciiDigit) {
