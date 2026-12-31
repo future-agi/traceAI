@@ -561,38 +561,31 @@ class _MessageResponseAccumulator:
         )
 
     def extract(self, chunk: "RawMessageStreamEvent") -> Tuple[Any, ...]:
-        """Read an SDK event into plain values; merge applies them in order."""
-        from anthropic.types.raw_content_block_delta_event import (
-            RawContentBlockDeltaEvent,
-        )
-        from anthropic.types.raw_content_block_start_event import (
-            RawContentBlockStartEvent,
-        )
-        from anthropic.types.raw_message_delta_event import RawMessageDeltaEvent
-        from anthropic.types.raw_message_start_event import RawMessageStartEvent
-        from anthropic.types.text_block import TextBlock
-        from anthropic.types.tool_use_block import ToolUseBlock
+        """Read an SDK event into plain values; merge applies them in order.
 
-        if isinstance(chunk, RawMessageStartEvent):
+        Events are told apart by their wire `type`: the beta API has its own event classes.
+        """
+        event_type = getattr(chunk, "type", None)
+        if event_type == "message_start":
             # The SDK accepts events whose usage is null; keep the rest of the event.
             usage = getattr(chunk.message, "usage", None)
             return ("message_start", chunk.message.role,
                     _usage_counts(usage))
-        if isinstance(chunk, RawContentBlockStartEvent):
+        if event_type == "content_block_start":
             block = chunk.content_block
-            if isinstance(block, TextBlock):
+            if block.type == "text":
                 return ("block_start", "text", block.type, None, None)
-            if isinstance(block, ToolUseBlock):
+            if block.type == "tool_use":
                 return ("block_start", "tool_use", block.type, block.name, block.id)
             return ("block_start", None, None, None, None)
-        if isinstance(chunk, RawContentBlockDeltaEvent):
+        if event_type == "content_block_delta":
             delta_type = getattr(chunk.delta, "type", None)
             if delta_type == "text_delta":
                 return ("block_delta", chunk.index, delta_type, chunk.delta.text)  # type: ignore
             if delta_type == "input_json_delta":
                 return ("block_delta", chunk.index, delta_type, chunk.delta.partial_json)  # type: ignore
             return ("other",)
-        if isinstance(chunk, RawMessageDeltaEvent):
+        if event_type == "message_delta":
             usage = getattr(chunk, "usage", None)
             return ("message_delta", chunk.delta.stop_reason,
                     _usage_counts(usage))
