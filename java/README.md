@@ -8,7 +8,7 @@ Release coordinates use **`com.futureagi`**. Artifact names are unchanged, and *
 
 The install examples track Java SDK `1.4.1`, matching [`pom.xml`](pom.xml); release-please updates them together. All SDK modules inherit that version, and the BOM aligns them. <!-- x-release-please-version -->
 
-> **Unreleased API:** the [provider ownership and shutdown](#provider-ownership-and-shutdown) behavior below, including `TraceAI.init(TraceConfig, OpenTelemetry)`, is not in the immutable Central releases `1.0.0` or `1.0.1`. Until a new release containing it is published and passes the [external-consumer check](#validate-readme-coordinates), that section requires a verified source build of this checkout. Installing an older Central release or the historical JitPack commit below is not sufficient. The basic OpenAI quickstart remains available from Central.
+> **Older releases:** the [provider ownership and shutdown](#provider-ownership-and-shutdown) behavior below, including `TraceAI.init(TraceConfig, OpenTelemetry)`, needs version `1.4.1` or later. The Central releases `1.0.0` and `1.0.1` and the historical JitPack commit below do not have it.
 
 ### Maven
 
@@ -182,17 +182,9 @@ When the trace collector has a different address than the platform API, as on se
 
 ### Provider ownership and shutdown
 
-**Unreleased; source build required.** Central `1.0.0` and `1.0.1` do not provide this overload or the lifecycle behavior described in this section. First build and verify core and the BOM from this checkout (JDK 21 and Maven):
+This section needs version `1.4.1` or later. Central `1.0.0` and `1.0.1` do not provide this overload or the lifecycle behavior described in this section.
 
-```bash
-# From java/ in this checkout; runs core tests before installing source artifacts.
-mvn -B -ntp -pl traceai-bom,traceai-java-core -am install
-python3 -I scripts/test_consumers.py --core-only
-```
-
-The second command compiles the exact example below as independent applications, both with and without the BOM. Continue only if both pass. The locally installed source artifact takes precedence over the older Central artifact with the same version. Do not deploy it or overwrite any published version. Until a containing release is verified, keep using this source build for this API.
-
-Add `com.futureagi:traceai-java-core` to your application using the BOM above, or use an explicit version after the source install:
+Add `com.futureagi:traceai-java-core` to your application using the BOM above, or use an explicit version:
 
 ```xml
 <dependency>
@@ -204,7 +196,7 @@ Add `com.futureagi:traceai-java-core` to your application using the BOM above, o
 
 `TraceAI.init(config)` and `TraceAI.initFromEnvironment()` create a provider used by `TraceAI.getTracer()` and the TraceAI wrappers. They do **not** register, replace or read global OpenTelemetry. Global tracers do not send spans through this local provider. This lets a Java agent or application SDK coexist without registration errors, including when the application registers its SDK after TraceAI starts.
 
-For these owned providers, `TraceConfig.builder().sampler(Sampler.alwaysOff())` (import `io.opentelemetry.sdk.trace.samplers.Sampler`) selects an explicit sampler. If the option is absent or null, `FI_SAMPLE_RATE` wins and selects `ParentBased(TraceIdRatio(rate))`; otherwise `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` select one of the six [standard sampler choices](traceai-javaagent/README.md#configuration). With no settings, or invalid standard settings (one warning), the default is `ParentBased(TraceIdRatio(1.0))`. Parent-based choices preserve the parent's sampled decision; even rate `0` retains children of sampled parents. This sampler option is unreleased and requires the source build above.
+For these owned providers, `TraceConfig.builder().sampler(Sampler.alwaysOff())` (import `io.opentelemetry.sdk.trace.samplers.Sampler`) selects an explicit sampler. If the option is absent or null, `FI_SAMPLE_RATE` wins and selects `ParentBased(TraceIdRatio(rate))`; otherwise `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` select one of the six [standard sampler choices](traceai-javaagent/README.md#configuration). With no settings, or invalid standard settings (one warning), the default is `ParentBased(TraceIdRatio(1.0))`. Parent-based choices preserve the parent's sampled decision; even rate `0` retains children of sampled parents.
 
 On TraceAI-owned providers, sampled spans carry the double attribute `fi.sampling.ratio` only for a known partial keep probability (`0 < r < 1`); dashboards can weight counts and cost by `1/r` as estimated, and absence means `1.0`. Our own partial ratio decisions write W3C tracestate `fi=r:<ratio>` while preserving other entries from valid parents; parent-based children copy only a valid ratio from their sampled parent's `fi` entry, including remote parents, and retain that entry. Only a valid span context counts as a parent: for recognized factory samplers, an invalid or absent parent makes a locally decided root and its inherited tracestate is reset (all vendors, including stale `fi`), even on a dropped root; a kept partial root writes only its own `fi`, while a full-rate root stays empty. This copying also applies to the default sampler, `parentbased_always_on/off`, and parent-based root rates `0` or `1` (including `FI_SAMPLE_RATE=1`); roots with rate `1` never gain a ratio attribute or `fi` entry. Upstream parents without valid metadata, non-parent-based always-on/off samplers, dropped/record-only spans, unknown custom samplers and application-owned providers are not stamped. Non-parent-based `traceidratio` uses only its own partial ratio, never copying upstream metadata. An explicit builder sampler is recognized only when obtained from `TraceConfig.samplerFromEnvironment(...)`, not from an arbitrary OTel/custom sampler's description.
 
@@ -453,14 +445,14 @@ mvn -B -ntp install
 
 The consumer check reads the advertised Maven, BOM and Gradle versions from this README, requires them to match the reactor, and compiles the OpenAI quickstart and borrowed-SDK example outside the reactor. CI checks source-installed artifacts; that alone is not evidence that an immutable Central artifact contains an API.
 
-After a new release containing the ownership API is published, verify its release-managed README coordinates against Central in a fresh Maven repository:
+To compile only the ownership example against a source install, run `python3 -I scripts/test_consumers.py --core-only`. After a release is published, verify its release-managed README coordinates against Central in a fresh Maven repository:
 
 ```bash
 # From java/; resolves public artifacts only, without a local source install.
 python3 -I scripts/test_consumers.py --central --core-only
 ```
 
-This check is expected to fail for Central `1.0.0` and `1.0.1`. Remove the unreleased/source-build notices only after it passes for a new published version; do not replace those immutable releases. The check never publishes or calls a provider.
+This check passes for `1.4.1`. It is expected to fail for Central `1.0.0` and `1.0.1`; do not replace those immutable releases. The check never publishes or calls a provider.
 
 ### Validate release artifacts without publishing
 
