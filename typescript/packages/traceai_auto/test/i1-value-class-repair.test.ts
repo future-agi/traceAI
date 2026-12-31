@@ -242,7 +242,7 @@ test("I1-URL-COMPONENT-PRIVACY-WITHOUT-NORMALIZATION", () => {
   stableText('prefix token="https://abcdef.invalid/p" suffix', "prefix token=<redacted>");
 });
 
-test.each(["iVBORw0KGgoAAAANSUhEUg==", "/9j/4AAQ", "_9j_4AAQ", "//4AAAAA"])
+test.each(["iVBORw0KGgoAAAANSUhEUg==", "/9j/4AAQ", "_9j_4AAQ", "//4" + "A".repeat(61)])
 ("I1-URL-AND-BARE-MEDIA-IN-THE-SAME-DIAGNOSTIC %s", payload => {
   const url = "https://abcdef.invalid/?token=private-value&safe=yes";
   const raw = `Cannot decode ${payload} at ${url} please retry ordinary-id-123 __REDACTED__ data:audio/wav;base64,AQIDBA== end`;

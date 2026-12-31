@@ -115,8 +115,9 @@ test("G1-NESTED-SENTINEL survives recursive JSON, arrays and lost media context"
 });
 
 test("G1-NO-PREFIX-EXEMPTION keeps actual media and credentials masked", () => {
-  const longer = `${REDACTED_VALUE}AAAA`;
-  expect(mediaReplacement(longer)).toBe("<omitted: 16 base64 chars>");
+  // Long enough for the MP3 signature the marker's own characters begin with (privacy.json, min_chars).
+  const longer = REDACTED_VALUE + "A".repeat(52);
+  expect(mediaReplacement(longer)).toBe("<omitted: 64 base64 chars>");
   expect(mediaReplacement(png)).toBe("<omitted: 24 base64 chars>");
   expect(scrubValue({ error: png, password: "synthetic-g1-private", safe: "ordinary words" })).toEqual({
     error: "<omitted: 24 base64 chars>", password: "<redacted>", safe: "ordinary words",

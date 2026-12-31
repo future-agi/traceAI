@@ -1327,9 +1327,10 @@ class _Catalog:
         self.data_base64_marker = media["data_uri"]["base64_replacement"]
         self.data_marker = media["data_uri"]["other_replacement"]
         self.signatures = tuple(
-            (rule["id"], tuple((test["offset"], bytes.fromhex(test["hex"]),
-                                bytes.fromhex(test.get("mask", "ff" * (len(test["hex"]) // 2))))
-                               for test in rule["tests"]))
+            (rule["id"], rule.get("min_chars", 0),
+             tuple((test["offset"], bytes.fromhex(test["hex"]),
+                    bytes.fromhex(test.get("mask", "ff" * (len(test["hex"]) // 2))))
+                   for test in rule["tests"]))
             for rule in media["magic"])
         mime = media["mime_siblings"]
         self.mime_names = frozenset(mime["names"])
@@ -1446,7 +1447,9 @@ class _Catalog:
                                        validate=True)[:self.prefix_bytes]
         except (ValueError, binascii.Error):
             return None
-        for rule, tests in self.signatures:
+        for rule, min_chars, tests in self.signatures:
+            if len(value) < min_chars:
+                continue
             for offset, expected, mask in tests:
                 actual = decoded[offset:offset + len(expected)]
                 if len(actual) != len(expected) or any((a & m) != (e & m) for a, e, m in zip(actual, expected, mask)):
