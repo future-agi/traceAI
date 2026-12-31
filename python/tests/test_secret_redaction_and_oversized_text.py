@@ -1,7 +1,8 @@
-"""Tests for default-on credential redaction and oversized plain-text truncation."""
+"""Tests for default-on credential redaction and oversized values."""
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from pathlib import Path
@@ -103,30 +104,24 @@ def test_redact_secrets_helpers_leave_non_secret_pii_untouched():
     assert b"opaqueTokenValue0123456789abcdefghijklmnop" not in redacted_nested["prompt"][1]
 
 
-def test_oversized_plain_text_truncates_and_redacts_prefix_secrets_and_pii(monkeypatch):
+def test_no_part_of_a_value_over_1_mib_is_kept(monkeypatch):
     monkeypatch.delenv("FI_SECRET_REDACTION", raising=False)
-    secrets = _sample_secrets()
-    header = f"Intro email bob@example.com key {secrets['openrouter']} {secrets['bearer']}\n"
-    body = "Plain document paragraph line for long context testing.\n" * 40_000
-    plain_2mb = header + body
-    assert len(plain_2mb) > 2_000_000
+    text = "Plain document paragraph line for long context testing.\n" * 40_000
+    values = [text, json.dumps({"document": text}), base64.b64encode(text.encode()).decode()]
+    for value in values:
+        assert len(value) > 2_000_000
+        for config in (TraceConfig(pii_redaction=False), TraceConfig(pii_redaction=True)):
+            assert config.mask("input.value", value) == _OVERSIZED_WHOLE
 
-    # Default config: truncates with byte count AND redacts secrets in prefix.
-    cfg_default = TraceConfig(pii_redaction=False)
-    masked_default = cfg_default.mask("input.value", plain_2mb)
-    assert masked_default != "[image-redacted]"
-    assert masked_default.startswith("Intro email bob@example.com key <API_KEY> Bearer <API_KEY>")
-    assert masked_default.endswith(f"... [truncated, {len(plain_2mb)} bytes]")
-    assert secrets["openrouter"] not in masked_default
-
-    # With pii_redaction=True: truncates AND redacts both email and secrets in prefix.
-    cfg_pii = TraceConfig(pii_redaction=True)
-    masked_pii = cfg_pii.mask("input.value", plain_2mb)
-    assert masked_pii != "[image-redacted]"
-    assert "bob@example.com" not in masked_pii
-    assert "<EMAIL_ADDRESS>" in masked_pii
-    assert secrets["openrouter"] not in masked_pii
-    assert masked_pii.endswith(f"... [truncated, {len(plain_2mb)} bytes]")
+            exporter = InMemorySpanExporter()
+            provider = TracerProvider()
+            provider.add_span_processor(SimpleSpanProcessor(exporter))
+            span = FITracer(provider.get_tracer("oversized"), config=config).start_span("huge")
+            span.record_exception(ValueError(value))
+            span.end()
+            attributes = exporter.get_finished_spans()[0].events[0].attributes
+            assert attributes["exception.message"] == _OVERSIZED_WHOLE
+            assert attributes["exception.stacktrace"] == _OVERSIZED_WHOLE
 
 
 def test_shared_cross_sdk_secret_redaction_vectors_and_key_exemptions():
@@ -186,20 +181,20 @@ def test_oversized_image_past_header_window_and_unscannable_warnings(caplog):
     assert redacted_img == "[image-redacted]"
     assert any("image payload" in rec.message for rec in caplog.records)
 
-    # 2) Unscannable oversized binary/control payload uses distinct '[oversized-value-redacted]' marker + warning.
+    # 2) Unscannable oversized binary/control payload gets the same marker, and a warning that names no image.
     caplog.clear()
     _reset_oversized_warnings_for_test()
     unscannable = "\x00\x01\x02binary-blob" + ("B" * 1_100_000)
     with caplog.at_level(logging.WARNING, logger="fi_instrumentation.instrumentation._image_cap"):
         redacted_bin = cap_base64_images(unscannable, 64, "__REDACTED__")
-    assert redacted_bin == _OVERSIZED_WHOLE == "[oversized-value-redacted]"
-    assert any("[oversized-value-redacted]" in rec.message for rec in caplog.records)
+    assert redacted_bin == _OVERSIZED_WHOLE == "[image-redacted]"
+    assert ["could not be safely scanned" in rec.message for rec in caplog.records] == [True]
 
-    # 3) Plain oversized text emits warning and truncates with byte count.
+    # 3) Plain oversized text gets the same marker and one warning with its size.
     caplog.clear()
     _reset_oversized_warnings_for_test()
     plain = "Readable plain text line.\n" * 50_000
     with caplog.at_level(logging.WARNING, logger="fi_instrumentation.instrumentation._image_cap"):
-        truncated = cap_base64_images(plain, 64, "__REDACTED__")
-    assert truncated.endswith(f"... [truncated, {len(plain)} bytes]")
-    assert any("truncating plain text" in rec.message for rec in caplog.records)
+        assert cap_base64_images(plain, 64, "__REDACTED__") == _OVERSIZED_WHOLE
+        assert cap_base64_images(plain, 64, "__REDACTED__") == _OVERSIZED_WHOLE
+    assert [f"({len(plain)} bytes)" in rec.message for rec in caplog.records] == [True]
