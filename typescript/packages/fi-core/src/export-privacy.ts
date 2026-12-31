@@ -187,6 +187,8 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
   for (let i = 0; i < length; i++) if (truncatedValue(data(value, String(i), budget), limit, budget, depth + 1, reuseSuffix)) return true;
   return false;
 }
+/** A span with more text or more JSON values than one export step reads is read again with its shorter texts only. */
+const KEPT_CHARACTERS = [400_000, 4_000];
 /** The fields of a resource that say to which project its spans belong. */
 const PROJECT_FIELDS = ["project_name", "project_type", "project_version_name", "project_version_id"] as const;
 // Q8b: no prefix, length, hash, digest or other content-dependent marker choice.
@@ -1081,6 +1083,35 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     } catch { /* This field stays away. */ }
     return result;
   };
+  /**
+   * A copy of a span with REDACTED_VALUE in place of its longest texts, so that the others have at most `kept` characters.
+   * Each text that is replaced is first searched for credentials as a whole, on a budget of its own: a value that is
+   * known from it stays hidden where a shorter field repeats it. Undefined when that search does not end, or when
+   * there is nothing to replace; the span is withheld then.
+   */
+  const withoutLongest = (span: ReadableSpan, kept: number, responseContext?: object): ReadableSpan | undefined => {
+    if (types.isProxy(span)) return undefined;
+    activeInspection = spanScanBudget = inspectionBudget();
+    try {
+      const attrs: Attributes = Object.fromEntries(entries(data(span, "attributes"), activeInspection));
+      const texts = Object.entries(attrs).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > REDACTED_VALUE.length)
+        .sort(([, a], [, b]) => b.length - a.length);
+      let total = texts.reduce((sum, [, value]) => sum + value.length, 0);
+      if (total <= kept) return undefined;
+      for (const [key, value] of texts) {
+        if (total <= kept) break;
+        const budget = activeInspection = spanScanBudget = inspectionBudget();
+        discoverAttributes({ [key]: value }, responseContext, false, 0, budget);
+        if (budget.exhausted) return undefined;
+        attrs[key] = REDACTED_VALUE;
+        total -= value.length;
+      }
+      const copy = Object.create(Object.getPrototypeOf(span), { ...Object.getOwnPropertyDescriptors(span), attributes: { value: attrs, enumerable: true, writable: true, configurable: true } });
+      const stamped = contextStampedGrouping.get(span);
+      if (stamped) contextStampedGrouping.set(copy, stamped);
+      return copy;
+    } catch { return undefined; }
+  };
   return {
     attributes,
     /** @internal Retain only tightening MIME/type/modality bits from FI-authored writes.
@@ -1122,7 +1153,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       discoverAttributes(attrs, responseContext, true);
       return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
     },
-    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
+    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false, keptBefore = Infinity): ReadableSpan {
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption, previousContextStamped = activeContextStamped;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
@@ -1132,7 +1163,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
       // Even failure to access the lineage registry must restore the active ledger.
       let cell: Lineage = { limit: Infinity, hostLoss: false, uncertain: false, authored: 0 };
-      let rawContext: unknown, resourceRead: unknown, statusCode = 0;
+      let rawContext: unknown, resourceRead: unknown, certainBefore = false, statusCode = 0;
       let identity: SpanContext = { ...INVALID_SPAN_CONTEXT };
       const base: any = { kind: 0, startTime: [0, 0], endTime: [0, 0], duration: [0, 0], ended: true, droppedAttributesCount: 0, droppedEventsCount: 0, droppedLinksCount: 0 };
       try {
@@ -1155,6 +1186,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const observedDrops = base.droppedAttributesCount > projectedAttributeDrops(span) || base.droppedEventsCount > 0 || base.droppedLinksCount > 0;
         cell.hostLoss = observedDrops;
         cell = bindLineage(lineage(span), rawContext);
+        certainBefore = !root(cell).uncertain;
         root(cell).hostLoss ||= observedDrops;
         // Grouping keys export as set only on spans made by an FI tracer.
         identityExemption = root(cell).fiAuthored === true;
@@ -1289,6 +1321,14 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {
+        // Too much to read, and nothing else is wrong: read the span again, by the same rules, with its shorter texts only.
+        if (scanBudget.exhausted && certainBefore && !root(cell).hostLoss) for (const kept of KEPT_CHARACTERS) {
+          if (kept >= keptBefore) continue;
+          const shorter = withoutLongest(span, kept, lossContext(rawContext));
+          if (!shorter) continue;
+          root(cell).uncertain = false;
+          return this.span(shorter, requestSecrets, extraResource, strictIdentity, kept);
+        }
         root(cell).uncertain = true;
         // FI refusal is not host loss. Preserve validated structural fields and
         // discard all content without further host probes or stale exemptions.

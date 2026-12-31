@@ -1,5 +1,6 @@
-// A span with more content than the export step reads is withheld. It keeps its project: a server refuses the whole
-// request when one of its spans has none, and the spans next to it in the batch would be lost too.
+// A span with more content than the export step reads is read again, with a mark in place of its longest texts. When that
+// is too much too, it is withheld. It keeps its project: a server refuses the whole request when one of its spans has
+// none, and the spans next to it in the batch would be lost too.
 import type { Attributes, Tracer } from "@opentelemetry/api";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BasicTracerProvider, BatchSpanProcessor, InMemorySpanExporter, ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -15,23 +16,24 @@ const sourceCode = (length: number) => {
 };
 const LIST = Array.from({ length: 16_000 }, (_, i) => `w${i}`);
 
-interface Large { prompt?: string; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes }
+interface Large { prompt?: string; answer?: string; request?: object; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes }
 /** Sends one batch: a small call, the large one, a small call. Both small ones arrive whole. */
-async function batch({ prompt = "hello", attributes, resource, native = false, destination }: Large): Promise<ReadableSpan[]> {
+async function batch({ prompt = "hello", answer = ANSWER, request, attributes, resource, native = false, destination }: Large): Promise<ReadableSpan[]> {
   const sent = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     resource: resourceFromAttributes({ ...PROJECT, "service.name": "museum-guide", ...resource }),
     spanProcessors: [new BatchSpanProcessor(withExportPrivacy(sent, { resourceAttributes: destination }))],
   });
-  const call = (name: string, text: string, more?: Attributes, tracer: Pick<Tracer, "startSpan"> = new FITracer({ tracer: provider.getTracer("test") })) => {
+  const tracer: Pick<Tracer, "startSpan"> = native ? provider.getTracer("test") : new FITracer({ tracer: provider.getTracer("test") });
+  const call = (name: string, text: string, reply = ANSWER, fields?: object, more?: Attributes) => {
     const messages = [{ role: "user", content: text }];
-    const body = JSON.stringify({ model: "gpt-4o", messages });
-    const span = tracer.startSpan(name, { attributes: { "input.value": body, "raw.input": body, "gen_ai.input.messages": JSON.stringify(messages), ...more } });
-    span.setAttributes({ "output.value": ANSWER, "gen_ai.usage.total_tokens": 18 });
+    const body = JSON.stringify({ model: "gpt-4o", messages, ...fields });
+    const span = tracer.startSpan(name, { attributes: { "gen_ai.request.model": "gpt-4o", "input.value": body, "raw.input": body, "gen_ai.input.messages": JSON.stringify(messages), ...more } });
+    span.setAttributes({ "output.value": reply, "gen_ai.usage.total_tokens": 18 });
     span.end();
   };
   call("before", "hello");
-  call("large", prompt, attributes, native ? provider.getTracer("test") : undefined);
+  call("large", prompt, answer, request, attributes);
   call("after", "hello");
   await provider.forceFlush();
   const spans = [...sent.getFinishedSpans()];
@@ -46,9 +48,34 @@ async function batch({ prompt = "hello", attributes, resource, native = false, d
   return spans;
 }
 
+describe.each([["a tracer of FI", false], ["another tracer", true]])("too much text for one reading, with %s", (_tracer, native) => {
+  it.each([
+    ["240,000 characters of source code", sourceCode(240_000)],
+    ["400,000 characters of ordinary text", `${ANSWER} `.repeat(9_000)],
+  ])("a prompt of %s: the span arrives, with a mark in place of its longest texts", async (_name, prompt) => {
+    const [, large] = await batch({ prompt, native, resource: { note: "from the resource" } });
+    expect(large.name).toBe("large");
+    expect(large.resource.attributes).toEqual({ ...PROJECT, "service.name": "museum-guide", note: "from the resource" });
+    expect(large.attributes).toMatchObject({ "gen_ai.request.model": "gpt-4o", "input.value": "__REDACTED__", "output.value": ANSWER, "gen_ai.usage.total_tokens": 18 });
+  });
+
+  it("a key that only a replaced text makes known stays hidden where the answer repeats it", async () => {
+    const key = `Kx7Rq2Vb9Lm4Tz8W${native ? "native" : "traced"}`;
+    const [, large, after] = await batch({ prompt: sourceCode(300_000), native, request: { api_key: key }, answer: `Refused: ${key}. ${ANSWER}` });
+    expect(large.attributes["input.value"]).toBe("__REDACTED__");
+    expect(large.attributes["output.value"]).toContain(ANSWER);
+    expect(JSON.stringify([large.attributes, large.status, large.events, after.attributes])).not.toContain(key);
+  });
+});
+
+it("more JSON values than one reading takes, in several fields", async () => {
+  const values = JSON.stringify(Array.from({ length: 1_500 }, (_, i) => ({ i })));
+  const [, large] = await batch({ native: true, attributes: { first: values, second: `${values} `, third: ` ${values}` } });
+  expect(large).toMatchObject({ name: "large", attributes: { first: "__REDACTED__", second: "__REDACTED__", third: "__REDACTED__", "output.value": ANSWER } });
+});
+
 it.each([
-  ["a prompt of 240,000 characters of source code", { prompt: sourceCode(240_000) }],
-  ["a prompt of 400,000 characters of ordinary text", { prompt: `${ANSWER} `.repeat(9_000) }],
+  ["a text that is too large to be searched on its own", { native: true, prompt: sourceCode(3_000_000) }],
   ["a list of 16,000 texts", { native: true, attributes: { list: LIST } }],
 ])("%s: the span is withheld and has its project, and nothing else of its resource", async (_name, large: Large) => {
   const [, withheld] = await batch({ ...large, resource: { note: "from the resource" } });
