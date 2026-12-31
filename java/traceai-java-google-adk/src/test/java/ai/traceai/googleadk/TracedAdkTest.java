@@ -341,6 +341,54 @@ public class TracedAdkTest {
         assertThat(spans.stream().filter(s -> "LLM".equals(attr(s, "gen_ai.span.kind"))).count()).isEqualTo(2);
     }
 
+    /** A tool call and a model call that throw, with a cause. */
+    private static List<SpanData> throwingCalls(TraceConfig config) {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
+        try {
+            FITracer tracer = new FITracer(provider.get("adk-test"), config);
+            var failure = new IllegalStateException("SEED-MESSAGE", new RuntimeException("SEED-CAUSE"));
+            var tool = new com.google.adk.tools.BaseTool("boom", "always fails") {
+                @Override
+                public io.reactivex.rxjava3.core.Single<Map<String, Object>> runAsync(Map<String, Object> args, com.google.adk.tools.ToolContext ctx) {
+                    return io.reactivex.rxjava3.core.Single.error(failure);
+                }
+            };
+            var model = new BaseLlm("gemini-2.0-flash") {
+                @Override
+                public Flowable<LlmResponse> generateContent(LlmRequest request, boolean stream) { return Flowable.error(failure); }
+
+                @Override
+                public BaseLlmConnection connect(LlmRequest request) { throw new UnsupportedOperationException(); }
+            };
+            LlmRequest request = LlmRequest.builder().model("gemini-2.0-flash").contents(List.of(Content.fromParts(Part.fromText(PROMPT)))).build();
+            new TracedTool(tool, tracer).runAsync(Map.of("a", "b"), null).test().assertError(failure);
+            new TracedLlm(model, tracer).generateContent(request, false).test().assertError(failure);
+            return exporter.getFinishedSpanItems();
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void aThrownErrorIsRecordedWithoutTheStackTraceAndItsCauses() {
+        AttributeKey<String> type = AttributeKey.stringKey("exception.type"), message = AttributeKey.stringKey("exception.message");
+        List<SpanData> shown = throwingCalls(TraceConfig.builder().build());
+        assertThat(shown).hasSize(2);
+        for (SpanData span : shown) {
+            assertThat(span.getStatus().getDescription()).isEqualTo("SEED-MESSAGE");
+            assertThat(attr(span, "error.message")).isEqualTo("SEED-MESSAGE");
+            assertThat(span.getEvents().get(0).getAttributes().asMap()).isEqualTo(Map.of(type, IllegalStateException.class.getName(), message, "SEED-MESSAGE"));
+        }
+        for (TraceConfig config : List.of(TraceConfig.builder().hideErrorDetails(true).build(), TraceConfig.builder().hideInputs(true).build())) {
+            for (SpanData span : throwingCalls(config)) {
+                assertThat(span.getStatus().getStatusCode()).isEqualTo(io.opentelemetry.api.trace.StatusCode.ERROR);
+                assertThat(span.getEvents().get(0).getAttributes().asMap()).isEqualTo(Map.of(type, IllegalStateException.class.getName()));
+                assertThat(span.toString()).doesNotContain("SEED-MESSAGE").doesNotContain("SEED-CAUSE");
+            }
+        }
+    }
+
     @Test
     void aFailingToolIsAnErrorSpan() throws Exception {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();

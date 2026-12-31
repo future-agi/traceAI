@@ -364,21 +364,29 @@ public class FITracer {
      * @param error the error
      */
     public void setError(Span span, Throwable error) {
-        setError(span, error, config.isHideErrorDetails());
+        setError(span, error, config.isHideErrorDetails(), true);
     }
 
     /**
-     * Records a failure of a call whose content is recorded: the exception message and stack trace may hold the call's
-     * arguments or result, so any content hide setting (hideInputs, hideOutputs, hideInputMessages, hideOutputMessages)
-     * withholds them, as {@code hideErrorDetails} does, matching the zero-code agent.
+     * Records a failure of a call whose content is recorded, as the zero-code agent does: the type and the message of the exception.
+     * The stack trace is left out, because it repeats the messages of all causes. The message may hold the call's arguments or
+     * result, so it is withheld while {@link #hidesErrorText()}.
      * @param span the span
      * @param error the error
      */
     public void setContentError(Span span, Throwable error) {
-        setError(span, error, config.isHideErrorDetails() || hidesAnyContent());
+        setError(span, error, hidesErrorText(), false);
     }
 
-    private void setError(Span span, Throwable error, boolean hideDetails) {
+    /**
+     * Whether the text of a failed call is withheld: by {@code hideErrorDetails} and by any content hide setting (hideInputs,
+     * hideOutputs, hideInputMessages, hideOutputMessages), as in the zero-code agent.
+     */
+    public boolean hidesErrorText() {
+        return config.isHideErrorDetails() || hidesAnyContent();
+    }
+
+    private void setError(Span span, Throwable error, boolean hideDetails, boolean stackTrace) {
         span.setAttribute(SemanticConventions.ERROR_TYPE, error.getClass().getName());
         if (hideDetails) {
             span.setStatus(StatusCode.ERROR);
@@ -386,7 +394,12 @@ public class FITracer {
                 AttributeKey.stringKey("exception.type"), error.getClass().getName()));
         } else {
             span.setStatus(StatusCode.ERROR, error.getMessage());
-            span.recordException(error);
+            if (stackTrace) {
+                span.recordException(error);
+            } else {
+                span.addEvent("exception", Attributes.builder().put("exception.type", error.getClass().getName())
+                    .put("exception.message", error.getMessage()).build());
+            }
             span.setAttribute(SemanticConventions.ERROR_MESSAGE, error.getMessage());
         }
     }

@@ -125,7 +125,7 @@ public final class TracedTool extends BaseTool {
                     attributes = AdkAttributes.withoutFailedOutput(attributes);
                 }
                 SpanAttributes.write(tracer, span, attributes);
-                if (error != null) tracer.setError(span, error);
+                if (error != null) tracer.setContentError(span, error);
                 else span.setStatus(StatusCode.OK);
             } catch (Throwable tracingFailure) {
                 // Tracing never fails the call: the tool's own result and error are what the application sees.
