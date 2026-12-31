@@ -5,6 +5,8 @@ import io.opentelemetry.api.GlobalOpenTelemetry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -146,13 +148,31 @@ class KeyTransportWireTest {
         assertThat(keysSeen).containsExactly("synthetic-api-key");
     }
 
-    @Test void anIncompleteKeyPairSendsNoKeyAtAll() throws Exception {
+    @ParameterizedTest @NullAndEmptySource
+    void anotherCollectorGetsTheSpansWithTheApiKeyAlone(String secretKey) throws Exception {
         AtomicInteger hits = new AtomicInteger();
         HttpServer target = server("127.0.0.1", 200, null, hits);
-        TraceAI.init(TraceConfig.builder().baseUrl(url(target)).apiKey("synthetic-api-key").projectName("p").exportIntervalMs(60000).build());
+        TraceAI.init(config(url(target)).secretKey(secretKey).build());
+        exportOneSpan();
+        assertThat(hits).hasValue(1);
+        assertThat(keysSeen).containsExactly("synthetic-api-key");
+    }
+
+    @Test void aFutureAgiHostGetsNothingWithTheApiKeyAloneAndNoCollectorWithoutOne() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer target = server("127.0.0.1", 200, null, hits);
+        try (java.net.ServerSocket proxy = new java.net.ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
+            System.setProperty("https.proxyHost", "127.0.0.1"); System.setProperty("https.proxyPort", String.valueOf(proxy.getLocalPort()));
+            try {
+                TraceAI.init(config("https://api.futureagi.com").secretKey(null).build());
+                exportOneSpan();
+            } finally { System.clearProperty("https.proxyHost"); System.clearProperty("https.proxyPort"); }
+            proxy.setSoTimeout(200);
+            assertThatThrownBy(proxy::accept).isInstanceOf(java.net.SocketTimeoutException.class);
+        }
+        TraceAI.init(config(url(target)).apiKey(" ").build());
         exportOneSpan();
         assertThat(hits).hasValue(0);
-        assertThat(keysSeen).isEmpty();
     }
 
     @Test void literalLoopbackPlaintextStillExports() throws Exception {

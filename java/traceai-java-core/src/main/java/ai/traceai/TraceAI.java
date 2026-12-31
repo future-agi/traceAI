@@ -78,7 +78,7 @@ public final class TraceAI {
                 return;
             }
 
-            // Keys leave only for an approved target and only as a complete pair; this refuses
+            // Keys leave only for an approved target, and for Future AGI only as a complete pair; this refuses
             // before any state is created.
             KeyTransport.Target exportTarget = null;
             if (config.isExportEnabled() && config.getBaseUrl() != null && config.getApiKey() != null) {
@@ -88,7 +88,10 @@ public final class TraceAI {
                     KeyTransport.checkAmbientHeaders(env, java.util.List.of(config.getApiKey(), config.getSecretKey(),
                         String.valueOf(env.get("FI_API_KEY")), String.valueOf(env.get("FI_SECRET_KEY"))));
                 } else {
-                    logger.warn("TraceAI export is off: both the API key and the secret key are required");
+                    if (!config.getApiKey().isBlank()) exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
+                    if (exportTarget != null && exportTarget.futureAgi()) exportTarget = null;
+                    logger.warn(exportTarget == null ? "TraceAI export is off: both the API key and the secret key are required"
+                        : "TraceAI sends to your collector with the API key alone. If it is a Future AGI installation, set the secret key too");
                 }
             }
 

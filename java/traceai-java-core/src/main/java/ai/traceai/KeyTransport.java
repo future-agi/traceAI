@@ -64,6 +64,8 @@ public final class KeyTransport {
             this.scheme = scheme; this.host = host; this.port = port; this.path = path; this.plaintext = plaintext; this.loopback = loopback;
         }
         public boolean plaintext() { return plaintext; }
+        /** Whether the host is one of Future AGI, which accepts the API key only together with the secret key. */
+        boolean futureAgi() { return KeyTransport.futureAgi(host); }
         /** The endpoint for {@code suffix} (starting with "/"), on exactly the approved host. */
         public URI endpoint(String suffix) {
             try { return new URI(scheme + "://" + host + (port < 0 ? "" : ":" + port) + path + suffix); }
@@ -75,7 +77,7 @@ public final class KeyTransport {
      * Decides whether keys may be sent to {@code url}.
      *
      * @param url the target as written
-     * @param completePair true only when both halves of the key pair are present
+     * @param completePair false refuses every target; a caller that passes true for the API key alone sends only when {@link Target#futureAgi} is false
      * @param settings the settings to read FI_ALLOW_INSECURE_HTTP from (normally the environment); may be null
      * @param explicitInsecure the explicit option form of FI_ALLOW_INSECURE_HTTP=1; it comes before the setting
      * @throws Refused when the target may not receive keys
