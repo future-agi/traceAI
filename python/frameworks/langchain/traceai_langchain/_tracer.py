@@ -833,7 +833,7 @@ def _update_span(
                     _function_calls(outputs),
                     _tools(run),
                     _retrieval_documents(run),
-                    _metadata(run),
+                    _metadata(run, captured_context),
                     _session_id_from_thread_id(run, captured_context),
                     # Keep the full run input canonical, not the first message's query.
                     _as_raw_input_output(run, value_outputs),
@@ -1751,9 +1751,12 @@ def _retrieval_documents(run: Run) -> Iterator[Tuple[str, List[Mapping[str, Any]
 
 
 @stop_on_exception
-def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
+def _metadata(run: Run, captured_context: Mapping[str, Any]) -> Iterator[Tuple[str, str]]:
     """
     Takes the LangChain chain metadata and adds it to the trace
+
+    The ``metadata`` attribute also keeps what ``using_metadata(...)`` or
+    ``using_attributes(metadata=...)`` set; the run's own value wins for a key in both.
     """
     if not run.extra or not (metadata := run.extra.get("metadata")):
         return
@@ -1796,7 +1799,14 @@ def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
         yield GEN_AI_CONVERSATION_ID, legacy_session_id
 
     # Also include the full metadata as JSON for completeness
-    yield METADATA, _safe_json_dumps(metadata)
+    try:
+        context_metadata = json.loads(captured_context.get(METADATA) or "{}")
+    except (TypeError, ValueError):
+        context_metadata = None
+    if not isinstance(context_metadata, dict):
+        # Not a JSON object: nothing to merge, the run's own metadata is kept.
+        context_metadata = {}
+    yield METADATA, _safe_json_dumps({**context_metadata, **metadata})
 
 
 @stop_on_exception
