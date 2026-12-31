@@ -44,6 +44,7 @@ that cannot be checked at all keeps only its identity and timing.
 import base64
 import binascii
 import bisect
+import functools
 import heapq
 import json
 import logging
@@ -82,6 +83,12 @@ _IDENTIFIER_MARKER = re.compile("<(?:redacted|API_KEY):[0-9a-f]{12}>")
 #: each at least this long.
 SECRET_LIMIT = 1024
 SECRET_MIN_LENGTH = 8
+# How _occurring reads a text: pieces of _PIECE characters, one every _PIECE_STEP. The two together are at most
+# SECRET_MIN_LENGTH + 1, so every known secret in the text holds one of the pieces whole. Up to _FEW_SECRETS are searched for one
+# by one.
+_PIECE = 6
+_PIECE_STEP = 3
+_FEW_SECRETS = 128
 #: The longest path, in characters and in components, whose names are checked. The checks at each
 #: value read its whole path, so without this limit a long member name above many values would be
 #: read once per value. A value past it fails its attribute: the attribute is left out. A URL
@@ -1110,7 +1117,36 @@ def _secret_matches(text, secret, start, end, overlapping=False):
         found = text.find(secret, found + step, end)
 
 
+@functools.lru_cache(maxsize=4)
+def _piece_index(secrets: Tuple[str, ...]) -> Tuple[Dict[str, List[int]], Tuple[int, ...]]:
+    """For _occurring, by position in secrets: the ones that hold each piece of _PIECE characters within their first eight, and
+    the ones too short to be found by a piece."""
+    pieces: Dict[str, List[int]] = {}
+    for number, secret in enumerate(secrets):
+        if len(secret) >= SECRET_MIN_LENGTH:
+            for start in range(_PIECE_STEP):
+                pieces.setdefault(secret[start:start + _PIECE], []).append(number)
+    return pieces, tuple(number for number, secret in enumerate(secrets) if len(secret) < SECRET_MIN_LENGTH)
+
+
+def _occurring(text: str, secrets: Tuple[str, ...]) -> List[str]:
+    """The secrets that occur in text, in their order.
+
+    Many secrets are looked up in one pass: text is read in pieces of six characters, one at every third position. A secret of
+    eight characters or more that occurs in text holds one of these pieces whole, at its first, second or third character, so
+    only secrets with such a piece are searched for."""
+    if len(secrets) <= _FEW_SECRETS:
+        return [secret for secret in secrets if secret in text]
+    pieces, short = _piece_index(tuple(secrets))
+    numbers = set(short)
+    for piece in {piece for start in range(0, len(text) - _PIECE + 1, _PIECE_STEP)
+                  if (piece := text[start:start + _PIECE]) in pieces}:
+        numbers.update(pieces[piece])
+    return [secrets[number] for number in sorted(numbers) if secrets[number] in text]
+
+
 def _spelling_secret_edits(view, offsets, blocked, secrets, replacement):
+    secrets = _occurring(view, secrets)
     if not secrets:
         return
     # Keep only the longest match at each start, not a list to sort per occurrence.
@@ -1188,9 +1224,8 @@ def _raw_secret_runs(text, secrets, placeholder):
         taken.append((found, found + len(placeholder)))
         found = text.find(placeholder, found + len(placeholder))
     runs = []
-    for secret in sorted({s for s in secrets if len(s) >= SECRET_MIN_LENGTH and s != placeholder}, key=lambda s: (-len(s), s)):
-        if secret not in text:
-            continue
+    present = {s for s in _occurring(text, secrets) if len(s) >= SECRET_MIN_LENGTH and s != placeholder}
+    for secret in sorted(present, key=lambda s: (-len(s), s)):
         free, position = [], 0
         for start, end in sorted(taken + runs):
             if start > position:
@@ -1209,7 +1244,7 @@ def _escaped_secret_runs(view, offsets, blocked, secrets):
     least one escape kept (its source is longer than the match). Overlapping matches coalesce into one run; touching runs stay
     apart."""
     reach = None
-    for secret in secrets:
+    for secret in _occurring(view, secrets):
         for found in _secret_matches(view, secret, 0, len(view), overlapping=True):
             end = found + len(secret)
             if offsets[end] - offsets[found] > end - found and not any(blocked[found:end]):
@@ -1248,7 +1283,7 @@ def _secret_occurrences(text, secrets, placeholder, view=None):
         held.append(found)
         found = text.find(placeholder, found + len(placeholder))
     spans = []
-    for secret in secrets:
+    for secret in _occurring(text, secrets):
         for found in _secret_matches(text, secret, 0, len(text), overlapping=True):
             end = found + len(secret)
             # The first placeholder that ends after found; the occurrence is kept when it starts at or after end.
@@ -1257,7 +1292,7 @@ def _secret_occurrences(text, secrets, placeholder, view=None):
                 spans.append((found, end, True))
     if view is not None:
         chars, offsets, blocked = view
-        for secret in secrets:
+        for secret in _occurring(chars, secrets):
             for found in _secret_matches(chars, secret, 0, len(chars), overlapping=True):
                 end = found + len(secret)
                 if offsets[end] - offsets[found] > end - found and not any(blocked[found:end]):
@@ -1767,7 +1802,7 @@ class _Catalog:
                     pre_sweep = _separator_touched_pairs(before, pre_sweep, raw_spans, True)
             track = record_all or bool(pre_pairs) or bool(pre_sweep)
             pair_step_start = len(steps)
-            for secret in secrets:
+            for secret in _occurring(value, secrets):
                 if secret in value:
                     value = redacted.join(part.replace(secret, redacted) for part in value.split(redacted))
             if track:
@@ -1817,7 +1852,7 @@ class _Catalog:
             pre_pairs = _separator_touched_pairs(value, pre_pairs, raw_spans, False)
         track = bool(runs) or bool(pre_pairs)
         pair_step_start = len(steps)
-        for secret in secrets:
+        for secret in _occurring(value, secrets):
             if secret not in value:
                 continue
             found_runs, offset = [], 0
@@ -1895,13 +1930,17 @@ class _Catalog:
         budget (len(text)) exactly when one of these runs holds two or more occurrences, once per text; exhaustion raises
         _TextBudget, and the whole exported value becomes the placeholder."""
         redacted = self.redacted
-        filtered = sorted({s for s in secrets if len(s) >= SECRET_MIN_LENGTH and s != redacted})
-        if not filtered:
+        if not secrets:
             return []
+        present = _occurring(text, secrets)
         if escaped and "\\" in text:
             view = view if view is not None else _spelling_view(text)
+            present += _occurring(view[0], secrets)
         else:
             view = None
+        filtered = tuple(sorted({s for s in present if len(s) >= SECRET_MIN_LENGTH and s != redacted}))
+        if not filtered:
+            return []
         runs = [run for run in _secret_occurrences(text, filtered, redacted, view) if run[2]]
         if budget is not None and any(run[3] >= 2 for run in runs):
             self.charge_text(budget, len(text), "overlapping secrets")
@@ -2063,16 +2102,17 @@ class _Catalog:
         to the text budget (len(text)) before the view is built; exhaustion raises _TextBudget, and the whole exported value
         becomes the placeholder."""
         redacted = self.redacted
-        filtered = [secret for secret in secrets if len(secret) >= SECRET_MIN_LENGTH and secret != redacted]
-        if "\\" not in text or not filtered:
+        if "\\" not in text or not any(len(secret) >= SECRET_MIN_LENGTH and secret != redacted for secret in secrets):
             return [], None
         if budget is not None:
             self.charge_text(budget, len(text), "escaped spellings")
         view = _spelling_view(text)
-        escaped = _escaped_secret_runs(view[0], view[1], view[2], filtered)
+        present = tuple(secret for secret in _occurring(view[0], secrets)
+                        if len(secret) >= SECRET_MIN_LENGTH and secret != redacted)
+        escaped = _escaped_secret_runs(view[0], view[1], view[2], present)
         if not escaped:
             return [], view
-        raw = _raw_secret_runs(text, filtered, redacted)
+        raw = _raw_secret_runs(text, secrets, redacted)
         omissions = [match.start() for match in _OMISSION.finditer(text)]
         for start, end, group in _scan_text(_TEXT, text):
             if group != "url" or not any(first < end and start < last for first, last in escaped):
