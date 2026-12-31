@@ -4,7 +4,7 @@ import sys
 from abc import ABC
 from collections.abc import Iterable
 from contextlib import contextmanager, suppress
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from itertools import chain
@@ -620,7 +620,13 @@ def _readable_messages(messages: Any) -> Any:
 _MAX_JSON_DEPTH = 32
 
 
-_VALUE_TYPES = (date, timedelta, Decimal, Enum, PurePath, UUID)
+_VALUE_TYPES = (date, time, timedelta, Decimal, Enum, PurePath, UUID)
+_LIBRARIES = frozenset({"pydantic", "pydantic_core", "anthropic"})
+
+
+def _is_library(module: Any) -> bool:
+    """Whether a class is pydantic's or the SDK's own. ``anthropic_tools`` can be a module of the application."""
+    return str(module).partition(".")[0] in _LIBRARIES
 
 
 def _text(obj: Any, inside: bool = False) -> str:
@@ -635,19 +641,33 @@ def _has_own_text(model: BaseModel) -> bool:
     """Whether the application's class says how the model is written."""
     for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
         owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
-        if owner is not None and not owner.__module__.startswith(("pydantic", "anthropic")):
+        if owner is not None and not _is_library(owner.__module__):
             return True
     return False
 
 
+def _is_written_by_its_class(container: Any) -> bool:
+    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
+    kind = type(container)
+    if kind in (dict, list, tuple):
+        return False
+    owner = next((cls for cls in kind.__mro__ if "__repr__" in vars(cls)), object)
+    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
+    return module not in ("builtins", "collections") and not _is_library(module)
+
+
 def _model_fields(model: BaseModel) -> Dict[str, Any]:
-    """The fields of a pydantic model, without those that it leaves out of its text or its JSON."""
-    described = {**type(model).model_fields, **type(model).model_computed_fields}
+    """The fields that a pydantic model holds, without those that it leaves out of its text or its JSON."""
+    held = vars(model)
     fields = {
-        name: getattr(model, name, None)
-        for name, field in described.items()
-        if getattr(field, "exclude", None) is not True and field.repr is not False
+        name: held[name]
+        for name, field in type(model).model_fields.items()
+        if name in held and field.exclude is not True and field.repr is not False
     }
+    for name, field in type(model).model_computed_fields.items():
+        if field.repr is not False:
+            with suppress(Exception):
+                fields[name] = getattr(model, name)
     return {**fields, **(model.model_extra or {})}
 
 
@@ -681,6 +701,8 @@ def _to_jsonable(
             # A tool of the SDK, also with a function of the application: the definition that is sent.
             with suppress(Exception):
                 obj = obj.to_dict()
+        elif _inside and isinstance(obj, (dict, list, tuple)) and _is_written_by_its_class(obj):
+            return _text(obj, True)
         if isinstance(obj, dict):
             entries: Dict[Any, Any] = {}
             for k, v in obj.items():
@@ -689,7 +711,8 @@ def _to_jsonable(
             return entries
         if isinstance(obj, (list, tuple)):
             return [_to_jsonable(item, _depth + 1, _seen, _inside) for item in obj]
-        return _text(obj, _inside)
+        # The types of pydantic fields, such as a URL or a secret, write their value with str().
+        return _text(obj, _inside and not _is_library(type(obj).__module__))
     finally:
         _seen.discard(obj_id)
 

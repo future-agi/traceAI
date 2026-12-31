@@ -1,17 +1,15 @@
 """An object of the application is recorded with its text; types of the SDK and of pydantic as JSON."""
 
-import dataclasses
 import json
-from collections.abc import Mapping
+import sys
 from contextlib import suppress
-from typing import Any
+from pathlib import Path
 
 import anthropic
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, Field
 
 from traceai_anthropic import AnthropicInstrumentor
 
@@ -21,71 +19,10 @@ except ImportError:
     import httpx
 
 
-@dataclasses.dataclass(eq=False)
-class Store:
-    region: str = "eu"
-    size: int = dataclasses.field(default=3, repr=False)
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
+from harness.application_objects import CONTAINERS, OBJECTS, City, Holder, Report, assert_not_opened  # noqa: E402
 
-class Client:
-    def __str__(self):
-        return "client"
-
-    def __repr__(self):
-        return "Client(...)"
-
-    def to_dict(self):
-        return {"size": 3}
-
-    dict = model_dump = to_dict
-
-
-class Settings(Mapping):
-    def __getitem__(self, name):
-        return 3
-
-    def __iter__(self):
-        return iter(["size"])
-
-    def __len__(self):
-        return 1
-
-    def __repr__(self):
-        return "Settings(...)"
-
-
-class City(BaseModel):
-    name: str
-    size: int = Field(default=3, repr=False)
-
-
-class Report(BaseModel):
-    size: int
-
-    def __str__(self):
-        return "a report"
-
-    def __repr__(self):
-        return "Report(...)"
-
-
-class Holder(BaseModel):
-    item: Any
-
-
-class NoText:
-    def __repr__(self):
-        raise RuntimeError("synthetic")
-
-
-# The object, its str() and its repr(), which Python uses inside a model.
-OBJECTS = [
-    pytest.param(Store(), "Store(region='eu')", "Store(region='eu')", id="dataclass"),
-    pytest.param(Client(), "client", "Client(...)", id="client"),
-    pytest.param(Settings(), "Settings(...)", "Settings(...)", id="mapping"),
-    pytest.param(Report(size=3), "a report", "Report(...)", id="model-with-own-text"),
-    pytest.param(NoText(), "<NoText>", "<NoText>", id="without-text"),
-]
 MESSAGE = {
     "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [{"type": "text", "text": "hi"}],
     "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -108,6 +45,7 @@ def call(request):
         with suppress(Exception):
             messages.create(**{"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "hello"}], **values})
         (span,) = exporter.get_finished_spans()
+        assert_not_opened(span.attributes)
         return span.attributes
 
     yield create
@@ -130,6 +68,18 @@ def test_an_object_in_the_definition_of_a_tool(call, item, text, inside):
     recorded = {"name": "f", "input_schema": {"type": "object", "default": text}}
     assert json.loads(attributes["gen_ai.tool.definitions"]) == [recorded]
     assert json.loads(attributes["gen_ai.request.parameters"])["tools"] == [recorded]
+
+
+@pytest.mark.parametrize("item,inside", CONTAINERS)
+def test_a_container_with_its_own_text_inside_a_model(call, item, inside):
+    attributes = call(metadata={"holder": Holder(item=[item])})
+    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"holder": {"item": [inside]}}
+
+
+def test_a_class_of_a_module_with_a_similar_name_is_the_applications(call, monkeypatch):
+    monkeypatch.setattr(Report, "__module__", "anthropic_tools")
+    attributes = call(metadata={"item": Report()})
+    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"item": "a report"}
 
 
 def test_types_of_the_sdk_and_of_pydantic_stay_json(call):
