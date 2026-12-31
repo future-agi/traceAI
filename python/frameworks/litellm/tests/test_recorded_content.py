@@ -69,9 +69,10 @@ REASONING = {"reasoning_content": "it is a city", "thinking_blocks": [{"type": "
 @pytest.mark.parametrize("settings", [{}, {"hide_outputs": True}, {"pii_redaction": True}])
 def test_a_message_is_recorded_with_any_role_and_all_its_fields(message, settings):
     with capture(TraceConfig(**settings)) as exporter:
-        # LiteLLM can refuse a message without a role itself. The step has the conversation anyway.
+        # LiteLLM can refuse a message without a role itself, or add one to the message that it was
+        # given. The step has the conversation anyway.
         with contextlib.suppress(litellm.BadRequestError):
-            litellm.completion(messages=[*MESSAGES, message], **CALL)
+            litellm.completion(messages=[*MESSAGES, dict(message)], **CALL)
     actual = exporter.get_finished_spans()[0].attributes
     assert json.loads(actual["input.value"]) == [*MESSAGES, message]
 
