@@ -122,6 +122,7 @@ def test_real_redisvl_result_and_nested_search(
     assert len(spans) == 1  # query -> RedisVL.search -> redis-py.search
     span = spans[0]
     assert span.name == ("redis query" if method == "query" else "redis vector_search")
+    assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
     assert span.attributes["db.namespace"] == "documents"
     assert span.attributes["db.vector.results.count"] == 1
     if method == "query":

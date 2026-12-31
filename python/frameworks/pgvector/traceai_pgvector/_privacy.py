@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from opentelemetry import trace
 from wrapt import ObjectProxy
 
+from traceai_pgvector._context import context_attributes, resolve_config
 from traceai_pgvector._wrappers import _QUERY_ATTRIBUTES
 
 
@@ -37,9 +38,10 @@ class _Span(ObjectProxy):
 
 
 class _Tracer(ObjectProxy):
-    def __init__(self, tracer, enabled):
+    def __init__(self, tracer, enabled, config):
         super().__init__(tracer)
         self._self_enabled = enabled
+        self._self_config = config
 
     def start_span(
         self,
@@ -55,7 +57,12 @@ class _Tracer(ObjectProxy):
         if not self._self_enabled():
             return trace.INVALID_SPAN
         metadata = _QUERY_ATTRIBUTES.get() or {}
-        safe_attributes = {"db.system": "postgresql", **metadata}
+        safe_attributes = {
+            **context_attributes(self._self_config),
+            "gen_ai.span.kind": "VECTOR_DB",
+            "db.system": "postgresql",
+            **metadata,
+        }
         operation = metadata.get("db.operation.name", "query")
         span = self.__wrapped__.start_span(
             "postgresql " + operation,
@@ -100,9 +107,10 @@ class _Tracer(ObjectProxy):
 
 
 class DriverTracerProvider(ObjectProxy):
-    def __init__(self, provider: trace.TracerProvider) -> None:
+    def __init__(self, provider: trace.TracerProvider, config=None) -> None:
         super().__init__(provider)
         self._self_enabled = True
+        self._self_config = resolve_config(config, provider)
 
     def is_enabled(self) -> bool:
         return self._self_enabled
@@ -111,4 +119,6 @@ class DriverTracerProvider(ObjectProxy):
         self._self_enabled = False
 
     def get_tracer(self, *args, **kwargs) -> trace.Tracer:
-        return _Tracer(self.__wrapped__.get_tracer(*args, **kwargs), self.is_enabled)
+        return _Tracer(
+            self.__wrapped__.get_tracer(*args, **kwargs), self.is_enabled, self._self_config
+        )

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import psycopg
 import psycopg2
 import pytest
+from fi_instrumentation import using_attributes
 from opentelemetry import trace
 from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
 from opentelemetry.instrumentation.psycopg2 import Psycopg2Instrumentor
@@ -101,6 +102,20 @@ def telemetry(monkeypatch):
         if instrumentor.is_instrumented_by_opentelemetry:
             instrumentor.uninstrument()
         provider.shutdown()
+
+
+@pytest.mark.parametrize("driver,factory", [(psycopg2, Cursor2), (psycopg, Cursor3)])
+def test_span_kind_and_context_attributes(telemetry, driver, factory):
+    _, exporter, _ = telemetry
+    cursor = driver.connect(cursor_factory=factory).cursor()
+    with using_attributes(session_id="chat-42", user_id="user-7"):
+        cursor.execute("SELECT 1")
+    cursor.execute("SELECT 1")
+    inside, outside = exporter.get_finished_spans()
+    assert inside.attributes["gen_ai.span.kind"] == outside.attributes["gen_ai.span.kind"] == "VECTOR_DB"
+    assert inside.attributes["session.id"] == "chat-42"
+    assert inside.attributes["user.id"] == "user-7"
+    assert "session.id" not in outside.attributes
 
 
 @pytest.mark.parametrize(

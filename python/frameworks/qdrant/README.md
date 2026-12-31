@@ -113,6 +113,8 @@ Collection administration, uploads, payload updates and search-matrix operations
 
 Spans record operation metadata, not query text, embedding vectors, point payloads, point IDs or filter values. A filter is recorded only as `db.vector.query.has_filter`; the previous raw `db.vector.query.filter` attribute is no longer emitted. Payload and vector flags are recorded only when supplied as booleans, not as field selectors.
 
+On Python 3.10 and later, spans also carry what you set with `using_attributes` and the related context managers: session, user, metadata, tags, and the prompt template with its variables. The `FI_HIDE_*` and redaction settings, `register(trace_config=...)` (`fi-instrumentation-otel` 1.5.3 or later) and `instrument(config=TraceConfig(...))` apply to these values. `register()` may come before or after `instrument()`.
+
 Collection names and SDK exception messages are still included. Avoid putting sensitive data in collection names, and apply your OpenTelemetry pipeline's error-redaction policy when needed. These database spans do not include retrieved document text for retrieval-quality evaluation.
 
 ## License
