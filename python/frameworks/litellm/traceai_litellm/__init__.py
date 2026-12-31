@@ -571,6 +571,12 @@ def _set_response_messages(span, messages, config=None):
             _set_span_attribute(span, f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.{index}.{key}", value)
 
 
+# A span has 128 attributes by default. With more, OpenTelemetry drops the first ones, such as the
+# model, or from 1.46 on the later ones, such as the reply. A larger batch has all its inputs in
+# input.value and its vectors in the reply.
+_MAX_INDEXED_EMBEDDINGS = 48
+
+
 def _instrument_func_type_embedding(
     span: trace_api.Span,
     kwargs: Dict[str, Any],
@@ -603,7 +609,7 @@ def _instrument_func_type_embedding(
         else [inputs]
     )
     config = config or TraceConfig()
-    for index, text in enumerate(batch):
+    for index, text in enumerate(batch[:_MAX_INDEXED_EMBEDDINGS]):
         # Released core 1.2.2 does not yet mask embedding.text. All three
         # input-content flags cover this indexed copy in the source core.
         safe_text = (
@@ -707,6 +713,8 @@ def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConf
     elif isinstance(result, EmbeddingResponse):
         for position, embedding in enumerate(result.data or []):
             index = embedding.get("index", position)
+            if index not in range(_MAX_INDEXED_EMBEDDINGS):
+                continue
             _set_span_attribute(
                 span,
                 f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}.{EmbeddingAttributes.EMBEDDING_VECTOR}",

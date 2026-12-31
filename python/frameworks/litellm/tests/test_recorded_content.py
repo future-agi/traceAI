@@ -157,5 +157,8 @@ def test_the_settings_that_hide_output_or_vectors(monkeypatch, setting):
 
 def test_the_reply_of_a_large_batch(monkeypatch):
     actual = embed(monkeypatch, inputs=300)
+    assert actual["embedding.model_name"] == "embed"
+    assert "text 299" in actual["input.value"]
+    assert json.loads(actual["embedding.embeddings.47.embedding.vector"]) == [47.125, 0.5]
     assert len(json.loads(actual["embedding.embeddings"])) == 300
     assert len(json.loads(actual["output.value"])["data"]) == 300
