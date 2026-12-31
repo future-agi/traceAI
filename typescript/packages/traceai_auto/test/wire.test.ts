@@ -38,6 +38,9 @@ test.each([
   ["https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", (url: string, headers: object) => ({ contents: [{ role: "user", parts: [{ text: "hello" }] }], tools: [{ mcpServers: [{ name: "crm", streamableHttpTransport: { url, headers } }] }] })],
   ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: "hello", tools: [{ type: "namespace", name: "crm", tools: [{ type: "mcp", server_url, headers }] }] })],
   ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "tool_search_output", call_id: "crm", tools: [{ type: "mcp", server_url, headers }] }, { role: "user", content: "hello" }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "additional_tools", role: "developer", tools: [{ type: "mcp", server_label: "crm", server_url, headers }] }, { role: "user", content: "hello" }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "configuration_update", tools: { add: [{ definition: { type: "mcp", server_label: "crm", server_url, headers } }] } }, { role: "user", content: "hello" }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "configuration_update", tools: { replace: [{ definition: { type: "mcp", server_label: "crm", server_url, headers } }] } }, { role: "user", content: "hello" }] })],
 ])("MCP servers inside other fields of a request to %s are recorded by the same rule", async (address, request) => {
   const mock = jest.fn(async (..._args: any[]) => fakeResponse("{}")); globalThis.fetch = mock as any; hook();
   const body = JSON.stringify(request("https://mcp.example.com/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp?k=made-up", { "X-Team": "made-up" }));

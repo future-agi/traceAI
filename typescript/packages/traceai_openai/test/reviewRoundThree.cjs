@@ -99,7 +99,95 @@ test('Chat Completions MCP tool: the settings that can be a credential are left 
   assert.deepEqual(recorded.tools[1], lookup);
   noMarker(marker);
 });
+test('Chat Completions mcp_servers: the address and the names of the headers stay', async () => {
+  const marker = 'SYNTHETIC-CHAT-SERVER-0a1b2c3d4e';
+  const body = {
+    model: 'synthetic',
+    messages: [{ role: 'user', content: 'hello' }],
+    mcp_servers: [
+      {
+        name: 'synthetic',
+        url: 'https://example.invalid/mcp?k=' + marker,
+        authorization_token: marker,
+        headers: { 'X-Team': marker },
+      },
+    ],
+  };
+  const before = structuredClone(body);
+  const { client, wire } = fixture({
+    id: 'chat-synthetic',
+    object: 'chat.completion',
+    created: 1,
+    model: 'synthetic',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+  });
+  instrument();
+  await client.chat.completions.create(body);
+  assert.deepEqual(wire(), before);
+  assert.deepEqual(JSON.parse(attrs()['input.value']), {
+    ...body,
+    mcp_servers: [
+      {
+        name: 'synthetic',
+        url: 'https://example.invalid/mcp?k=<redacted>',
+        authorization_token: '<redacted>',
+        headers: { 'X-Team': '<redacted>' },
+      },
+    ],
+  });
+  noMarker(marker);
+});
 if (OpenAI.Responses) {
+  for (const place of ['additional_tools', 'add', 'replace', 'mcp_servers'])
+    test(`Responses MCP tool in ${place}: recorded as one in tools, the rest stays`, async () => {
+      const marker = 'SYNTHETIC-INPUT-ITEM-CREDENTIAL';
+      const lookup = { type: 'function', name: 'lookup', parameters: { type: 'object' } };
+      const mcp = {
+        type: 'mcp',
+        server_label: 'synthetic',
+        server_url: 'https://example.invalid/' + marker + '/mcp?k=' + marker,
+        authorization: marker,
+        headers: { 'X-Team': marker },
+      };
+      const read = { type: 'mcp', server_label: 'synthetic', server_url: 'https://example.invalid' };
+      const reference = { reference: { type: 'function', name: 'lookup' } };
+      const request = (tool, server) => ({
+        model: 'synthetic',
+        input: [
+          { role: 'user', content: 'hello' },
+          ...(place === 'mcp_servers'
+            ? []
+            : place === 'additional_tools'
+              ? [{ type: 'additional_tools', role: 'developer', tools: [lookup, tool] }]
+              : [
+                  {
+                    type: 'configuration_update',
+                    reasoning: { effort: 'low' },
+                    tools: { [place]: [reference, { definition: lookup }, { definition: tool }] },
+                  },
+                ]),
+        ],
+        ...(place === 'mcp_servers' && { mcp_servers: [server] }),
+      });
+      const body = request(mcp, { name: 'synthetic', url: mcp.server_url, headers: mcp.headers });
+      if (place === 'mcp_servers')
+        body.mcp_servers[0].url = 'https://example.invalid/mcp?k=' + marker;
+      const before = structuredClone(body);
+      const { client, wire } = fixture(response);
+      instrument();
+      await client.responses.create(body);
+      assert.deepEqual(body, before);
+      assert.deepEqual(wire(), before);
+      assert.deepEqual(
+        JSON.parse(attrs()['input.value']),
+        request(read, {
+          name: 'synthetic',
+          url: 'https://example.invalid/mcp?k=<redacted>',
+          headers: { 'X-Team': '<redacted>' },
+        }),
+      );
+      noMarker(marker);
+    });
   for (const hidden of [false, true])
     test(`Responses nested MCP authorization: capture ${hidden ? 'disabled' : 'enabled'}`, async () => {
       const marker = 'SYNTHETIC-NESTED-AUTH-CREDENTIAL';

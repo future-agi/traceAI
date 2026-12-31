@@ -116,13 +116,21 @@ describe("withoutMcpCredentials", () => {
       input: [message, { type: "tool_search_output", call_id: "x", tools: [read] }], tools: [{ type: "namespace", name: "ns", tools: [{ type: "function", name: "f" }, read] }],
     });
     expect(JSON.stringify(request)).toBe(before);
+    const reference = { reference: { type: "mcp", server_label: "crm" } };
+    for (const list of ["add", "replace"]) {
+      const items = [{ type: "additional_tools", role: "developer", tools: [mcp] }, { type: "configuration_update", tools: { [list]: [reference, null, { definition: mcp }], remove: [reference.reference] } }];
+      expect(withoutMcpCredentials({ input: items })).toEqual({
+        input: [{ type: "additional_tools", role: "developer", tools: [read] }, { type: "configuration_update", tools: { [list]: [reference, null, { definition: read }], remove: [reference.reference] } }],
+      });
+      expect(items[1].tools).toEqual({ [list]: [reference, null, { definition: mcp }], remove: [reference.reference] });
+    }
     const circular: any = { type: "namespace" };
     circular.tools = [circular];
     expect(withoutMcpCredentials({ tools: [circular] }).tools[0]).toBe(circular);
   });
 
   it("returns a request as it is when nothing in it can be a credential", () => {
-    const request = { input: [{ role: "user", content: "hi" }], mcp_servers: [{ url: "https://mcp.example.com/api/v2/github", name: "crm" }], tools: [{ type: "mcp", server_url: "https://docs.example.com/mcp" }, { type: "namespace", tools: [{ type: "function" }] }] };
+    const request = { input: [{ role: "user", content: "hi" }, null, "x", { type: "configuration_update", reasoning: { effort: "low" }, tools: { add: [{ definition: { type: "function", name: "f" } }], replace: null } }], mcp_servers: [{ url: "https://mcp.example.com/api/v2/github", name: "crm" }], tools: [{ type: "mcp", server_url: "https://docs.example.com/mcp" }, { type: "namespace", tools: [{ type: "function" }] }] };
     expect(withoutMcpCredentials(request)).toBe(request);
   });
 

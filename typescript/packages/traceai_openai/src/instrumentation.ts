@@ -46,6 +46,7 @@ import {
   rememberProviderResponse,
   safelyJSONStringify,
   TraceConfigOptions,
+  withoutMcpCredentials,
 } from "@traceai/fi-core";
 import {
   ResponseCreateParamsBase,
@@ -527,11 +528,11 @@ export class OpenAIInstrumentation extends InstrumentationBase{
             };
             // Telemetry-only copy: MCP credentials must never reach any exported
             // duplicate, but the original SDK request must remain untouched.
-            const telemetryBody = {
+            const telemetryBody = withoutMcpCredentials({
               ...body,
               ...(body.tools && { tools: recordedTools(body.tools) }),
               ...(body.input && { input: sanitizeResponsesInput(body.input) }),
-            };
+            });
             const { input: _messages, instructions: _instructions, prompt, ...parameters } = telemetryBody;
             const invocationParameters = {
               ...parameters,
@@ -913,7 +914,7 @@ function sanitizeMcpServerURL(serverURL: string): string {
 /** Remove MCP credentials from telemetry without mutating transport objects. */
 function sanitizeToolDefinitions(tools: { type: string }[]): { type: string }[] {
   return tools.map((tool) => {
-    if (tool.type !== "mcp") return tool;
+    if (tool?.type !== "mcp") return tool;
     // MCP arrived after the SDK build floor. All headers are omitted because
     // custom header names can carry credentials too.
     const { authorization: _authorization, headers: _headers, ...definition } =
@@ -940,11 +941,14 @@ function recordedTools(tools: { type: string }[]): { type: string }[] {
   });
 }
 
-/** Some servers with the chat API take MCP tools too. Their request is recorded without the credentials. */
+/** Some servers with the chat API take MCP tools or `mcp_servers` too. Their request is recorded without the credentials. */
 function getChatMcpRequestAttributes(body: ChatCompletionCreateParamsBase): Attributes {
   const tools: { type: string }[] | undefined = Array.isArray(body.tools) ? body.tools : undefined;
-  if (!tools?.some((tool) => tool?.type === "mcp" || innerTools(tool))) return {};
-  const recorded = { ...body, tools: recordedTools(tools) };
+  const hasMcpTools = tools?.some((tool) => tool?.type === "mcp" || innerTools(tool));
+  const recorded = withoutMcpCredentials(
+    tools && hasMcpTools ? ({ ...body, tools: recordedTools(tools) } as ChatCompletionCreateParamsBase) : body,
+  );
+  if (recorded === body) return {};
   const { messages: _messages, prediction: _prediction, ...invocationParameters } = recorded;
   return {
     [SemanticConventions.INPUT_VALUE]: JSON.stringify(recorded),
@@ -953,19 +957,28 @@ function getChatMcpRequestAttributes(body: ChatCompletionCreateParamsBase): Attr
   };
 }
 
-/** SDK 4 predates tool search; sanitize its loaded definitions when present. */
+/** The tools that a `configuration_update` item adds, or puts in place of the others. */
+function recordedToolUpdate(update: { add?: unknown; replace?: unknown }): object {
+  const entries = (list: unknown[]) => list.map((entry) => {
+    const definition = (entry as { definition?: { type: string } } | null | undefined)?.definition;
+    return definition ? { ...(entry as object), definition: recordedTools([definition])[0] } : entry;
+  });
+  return {
+    ...update,
+    ...(Array.isArray(update.add) && { add: entries(update.add) }),
+    ...(Array.isArray(update.replace) && { replace: entries(update.replace) }),
+  };
+}
+
+/** SDK 4 predates tools in the items of the input; read their definitions in every item that has them. */
 function sanitizeResponsesInput(
   input: ResponseCreateParamsBase["input"],
 ): ResponseCreateParamsBase["input"] {
   if (!Array.isArray(input)) return input;
   return input.map((item) => {
-    if (item && typeof item === "object") {
-      const loaded = item as { type: string; tools?: { type: string }[] };
-      if (loaded.type === "tool_search_output" && Array.isArray(loaded.tools)) {
-        return { ...item, tools: recordedTools(loaded.tools) } as unknown as typeof item;
-      }
-    }
-    return item;
+    const tools = (item as { tools?: unknown } | null | undefined)?.tools;
+    if (!tools || typeof tools !== "object") return item;
+    return { ...item, tools: Array.isArray(tools) ? recordedTools(tools) : recordedToolUpdate(tools) } as unknown as typeof item;
   });
 }
 
@@ -979,7 +992,8 @@ function getLLMToolsJSONSchema(
     return {};
   }
   return {
-    [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(recordedTools(body.tools)) ?? "[]",
+    [SemanticConventions.LLM_TOOLS]:
+      safelyJSONStringify(withoutMcpCredentials({ tools: recordedTools(body.tools) }).tools) ?? "[]",
   };
 }
 

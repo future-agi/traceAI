@@ -83,6 +83,17 @@ function toolWithoutCredentials(tool: any, depth = 0): unknown {
   return depth < 5 ? withList(read, "tools", inner => toolWithoutCredentials(inner, depth + 1)) : read;
 }
 
+/** An item of `input`: its `tools` are a list, or in a `configuration_update` the definitions in the lists `add` and `replace`. */
+function inputItem(item: unknown): unknown {
+  const read = withList(item, "tools", tool => toolWithoutCredentials(tool)), update = (read as { tools?: unknown } | null | undefined)?.tools;
+  const entry = (given: any) => {
+    const definition = toolWithoutCredentials(given?.definition);
+    return definition === given?.definition ? given : { ...given, definition };
+  };
+  const tools = withList(withList(update, "add", entry), "replace", entry);
+  return tools === update ? read : { ...(read as object), tools };
+}
+
 /**
  * A copy of a model request, for a span, in which nothing of a remote MCP server can be a credential: `mcp_servers`,
  * tools of type `mcp`, tools of the AI SDK such as `openai.mcp`, which have their settings in `args`, and `mcpServers`
@@ -92,5 +103,5 @@ function toolWithoutCredentials(tool: any, depth = 0): unknown {
  */
 export function withoutMcpCredentials<T>(request: T): T {
   const read = withList(withList(request, "tools", tool => toolWithoutCredentials(tool)), "mcp_servers", mcpServer);
-  return withList(read, "input", item => withList(item, "tools", tool => toolWithoutCredentials(tool)));
+  return withList(read, "input", inputItem);
 }
