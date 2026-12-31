@@ -157,6 +157,20 @@ describe("redactPiiInValue", () => {
     }
   });
 
+  it.each([
+    ["a first half, as an escape", '[{"content":"Hi \\ud83d","created":1798690616}]', "Hi "],
+    ["a second half, as an escape", '[{"content":"\\uDCE7 Hi","created":1798690616}]', " Hi"],
+    ["a first half, as a character", '[{"content":"Hi \ud83d","created":1798690616}]', "Hi "],
+    ["a second half, as a character", '[{"content":"\udce7 Hi","created":1798690616}]', " Hi"],
+    ["halves next to whole ones", '[{"content":"\\ud83d\\ud83d\\udce7\\udce7 \ud83d📧\udce7","created":1798690616}]', "📧 📧"],
+    ["a whole one, half escape and half character", '[{"content":"\\ud83d\udce7 \ud83d\\udce7","created":1798690616}]', "📧 📧"],
+    ["the name of an escape as text", '[{"content":"\\\\ud83d \\\\\\ud83d","created":1798690616}]', "\\ud83d \\"],
+  ])("a text that was cut inside an emoji has no half of it next to a replaced number: %s", (_name, text, content) => {
+    expect(JSON.parse(redactPiiInValue(text))).toEqual([{ content, created: PHONE }]);
+    const untouched = text.replace("1798690616", "17");
+    expect(redactPiiInValue(untouched)).toBe(untouched);
+  });
+
   it("a long text takes time in proportion to its length", () => {
     const text = JSON.stringify([4155550142, "9".repeat(1_000_000), "\\\"<A>".repeat(200_000), ...Array(20_000).fill(4155550142)]);
     const start = performance.now();

@@ -638,31 +638,28 @@ function isJson(text: string): boolean {
 
 const JSON_TOKEN = /"|\\(?:u[\da-fA-F]{0,4}|[^u])|<[A-Z_]+>/g;
 const JSON_ESCAPE = /^\\(?:["\\/bfnrt]|u[\da-fA-F]{4})$/;
+// An emoji is two halves, each an escape or a character. Group 1 is what stays: both halves, or any other escape.
+const JSON_HALF = /(\\[^u]|(?:\\u[dD][89abAB][\da-fA-F]{2}|[\uD800-\uDBFF])(?:\\u[dD][c-fC-F][\da-fA-F]{2}|[\uDC00-\uDFFF]))|\\u[dD][89a-fA-F][\da-fA-F]{2}|[\uD800-\uDFFF]/g;
 const NUMBER_CHARACTERS = "0123456789.eE+-";
 
 /**
  * `result` is `text` after the rules, and JSON stays JSON. The rules read JSON like any other text: they put a bare
  * token in place of a number, and take the `n` of a line break `\n` for the first letter of an email address. The number
- * then becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. What the rules replaced stays replaced.
+ * then becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. Half of an emoji whose other half is
+ * gone goes too: UTF-8 cannot write it. What the rules replaced stays replaced. Python writes the same in pii_redaction.py.
  */
 function keepJson(text: string, result: string): string {
   if (result === text || !/^\s*[\[{]/.test(text) || isJson(result) || !isJson(text)) return result;
   const parts: string[] = [];
   let copiedUntil = 0;
   let inString = false;
-  let firstHalf = -Infinity;
   for (const { 0: token, index } of result.matchAll(JSON_TOKEN)) {
     let start = index!;
     let end = start + token.length;
     if (token === '"') inString = !inString;
     if (token === '"' || start < copiedUntil) continue;
     if (token.startsWith("\\")) {
-      if (JSON_ESCAPE.test(token)) {
-        if (/^\\ud[89ab]/i.test(token)) firstHalf = start;
-        continue;
-      }
-      // An emoji is two escapes. When the rules took the second one, the first one alone is no character.
-      if (firstHalf === start - 6) start = firstHalf;
+      if (JSON_ESCAPE.test(token)) continue;
       parts.push(result.slice(copiedUntil, start), token.endsWith("<") ? " <" : " ");
     } else {
       if (inString) continue;
@@ -675,7 +672,7 @@ function keepJson(text: string, result: string): string {
     copiedUntil = end;
   }
   parts.push(result.slice(copiedUntil));
-  const clean = parts.join("");
+  const clean = parts.join("").replace(JSON_HALF, (_half, whole: string = "") => whole);
   return isJson(clean) ? clean : result;
 }
 
