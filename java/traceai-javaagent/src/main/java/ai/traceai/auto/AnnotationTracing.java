@@ -12,6 +12,7 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,12 +43,12 @@ final class AnnotationTracing {
 
     /** What the exit advice needs; handed back to it as an opaque object. */
     private static final class Started {
-        final Span span; final Scope scope; final AutoConfig config; final boolean returnsVoid; final Class<?> returnType; final int limit;
+        final TraceAIAuto.RuntimeState state; final Span span; final Scope scope; final AutoConfig config; final boolean returnsVoid; final Class<?> returnType; final int limit;
         final AtomicBoolean ended = new AtomicBoolean();
         /** Characters of text one captured input or output may hold: the configured body limit, and never more than 64 KiB. */
         int chars() { return AnnotationTracing.chars(limit); }
-        Started(Span span, Scope scope, AutoConfig config, Class<?> returnType) {
-            this.span = span; this.scope = scope; this.config = config; this.returnType = returnType; this.returnsVoid = returnType == void.class; this.limit = config.maxBodyBytes;
+        Started(TraceAIAuto.RuntimeState state, Span span, Scope scope, Class<?> returnType) {
+            this.state = state; this.span = span; this.scope = scope; this.config = state.config(); this.returnType = returnType; this.returnsVoid = returnType == void.class; this.limit = config.maxBodyBytes;
         }
     }
     /** The annotated method's span kind and names, from its annotations. */
@@ -72,7 +73,7 @@ final class AnnotationTracing {
             Started started;
             // At every annotated entry, nested ones included: the application's own span that is current right here.
             Scope scope = parent.with(span).with(ACTIVE, Boolean.TRUE).with(APP_SPAN, snapshot.appSpanId()).with(ADK_SPAN, snapshot.adkSpanId()).makeCurrent();
-            try { started = new Started(span, scope, state.config(), method.getReturnType()); }
+            try { started = new Started(state, span, scope, method.getReturnType()); }
             catch (Throwable error) { scope.close(); span.end(); return null; }
             if (span.isRecording()) {
                 try {
@@ -96,11 +97,16 @@ final class AnnotationTracing {
         try {
             if (error != null) { finish(started, null, error); return null; }
             if (returned instanceof CompletionStage<?> stage) {
-                stage.whenComplete((value, failure) -> {
-                    Throwable cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
-                    if (cause instanceof java.util.concurrent.CancellationException) finish(started, null, null, true, false);
-                    else finish(started, value, failure);
-                });
+                Object waiting = stage instanceof CompletableFuture<?> future ? started.state.awaitSettled(future) : null;
+                try {
+                    stage.whenComplete((value, failure) -> {
+                        try {
+                            Throwable cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
+                            if (cause instanceof java.util.concurrent.CancellationException) finish(started, null, null, true, false);
+                            else finish(started, value, failure);
+                        } finally { started.state.settled(waiting); }
+                    });
+                } catch (Throwable refused) { started.state.settled(waiting); throw refused; }
                 return null;
             }
             // Only a method declared to return exactly Mono or Flux gets the wrapper. Any other declared type (Object, Publisher, a subclass,
@@ -120,6 +126,8 @@ final class AnnotationTracing {
     /** Ends the span once. A cancelled span carries the marker, and its output only when something was emitted before the cancel. */
     private static void finish(Started started, Object value, Throwable error, boolean cancelled, boolean hasOutput) {
         if (!started.ended.compareAndSet(false, true)) return;
+        // The end of the program waits for a span that is being finished.
+        boolean finalizing = started.state.startFinalizing();
         try {
             if (started.span.isRecording()) {
                 if (cancelled) started.span.setAttribute(AttributeKey.booleanKey("traceai.cancelled"), true);
@@ -131,7 +139,10 @@ final class AnnotationTracing {
                 }
             }
         } catch (Throwable ignored) { }
-        finally { try { started.span.end(); } catch (Throwable ignored) { } }
+        finally {
+            try { started.span.end(); } catch (Throwable ignored) { }
+            if (finalizing) started.state.endFinalizing();
+        }
     }
 
     private static void input(Started started, Method method, Object[] arguments) {
