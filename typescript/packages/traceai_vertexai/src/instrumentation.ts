@@ -261,6 +261,9 @@ function outputAttributes(response: SDKObject, counting: boolean): Attributes {
   return attributes;
 }
 
+/** The first `length` characters, without half an emoji at the end: JSON with that is not valid text everywhere. */
+const start = (text: string, length: number): string => text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
+
 /** Bound content before serialization; do not retain chunks or serialize whole SDK objects. */
 function capture(attributes: Attributes, key: string, messages: SDKObject[], newestFirst = false): void {
   let budget = 24_000;
@@ -271,7 +274,7 @@ function capture(attributes: Attributes, key: string, messages: SDKObject[], new
     if (typeof item === "string") {
       const limit = Math.min(4096, Math.max(0, budget));
       truncated ||= item.length > limit;
-      const text = item.slice(0, limit);
+      const text = start(item, limit);
       budget -= text.length;
       return text;
     }
@@ -291,7 +294,7 @@ function capture(attributes: Attributes, key: string, messages: SDKObject[], new
       truncated ||= keys.length > 32;
       for (const name of keys.slice(0, 32)) {
         if (budget <= 0) { truncated = true; break; }
-        const boundedName = name.slice(0, 128);
+        const boundedName = start(name, 128);
         truncated ||= name.length > boundedName.length;
         budget -= boundedName.length;
         result[boundedName] = bound(item[name], depth + 1);

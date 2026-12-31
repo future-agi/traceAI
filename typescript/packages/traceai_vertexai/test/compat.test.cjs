@@ -345,6 +345,19 @@ test('bounded history keeps the latest request when tools add a prefix message',
   assert.match(exporter.getFinishedSpans()[0].attributes[S.LLM_INPUT_MESSAGES], /LATEST_REQUEST/);
 });
 
+test('a message that is cut has no half emoji at its end', async () => {
+  const text = 'x'.repeat(4095) + '😀'.repeat(1_000_000), name = 'n'.repeat(127) + '😀';
+  instrument();
+  reply.candidates[0].content.parts = [{ text }, { functionCall: { name: 'draw', args: { [name]: 1 } } }];
+  await model().generateContent(text);
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.equal(attributes['vertexai.capture.truncated'], true);
+  for (const key of [S.LLM_INPUT_MESSAGES, S.LLM_OUTPUT_MESSAGES]) {
+    assert.ok(attributes[key].includes('x'.repeat(4095)));
+    assert.doesNotMatch(attributes[key], /\\ud[89a-f]/i);
+  }
+});
+
 test('list truncation is marked independently from the text budget', async () => {
   instrument();
   reply.candidates[0].content.parts = Array.from({ length: 40 }, () => ({ text: 'x' }));
