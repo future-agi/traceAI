@@ -12,6 +12,8 @@ import type { TraceConfigOptions } from "./trace/trace-config/types";
 import { DROPPED_CONTENT_COUNT, isProjectionMetadata, isSamplingRatio, PROJECTION_METADATA, SAMPLING_RATIO } from "./attribute-projection";
 import { admittedRuntime, validRuntimeValue } from "./runtime-metadata";
 import { AGENT_NAME, AGENT_ID } from "./trace/trace-config/agentIdentity";
+import { keepUnchangedReads } from "./privacy-runtime";
+import { UnchangedTexts } from "./unchanged-texts";
 import { getRegisteredSecrets, registerSecret } from "./secrets";
 import { types } from "node:util";
 import { hideSemanticContent, isGenkitMappedAlias, carryGenkitAliases } from "./genkit-content-policy";
@@ -21,6 +23,7 @@ import { emitBudget, emitString, emitValue, fixedSecrets, longEnoughSecret,compl
 
 // Compatibility name for integration tests/packages migrating this round; the agent never reads or propagates it.
 export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credentials");
+keepUnchangedReads(new UnchangedTexts());
 // Hub session receipts are emitted by the Python session-snapshot consumer.
 // The JS SDK has no verified Hub session producer. Raw span writes, including
 // attributes copied by an FI instrumentor, retain ordinary credential policy.

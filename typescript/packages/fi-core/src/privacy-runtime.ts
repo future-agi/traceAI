@@ -2897,6 +2897,7 @@ const workBudget = (): PrivacyBudget => ({ nodes: catalog.limits.max_nodes * 4, 
  * that holds the text, not what is left of the budget, bounds it. */
 let scanTally: { nodes: number; last: number } | undefined;
 function charge(budget: PrivacyBudget, depth: number, length = 0): void {
+  if (depth > deepest) deepest = depth;
   const left = --budget.nodes;
   if (scanTally) scanTally.last = left;
   // While the text rule is off, a text is scanned with every known secret still in it, so its scans have the limit of workBudget.
@@ -2932,8 +2933,41 @@ function chargeAside(budget: PrivacyBudget, depth: number): void {
 }
 /** Whether a parsed JSON tree whose root is read at `depth` (each child one level deeper) reaches past the depth limit. */
 function pastDepth(node: unknown, depth: number): boolean {
-  if (depth > catalog.limits.max_depth) return true;
+  if (depth > catalog.limits.max_depth) { deepest = Infinity; return true; }
   return node !== null && typeof node === "object" && Object.values(node).some(child => pastDepth(child, depth + 1));
+}
+/** What a read that changed nothing charged, and how many levels below its own depth it went. */
+type ReadCost = { nodes: number; text: number; levels: number };
+type UnchangedReads = import("./unchanged-texts").UnchangedTexts<ReadCost>;
+let unchangedReads: UnchangedReads | undefined;
+/** @internal Set by the Node export boundary. This leaf also runs where Node's crypto does not, and reads every text each time there. */
+export function keepUnchangedReads(store: UnchangedReads): void { unchangedReads = store; }
+/** The deepest level charged since the read of a text began; Infinity once the read depends on its depth or budget in another way than
+ * by running out of it, so that its result holds for this one read alone. */
+let deepest = 0;
+/** `read()` of a long text, or the text itself where the same read has already left it unchanged. The budget is charged alike, and the
+ * text is read again wherever its cost would pass a limit. `rules` is what else decides the result. The key also holds what the pair rule
+ * makes of a sample, so a read made while that rule is switched otherwise is never taken for this one. */
+function readOnce(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, rules: readonly unknown[], read: () => string): string {
+  const key = scanTally || deciding || forcedSecrets !== secrets ? undefined : unchangedReads?.key(value, rules, unionReading, credentialPairs("password=sample"), secrets);
+  if (!key) return read();
+  const known = unchangedReads!.get(key);
+  if (known && known.nodes <= budget.nodes && known.text <= budget.text && depth + known.levels <= catalog.limits.max_depth) {
+    budget.nodes -= known.nodes; budget.text -= known.text;
+    deepest = Math.max(deepest, depth + known.levels);
+    return value;
+  }
+  const above = deepest, { nodes, text } = budget;
+  deepest = depth;
+  try {
+    const result = read();
+    // At the last level a read leaves out what lies below it.
+    if (result === value && deepest < catalog.limits.max_depth) unchangedReads!.keep(key, { nodes: nodes - budget.nodes, text: text - budget.text, levels: deepest - depth });
+    return result;
+  } finally { deepest = Math.max(above, deepest); }
+}
+function logicalOnce(value: string, secrets: readonly string[], budget: PrivacyBudget): string {
+  return value.includes("\\") ? readOnce(value, secrets, 0, budget, ["logical"], () => logicalText(value, secrets, budget)) : value;
 }
 function dataEntries(value: object): [string, unknown][] {
   const keys = Object.keys(value);
@@ -3367,6 +3401,7 @@ function unreadableJSON(value: string, start: number, secrets: readonly string[]
     }
   } catch (error) { if (constants && error instanceof PrivacyPathBudget) throw error; return true; }
   if (constants) {
+    deepest = Infinity;
     // One JSON value once NaN and the infinities are read as numbers: the placeholder when its export would change it.
     const input = Array.from(secrets as readonly unknown[]);
     let memo = constantsDecisions.get(secrets);
@@ -3469,35 +3504,10 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
     budget.text -= value.length; if (budget.text < 0) throw new Error("Privacy text budget");
     if (wholeSecret(value, secrets)) return replacement;
     const clean = replaceMedia(value, path, hints, framed, inheritedMedia, inheritedAudio, incomplete, ambiguousBase64, numbers?.payloadRole); if (clean !== undefined) return clean;
-    // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
-    // a credential name (version 6, round 3); any other such text takes the text path.
-    const opening = jsonTextStart(value);
-    if (value[opening] === "{" || value[opening] === "[") {
-      let one = false;
-      try { JSON.parse(value); one = true; } catch { /* not one JSON value */ }
-      if (!one && unreadableJSON(value, opening, secrets, depth, budget, context(path, hints, inheritedMedia, inheritedAudio), incomplete)) return replacement;
-    }
-    // JSON tool arguments are independently framed. Share budgets across nested encodings.
-    if (/^\s*[\[{"]/.test(value)) {
-      let parsed: unknown; let valid = false;
-      try { parsed = JSON.parse(value); valid = true; } catch { /* Prose is handled below. */ }
-      // The reference reads only an object or an array as JSON: a string literal, number or keyword is read as raw text at the depth of
-      // the value that holds it, with its quotes and backslashes as they stand.
-      if (valid && (parsed === null || typeof parsed !== "object")) valid = false;
-      if (valid) {
-        const ctx = context(path, hints, inheritedMedia, inheritedAudio);
-        // Source-number origins and budgets remain private to this JSON owner.
-        // Never reprocess complete JSON as prose or match a rounded numeric alias.
-        const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
-        const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
-        return policy ? logicalText(base, secrets, budget) : base;
-      }
-    }
-    const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
-    // Text is read at the depth of the value that holds it, as the reference reads a string leaf: only a container or a parsed JSON text
-    // goes one level deeper.
-    const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);
-    return policy ? logicalText(base, secrets, budget) : base;
+    const ctx = context(path, hints, inheritedMedia, inheritedAudio, true), payloadRole = !!numbers?.payloadRole || ctx.payload, incompleteURLs = !!numbers?.incompleteURLs;
+    const base = readOnce(value, secrets, depth, budget, [ctx.media, ctx.audio, payloadRole, framed, incomplete, incompleteURLs],
+      () => textValue(value, secrets, depth, budget, ctx, framed, incomplete, incompleteURLs, payloadRole));
+    return policy ? logicalOnce(base, secrets, budget) : base;
   }
   const clean = replaceMedia(value, path, hints, framed, inheritedMedia, inheritedAudio, incomplete, ambiguousBase64, numbers?.payloadRole);
   if (clean !== undefined) {
@@ -3517,6 +3527,30 @@ function walkValue(value: any, secrets: readonly string[], path: string, depth: 
     return numericLexeme !== undefined || Number.isFinite(value) ? value : String(value);
   }
   return value == null || typeof value === "boolean" ? value : typeof value;
+}
+function textValue(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, ctx: { media: boolean; audio: boolean }, framed: boolean, incomplete: boolean, incompleteURLs: boolean, payloadRole: boolean): string {
+  // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
+  // a credential name (version 6, round 3); any other such text takes the text path.
+  const opening = jsonTextStart(value);
+  if (value[opening] === "{" || value[opening] === "[") {
+    let one = false;
+    try { JSON.parse(value); one = true; } catch { /* not one JSON value */ }
+    if (!one && unreadableJSON(value, opening, secrets, depth, budget, ctx, incomplete)) return replacement;
+  }
+  // JSON tool arguments are independently framed. Share budgets across nested encodings.
+  if (/^\s*[\[{"]/.test(value)) {
+    let parsed: unknown; let valid = false;
+    try { parsed = JSON.parse(value); valid = true; } catch { /* Prose is handled below. */ }
+    // The reference reads only an object or an array as JSON: a string literal, number or keyword is read as raw text at the depth of
+    // the value that holds it, with its quotes and backslashes as they stand.
+    if (valid && (parsed === null || typeof parsed !== "object")) valid = false;
+    // Source-number origins and budgets remain private to this JSON owner.
+    // Never reprocess complete JSON as prose or match a rounded numeric alias.
+    if (valid) return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
+  }
+  // Text is read at the depth of the value that holds it, as the reference reads a string leaf: only a container or a parsed JSON text
+  // goes one level deeper.
+  return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole);
 }
 /**
  * Next `name["']?\s*[:=]\s*` at or after `from`, name = [A-Za-z_][A-Za-z0-9_.-]* starting at a
@@ -5216,7 +5250,7 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
     // "[image-redacted]". This leaf stays dependency-free, so both are literals.
     if (textValue.includes(replacement) || textValue.includes("__REDACTED__") || textValue.includes("[image-redacted]")) return true;
     const clean = walkValue(textValue, secrets, "", 0, false, budget, noHints, true, false, incomplete, true);
-    return clean !== textValue || textPolicy(clean) !== textValue || logicalText(textValue, secrets, budget) !== textValue;
+    return clean !== textValue || textPolicy(clean) !== textValue || logicalOnce(textValue, secrets, budget) !== textValue;
   };
   // Every text of a stream comes in pieces, and no rule finds a value in one of them. The pieces of a text are read as a
   // whole, and all of them go when a rule changes it. This holds for any field below a choice, also one that no format
