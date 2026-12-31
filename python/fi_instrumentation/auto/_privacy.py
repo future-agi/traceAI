@@ -76,8 +76,9 @@ SESSION_ID = "session.id"
 #: each at least this long.
 SECRET_LIMIT = 1024
 SECRET_MIN_LENGTH = 8
-# How _occurring reads a text: pieces of _PIECE characters, one every _PIECE_STEP. Together they are at most SECRET_MIN_LENGTH + 1,
-# so every known secret in the text holds one of the pieces whole. Up to _FEW_SECRETS are searched for one by one.
+# How _occurring reads a text: pieces of _PIECE characters, one every _PIECE_STEP. The two together are at most
+# SECRET_MIN_LENGTH + 1, so every known secret in the text holds one of the pieces whole. Up to _FEW_SECRETS are searched for one
+# by one.
 _PIECE = 6
 _PIECE_STEP = 3
 _FEW_SECRETS = 128

@@ -12,10 +12,12 @@ from fi_instrumentation.auto import _privacy
 
 LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 AIMED = (
-    "kept-value-0001", "value-0001-and-more", "a kept-value-0001 b", 'quo"te\\back/slash', "sp%41ce%2F7", "gr\u00fc\u00dfe-\u4e2d\u6587-\U0001f600",
-    "aaaaaaaa", "eight888", "line\nbreak&amp;", "x<redacted>y", "9-letters",
+    "kept-value-0001", "value-0001-and-more", "a kept-value-0001 b", 'quo"te\\back/slash', "sp%41ce%2F7",
+    "gr\u00fc\u00dfe-\u4e2d\u6587-\U0001f600", "aaaaaaaa", "eight888", "line\nbreak&amp;", "x<redacted>y", "9-letters",
 )
-PARTS = ("", " ", "the parcel ", "https://shop.test/a?page=", "&next=", "\\n", "\\q", '"', "{", "}", ": ", "<redacted>", "\\u00e9", "\n")
+PARTS = (
+    "", " ", "the parcel ", "https://shop.test/a?page=", "&next=", "\\n", "\\q", '"', "{", "}", ": ", "<redacted>", "\\u00e9", "\n",
+)
 
 
 def _absent(count):
