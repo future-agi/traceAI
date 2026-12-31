@@ -101,6 +101,7 @@ _URL = re.compile(
 _TEXT = re.compile(rf"(?P<url>{_URL.pattern})|(?P<data>{_DATA.pattern})", re.I)
 _URL_START = re.compile(r"(?:https?://|[/?])", re.I)
 _SCHEME = re.compile(r"https?://", re.I)
+_AUTHORITY_END = re.compile(r"[/?#]")
 _PARTS = re.compile(r"[.\[\]]+")
 _URL_SAFE = str.maketrans("-_", "+/")
 # For JSON-like text that does not parse.
@@ -2861,7 +2862,17 @@ class _Catalog:
             i += 1
         return -1
 
-    def path_pairs(self, base, out):
+    def inner_logins(self, url: str) -> List[Tuple[int, int]]:
+        """The user information (start, end) of each http(s) address that begins inside url."""
+        found = []
+        for scheme in _SCHEME.finditer(url):
+            end = _AUTHORITY_END.search(url, scheme.end())
+            span = self.userinfo_span(url[scheme.start():end.start() if end else len(url)])
+            if span is not None:
+                found.append((scheme.start() + span[0], scheme.start() + span[1]))
+        return found
+
+    def path_pairs(self, base, out, logins=()):
         """The URL path pair rule. Each path segment is read whole, every '=' and every %3D (%3d) in it: a pair's name runs back to
         the previous ';', ',', '&', '=' or %3D of the segment (the first separator also reads the name back to the segment start),
         percent-decoded once. A credential name's value is replaced to the next pair in the segment (a ';', ',' or '&' that a name
@@ -2900,6 +2911,14 @@ class _Catalog:
                 else:
                     k = name = k + size
             position = end
+        if logins:
+            joined: List[Tuple[int, int]] = []
+            for start, end in sorted(runs + logins):
+                if joined and start < joined[-1][1]:
+                    joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+                else:
+                    joined.append((start, end))
+            runs = joined
         out.region(base, runs)
 
     @staticmethod
@@ -2956,8 +2975,15 @@ class _Catalog:
             out.put(self.redacted, src_len=info[1] - info[0])
             out.keep("@")
             base = base[info[1] + 1:]
+        logins: List[Tuple[int, int]] = []
+        if pairs and not _text_rule:
+            # A pair of the path can take the scheme of an address inside this one, so the user information of that address is
+            # replaced with it. A pair of the fragment or after a second '?' ends at an '&', which user information can hold.
+            logins = self.inner_logins(base)
+            rest = raw_query + hashmark + fragment
+            pairs = not any("&" in rest[start:end] for start, end in self.inner_logins(rest))
         if pairs:
-            self.path_pairs(base, out)
+            self.path_pairs(base, out, logins)
         else:
             out.region(base)
         out.keep(question)

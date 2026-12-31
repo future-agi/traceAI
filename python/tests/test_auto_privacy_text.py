@@ -31,6 +31,18 @@ def test_values_in_every_part_of_a_url_are_replaced(value, expected):
     assert _exported(value) == expected
 
 
+@pytest.mark.parametrize("head, login", [
+    ("/token=", "ann:q8W2e4R6t1Y3"),
+    ("/token=;", "ann:q8W2e4R6t1Y3"),
+    ("https://x.example.com/token=", "ann:q8W2e4R6t1Y3"),
+    ("https://x.example.com/cb#token=", "ann:q8W2e4R6t1Y3"),
+    ("/cb#token=", "ann:q8W2&e4R6t1Y3"),
+    ("/a?b=1?token=", "ann:q8W2&e4R6t1Y3"),
+])
+def test_the_login_of_an_address_inside_an_address_is_replaced(head, login):
+    assert "e4R6t1Y3" not in _exported(json.dumps({"next": head + "https://" + login + "@y.example.com/list"}))
+
+
 @pytest.mark.parametrize("head", ["https://x.example.com/cb#token=", "https://x.example.com/token=", "https://x.example.com/a?b=1?token="])
 @pytest.mark.parametrize("credential, expected", [
     ("Bearer q8W2e4R6t1Y3u5I7", "<redacted>"),
