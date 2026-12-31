@@ -20,7 +20,7 @@ from .test_sdk_coverage import client_class, payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
-from harness.application_objects import OBJECTS, City, Holder, assert_not_opened  # noqa: E402
+from harness.application_objects import CONTAINERS, OBJECTS, City, Holder, assert_not_opened  # noqa: E402
 
 TOOL = "gen_ai.tool.definitions.0.tool.json_schema"
 DOCUMENT = "reranker.input_documents.0.document.content"
@@ -92,6 +92,28 @@ def test_an_object_as_a_message_and_as_a_part_of_one(call, item, text, inside):
 def test_an_object_in_a_part_stays_out_when_images_are_hidden(call, item, text, inside):
     attributes = call(2, "chat", messages=[{"role": "user", "content": [item]}], privacy={"hide_input_images": True})
     assert json.loads(attributes[MESSAGE + "content"]) == ["__REDACTED__"]
+
+
+@pytest.mark.parametrize("item,inside", CONTAINERS)
+def test_a_container_with_its_own_text_in_a_request(call, item, inside):
+    parameters = {"type": "object", "default": [item]}
+    message = {"role": "user", "content": [{"type": "text", "text": "hello", "source": item}]}
+    attributes = call(2, "chat", messages=[message], tools=[{"type": "function", "function": {"name": "f", "parameters": parameters}}])
+    assert json.loads(attributes["input.value"])[0]["content"][0]["source"] == inside
+    assert json.loads(attributes[TOOL])["function"]["parameters"] == {"type": "object", "default": [inside]}
+
+
+@pytest.mark.parametrize("item,inside", CONTAINERS)
+def test_a_container_with_its_own_text_in_a_document(call, item, inside):
+    attributes = call(1, "rerank", query="q", documents=[{"text": "a", "source": item}, Holder(item=item)])
+    assert json.loads(attributes[DOCUMENT]) == {"text": "a", "source": inside}
+    assert json.loads(attributes[DOCUMENT.replace(".0.", ".1.")]) == {"item": inside}
+
+
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
+def test_an_object_inside_a_dict(call, item, text, inside):
+    attributes = call(1, "rerank", query="q", documents=[{"text": "a", "source": item}])
+    assert json.loads(attributes[DOCUMENT]) == {"text": "a", "source": text}
 
 
 @dataclasses.dataclass

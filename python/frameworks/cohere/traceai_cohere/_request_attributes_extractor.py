@@ -22,9 +22,9 @@ from traceai_cohere._utils import (
     _IMAGE_FIELDS,
     _MESSAGE_FIELDS,
     _message_attributes,
+    _plain,
     _request_fields,
     _request_value,
-    _to_dict,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ class _ChatRequestAttributesExtractor:
         message = dict(message)
         content = message.get("content")
         if not isinstance(content, (list, tuple)):
-            return message
+            return _plain(message)
         masked_content = []
         for block_index, item in enumerate(content):
             block = _request_fields(item, _BLOCK_FIELDS)
@@ -74,7 +74,7 @@ class _ChatRequestAttributesExtractor:
                 block = {**block, "image_url": {**image, "url": url}}
             masked_content.append(block)
         message["content"] = masked_content
-        return message
+        return _plain(message)
 
     def get_attributes_from_request(
         self, request_parameters: Mapping[str, Any]
@@ -219,9 +219,11 @@ class _EmbedRequestAttributesExtractor:
         text_count = plain_text_count
         image_count = plain_image_count
         for item in inputs if isinstance(inputs, (list, tuple)) else ():
-            content = _to_dict(item).get("content")
+            fields = _request_fields(item, ("content",))
+            content = fields.get("content") if isinstance(fields, dict) else None
             for block in content if isinstance(content, (list, tuple)) else ():
-                modality = _to_dict(block).get("type")
+                part = _request_fields(block, ("type",))
+                modality = part.get("type") if isinstance(part, dict) else None
                 if modality == "text":
                     text_count += 1
                 elif modality == "image_url":

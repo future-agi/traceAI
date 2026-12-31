@@ -1,8 +1,10 @@
 import logging
-from datetime import date
+from contextlib import suppress
+from datetime import date, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import PurePath
+from types import MemberDescriptorType
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 from uuid import UUID
 
@@ -33,6 +35,16 @@ def _to_dict(obj: Any) -> Dict[str, Any]:
     return {"value": str(obj)}
 
 
+# Values whose text is the value.
+_VALUE_TYPES = (date, time, timedelta, Decimal, Enum, PurePath, UUID)
+_LIBRARIES = frozenset({"pydantic", "pydantic_core", "cohere"})
+
+
+def _is_library(module: Any) -> bool:
+    """Whether a class is pydantic's or the SDK's own. ``cohere_tools`` can be a module of the application."""
+    return str(module).partition(".")[0] in _LIBRARIES
+
+
 def _text(obj: Any, inside: bool = False) -> str:
     """The text an object has for itself. ``inside`` a model Python writes an object with ``repr()``."""
     try:
@@ -45,43 +57,78 @@ def _has_own_text(model: BaseModel) -> bool:
     """Whether the application's class says how the model is written."""
     for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
         owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
-        if owner is not None and not owner.__module__.startswith(("pydantic", "cohere.")):
+        if owner is not None and not _is_library(owner.__module__):
             return True
     return False
 
 
-def _model_value(value: Any) -> Any:
-    """A value of a pydantic model: models, dicts and lists as JSON, any other object with its text."""
-    if value is None or isinstance(value, (str, int, float, date, Decimal, Enum, PurePath, UUID)):
+def _is_written_by_its_class(container: Any) -> bool:
+    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
+    kind = type(container)
+    if kind in (dict, list, tuple):
+        return False
+    owner = next((cls for cls in kind.__mro__ if "__repr__" in vars(cls)), object)
+    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
+    return module not in ("builtins", "collections") and not _is_library(module)
+
+
+def _held(obj: Any, name: str) -> Any:
+    """The value of a field that ``obj`` holds itself, else ``None``.
+
+    ``getattr()`` can run code of the application, for example a property or the query of a database row.
+    """
+    held = getattr(obj, "__dict__", None)
+    if isinstance(held, dict) and name in held:
+        return held[name]
+    member = next((vars(cls)[name] for cls in type(obj).__mro__ if name in vars(cls)), None)
+    if isinstance(member, MemberDescriptorType):  # a class with slots
+        try:
+            return member.__get__(obj)
+        except AttributeError:
+            return None
+    return None if hasattr(type(member), "__get__") else member
+
+
+def _model_fields(model: BaseModel) -> Dict[str, Any]:
+    """The fields that a pydantic model holds, without those that it leaves out of its text or its JSON."""
+    held = vars(model)
+    fields = {
+        name: held[name]
+        for name, field in type(model).model_fields.items()
+        if name in held and field.exclude is not True and field.repr is not False
+    }
+    for name, field in type(model).model_computed_fields.items():
+        if field.repr is not False:
+            with suppress(Exception):
+                fields[name] = getattr(model, name)
+    return {**fields, **(model.model_extra or {})}
+
+
+def _plain(value: Any, in_model: bool = False) -> Any:
+    """A copy of ``value`` for JSON: dicts and lists as they are, any other object with its text."""
+    if value is None or isinstance(value, (str, int, float)):
         return value
-    if isinstance(value, BaseModel) and not _has_own_text(value):
-        # Without the fields that the model leaves out of its text or its JSON.
-        described = {**type(value).model_fields, **type(value).model_computed_fields}
-        fields = {
-            name: _model_value(getattr(value, name, None))
-            for name, field in described.items()
-            if getattr(field, "exclude", None) is not True and field.repr is not False
-        }
-        return {**fields, **{name: _model_value(extra) for name, extra in (value.model_extra or {}).items()}}
+    if isinstance(value, (dict, list, tuple)) and _is_written_by_its_class(value):
+        return _text(value, inside=True)
+    if in_model and isinstance(value, BaseModel) and not _has_own_text(value):
+        value = _model_fields(value)
     if isinstance(value, dict):
-        return {key: _model_value(item) for key, item in value.items()}
+        return {key: _plain(item, in_model) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_model_value(item) for item in value]
-    return _text(value, inside=True)
+        return [_plain(item, in_model) for item in value]
+    # Dates and other plain values, and the types of pydantic fields, write their value with str().
+    plain = isinstance(value, _VALUE_TYPES) or _is_library(type(value).__module__)
+    return _text(value, inside=in_model and not plain)
 
 
 def _request_value(obj: Any) -> Any:
-    """A value of the request: a dict as it is, a pydantic model as a dict, any other object as its text."""
+    """A value of the request: a dict or a pydantic model as a dict, any other object as its text."""
     if obj is None:
         return {}
-    if isinstance(obj, (dict, str)):
-        return obj
-    if isinstance(obj, BaseModel) and not _has_own_text(obj):
-        try:
-            return _model_value(obj)
-        except RecursionError:
-            pass
-    return _text(obj)
+    try:
+        return _plain(obj, in_model=isinstance(obj, BaseModel) and not _has_own_text(obj))
+    except RecursionError:
+        return _text(obj)
 
 
 def _request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
@@ -90,13 +137,11 @@ def _request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
     if isinstance(value, dict):
         return value
     fields = {}
-    try:
-        for name in names:
-            field = obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+    for name in names:
+        with suppress(Exception):
+            field = obj.get(name) if isinstance(obj, Mapping) else _held(obj, name)
             if field is not None:
                 fields[name] = field
-    except Exception:  # noqa: BLE001 - an attribute of the application must not cost the other values
-        pass
     return fields or value
 
 
@@ -216,7 +261,7 @@ def _message_attributes(
     content = message.get("content", message.get("message"))
     if content is not None:
         if not isinstance(content, str):
-            content = safe_json_dumps(content)
+            content = safe_json_dumps(_plain(content))
         yield f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}", content
     if message.get("tool_call_id"):
         yield (
@@ -240,5 +285,5 @@ def _message_attributes(
         arguments = function.get("arguments", tool.get("parameters", {}))
         yield (
             f"{key}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-            (arguments if isinstance(arguments, str) else safe_json_dumps(arguments)),
+            (arguments if isinstance(arguments, str) else safe_json_dumps(_plain(arguments))),
         )
