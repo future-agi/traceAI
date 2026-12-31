@@ -5,6 +5,7 @@ Replaces detected PII with <ENTITY_TYPE> tokens (e.g., <EMAIL_ADDRESS>).
 Zero external dependencies — uses only stdlib `re`.
 """
 
+import json
 import re
 from typing import Any, Callable, Optional, Tuple
 
@@ -682,7 +683,64 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None,
     return value
 
 
+_JSON_TOKEN_RE = re.compile(r'"|\\(?:u[0-9a-fA-F]{0,4}|[^u])|<[A-Z_]+>')
+_JSON_ESCAPE_RE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+# JSON writes an emoji as two escapes. Group 1 is what stays: such a pair, or any other escape. The rest is one half.
+_JSON_HALF_RE = re.compile(
+    r"(\\[^u]|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})|\\u[dD][89a-fA-F][0-9a-fA-F]{2}"
+)
+_NUMBER_CHARS = frozenset("0123456789.eE+-")
+_REST_OF_A_NUMBER_RE = re.compile(r"[-+.0-9eE]*(?:<[A-Z_]+>[-+.0-9eE]*)*")
+
+
+def _is_json(text: str) -> bool:
+    try:
+        # The numbers stay text: a long one is not converted.
+        json.loads(text, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def redact_pii_in_string(text: str) -> str:
+    """Replace each match of the PII rules in *text* with its entity token. JSON stays JSON.
+
+    The rules read JSON like any other text: they put a bare token in place of a number, and take the ``n`` of a line
+    break ``\\n`` for the first letter of an email address. The number then becomes a string, ``"<PHONE_NUMBER>"``, and
+    the rest of the escape a space. Half of an emoji whose other half is gone goes too: UTF-8 cannot write it. What the
+    rules replaced stays replaced. TypeScript writes the same in piiRedaction.ts.
+    """
+    result = _apply_pii_rules(text)
+    if result == text or text.lstrip()[:1] not in ("{", "[") or _is_json(result) or not _is_json(text):
+        return result
+    parts: list[str] = []
+    copied_until = 0
+    in_string = False
+    for match in _JSON_TOKEN_RE.finditer(result):
+        token, start, end = match[0], match.start(), match.end()
+        if token == '"':
+            in_string = not in_string
+            continue
+        if start < copied_until:
+            continue
+        if token[0] == "\\":
+            if _JSON_ESCAPE_RE.fullmatch(token):
+                continue
+            parts += (result[copied_until:start], " <" if token[-1] == "<" else " ")
+        else:
+            if in_string:
+                continue
+            while start > copied_until and result[start - 1] in _NUMBER_CHARS:
+                start -= 1
+            end = _REST_OF_A_NUMBER_RE.match(result, end).end()
+            parts += (result[copied_until:start], f'"{result[start:end]}"')
+        copied_until = end
+    parts.append(result[copied_until:])
+    clean = _JSON_HALF_RE.sub(lambda match: match[1] or "", "".join(parts))
+    return clean if _is_json(clean) else result
+
+
+def _apply_pii_rules(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
     if not text:
         return text
