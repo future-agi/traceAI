@@ -732,27 +732,18 @@ function spanUnion(output: string, edits: readonly Edit[], spans: readonly Span[
  * or a userinfo '@' that the catalog and the pair rule need. A private key that a known secret overlaps is left to the known-secret
  * pass, as the reference reads it only as a value shape after it. A bare image or audio token is omitted last (see mediaTokens).
  * Returns the text and the spans the catalog wrote in it (see spanUnion), by position.
- * `scope` is not "all" only while the text rule is off: in the "prose" between two owners a value shape that a URL's end would cut is hidden
- * whole (crossingShapes); in a text whose `owners` are given, which are read later, only the tokens between them are rewritten that a known
- * secret reaches. */
-function catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true, scope: "all" | "prose" | readonly TextOwner[] = "all"): [string, Span[]] {
+ * With `whole` (while the text rule is off) a value shape that the end of a token would cut is hidden whole (crossingShapes). */
+function catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true, whole = false): [string, Span[]] {
   // A private key runs across URL-like tokens and lines, and a token read on its own (a leading '/' or '?') may be rewritten
   // into a form that no longer holds the key's header: read it once over the whole prose first.
   if (!secretIn(value, secrets)) value = privateKeyText(value);
-  let end = 0, result = "", h = 0, o = 0;
-  const owners = typeof scope === "string" ? undefined : scope;
-  const spans: Span[] = [], edits: Edit[] = [], beside: OccurrenceRun[] = [], held = owners ? joinRanges(occurrenceRuns(value, secrets, [])) : [];
+  let end = 0, result = "";
+  const spans: Span[] = [], edits: Edit[] = [], beside: OccurrenceRun[] = [];
   // Each data URI is cut where its continuation lines stop being base64; the rest is read as text.
   for (const [start, stop, data] of scanText(textScan(value), value, 2)) {
-    if (owners) {
-      while (h < held.length && held[h].end <= start) h++;
-      while (o < owners.length && owners[o].end <= start) o++;
-      if (h >= held.length) break;
-      if (held[h].start >= stop || o < owners.length && owners[o].start <= start) continue;
-    }
     const original = value.slice(start, stop);
     result += value.slice(end, start);
-    if (scope === "prose" && start > end && isRunCode(value.charCodeAt(start - 1))) {
+    if (whole && start > end && isRunCode(value.charCodeAt(start - 1))) {
       // A shape that must end a word is read as if the text ended before a token written right after it ("AKIA...https://").
       const gap = value.slice(end, start);
       for (const shape of activeShapes()) for (const match of typeof shape === "function" ? [] : gap.matchAll(shape))
@@ -780,7 +771,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
   // The occurrences are read only where a registered secret occurs; the shapes and the pair rule then read the catalog's text with
   // none replaced, and what they hide where an occurrence overlaps their context joins the union.
   const output = result + value.slice(end);
-  let crossing = scope === "prose" ? [...byStart(crossingShapes(value, edits), beside)] : [];
+  let crossing = whole ? [...byStart(crossingShapes(value, edits), beside)] : [];
   // What the shapes read in the catalog's text is hidden too where one of these takes a part of it.
   if (crossing.length) crossing = [...byStart(crossing, plainRuns(output, spans, edits, crossing, false, false))];
   if (!secretIn(value, secrets)) return crossing.length ? spanUnion(output, edits, spans, crossing, value.length) : [output, spans];
@@ -836,7 +827,7 @@ function orderedText(value: string, secrets: readonly string[], framed: boolean,
   // then known secrets (one at a time, longest first), then value shapes once over the assembled text, then the pair rule.
   if (framed && isURLValue(value)) return wholeUrlText(value, secrets, incomplete);
   // Known values, then shapes, once over the assembled text: a run beside a URL token is read whole. The catalog's spans move with them.
-  let [result, owned] = credentialRuns(...catalogText(value, incomplete, secrets, pairs, textRule.on ? "all" : "prose"), secrets);
+  let [result, owned] = credentialRuns(...catalogText(value, incomplete, secrets, pairs, !textRule.on), secrets);
   // The pair rule runs after known secrets and value shapes, and before any media is omitted.
   if (pairs) result = credentialPairs(result, [], undefined, owned);
   // Bare media is read in the prose between the tokens, never in reconstructed URL syntax.
@@ -3974,7 +3965,7 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
     // secrets that overlap are taken out together, also in a text inside a text (which has no overlap union of its own). One written as it
     // is given is left to the owner that holds it, which keeps the JSON around it valid.
     const text = value;
-    if (union && text.includes("\\")) value = replaceEdits(text, escapedEdits(text, secrets, workBudget()).filter(edit => text.slice(edit.start, edit.end).includes("\\")));
+    if (secrets.length && text.includes("\\")) value =replaceEdits(text, escapedEdits(text, secrets, workBudget()).filter(edit => text.slice(edit.start, edit.end).includes("\\")));
     const hidden = secretIn(value, secrets) ? heldOccurrences(value, secrets) : value;
     if (hidden !== value && hidden !== knownSecretText(value, secrets)) value = hidden;
   }
@@ -3986,7 +3977,7 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
       : onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
   } finally { unionReading = outer; }
   if (union) out = union.close(out);
-  if (textRule.on || typeof given !== "string" || !union && !secretIn(given, secrets)) return out;
+  if (textRule.on || typeof given !== "string" || value === given && !secretIn(given, secrets)) return out;
   return withRulesRead(given, out, () => scrubEmbeddedText(given, [], depth, workBudget(), framed, incomplete, incompleteURLs, payloadRole, nested));
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
@@ -4352,14 +4343,8 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
   let catalogued = false;
   // The spans the catalog wrote in the text, by position, while the text is the catalog's output as edited below.
   let owned: Span[] | undefined;
-  if (textRule.on) {
-    if (!nested && !wholeContainer(value)) { [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }
-  } else if (secretIn(value, secrets) && !wholeContainer(value)) {
-    // While the text rule is off, the owners and the prose between them are read one by one below, each by the catalog and the value shapes.
-    // Only the tokens of that prose that a known secret reaches are read here first.
-    [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets, true, scanned(budget, () => textOwners(value, depth, budget)));
-    catalogued = !nested;
-  }
+  // While the text rule is off, the catalog reads the owners and the prose between them one by one below.
+  if (!nested && !wholeContainer(value)) { if (textRule.on) [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }
   // A union placeholder that holds a forced span is one the scrub wrote: the scan is not charged for it (see knownSecretRanges).
   const ranges = scanned(budget, () => knownSecretRanges(value, secrets, depth, budget, owned?.filter(span => span.forced) ?? []));
   // A text that opens with a bracket and is not one JSON document: when a known secret takes out part of a credential name, so that a
@@ -4508,7 +4493,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
           }
         }
       }
-      if ((catalogued || nested || apart) && pastDepth(parsed, below(parsed))) { out += deep(read); end = owner.end; continue; }
+      if ((catalogued || nested) && pastDepth(parsed, below(parsed))) { out += deep(read); end = owner.end; continue; }
       let replaced: string;
       if (!whole && read === raw && parsed !== null && typeof parsed === "object" && (replaced = knownSecretText(raw, secrets)) !== raw) {
         // A JSON object or array in a text that is not one JSON document is read leaf by leaf, each string with its known secrets replaced as it spells them; the
@@ -4566,7 +4551,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
     } else if (owner.kind === "wrapper") {
       // Brackets that enclose no JSON are read as text, as the reference reads them: past the depth limit the text is left to the reads made on the
       // whole text above instead of being read again one level deeper.
-      out += depth + 1 > catalog.limits.max_depth ? deep(raw) : raw[0] + scrubEmbeddedText(raw.slice(1, -1),secrets, depth + 1, budget, false, incomplete, incompleteURLs, payloadRole, true) + raw.at(-1);
+      out += depth + 1 > catalog.limits.max_depth ? deep(raw) : raw[0] + scrubEmbeddedText(raw.slice(1, -1), secrets, depth + 1, budget, false, incomplete, incompleteURLs, payloadRole, true) + raw.at(-1);
     } else {
       // A truncated JSON object cannot safely retain structural media context.
       const fields: [string, unknown][] = [];
@@ -4608,7 +4593,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
         const kept = lessShown(field, secrets, bytesRead), read = kept ? field : bytesRead(), chosen = kept ? decoded : rest;
         budget.nodes = chosen.nodes; budget.text = chosen.text;
         out += read === name ? raw : propertyOnly[1] + read + propertyOnly[3];
-      } else out += depth + 1 > catalog.limits.max_depth ? deep(raw) : raw[0] + scrubEmbeddedText(raw.slice(1),secrets, depth + 1, budget, false, incomplete, incompleteURLs, payloadRole, true);
+      } else out += depth + 1 > catalog.limits.max_depth ? deep(raw) : raw[0] + scrubEmbeddedText(raw.slice(1), secrets, depth + 1, budget, false, incomplete, incompleteURLs, payloadRole, true);
     }
     end = owner.end;
   }
