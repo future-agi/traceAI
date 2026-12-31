@@ -18,6 +18,7 @@ from agents.tracing.span_data import (
     SpanData,
 )
 from fi_instrumentation import safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     FiLLMProviderValues,
     FiLLMSystemValues,
@@ -63,6 +64,11 @@ from opentelemetry.util.types import AttributeValue
 from typing_extensions import assert_never
 
 logger = logging.getLogger(__name__)
+
+_CONTENT_SETTINGS = (
+    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images",
+    "hide_outputs", "hide_output_messages", "hide_output_text",
+)
 
 
 class FiTracingProcessor(TracingProcessor):
@@ -189,8 +195,7 @@ class FiTracingProcessor(TracingProcessor):
             },
         )
         if isinstance(span.span_data, CustomSpanData):
-            otel_span.set_attribute(INPUT_VALUE, safe_json_dumps(span.span_data.data))
-            otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(INPUT_VALUE, INPUT_MIME_TYPE, span.span_data))
         self._otel_spans[span.span_id] = otel_span
         self._parents[span.span_id] = span.parent_id
         self._tokens[span.span_id] = attach(set_span_in_context(otel_span))
@@ -337,8 +342,7 @@ class FiTracingProcessor(TracingProcessor):
         elif isinstance(data, GuardrailSpanData):
             otel_span.set_attribute("guardrail.triggered", data.triggered)
         elif isinstance(data, CustomSpanData):
-            otel_span.set_attribute(OUTPUT_VALUE, safe_json_dumps(data.data))
-            otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(OUTPUT_VALUE, OUTPUT_MIME_TYPE, data))
         elif isinstance(data, HandoffSpanData):
             for field in ("from_agent", "to_agent"):
                 if (value := getattr(data, field)) is not None:
@@ -378,6 +382,18 @@ class FiTracingProcessor(TracingProcessor):
             otel_span.set_attributes(dict(_get_attributes_from_audio(data)))
         if (metadata := getattr(data, "metadata", None)) is not None:
             otel_span.set_attribute(METADATA, safe_json_dumps(metadata))
+
+    def _custom_data(self, value_key: str, mime_type_key: str, data: CustomSpanData) -> dict[str, AttributeValue]:
+        """The data of a custom span. It can hold input and output, so each of the settings that hide one covers it."""
+        # The provider has the settings given to register(), else those of the environment. The environment does not
+        # count here: a configuration given to the instrumentor in code decides instead of it.
+        given, environment = getattr(self._tracer_provider, "trace_config", None), TraceConfig()
+        hidden = any(
+            getattr(self._trace_config, setting, False) is True
+            or (getattr(given, setting, False) is True and getattr(environment, setting, False) is not True)
+            for setting in _CONTENT_SETTINGS
+        )
+        return {value_key: REDACTED_VALUE if hidden else safe_json_dumps(data.data), mime_type_key: JSON}
 
     def _propagate_model_io(
         self,
