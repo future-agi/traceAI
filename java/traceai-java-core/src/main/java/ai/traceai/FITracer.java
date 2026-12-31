@@ -1,5 +1,7 @@
 package ai.traceai;
 
+import ai.traceai.privacy.CredentialText;
+import ai.traceai.privacy.ErrorEvents;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import io.opentelemetry.api.common.AttributeKey;
@@ -379,15 +381,17 @@ public class FITracer {
     }
 
     private void setError(Span span, Throwable error, boolean hideDetails) {
+        if (!span.isRecording()) return;
         span.setAttribute(SemanticConventions.ERROR_TYPE, error.getClass().getName());
         if (hideDetails) {
             span.setStatus(StatusCode.ERROR);
             span.addEvent("exception", Attributes.of(
                 AttributeKey.stringKey("exception.type"), error.getClass().getName()));
         } else {
-            span.setStatus(StatusCode.ERROR, error.getMessage());
-            span.recordException(error);
-            span.setAttribute(SemanticConventions.ERROR_MESSAGE, error.getMessage());
+            String message = CredentialText.replace(error.getMessage());
+            span.setStatus(StatusCode.ERROR, message);
+            ErrorEvents.record(span, error, Attributes.empty());
+            span.setAttribute(SemanticConventions.ERROR_MESSAGE, message);
         }
     }
 

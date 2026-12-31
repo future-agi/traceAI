@@ -1,5 +1,6 @@
 package ai.traceai.koog
 
+import ai.traceai.privacy.CredentialText
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
@@ -105,6 +106,7 @@ class FutureAgiSpanExporter(
         private val SESSION_ID = AttributeKey.stringKey("session.id")
         private val KOOG_CHAIN_KEYS = listOf("koog.strategy.name", "koog.node.id", "koog.subgraph.id")
         private val EXCEPTION_STACKTRACE = AttributeKey.stringKey("exception.stacktrace")
+        private val EXCEPTION_MESSAGE = AttributeKey.stringKey("exception.message")
 
         /** Remove serialized traces, including JSON strings nested inside node results. */
         internal fun stripStackTraces(text: String): String = runCatching {
@@ -168,14 +170,18 @@ class FutureAgiSpanExporter(
             val status = if (!captureContent && span.status.statusCode == StatusCode.ERROR && span.status.description.isNotEmpty()) {
                 StatusData.create(StatusCode.ERROR, "")
             } else {
-                span.status
+                val description = CredentialText.replace(span.status.description)
+                if (description == span.status.description) span.status else StatusData.create(span.status.statusCode, description)
             }
             val events: List<EventData> = if (!captureContent) emptyList() else span.events.map { event ->
-                if (event.attributes.get(EXCEPTION_STACKTRACE) == null) event
+                val message = event.attributes.get(EXCEPTION_MESSAGE)
+                val replaced = CredentialText.replace(message)
+                if (event.attributes.get(EXCEPTION_STACKTRACE) == null && message == replaced) event
                 else EventData.create(
                     event.epochNanos,
                     event.name,
-                    event.attributes.toBuilder().remove(EXCEPTION_STACKTRACE).build(),
+                    event.attributes.toBuilder().remove(EXCEPTION_STACKTRACE)
+                        .apply { if (replaced != null) put(EXCEPTION_MESSAGE, replaced) }.build(),
                     event.totalAttributeCount,
                 )
             }

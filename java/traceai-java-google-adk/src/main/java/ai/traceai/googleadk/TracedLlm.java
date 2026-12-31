@@ -3,6 +3,7 @@ package ai.traceai.googleadk;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.TraceAI;
+import ai.traceai.privacy.CredentialText;
 import com.google.adk.models.BaseLlm;
 import com.google.adk.models.BaseLlmConnection;
 import com.google.adk.models.LlmRequest;
@@ -90,7 +91,7 @@ public final class TracedLlm extends BaseLlm {
                 if (error != null) tracer.setError(span, error);
                 else if (failure != null) {
                     // The model's own error text follows the same switch as every other error detail.
-                    span.setStatus(StatusCode.ERROR, tracer.getConfig().isHideErrorDetails() ? "" : failure);
+                    span.setStatus(StatusCode.ERROR, tracer.getConfig().isHideErrorDetails() ? "" : CredentialText.replace(failure));
                 } else span.setStatus(StatusCode.OK);
             } catch (Throwable tracingFailure) {
                 // Tracing never fails the model call.
