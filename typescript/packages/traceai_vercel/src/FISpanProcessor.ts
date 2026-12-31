@@ -6,6 +6,7 @@ import {
     Span,
     SpanExporter,
   } from "@opentelemetry/sdk-trace-base";
+  import { withSendQueue } from "@traceai/fi-core";
   import { shouldExportSpan } from "./utils";
   import { prepareSpanForExport, readPrivacyConfig } from "./privacy";
   import { SpanFilter } from "./types";
@@ -48,10 +49,10 @@ import {
   
       config?: BufferConfig;
     }) {
-      super(exporter);
+      super(withSendQueue(exporter));
       this.spanFilter = spanFilter;
     }
-  
+
     onEnd(originalSpan: ReadableSpan): void {
       const span = prepareSpanForExport(originalSpan, this.privacyConfig);
       if (

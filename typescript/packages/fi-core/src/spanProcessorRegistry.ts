@@ -12,6 +12,7 @@ import { getAttributesFromContext } from "./trace/contextAttributes";
 import { maskAttributes } from "./trace/trace-config/maskingRules";
 import { generateTraceConfig } from "./trace/trace-config/traceConfig";
 import type { TraceConfig, TraceConfigOptions } from "./trace/trace-config/types";
+import { flushWithQueue } from "./send-queue";
 
 // Compatibility defaults stay real SDK processors at the top level, so native
 // adapters can borrow the transport while shutdown still drains accepted work.
@@ -19,6 +20,7 @@ export class DefaultSimpleSpanProcessor extends SimpleSpanProcessor {
   private enabled = true;
   disable(): void { this.enabled = false; rememberAutoSpanSink(this); }
   onEnd(span: ReadableSpan): void { if (this.enabled) super.onEnd(span); }
+  forceFlush(): Promise<void> { return flushWithQueue(this, () => super.forceFlush()); }
 }
 export class DefaultBatchSpanProcessor extends BatchSpanProcessor {
   private enabled = true;
