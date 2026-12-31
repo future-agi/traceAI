@@ -29,10 +29,17 @@ function keyLike(part: string): boolean {
   return text.length >= 16 && /[a-z]/i.test(text) && /\d/.test(text) && new Set(text).size >= 8 && !UUID.test(text) && !readableName(text);
 }
 
+/** The address without blanks around it. One that is no URL can have a password with `/` or `#` in it, so all of it up to the last `@` is replaced. */
+function readable(address: string): string {
+  const text = address.trim(), scheme = /^[a-z][a-z0-9+.-]*:[/\\]+/i.exec(text)?.[0], at = text.lastIndexOf("@");
+  if (scheme === undefined || at < scheme.length) return text;
+  try { new URL(text); return text; } catch { return `${scheme}${REPLACEMENT}${text.slice(at)}`; }
+}
+
 /** An address in which only what can be a credential is replaced: user name and password, query values and the parts of the path that can be a key. */
 function addressWithoutCredentials(address: string): string {
   try {
-    const [, scheme, authority, path, query = "", fragment = ""] = /^((?:[a-z][a-z0-9+.-]*:)?[/\\]*)([^/\\?#]*)([^?#]*)(\?[^#]*)?(#[^]*)?$/i.exec(address)!;
+    const [, scheme, authority, path, query = "", fragment = ""] = /^((?:[a-z][a-z0-9+.-]*:)?[/\\]*)([^/\\?#]*)([^?#]*)(\?[^#]*)?(#[^]*)?$/i.exec(readable(address))!;
     const parts = (text: string) => text.replace(/[^/\\]+/g, part => (keyLike(part) ? REPLACEMENT : part));
     const pairs = (text: string) => text.slice(0, 1) + text.slice(1).split("&").map(pair => {
       const [name, ...value] = pair.split("=");
@@ -50,7 +57,7 @@ function mcpServer(server: unknown): unknown {
     if (value === null || value === undefined || value === "") continue;
     if (name === "url" || name === "server_url" || name === "serverUrl") {
       if (typeof value === "string" || value instanceof URL) fields[name] = addressWithoutCredentials(String(value));
-    } else if (name === "args") {
+    } else if (name === "args" || name === "streamableHttpTransport" || name === "streamable_http_transport") {
       fields[name] = mcpServer(value);
     } else if (name === "authorization" || name === "authorization_token" || name === "authorizationToken") {
       fields[name] = REPLACEMENT;
@@ -58,24 +65,32 @@ function mcpServer(server: unknown): unknown {
       fields[name] = typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).map(header => [header, REPLACEMENT])) : REPLACEMENT;
     }
   }
-  return fields;
+  return Object.entries(server).some(([name, value]) => value !== fields[name]) ? fields : server;
+}
+
+/** `owner` with every item of its list `name` read by `read`, or `owner` itself when it has no such list or nothing in it changes. */
+function withList<T>(owner: T, name: string, read: (item: unknown) => unknown): T {
+  const list = owner !== null && typeof owner === "object" ? (owner as Record<string, unknown>)[name] : undefined;
+  if (!Array.isArray(list)) return owner;
+  const items = list.map(read);
+  return items.some((item, i) => item !== list[i]) ? { ...owner, [name]: items } : owner;
+}
+
+function toolWithoutCredentials(tool: any, depth = 0): unknown {
+  const isMcpTool = tool?.type === "mcp" || tool?.type === "mcp_server" || (typeof tool?.id === "string" && /\.mcp(?:_server)?$/.test(tool.id));
+  let read = isMcpTool ? mcpServer(tool) : tool;
+  for (const name of ["mcpServers", "mcp_servers"]) read = withList(read, name, mcpServer);
+  return depth < 5 ? withList(read, "tools", inner => toolWithoutCredentials(inner, depth + 1)) : read;
 }
 
 /**
  * A copy of a model request, for a span, in which nothing of a remote MCP server can be a credential: `mcp_servers`,
- * tools of type `mcp`, and tools of the AI SDK such as `openai.mcp`, which have their settings in `args`. The address
- * of the server and the names of its headers stay. A request without MCP servers is returned as it is. The request
- * itself is not changed.
+ * tools of type `mcp`, tools of the AI SDK such as `openai.mcp`, which have their settings in `args`, and `mcpServers`
+ * in a tool of Gemini. Such tools are also read inside another tool and in the items of `input`. The address of the
+ * server and the names of its headers stay. A request without MCP servers is returned as it is. The request itself is
+ * not changed.
  */
 export function withoutMcpCredentials<T>(request: T): T {
-  if (request === null || typeof request !== "object") return request;
-  const { tools, mcp_servers: servers } = request as Record<string, unknown>;
-  const isMcpTool = (tool: any) => tool?.type === "mcp" || (typeof tool?.id === "string" && tool.id.endsWith(".mcp"));
-  const withTools = Array.isArray(tools) && tools.some(isMcpTool), withServers = Array.isArray(servers) && servers.length > 0;
-  if (!withTools && !withServers) return request;
-  return {
-    ...request,
-    ...(withTools ? { tools: tools.map(tool => (isMcpTool(tool) ? mcpServer(tool) : tool)) } : {}),
-    ...(withServers ? { mcp_servers: servers.map(mcpServer) } : {}),
-  };
+  const read = withList(withList(request, "tools", tool => toolWithoutCredentials(tool)), "mcp_servers", mcpServer);
+  return withList(read, "input", item => withList(item, "tools", tool => toolWithoutCredentials(tool)));
 }

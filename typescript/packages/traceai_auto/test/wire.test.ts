@@ -34,6 +34,18 @@ test.each([
   expect(JSON.parse(spans[0].attributes["input.value"] as string)).toMatchObject({ model: "m", max_tokens: 8 });
   if ("tools" in fields) expect(JSON.parse(spans[0].attributes["gen_ai.tool.definitions.1.tool.json_schema"] as string)).toEqual({ type: "function", name: "lookup" });
 });
+test.each([
+  ["https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", (url: string, headers: object) => ({ contents: [{ role: "user", parts: [{ text: "hello" }] }], tools: [{ mcpServers: [{ name: "crm", streamableHttpTransport: { url, headers } }] }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: "hello", tools: [{ type: "namespace", name: "crm", tools: [{ type: "mcp", server_url, headers }] }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "tool_search_output", call_id: "crm", tools: [{ type: "mcp", server_url, headers }] }, { role: "user", content: "hello" }] })],
+])("MCP servers inside other fields of a request to %s are recorded by the same rule", async (address, request) => {
+  const mock = jest.fn(async (..._args: any[]) => fakeResponse("{}")); globalThis.fetch = mock as any; hook();
+  const body = JSON.stringify(request("https://mcp.example.com/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp?k=made-up", { "X-Team": "made-up" }));
+  await (await fetch(address, { ...init, body })).text();
+  expect(mock.mock.calls[0][1].body).toBe(body);
+  const recorded = JSON.stringify(spans[0].attributes);
+  expect(recorded).not.toContain("made-up"); expect(recorded).toContain("crm"); expect(recorded).toContain("X-Team"); expect(recorded).toContain("https://mcp.example.com/s/<redacted>/mcp?k=<redacted>");
+});
 test("the rule for MCP servers is the one of fi-core", () => {
   const read = (file: string) => readFileSync(join(__dirname, file), "utf8");
   expect(read("../src/wire/mcp-credentials.ts")).toBe(read("../../fi-core/src/mcp-credentials.ts"));

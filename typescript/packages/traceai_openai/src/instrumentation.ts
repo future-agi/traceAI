@@ -261,6 +261,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
                 ...getLLMInputMessagesAttributes(body),
                 ...getLLMToolsJSONSchema(body),
                 [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
+                ...getChatMcpRequestAttributes(body),
               },
             },
           );
@@ -528,7 +529,7 @@ export class OpenAIInstrumentation extends InstrumentationBase{
             // duplicate, but the original SDK request must remain untouched.
             const telemetryBody = {
               ...body,
-              ...(body.tools && { tools: sanitizeToolDefinitions(body.tools) }),
+              ...(body.tools && { tools: recordedTools(body.tools) }),
               ...(body.input && { input: sanitizeResponsesInput(body.input) }),
             };
             const { input: _messages, instructions: _instructions, prompt, ...parameters } = telemetryBody;
@@ -926,6 +927,32 @@ function sanitizeToolDefinitions(tools: { type: string }[]): { type: string }[] 
   });
 }
 
+const innerTools = (tool: unknown): { type: string }[] | undefined => {
+  const inner = (tool as { tools?: { type: string }[] } | null | undefined)?.tools;
+  return Array.isArray(inner) ? inner : undefined;
+};
+
+/** Tool definitions for a span, also those inside a namespace tool. */
+function recordedTools(tools: { type: string }[]): { type: string }[] {
+  return sanitizeToolDefinitions(tools).map((tool) => {
+    const inner = innerTools(tool);
+    return inner ? { ...tool, tools: recordedTools(inner) } : tool;
+  });
+}
+
+/** Some servers with the chat API take MCP tools too. Their request is recorded without the credentials. */
+function getChatMcpRequestAttributes(body: ChatCompletionCreateParamsBase): Attributes {
+  const tools: { type: string }[] | undefined = Array.isArray(body.tools) ? body.tools : undefined;
+  if (!tools?.some((tool) => tool?.type === "mcp" || innerTools(tool))) return {};
+  const recorded = { ...body, tools: recordedTools(tools) };
+  const { messages: _messages, prediction: _prediction, ...invocationParameters } = recorded;
+  return {
+    [SemanticConventions.INPUT_VALUE]: JSON.stringify(recorded),
+    [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
+    [SemanticConventions.RAW_INPUT]: safelyJSONStringify(recorded) ?? "",
+  };
+}
+
 /** SDK 4 predates tool search; sanitize its loaded definitions when present. */
 function sanitizeResponsesInput(
   input: ResponseCreateParamsBase["input"],
@@ -935,7 +962,7 @@ function sanitizeResponsesInput(
     if (item && typeof item === "object") {
       const loaded = item as { type: string; tools?: { type: string }[] };
       if (loaded.type === "tool_search_output" && Array.isArray(loaded.tools)) {
-        return { ...item, tools: sanitizeToolDefinitions(loaded.tools) } as unknown as typeof item;
+        return { ...item, tools: recordedTools(loaded.tools) } as unknown as typeof item;
       }
     }
     return item;
@@ -952,7 +979,7 @@ function getLLMToolsJSONSchema(
     return {};
   }
   return {
-    [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(sanitizeToolDefinitions(body.tools)) ?? "[]",
+    [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(recordedTools(body.tools)) ?? "[]",
   };
 }
 

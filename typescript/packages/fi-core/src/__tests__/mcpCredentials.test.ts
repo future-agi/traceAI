@@ -72,6 +72,60 @@ describe("withoutMcpCredentials", () => {
     expect(withoutMcpCredentials({ mcp_servers: [{ url: "https://mcp.example.com", authorizationToken: "made-up" }] }).mcp_servers[0].authorizationToken).toBe("<redacted>");
   });
 
+  it.each([
+    // An address that is no URL: a password with a character that has a meaning in an address.
+    ["https://me:p/w@mcp.example.com/mcp", "https://<redacted>@mcp.example.com/mcp"],
+    ["https://me:p#w@mcp.example.com/mcp", "https://<redacted>@mcp.example.com/mcp"],
+    ["https://me:p?w@mcp.example.com/mcp?a=1", "https://<redacted>@mcp.example.com/mcp?a=<redacted>"],
+    ["https://me:p/w@x@mcp.example.com/mcp", "https://<redacted>@mcp.example.com/mcp"],
+    // Blanks around it.
+    [" https://me:pw@mcp.example.com/mcp", "https://<redacted>@mcp.example.com/mcp"],
+    [`\n\thttps://mcp.example.com/${KEY}/mcp \n`, "https://mcp.example.com/<redacted>/mcp"],
+    ["  https://me:p/w@mcp.example.com/mcp", "https://<redacted>@mcp.example.com/mcp"],
+    // An @ in a path is ordinary.
+    ["https://mcp.example.com/@scope/server", "https://mcp.example.com/@scope/server"],
+  ])("reads %j", (url, expected) => {
+    expect(recorded(url)).toBe(expected);
+    expect(recorded(expected)).toBe(expected);
+  });
+
+  it("reads MCP servers in a tool of Gemini, in the Interactions API and in a tool of the AI SDK for Google", () => {
+    const url = `https://me:pw@mcp.example.com/${KEY}/mcp`, headers = { "X-Team": "made-up" };
+    const read = { url: "https://<redacted>@mcp.example.com/<redacted>/mcp", headers: { "X-Team": "<redacted>" } };
+    const declared = { functionDeclarations: [{ name: "open", parametersJsonSchema: { properties: { url: { default: url } } } }] };
+    expect(withoutMcpCredentials({
+      tools: [
+        declared, { mcpServers: [{ name: "crm", streamableHttpTransport: { url, headers, timeout: "30s" } }] },
+        { mcp_servers: [{ name: "crm", streamable_http_transport: { url, headers } }] },
+        { type: "mcp_server", name: "crm", url, headers }, { type: "provider", id: "google.mcp_server", args: { name: "crm", url, headers } },
+      ],
+    }).tools).toEqual([
+      declared, { mcpServers: [{ name: "crm", streamableHttpTransport: { ...read, timeout: "30s" } }] },
+      { mcp_servers: [{ name: "crm", streamable_http_transport: read }] },
+      { type: "mcp_server", name: "crm", ...read }, { type: "provider", id: "google.mcp_server", args: { name: "crm", ...read } },
+    ]);
+  });
+
+  it("reads tools inside another tool and in the input", () => {
+    const mcp = { type: "mcp", server_url: `https://mcp.example.com/${KEY}`, authorization: "made-up" };
+    const read = { type: "mcp", server_url: "https://mcp.example.com/<redacted>", authorization: "<redacted>" };
+    const message = { role: "user", content: `https://example.com/${KEY}` };
+    const request = { input: [message, { type: "tool_search_output", call_id: "x", tools: [mcp] }], tools: [{ type: "namespace", name: "ns", tools: [{ type: "function", name: "f" }, mcp] }] };
+    const before = JSON.stringify(request);
+    expect(withoutMcpCredentials(request)).toEqual({
+      input: [message, { type: "tool_search_output", call_id: "x", tools: [read] }], tools: [{ type: "namespace", name: "ns", tools: [{ type: "function", name: "f" }, read] }],
+    });
+    expect(JSON.stringify(request)).toBe(before);
+    const circular: any = { type: "namespace" };
+    circular.tools = [circular];
+    expect(withoutMcpCredentials({ tools: [circular] }).tools[0]).toBe(circular);
+  });
+
+  it("returns a request as it is when nothing in it can be a credential", () => {
+    const request = { input: [{ role: "user", content: "hi" }], mcp_servers: [{ url: "https://mcp.example.com/api/v2/github", name: "crm" }], tools: [{ type: "mcp", server_url: "https://docs.example.com/mcp" }, { type: "namespace", tools: [{ type: "function" }] }] };
+    expect(withoutMcpCredentials(request)).toBe(request);
+  });
+
   it("reads a URL object and leaves other values alone", () => {
     expect(recorded(new URL("https://me:pw@mcp.example.com/api"))).toBe("https://<redacted>@mcp.example.com/api");
     for (const url of [undefined, null, "", 1]) expect(recorded(url)).toBe(url);

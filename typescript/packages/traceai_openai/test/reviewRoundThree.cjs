@@ -62,6 +62,43 @@ function noMarker(marker) {
     'credential-bearing attributes',
   );
 }
+test('Chat Completions MCP tool: the settings that can be a credential are left out, the rest stays', async () => {
+  const marker = 'SYNTHETIC-CHAT-CREDENTIAL';
+  const lookup = {
+    type: 'function',
+    function: { name: 'lookup', parameters: { type: 'object', properties: { headers: { type: 'string' } } } },
+  };
+  const body = {
+    model: 'synthetic',
+    messages: [{ role: 'user', content: 'hello' }],
+    tools: [
+      {
+        type: 'mcp',
+        server_label: 'synthetic',
+        server_url: 'https://example.invalid/' + marker + '/mcp',
+        authorization: marker,
+        headers: { 'X-Team': marker },
+      },
+      lookup,
+    ],
+  };
+  const before = structuredClone(body);
+  const { client, wire } = fixture({
+    id: 'chat-synthetic',
+    object: 'chat.completion',
+    created: 1,
+    model: 'synthetic',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+  });
+  instrument();
+  await client.chat.completions.create(body);
+  assert.deepEqual(wire(), before);
+  const recorded = JSON.parse(attrs()['input.value']);
+  assert.deepEqual(recorded.messages, body.messages);
+  assert.equal(recorded.tools[0].server_label, 'synthetic');
+  assert.deepEqual(recorded.tools[1], lookup);
+  noMarker(marker);
+});
 if (OpenAI.Responses) {
   for (const hidden of [false, true])
     test(`Responses nested MCP authorization: capture ${hidden ? 'disabled' : 'enabled'}`, async () => {
@@ -80,6 +117,22 @@ if (OpenAI.Responses) {
                 server_url: 'https://example.invalid/mcp',
                 authorization: marker,
                 headers: { 'X-Api-Key': marker },
+              },
+            ],
+          },
+        ],
+        tools: [
+          {
+            type: 'namespace',
+            name: 'synthetic',
+            description: 'More tools',
+            tools: [
+              {
+                type: 'mcp',
+                server_label: 'synthetic',
+                server_url: 'https://example.invalid/' + marker + '/mcp',
+                authorization: marker,
+                headers: { 'X-Team': marker },
               },
             ],
           },

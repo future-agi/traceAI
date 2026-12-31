@@ -88,8 +88,10 @@ function maskAttributes(attributes: Attributes, config: PrivacyConfig): Attribut
     if ((config.hideOutputs || config.hideEmbeddingVectors) &&
       (inFamily(embeddingVectorKeys, key) ||
         /^embedding\.embeddings\.\d+\.embedding\.vector$/.test(key))) continue;
-    if (key === 'ai.prompt.tools' && typeof value === 'string') masked[key] = toolDefinitions(value);
-    else if (key === 'ai.prompt.tools' && Array.isArray(value)) masked[key] = value.map(tool => (typeof tool === 'string' ? toolDefinitions(tool) : tool)) as AttributeValue;
+    // AI SDK 5 and 6 write a list of definitions, the OpenTelemetry integration of AI SDK 7 one text with the list.
+    const isTools = key === 'ai.prompt.tools' || key === 'gen_ai.tool.definitions';
+    if (isTools && typeof value === 'string') masked[key] = toolDefinitions(value);
+    else if (isTools && Array.isArray(value)) masked[key] = value.map(tool => (typeof tool === 'string' ? toolDefinitions(tool) : tool)) as AttributeValue;
     else if (value !== undefined) masked[key] = value;
   }
   return masked;

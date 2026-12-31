@@ -3242,6 +3242,9 @@ importers:
       '@ai-sdk/openai':
         specifier: ^3.0.0
         version: 3.0.37(zod@4.3.6)
+      '@ai-sdk/otel':
+        specifier: 1.0.158
+        version: 1.0.158(zod@4.3.6)
       '@opentelemetry/api':
         specifier: '>=1.7.0 <2.0.0'
         version: 1.9.0
@@ -3731,6 +3734,10 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
+
+  '@ai-sdk/otel@1.0.158':
+    resolution: {integrity: sha512-GRvRWPo8W2MmiULMMlpxBMACSCwQN2hiAPXP/i44yxOCHxMsH4aZpVoHH1MoF+j506grsgwjoDFU4ljhp7FJ6g==}
+    engines: {node: '>=22'}
 
   '@ai-sdk/perplexity@3.1.2':
     resolution: {integrity: sha512-36PUGuTdlGQWsh5qwc+tNIHHup/s6ue/ohPK348FVXDjxwoiK1elhNhg2Ynwx0AIwOGimhVtz6rBR/iTHQ6KWw==}
@@ -18073,6 +18080,14 @@ snapshots:
       '@ai-sdk/provider': 3.0.8
       '@ai-sdk/provider-utils': 4.0.16(zod@4.3.6)
       zod: 4.3.6
+
+  '@ai-sdk/otel@1.0.158(zod@4.3.6)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.35
+      '@opentelemetry/api': 1.9.1
+      ai: 7.0.158(zod@4.3.6)
+    transitivePeerDependencies:
+      - zod
 
   '@ai-sdk/perplexity@3.1.2(zod@4.3.6)':
     dependencies:
