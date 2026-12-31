@@ -24,6 +24,7 @@ from pydantic import (
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic.v1 import BaseModel as OldBaseModel
+from pydantic.v1 import Field as OldField
 
 from traceai_cohere import CohereInstrumentor
 from traceai_cohere._objects import is_a
@@ -787,6 +788,96 @@ def test_a_database_row_is_sent_as_without_tracing(call, version, name):
         message = {"role": "USER", "message": "x"} if version == 1 else {"role": "user", "content": "x"}
         call(version, "chat", **chat(version, **{name: [row, message]}))
         assert queries == [] and call.sent[0][name][0] == {}
+
+
+class LibraryModel(BaseModel):
+    """As the base class of SQLModel, which has its own ``__repr_args__``. The application wrote no text."""
+
+    def __repr_args__(self):
+        return [(name, value) for name, value in self.__dict__.items() if not name.startswith("_sa_")]
+
+
+LibraryModel.__module__ = "sqlmodel.main"
+
+
+@pytest.fixture(params=["library-model", "sqlmodel"])
+def library_model(request):
+    return LibraryModel if request.param == "library-model" else pytest.importorskip("sqlmodel").SQLModel
+
+
+def test_a_sqlmodel_object_is_recorded_as_it_is_sent(call, library_model):
+    class Hero(library_model):
+        name: str = "Ann"
+
+    class PrivateHero(Hero):
+        code: str = NOT_IN_TEXT
+
+    class Excluded(Hero):
+        code: str = Field(default=NOT_IN_TEXT, exclude=True)
+
+    class Masked(Hero):
+        code: str = NOT_IN_TEXT
+
+        @field_serializer("code")
+        def mask(self, value):
+            return "***"
+
+    class Team(library_model):
+        owner: Hero
+        members: List[Hero]
+
+    hero, masked = {"name": "Ann"}, {"name": "Ann", "code": "***"}
+    items = [
+        (Excluded(), hero), (Masked(), masked),
+        (Team(owner=PrivateHero(), members=[PrivateHero()]), {"owner": hero, "members": [hero]}),
+        (Holder(item=[Excluded(), Masked()]), {"item": [hero, masked]}),
+    ]
+    for item, sent in items:
+        assert json.loads(call(1, "rerank", query="q", documents=[item, "a"])[DOCUMENT]) == sent
+        assert json.loads(call(1, "chat", message="x", tools=[item])[TOOL]) == sent
+        assert json.loads(call(2, "chat", messages=[{"role": "user", "content": "x"}], tools=[item])[TOOL]) == sent
+
+
+def test_a_sqlmodel_row_is_not_loaded(call):
+    sqlmodel = pytest.importorskip("sqlmodel")
+
+    class Hero(sqlmodel.SQLModel, table=True):
+        __tablename__ = "hero_document"
+        id: int = sqlmodel.Field(primary_key=True)
+        name: str
+        code: str = sqlmodel.Field(default=NOT_IN_TEXT, exclude=True)
+
+    engine, queries = sqlmodel.create_engine("sqlite://"), []
+    sqlmodel.SQLModel.metadata.create_all(engine)
+    with sqlmodel.Session(engine) as session:
+        row = Hero(id=1, name="Ann")
+        session.add(row)
+        session.commit()
+        pytest.importorskip("sqlalchemy").event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+        attributes = call(1, "rerank", query="q", documents=[row, "a"])
+        assert (attributes[DOCUMENT], queries) == ("{}", [])
+        session.refresh(row)
+        queries.clear()
+        attributes = call(1, "rerank", query="q", documents=[row, "a"])
+        assert (json.loads(attributes[DOCUMENT]), queries) == ({"id": 1, "name": "Ann"}, [])
+
+
+@pytest.mark.parametrize("base", [BaseModel, OldBaseModel])
+def test_the_text_of_a_message_in_the_history_is_recorded_without_a_repr(call, base):
+    field = Field if base is BaseModel else OldField
+
+    class Question(base):
+        role: str = field("USER", repr=False)
+        message: str = field("hello", repr=False)
+        code: str = field(NOT_IN_TEXT, repr=False)
+
+    attributes = call(1, "chat", message="x", chat_history=[Question()])
+    assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("USER", "hello")
+    if base is BaseModel:
+        attributes = call(1, "chat", message="x", chat_history=[RootModel[Question](Question())])
+        assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("USER", "hello")
+    # New attributes leave out every field with repr=False.
+    assert call(1, "rerank", query="q", documents=[Question(), "a"])[DOCUMENT] == "{}"
 
 
 def test_a_reference_to_an_object_that_is_gone(call):

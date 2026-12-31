@@ -26,7 +26,7 @@ from pydantic import BaseModel, RootModel, TypeAdapter
 # Values whose text is the value.
 _IP_TYPES = (IPv4Address, IPv4Network, IPv6Address, IPv6Network)
 _VALUE_TYPES = (date, time, timedelta, Decimal, Enum, PurePath, UUID, *_IP_TYPES)
-_LIBRARIES = frozenset({"pydantic", "pydantic_core", "cohere"})
+_LIBRARIES = frozenset({"pydantic", "pydantic_core", "sqlmodel", "cohere"})
 
 # The fields of the Cohere API that are read from an object of the application.
 MESSAGE_FIELDS = ("role", "content", "message", "tool_calls", "tool_call_id", "tool_plan", "citations")
@@ -42,7 +42,7 @@ def is_a(obj: Any, *kinds: type) -> bool:
 
 
 def _is_library(module: Any) -> bool:
-    """Whether a class is pydantic's or the SDK's own. ``cohere_tools`` can be a module of the application."""
+    """Whether a class is of pydantic, SQLModel or the SDK.``cohere_tools`` can be a module of the application."""
     return str(module).partition(".")[0] in _LIBRARIES
 
 
@@ -230,7 +230,7 @@ def _hides_its_value(value: Any) -> bool:
 
 def _is_own(kind: Any, method: str) -> bool:
     """Whether the application's class has its own ``method``."""
-    return str(_owner(kind, method).__module__).partition(".")[0] not in _LIBRARIES | {"builtins", "sqlmodel"}
+    return str(_owner(kind, method).__module__).partition(".")[0] not in _LIBRARIES | {"builtins"}
 
 
 _ANY = TypeAdapter(Any)
@@ -266,17 +266,20 @@ def _sent(model: Any) -> Any:
         return model.model_dump(warnings=False, exclude=set(kind.model_computed_fields))
 
 
-def _recorded(held: Any, sent: Any) -> Any:
-    """``sent``, with the text of an object where the object is sent as it is. Never a value that is only held."""
+def _recorded(held: Any, sent: Any, shown: Tuple[str, ...] = ()) -> Any:
+    """``sent``, with the text of an object where the object is sent as it is. Never a value that is only held.
+
+    Fields with ``repr=False`` are left out, except those of ``shown``.
+    """
     if held is _NOT_HELD or sent is held:
         return sent
     if is_a(held, BaseModel) and is_open_model(held):
         values = {**_own_values(held), **_extra(held)}
         if is_a(held, RootModel):
-            return _recorded(values.get("root", _NOT_HELD), sent)
+            return _recorded(values.get("root", _NOT_HELD), sent, shown)
         if not is_a(sent, dict):
             return sent
-        hidden = _left_out(type(held))
+        hidden = _left_out(type(held)).difference(shown)
         return {name: _recorded(values.get(name, _NOT_HELD), item) for name, item in sent.items() if name not in hidden}
     if _hides_its_value(held):
         return held if sent == held else sent
@@ -293,34 +296,33 @@ def _recorded(held: Any, sent: Any) -> Any:
             if _ANY.dump_python(held, warnings=False) == sent:
                 return held
     if is_a(sent, dict) and dataclasses.is_dataclass(type(held)):
-        hidden = _left_out(type(held))
+        hidden = _left_out(type(held)).difference(shown)
         return {name: _recorded(_held(held, name), item) for name, item in sent.items() if name not in hidden}
     return sent
 
 
-def model_fields(model: Any) -> Any:
+def model_fields(model: Any, shown: Tuple[str, ...] = ()) -> Any:
     """What the SDK sends for a model, without the fields that the model leaves out of its text."""
     kind, held = type(model), _own_values(model)
     if _is_old_model(model):
-        return _old_model_fields(model, kind, held)
+        return _old_model_fields(model, kind, held, shown)
     if _is_library(kind.__module__) and not is_a(model, RootModel):  # a type of the SDK
         hidden = _left_out(kind)
         fields = {name: held[name] for name in kind.model_fields if name in held and name not in hidden}
         return {**fields, **(model.model_extra or {})}
     if _holds(model, _loads_fields):
         return f"<{kind.__name__}>"
-    return _recorded(model, _sent(model))
+    return _recorded(model, _sent(model), shown)
 
 
-def _old_model_fields(model: Any, kind: Any, held: Dict[str, Any]) -> Any:
+def _old_model_fields(model: Any, kind: Any, held: Dict[str, Any], shown: Tuple[str, ...]) -> Any:
+    hidden = {name for name, field in kind.__fields__.items() if field.field_info.repr is False}.difference(shown)
     if _is_own(kind, "dict"):
         sent = model.dict()
-        hidden = {name for name, field in kind.__fields__.items() if field.field_info.repr is False}
         return {name: value for name, value in sent.items() if name not in hidden} if is_a(sent, dict) else sent
     fields = {}
     for name, field in kind.__fields__.items():
-        info = field.field_info
-        if name not in held or info.exclude is not None or info.repr is False:
+        if name not in held or field.field_info.exclude is not None or name in hidden:
             continue
         if _is_library(kind.__module__):  # the SDK leaves out what was not given
             if held[name] is not None or name in model.__fields_set__:
@@ -395,10 +397,11 @@ def request_value(obj: Any) -> Any:
         return text_of(obj)
 
 
-def request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
+def request_fields(obj: Any, names: Tuple[str, ...], shown: Tuple[str, ...] = ()) -> Any:
     """The fields of a dict or a model, or those of ``names`` that another object holds. Else the text of the object.
 
-    The values are the ones of the object: ``plain()`` makes them ready for JSON.
+    The values are the ones of the object: ``plain()`` makes them ready for JSON. A model leaves out its fields with
+    ``repr=False``, except those of ``shown``.
     """
     if obj is None:
         return {}
@@ -407,14 +410,14 @@ def request_fields(obj: Any, names: Tuple[str, ...]) -> Any:
     if is_a(obj, RootModel) or is_open_model(obj):
         try:
             if not is_a(obj, RootModel):
-                return model_fields(obj)
+                return model_fields(obj, shown)
             # The SDK sends the value of a RootModel, such as one of several types of messages.
             root = _own_values(obj).get("root", _NOT_HELD)
-            root = f"<{type(obj).__name__}>" if _holds(obj, _loads_fields) else _recorded(root, _sent(obj))
+            root = f"<{type(obj).__name__}>" if _holds(obj, _loads_fields) else _recorded(root, _sent(obj), shown)
         except Exception:  # noqa: BLE001 - a serializer that fails; the SDK cannot send it either
             return f"<{type(obj).__name__}>"
         is_value = root is None or is_a(root, str, int, float, list, tuple, *_VALUE_TYPES)
-        return plain(root, in_model=True) if is_value else request_fields(root, names)
+        return plain(root, in_model=True) if is_value else request_fields(root, names, shown)
     fields = {}
     for name in names:
         with suppress(Exception):

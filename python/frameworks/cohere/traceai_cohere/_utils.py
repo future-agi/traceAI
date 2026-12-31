@@ -132,7 +132,8 @@ def _message_attributes(
     """Use canonical keys so the core masks message content and tool arguments."""
     message = loaded(message)
     in_model = is_open_model(message)
-    message = request_fields(message, MESSAGE_FIELDS)
+    # A message of the v1 chat history always had its role and text here, also from fields with repr=False.
+    message = request_fields(message, MESSAGE_FIELDS, shown=("role", "message", "content"))
     if not is_a(message, dict):
         message = {}
     yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", plain(message.get("role")) or ""
