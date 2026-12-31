@@ -250,7 +250,7 @@ public static class TraceAI
 
         // Project name header
         var projectName = options.ProjectName ?? Settings.GetProjectName();
-        headers["fi-project-name"] = projectName;
+        headers["fi-project-name"] = FiKeyTransport.IsPlainHeaderText(projectName) ? projectName : FiKeyTransport.EncodedHeaderText(projectName);
 
         return headers;
     }

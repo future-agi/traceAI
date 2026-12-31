@@ -288,7 +288,7 @@ internal sealed class Agent : IDisposable
         catch(FiKeyRefusedException refused) when(config.FromTracesUrl) { throw new FiKeyRefusedException(refused.Code,"FI_TRACES_URL: "+refused.Message); }
         return new OtlpExporterOptions {
             Endpoint=new Uri(decision.Endpoint), Protocol=OtlpExportProtocol.HttpProtobuf,
-            Headers="X-Api-Key="+Uri.EscapeDataString(config.Get("API_KEY"))+",X-Secret-Key="+Uri.EscapeDataString(config.Get("SECRET_KEY"))+",fi-project-name="+Uri.EscapeDataString(config.Get("PROJECT_NAME")),
+            Headers="X-Api-Key="+Uri.EscapeDataString(config.Get("API_KEY"))+",X-Secret-Key="+Uri.EscapeDataString(config.Get("SECRET_KEY"))+",fi-project-name="+(FiKeyTransport.IsPlainHeaderText(config.Get("PROJECT_NAME"))?Uri.EscapeDataString(config.Get("PROJECT_NAME")):FiKeyTransport.EncodedHeaderText(config.Get("PROJECT_NAME"))),
             TimeoutMilliseconds=2000, HttpClientFactory=FiKeyTransport.HttpClientFactory(decision,2000)
         };
     }

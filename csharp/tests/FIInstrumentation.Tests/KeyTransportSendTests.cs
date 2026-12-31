@@ -35,6 +35,7 @@ public class KeyTransportSendTests : IDisposable
         public readonly List<(string Method, string Path, string? ApiKey, string? SecretKey)> Requests = new();
         /// <summary>The headers of each request in one text, without the size and the trace of the request itself.</summary>
         public readonly List<string> Headers = new();
+        public readonly List<string> Bodies = new();
         public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
@@ -45,8 +46,11 @@ public class KeyTransportSendTests : IDisposable
                 {
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
+                    using var body = new MemoryStream();
+                    await c.Request.InputStream.CopyToAsync(body);
                     lock (Requests)
                     {
+                        Bodies.Add(Encoding.UTF8.GetString(body.ToArray()));
                         Requests.Add((c.Request.HttpMethod, c.Request.Url!.AbsolutePath, c.Request.Headers["X-Api-Key"], c.Request.Headers["X-Secret-Key"]));
                         Headers.Add(string.Join("\n", c.Request.Headers.AllKeys.Where(k => k is not ("Content-Length" or "traceparent")).Order(StringComparer.OrdinalIgnoreCase)
                             .Select(k => $"{k}: {c.Request.Headers[k]}")));
@@ -84,11 +88,11 @@ public class KeyTransportSendTests : IDisposable
         public void Dispose() => _tcp.Stop();
     }
 
-    private static void RegisterAndSend(string endpoint, bool grpc = false)
+    private static void RegisterAndSend(string endpoint, bool grpc = false, string project = "key-transport")
     {
         var tracer = TraceAI.Register(o =>
         {
-            o.ProjectName = "key-transport"; o.Verbose = false; o.Batch = false; o.SetGlobalTracerProvider = false;
+            o.ProjectName = project; o.Verbose = false; o.Batch = false; o.SetGlobalTracerProvider = false;
             if (grpc) o.Transport = FIInstrumentation.Types.Transport.Grpc;
             o.Endpoint = endpoint; o.ApiKey = "synthetic-fi-key-0001"; o.SecretKey = "synthetic-fi-secret-0001";
         });
@@ -102,6 +106,22 @@ public class KeyTransportSendTests : IDisposable
         using var sink = new Sink();
         RegisterAndSend($"http://127.0.0.1:{sink.Port}");
         Assert.Equal("synthetic-fi-key-0001", Assert.Single(sink.Requests).ApiKey);
+    }
+
+    [Theory]
+    [InlineData("support <a>", "support <a>")]
+    [InlineData("Prüfung 1", "Pr%C3%BCfung%201")]
+    [InlineData("Prüfung 😀", "Pr%C3%BCfung%20%F0%9F%98%80")]
+    [InlineData("项目", "%E9%A1%B9%E7%9B%AE")]
+    [InlineData("two\nlines", "two%0Alines")]
+    [InlineData("search, chat", "search%2C%20chat")]
+    public void TheSpansArriveWithTheProjectName(string project, string header)
+    {
+        using var sink = new Sink();
+        RegisterAndSend($"http://127.0.0.1:{sink.Port}", project: project);
+        Assert.Equal(1, sink.Count);
+        Assert.Contains($"fi-project-name: {header}", sink.Headers[0].Split('\n'));
+        Assert.Contains("project_name", sink.Bodies[0]); Assert.Contains(project, sink.Bodies[0]);
     }
 
     [Theory]

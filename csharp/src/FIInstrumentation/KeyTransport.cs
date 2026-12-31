@@ -43,6 +43,12 @@ public static class FiKeyTransport
     private const string PlaintextWarning = "starts with http://, so your Future AGI keys and traces travel without encryption. Use https:// if your collector supports it; a later version may refuse http://. Set FI_ALLOW_INSECURE_HTTP=1 (or AllowInsecureHttp in the options) to hide this warning, or =0 to refuse http://.";
     private const string FutureAgiHttpWarning = "The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. Write https:// in your settings.";
 
+    /// <summary>Whether <paramref name="projectName"/> can stand in a header as it is: printable ASCII without a comma, which separates the headers in OtlpExporterOptions.Headers.</summary>
+    internal static bool IsPlainHeaderText(string projectName) => projectName.All(c => c is >= ' ' and <= '~' and not ',');
+
+    /// <summary>The percent-encoded name for OtlpExporterOptions.Headers. It is encoded twice, because the exporter decodes that text once; the resource of the spans has the name as it is.</summary>
+    internal static string EncodedHeaderText(string projectName) => Uri.EscapeDataString(Uri.EscapeDataString(projectName));
+
     /// <summary>Whether <paramref name="host"/> (any case, one trailing dot allowed) is futureagi.com or one of its subdomains.</summary>
     public static bool IsFiHostName(string host) => FiHost.IsMatch(Comparable(host));
 

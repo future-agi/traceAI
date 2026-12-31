@@ -29,15 +29,15 @@ public class KeyTransportAutoTests : InitIsolation
         HttpClient.DefaultProxy = _proxy; Console.SetError(_error); ResetWarning();
     }
     private static void ResetWarning() => typeof(FiKeyTransport).GetField("s_warned", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, 0);
-    private static AutoConfig Config(string? baseUrl, bool? allow = null, BaseExporter<Activity>? exporter = null) => new(new AutoOptions {
-        ApiKey = "synthetic-fi-key-0001", SecretKey = "synthetic-fi-secret-0001", BaseUrl = baseUrl, AllowInsecureHttp = allow, Exporter = exporter,
+    private static AutoConfig Config(string? baseUrl, bool? allow = null, BaseExporter<Activity>? exporter = null, string? project = null) => new(new AutoOptions {
+        ProjectName = project, ApiKey = "synthetic-fi-key-0001", SecretKey = "synthetic-fi-secret-0001", BaseUrl = baseUrl, AllowInsecureHttp = allow, Exporter = exporter,
         ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml") });
 
     private sealed class Sink : IDisposable
     {
         private readonly HttpListener _listener = new();
         public readonly int Port;
-        public int Count; public string? FirstApiKey; public string? FirstSecretKey;
+        public int Count; public string? FirstApiKey; public string? FirstSecretKey; public string? FirstProject;
         public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
@@ -49,7 +49,7 @@ public class KeyTransportAutoTests : InitIsolation
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
                     using (var drain = new MemoryStream()) await c.Request.InputStream.CopyToAsync(drain);
-                    if (Interlocked.Increment(ref Count) == 1) { FirstApiKey = c.Request.Headers["X-Api-Key"]; FirstSecretKey = c.Request.Headers["X-Secret-Key"]; }
+                    if (Interlocked.Increment(ref Count) == 1) { FirstApiKey = c.Request.Headers["X-Api-Key"]; FirstSecretKey = c.Request.Headers["X-Secret-Key"]; FirstProject = c.Request.Headers["fi-project-name"]; }
                     if (redirectTo != null) { c.Response.StatusCode = redirectStatus; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
                     c.Response.Close();
                 }
@@ -104,6 +104,26 @@ public class KeyTransportAutoTests : InitIsolation
             using var sink = new Sink();
             Send(Config($"http://127.0.0.1:{sink.Port}"), compatibility);
             Assert.Equal(1, sink.Count); Assert.Equal("synthetic-fi-key-0001", sink.FirstApiKey);
+        }
+        finally { Restore(); }
+    }
+
+    [Theory]
+    [InlineData("support <a>", "support <a>")]
+    [InlineData("Prüfung 😀", "Pr%C3%BCfung%20%F0%9F%98%80")]
+    [InlineData("项目", "%E9%A1%B9%E7%9B%AE")]
+    [InlineData("two\nlines", "two%0Alines")]
+    [InlineData("search, chat", "search%2C%20chat")]
+    public void TheSpansOfEveryProjectNameArrive(string project, string header)
+    {
+        try
+        {
+            foreach (var compatibility in new[] { false, true })
+            {
+                using var sink = new Sink();
+                Send(Config($"http://127.0.0.1:{sink.Port}", project: project), compatibility);
+                Assert.Equal(1, sink.Count); Assert.Equal(header, sink.FirstProject);
+            }
         }
         finally { Restore(); }
     }
