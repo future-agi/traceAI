@@ -4,6 +4,8 @@ This module provides wrapping for Pydantic AI Agent class to add
 comprehensive tracing beyond the built-in instrumentation.
 """
 
+import copy
+import dataclasses
 import functools
 import inspect
 import json
@@ -12,7 +14,7 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Optional, TypeVar, Union
+from typing import Any, Callable, Dict, NewType, Optional, TypeVar, Union, get_origin
 
 from fi_instrumentation.fi_types import (
     FiMimeTypeValues,
@@ -280,6 +282,54 @@ def _record_output_value(span: Span, output: Any) -> None:
         span.set_attribute(PydanticAIAttributes.OUTPUT_MIME_TYPE, "text/plain")
 
 
+def _agent_instructions(agent: Any) -> str:
+    """The instructions the agent was given as text. One that a function returns is not known before the run."""
+    instructions = getattr(agent, "instructions", None)
+    if callable(instructions):
+        # The decorator that adds an instruction. The SDK keeps the instructions themselves in this field.
+        instructions = getattr(agent, "_instructions", None)
+    texts = []
+    for item in instructions if isinstance(instructions, (list, tuple)) else [instructions]:
+        # Newer SDKs keep an item with its source, and an item can be a part with a text.
+        item = getattr(item, "instruction", item)
+        text = getattr(item, "content", item)
+        if isinstance(text, str) and text:
+            texts.append(text)
+    return "\n\n".join(texts)
+
+
+class _Name(str):
+    """A name that is written without quotes inside a list."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _output_type(value: Any) -> Any:
+    """The output type as it is recorded: a function, a method or another callable by its qualified name."""
+    if isinstance(value, (list, tuple)):
+        items = [_output_type(item) for item in value]
+        if all(new is old for new, old in zip(items, value)):
+            return value
+        return items if isinstance(value, list) else tuple(items)
+    if isinstance(value, (type, NewType)) or get_origin(value) is not None:
+        return value
+    if callable(value):
+        while isinstance(value, functools.partial):
+            value = value.func
+        name = getattr(value, "__qualname__", None)
+        return _Name(name if isinstance(name, str) else type(value).__qualname__)
+    if dataclasses.is_dataclass(value):
+        # A marker of the SDK, such as ToolOutput, around types and functions.
+        fields = {field.name: getattr(value, field.name, None) for field in dataclasses.fields(value)}
+        named = {name: _output_type(field) for name, field in fields.items()}
+        if any(named[name] is not field for name, field in fields.items()):
+            value = copy.copy(value)
+            for name, field in named.items():
+                object.__setattr__(value, name, field)
+    return value
+
+
 def _run_attributes(
     agent: Any, args: tuple, kwargs: dict, method_name: str
 ) -> Dict[str, Any]:
@@ -319,16 +369,9 @@ def _run_attributes(
         attributes[PydanticAIAttributes.MODEL_PROVIDER] = model_info["model_provider"]
 
     # Add instructions if available
-    instructions = getattr(agent, "instructions", None)
+    instructions = _agent_instructions(agent)
     if instructions:
-        if callable(instructions):
-            try:
-                instr_str = str(instructions)
-            except Exception:
-                instr_str = "<dynamic>"
-        else:
-            instr_str = safe_serialize(instructions, 500)
-        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = instr_str
+        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = safe_serialize(instructions, 500)
 
     # Add result type info
     result_type = (
@@ -337,7 +380,7 @@ def _run_attributes(
         or getattr(agent, "output_type", None)
     )
     if result_type and result_type is not str:
-        attributes[PydanticAIAttributes.AGENT_RESULT_TYPE] = str(result_type)
+        attributes[PydanticAIAttributes.AGENT_RESULT_TYPE] = str(_output_type(result_type))
         attributes[PydanticAIAttributes.RUN_IS_STRUCTURED] = True
     else:
         attributes[PydanticAIAttributes.RUN_IS_STRUCTURED] = False
