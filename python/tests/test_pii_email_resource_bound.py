@@ -13,7 +13,8 @@ from test_sdk_cap_pii_class_fix import sdk as sdk, surfaces
 
 TOKEN = "<EMAIL_ADDRESS>"
 LEGACY_EMAIL = re.compile(
-    r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"
+    # An ASCII address starts and ends beside a letter of another script too.
+    r"(?:\b|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_])"
 )
 SIZES = (1, 16, 256, 4096, 65536)
 RESOURCE_KINDS = (
@@ -42,11 +43,11 @@ EMAIL_CASES = (
     ("underscore", "user_name@sub-domain.example", "<EMAIL_ADDRESS>"),
     ("leading-dot", ".alice@example.com", ".<EMAIL_ADDRESS>"),
     ("unicode-punctuation-start", "é.alice@example.com", "é<EMAIL_ADDRESS>"),
-    ("unicode-word-start", "éabc@example.com", "éabc@example.com"),
-    ("unicode-later-boundary", "éabc.def@example.com", "éabc<EMAIL_ADDRESS>"),
-    ("unicode-underscore", "é_abc@example.com", "é_abc@example.com"),
+    ("unicode-word-start", "éabc@example.com", "é<EMAIL_ADDRESS>"),
+    ("unicode-later-boundary", "éabc.def@example.com", "é<EMAIL_ADDRESS>"),
+    ("unicode-underscore", "é_abc@example.com", "é<EMAIL_ADDRESS>"),
     ("leading-hyphen", "-a@example.com", "-<EMAIL_ADDRESS>"),
-    ("unicode-word-end", "a@example.comé", "a@example.comé"),
+    ("unicode-word-end", "a@example.comé", "<EMAIL_ADDRESS>é"),
     ("underscore-end", "a@example.com_", "a@example.com_"),
     ("combining-end", "a@example.coḿ", "<EMAIL_ADDRESS>́"),
     ("hyphen-tail", "a@example.co-zzz", "<EMAIL_ADDRESS>-zzz"),
@@ -67,7 +68,7 @@ EMAIL_CASES = (
     ("later-valid-tld", "x@foo.a1.zz", "<EMAIL_ADDRESS>"),
     ("all-tld-boundaries-invalid", "x@foo.ab9.cd_", "x@foo.ab9.cd_"),
     ("fallback-before-underscore", "x@foo.ab.cd_", "<EMAIL_ADDRESS>.cd_"),
-    ("fallback-before-unicode", "x@foo.ab.cd中", "<EMAIL_ADDRESS>.cd中"),
+    ("fallback-before-unicode", "x@foo.ab.cd中", "<EMAIL_ADDRESS>中"),
     ("non-bmp-word", "𐐀.a@b.co", "𐐀<EMAIL_ADDRESS>"),
     ("unicode-numeric-word", "².a@b.co", "²<EMAIL_ADDRESS>"),
     ("newline", "a@b.co\nnext", "<EMAIL_ADDRESS>\nnext"),

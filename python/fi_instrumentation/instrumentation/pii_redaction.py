@@ -31,9 +31,10 @@ _SECRET_QUICK_CHECK = re.compile(
 )
 
 _QUICK_CHECK = re.compile(
-    r"\d{3}[\-\.\s]?\d{2}[\-\.\s]?\d{4}\b"  # SSN-like (including after JSON \n/\t/\r)
-    r"|(?:\d[ \-]*?){13,19}\b"  # credit-card-like
-    r"|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"  # IPv4
+    # Without the edges of the rules below, so no text is skipped that one of them would change.
+    r"\d{3}[\-\.\s]?\d{2}[\-\.\s]?\d{4}"  # SSN-like (including after JSON \n/\t/\r)
+    r"|(?:\d[ \-]*?){13}"  # credit-card-like
+    r"|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d"  # IPv4
     r"|(?:sk|pk)[-_](?:live|test|prod|proj|ant|svcacct)[-_]"  # Stripe / OpenAI / Anthropic key prefix
     r"|sk-[A-Za-z0-9_-]{2,16}-[A-Za-z0-9_-]{16}"  # Prefixed sk-* keys (OpenRouter sk-or-v1-*, etc.)
     r"|sk-[A-Za-z0-9]{20}"  # OpenAI legacy key
@@ -59,8 +60,8 @@ _EMAIL_LOCAL_CHARS = _EMAIL_DOMAIN_CHARS | frozenset("_%+")
 
 
 def _is_word_character(char: str) -> bool:
-    # Python's Unicode regex word class is alphanumeric characters plus _.
-    return char == "_" or char.isalnum()
+    # An address is ASCII, so a letter of another script beside it is not a part of it, as in TypeScript.
+    return char == "_" or (char.isascii() and char.isalnum())
 
 
 def _email_match_end(text: str, domain_start: int) -> Optional[int]:
@@ -109,8 +110,10 @@ def _redact_email_addresses(text: str) -> str:
         char = text[index]
         if char in _EMAIL_LOCAL_CHARS:
             if local_start is None:
-                previous_is_word = index > 0 and _is_word_character(text[index - 1])
-                if previous_is_word != _is_word_character(char):
+                previous = text[index - 1] if index else " "
+                is_word = _is_word_character(char)
+                # A letter of another script is an edge on both sides: é.ann@ and éann@.
+                if _is_word_character(previous) != is_word or (not is_word and previous.isalnum()):
                     local_start = index
             index += 1
             continue
@@ -138,8 +141,17 @@ def _redact_email_addresses(text: str) -> str:
 # ---------------------------------------------------------------------------
 _JSON_ESCAPE_BOUNDARY = r"(?:(?<!\w)(?!(?<=%)(?:20|09|0[AaDd]))|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))"
 
+# The edges of a number: no ASCII letter, digit or underscore beside it. A letter of another script is an edge. Behind a
+# number it may also be written as an escape of JSON (\u00e9); such an escape directly before a number is still read as a
+# part of it. \d also reads the digits of other scripts; a run of those is never split.
+_NUMBER_START = (
+    r"(?:(?<![A-Za-z0-9_])(?:(?![^\x00-\x7f])|(?<!\d))(?!(?<=%)(?:20|09|0[AaDd]))"
+    r"|(?<=\\[ntr])|(?<=%20)|(?<=%09)|(?<=%0[AaDd]))"
+)
+_NUMBER_END = r"(?![A-Za-z0-9_])(?:(?<=[0-9])|(?!\d))"
+
 _SSN_RE = re.compile(
-    _JSON_ESCAPE_BOUNDARY + r"\d{3}[\-\.\s]\d{2}[\-\.\s]\d{4}\b"
+    _NUMBER_START + r"\d{3}[\-\.\s]\d{2}[\-\.\s]\d{4}" + _NUMBER_END
 )
 
 # This regex identifies candidates, not confirmed cards: the candidates of the
@@ -147,9 +159,9 @@ _SSN_RE = re.compile(
 # in its ordered place, after SSN and before IP/phone redaction.
 _CREDIT_CARD_RE = re.compile(
     # Prefer a complete 17-19 digit card over its first four groups. The
-    # generic candidate otherwise stops at the word boundary after digit 16.
-    _JSON_ESCAPE_BOUNDARY + r"\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}\b"
-    r"|" + _JSON_ESCAPE_BOUNDARY + r"(?:\d[ \-]*?){13,19}\b"
+    # generic candidate otherwise stops at the edge after digit 16.
+    _NUMBER_START + r"\d{4}(?:[ \-]\d{4}){3}[ \-]\d{1,3}" + _NUMBER_END
+    + r"|" + _NUMBER_START + r"(?:\d[ \-]*?){13,19}" + _NUMBER_END
 )
 
 # Do not match the last ten/eleven digits of a longer identifier. A negative
@@ -158,13 +170,13 @@ _CREDIT_CARD_RE = re.compile(
 # A JSON escape before the number (backslash followed by n, t or r) also starts a
 # match, so a phone after a newline in serialized metadata or messages is found.
 _PHONE_RE = re.compile(
-    _JSON_ESCAPE_BOUNDARY
-    + r"(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}\b"
-    + r"|(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}\b)"
+    _NUMBER_START
+    + r"(?:\+[1-9](?:(?:[ \t\-.]\(?|\)[ \t\-.]?|\()?\d){7,14}"
+    + r"|(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4})" + _NUMBER_END
 )
 
 _IP_RE = re.compile(
-    _JSON_ESCAPE_BOUNDARY + r"(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
+    _NUMBER_START + r"(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)" + _NUMBER_END
 )
 
 # Model provider keys: Groq, xAI, Replicate, Together, Voyage, Hugging Face, Fireworks,
@@ -283,7 +295,7 @@ _CARD_CANDIDATE_RE = re.compile(
 # card token starts a telephone number (see _card_token_start). TypeScript keeps
 # the same rule.
 _PHONE_SHAPE_RE = re.compile(
-    r"(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}\b"
+    r"(?:\+?1[\s\-\.]?)?\(?\d{3}\)?[\s\-\.]?\d{3}[\s\-\.]?\d{4}" + _NUMBER_END
 )
 
 

@@ -2463,6 +2463,30 @@ def test_credentials_behind_personal_data_are_replaced_in_json_with_escaped_slas
     assert sent == {"url": "http://<IP_ADDRESS>:3000/clone?repo=http://<redacted>@gitlab/shop.git", "status": 500}
 
 
+@pytest.mark.parametrize("ascii_json", [True, False])
+@pytest.mark.parametrize("letter", ["é", "请", "の", "😀", "，", "\u00a0", "\n", "/", '"', "<"])
+def test_personal_data_beside_a_character_that_json_can_escape_is_replaced(fresh_state, monkeypatch, letter, ascii_json):
+    import json
+
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False)
+    values = ["415-555-2671", "123-45-6789", "10.21.3.44", "4111 1111 1111 1111", "ann.lee@example.com"]
+    # The password makes the agent write the JSON anew, with the characters themselves.
+    call = {"password": "EVPUXyKQTn88ZYBMtaYC", "to": [f"write to {value}{letter} now" for value in values]}
+    text = json.dumps(call, ensure_ascii=ascii_json)
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("call", attributes={"input.value": text}) as span:
+        span.set_attribute("gen_ai.input.messages", json.dumps([{"role": "tool", "content": text}], ensure_ascii=ascii_json))
+        span.add_event("retry", {"note": text})
+        span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, text))
+    sent = _future_agi_text(exporter)
+    assert not [value for value in values if value in sent]
+    assert json.loads(exporter.get_finished_spans()[0].attributes["input.value"])["to"] == [
+        f"write to {token}{letter} now"
+        for token in ("<PHONE_NUMBER>", "<SSN>", "<IP_ADDRESS>", "<CREDIT_CARD>", "<EMAIL_ADDRESS>")
+    ]
+
+
 @pytest.mark.parametrize("text, expected", [
     ("Authorization: Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ.a7Xk2LmP9vRt4WzB8nYc3HdQ", "Authorization: <redacted>"),
     ("send Bearer q7Xk2LmP9vRt4WzB8nYc3HdQ~a7Xk2LmP9.vRt4WzB8= to it", "send <redacted> to it"),
