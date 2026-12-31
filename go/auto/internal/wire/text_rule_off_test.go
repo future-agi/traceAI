@@ -35,6 +35,11 @@ func TestTextRuleOffKeepsOrdinaryText(t *testing.T) {
 		`invalid key: "colour", did you mean "color"?`,
 		"/home/ann/src",
 		"packages/core",
+		"/data/session_date=2026-01-01/part-0.parquet",
+		"wrote /data/session_date=2026-01-01/part-0.parquet and /warehouse/key=7/b.csv",
+		"s3://bucket/session_date=2026-01-01/part-0.parquet",
+		`{"file": "/data/session_date=2026-01-01/part-0.parquet", "rows": 12}`,
+		`{"file": "/data/session_date=2026-01-01/part-0.par`,
 		"Insights: 4 of 5 customers come back",
 		"session = Session(engine)",
 		"password_policy: {min_length: 12, require_digit: true}",
@@ -146,7 +151,9 @@ func TestTextRuleOffTakesOutCredentials(t *testing.T) {
 		{"https://:nenegudiv@x.example.com/a", "https://<redacted>@x.example.com/a"},
 		{"https://bob:nene@gudiv@x.example.com/a", "https://<redacted>@x.example.com/a"},
 		{`{"url": "https:\/\/bob:nenegudiv@x.example.com\/a"}`, `{"url":"https://<redacted>@x.example.com/a"}`},
-		{"/api_key=ref=https://bob:nenegudiv@x.example.com/", "/api_key=<redacted>//<redacted>@x.example.com/"},
+		{"/api_key=ref=https://bob:nenegudiv@x.example.com/", "/api_key=ref=https://<redacted>@x.example.com/"},
+		{"https://x.example.com/token=https://bob:nenegudiv@y.example.com/", "https://x.example.com/token=<redacted>//<redacted>@y.example.com/"},
+		{"https://bob:nenegudiv@x.example.com/token=venikif64/b", "https://<redacted>@x.example.com/token=<redacted>/b"},
 		{"见 https://x.example.com/a?token=venikif64　之后", "见 https://x.example.com/a?token=<redacted>"},
 
 		// URLs: named values in the path, after a second '?' and after the '#'.

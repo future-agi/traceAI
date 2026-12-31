@@ -678,13 +678,15 @@ func (w *rewrite) regionDecoded(rawValue string) {
 func framedURLWithEdits(original string, cut, pairs bool) (string, []pairSpan, []sourceEdit) {
 	out := &rewrite{}
 	base, question, query, hash, fragment := splitURL(original)
+	// While textRule is off, a path is read for pairs only in an address with a scheme: "/a/b=c" can be the name of a file.
+	pathRead := pairs && (textRule.Load() || urlPrefix(base) > 1)
 	if start, end, ok := userinfoSpan(base); ok {
 		out.keep(base[:start])
 		out.putSpan(CredentialRedacted, false, end-start)
 		out.keep("@")
 		base = base[end+1:]
 	}
-	if pairs {
+	if pathRead {
 		pathPairs(base, out)
 	} else {
 		out.region(base, nil)
