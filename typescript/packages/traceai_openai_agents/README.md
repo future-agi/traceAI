@@ -68,11 +68,11 @@ One trace per run, rooted at a span named after the workflow. Child spans follow
 | `function` | TOOL | tool name, arguments, result |
 | `handoff` | TOOL | named `handoff to <agent>` |
 | `guardrail` | GUARDRAIL | guardrail name and `guardrail.triggered` |
-| `mcp_tools` | TOOL | `tool.name = list_tools`, `mcp.server.name`, tool names as JSON output |
+| `mcp_tools` | CHAIN | `tool.name = list_tools`, `mcp.server.name`, tool names as JSON output |
 | `custom` | CHAIN | user data as JSON output |
 | `task`, `turn` and other SDK spans | CHAIN | SDK span name and parentage |
 
-Child spans use the SDK's `startedAt` and `endedAt` timestamps. Workflow roots use callback times because SDK traces do not expose timestamps. Span data is not copied wholesale into input attributes; input and output fields are captured separately so output hiding also covers MCP results.
+Child spans use the SDK's `startedAt` and `endedAt` timestamps. Workflow roots use callback times because SDK traces do not expose timestamps. `raw.input` holds what the SDK says about a step when it starts, such as the tools and handoffs of an agent, without results. Input and output fields are captured separately, so output hiding also covers MCP results. The address of a remote MCP server without a name of its own is recorded without a login, query values and parts of the path that can be a key.
 
 ## Sessions and metadata
 
@@ -96,7 +96,7 @@ Use this configuration instead of the earlier instrumentation instance. Approved
 
 ## Privacy
 
-Use `traceConfig: { hideInputs: true, hideOutputs: true }` or the `FI_HIDE_INPUTS` / `FI_HIDE_OUTPUTS` environment variables to redact content attributes. With `@traceai/fi-core` 1.1.0 or later, this covers both standard values and raw request/response attributes. Keep `traceMetadataKeys` empty when you do not need metadata.
+Use `traceConfig: { hideInputs: true, hideOutputs: true }` or the `FI_HIDE_INPUTS` / `FI_HIDE_OUTPUTS` environment variables to redact content attributes. With any hide setting on, the raw values are not recorded at all. Keep `traceMetadataKeys` empty when you do not need metadata.
 
 ## Shutdown and flushing
 
@@ -104,7 +104,7 @@ Wait for active runs to finish, call `instrumentation.disable()`, then `await tr
 
 When an error leaves a run or a `withTrace()` workflow, the SDK reports no end for that trace. Its root span ends when you call `instrumentation.disable()`, or about five minutes after the workflow function has ended, with the error and the time of its last step. A workflow that catches the error and goes on keeps its root span open until it returns, however long it waits. Its status is OK when an agent succeeded after the error; a workflow that catches the error and returns without another run is reported with the error. In a short-lived process, call `disable()` before the provider's `forceFlush()` or `shutdown()`; flushing alone does not end that root span.
 
-For a long-running service, call `await tracerProvider.forceFlush()` when needed. The processor's own `forceFlush()` has no export queue to drain and does not flush the OTel provider. If you register `instrumentation.getProcessor()` yourself, call its `shutdown()` before shutting down your provider.
+For a long-running service, call `await tracerProvider.forceFlush()` when needed. The processor's own `forceFlush()` has no export queue to drain and does not flush the OTel provider. If you register `instrumentation.getProcessor()` yourself, call its `shutdown()` before shutting down your provider. It ends the spans that are open; traces that start later are recorded again.
 
 ## License
 

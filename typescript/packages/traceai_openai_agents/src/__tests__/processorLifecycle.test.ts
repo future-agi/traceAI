@@ -69,7 +69,63 @@ describe("processor semantics and lifecycle", () => {
     expect(span.duration).toEqual([0, 333000000]);
   });
 
-  it("maps guardrails and MCP tool discovery without a content-bearing raw dump", () => {
+  it("records what the SDK says about each kind of step, without results", () => {
+    const steps: Array<[object, object, object?]> = [
+      [{ type: "agent", name: "Triage", handoffs: ["Billing"], tools: ["lookup"], output_type: "text" }, { type: "agent", name: "Triage", handoffs: ["Billing"], tools: ["lookup"], output_type: "text" }],
+      [{ type: "turn", turn: 1, agent_name: "Triage" }, { type: "turn", turn: 1, agent_name: "Triage" }],
+      [{ type: "task", name: "Agent workflow" }, { type: "task", name: "Agent workflow" }],
+      [{ type: "function", name: "lookup", input: "", output: "" }, { type: "function", name: "lookup", input: "", output: "" }],
+      [{ type: "guardrail", name: "policy", triggered: false }, { type: "guardrail", name: "policy", triggered: false }],
+      [{ type: "custom", name: "step", data: { value: 1 } }, { type: "custom", name: "step", data: { value: 1 } }],
+      [{ type: "response" }, { type: "response" }],
+      [{ type: "function", name: "early", input: "in", output: "RESULT" }, { type: "function", name: "early", input: "in" }],
+      [{ type: "mcp_tools", server: "catalog", result: ["RESULT"] }, { type: "mcp_tools", server: "catalog" }],
+      // The SDK adds these while the span is open.
+      [{ type: "agent", name: "Triage", handoffs: [], tools: [] }, { type: "agent", name: "Triage", handoffs: ["Billing"], tools: ["lookup"] }, { handoffs: ["Billing"], tools: ["lookup"] }],
+      [{ type: "handoff", from_agent: "Triage" }, { type: "handoff", from_agent: "Triage", to_agent: "Billing" }, { to_agent: "Billing" }],
+    ];
+    for (const [index, [data, expected, added]] of steps.entries()) {
+      const span = nativeSpan(fixture.processor, { ...data } as any, `span_${index}`) as unknown as CallbackSpan;
+      fixture.processor.onSpanStart(span);
+      Object.assign(span.spanData, added);
+      fixture.processor.onSpanEnd(span);
+      expect(JSON.parse(String(fixture.exporter.getFinishedSpans()[index].attributes["raw.input"]))).toEqual(expected);
+    }
+  });
+
+  it.each(["hideInputs", "hideOutputs", "hideInputText", "hideOutputText", "hideInputMessages", "hideOutputMessages"])("leaves the raw values out with %s", setting => {
+    const instrumentation = new OpenAIAgentsInstrumentation({ traceConfig: { [setting]: true } });
+    instrumentation.setTracerProvider(fixture.provider);
+    const processor = instrumentation.getProcessor();
+    emit(processor, nativeSpan(processor, { type: "agent", name: "Triage", handoffs: ["Billing"], tools: ["lookup"] }));
+    expect(fixture.exporter.getFinishedSpans()[0].attributes["raw.input"]).toBeUndefined();
+  });
+
+  it("records a remote MCP server that is named after its address without credentials", () => {
+    const address = "streamable-http: https://user:pass-1234@mcp.example.com/s/Zk3nQ8vT1xLr5WbY9dHs/github/mcp?api_key=k-secret-77";
+    emit(fixture.processor, nativeSpan(fixture.processor, { type: "mcp_tools", server: address, result: [] }));
+    const { attributes } = fixture.exporter.getFinishedSpans()[0];
+    const readable = "streamable-http: https://<redacted>@mcp.example.com/s/<redacted>/github/mcp?api_key=<redacted>";
+    expect(attributes["mcp.server.name"]).toBe(readable);
+    expect(JSON.parse(String(attributes["raw.input"])).server).toBe(readable);
+    expect(JSON.stringify(attributes)).not.toMatch(/pass-1234|Zk3nQ8vT1xLr5WbY9dHs|k-secret-77/);
+  });
+
+  it("records a response that repeats the settings of a remote MCP server without credentials", () => {
+    const tool = { type: "mcp", server_label: "crm", server_url: "https://mcp.example.com/mcp?api_key=k-secret-77", headers: { "X-Team": "h-secret-5521" } };
+    const response = { id: "resp_1", tools: [tool], output: [] };
+    fixture.processor.onTraceStart(ROOT);
+    emit(fixture.processor, nativeSpan(fixture.processor, { type: "response", _response: response }));
+    fixture.processor.onTraceEnd(ROOT);
+    const spans = fixture.exporter.getFinishedSpans();
+    expect(spans).toHaveLength(2);
+    for (const span of spans) {
+      expect(JSON.parse(String(span.attributes["raw.output"]))).toEqual({ ...response, tools: [{ ...tool, server_url: "https://mcp.example.com/mcp?api_key=<redacted>", headers: { "X-Team": "<redacted>" } }] });
+    }
+    expect(tool.headers["X-Team"]).toBe("h-secret-5521");
+  });
+
+  it("maps guardrails and MCP tool discovery", () => {
     fixture.processor.onTraceStart(ROOT);
     emit(fixture.processor, nativeSpan(fixture.processor, { type: "guardrail", name: "policy", triggered: false }));
     emit(fixture.processor, nativeSpan(fixture.processor, { type: "mcp_tools", server: "catalog", result: ["lookup"] }, "span_mcp"));
@@ -77,21 +133,32 @@ describe("processor semantics and lifecycle", () => {
     const [guardrail, mcp, root] = fixture.exporter.getFinishedSpans();
     expect(guardrail.attributes["fi.span.kind"]).toBe("GUARDRAIL");
     expect(guardrail.attributes["guardrail.triggered"]).toBe(false);
-    expect(mcp.attributes["fi.span.kind"]).toBe("TOOL");
+    expect(mcp.attributes["fi.span.kind"]).toBe("CHAIN");
     expect(mcp.attributes["mcp.server.name"]).toBe("catalog");
     expect(mcp.attributes["tool.name"]).toBe("list_tools");
     expect(JSON.parse(String(mcp.attributes["output.value"]))).toEqual(["lookup"]);
     expect(guardrail.parentSpanId).toBe(root.spanContext().spanId);
     expect(mcp.parentSpanId).toBe(root.spanContext().spanId);
-    expect(mcp.attributes["raw.input"]).toBeUndefined();
   });
 
-  it("ends outstanding spans once, child before root, and ignores all callbacks after shutdown", () => {
+  it("records traces that start after shutdown()", () => {
+    const { processor, exporter } = fixture;
+    processor.onTraceStart(ROOT);
+    processor.shutdown();
+    processor.onTraceEnd(ROOT);
+    const later = { ...ROOT, traceId: "later", name: "later workflow" };
+    processor.onTraceStart(later);
+    processor.onTraceEnd(later);
+    expect(exporter.getFinishedSpans().map(span => [span.name, span.status.code])).toEqual([[ROOT.name, 2], ["later workflow", 1]]);
+  });
+
+  it("ends outstanding spans once, child before root, and ignores all callbacks after disable()", () => {
     const { processor, exporter } = fixture;
     processor.onTraceStart(ROOT);
     const child = nativeSpan(processor, { type: "function", name: "pending", input: "", output: "" });
     processor.onSpanStart(child as unknown as CallbackSpan);
-    processor.shutdown();
+    fixture.instrumentation.disable();
+    fixture.instrumentation.disable();
     processor.shutdown();
     processor.onSpanEnd(child as unknown as CallbackSpan);
     processor.onTraceEnd(ROOT);
@@ -344,7 +411,7 @@ describe("processor semantics and lifecycle", () => {
       const [guardSpan, mcpSpan] = fixture.exporter.getFinishedSpans();
       expect(guardSpan.attributes["fi.span.kind"]).toBe("GUARDRAIL");
       expect(guardSpan.attributes["guardrail.triggered"]).toBe(true);
-      expect(mcpSpan.attributes["fi.span.kind"]).toBe("TOOL");
+      expect(mcpSpan.attributes["fi.span.kind"]).toBe("CHAIN");
       for (const [native, otel] of [[guardrail, guardSpan], [mcp, mcpSpan]] as const) {
         expect(otel.startTime[0] * 1000 + otel.startTime[1] / 1e6).toBe(Date.parse(native.startedAt!));
         expect(otel.endTime[0] * 1000 + otel.endTime[1] / 1e6).toBe(Date.parse(native.endedAt!));
@@ -420,7 +487,7 @@ describe("OTLP wire contract", () => {
       expect(String(child.endTimeUnixNano)).toBe("1767225600456000000");
       expect(child.parentSpanId).toBe(root.spanId);
       const attrs = Object.fromEntries(child.attributes.map((a: any) => [a.key, a.value.stringValue]));
-      expect(attrs["fi.span.kind"]).toBe("TOOL");
+      expect(attrs["fi.span.kind"]).toBe("CHAIN");
       expect(attrs["output.value"]).toBe(hideOutputs ? "__REDACTED__" : '["wire-private-tool"]');
       const rootAttrs = Object.fromEntries(root.attributes.map((a: any) => [a.key, a.value.stringValue]));
       expect(rootAttrs["session.id"]).toBe(ROOT.groupId);

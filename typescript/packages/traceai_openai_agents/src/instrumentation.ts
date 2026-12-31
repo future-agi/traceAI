@@ -16,7 +16,7 @@ import {
   context,
   trace,
 } from "@opentelemetry/api";
-import { FITracer, TraceConfigOptions } from "@traceai/fi-core";
+import { FITracer, TraceConfigOptions, withoutMcpCredentials } from "@traceai/fi-core";
 import {
   SemanticConventions,
   FISpanKind,
@@ -348,11 +348,10 @@ export class FITracingProcessor implements TracingProcessor {
       {
         kind: SpanKind.INTERNAL,
         startTime: nativeTime(agentSpan.startedAt),
-        // Do not dump spanData into raw.input: it may already contain outputs,
-        // which would bypass hideOutputs. Capture directional fields at end.
         attributes: {
           [SemanticConventions.FI_SPAN_KIND]: getSpanKind(agentSpan.spanData),
           [SemanticConventions.LLM_PROVIDER]: LLMProvider.OPENAI,
+          [SemanticConventions.RAW_INPUT]: rawInput(agentSpan.spanData),
         },
       },
       parentContext
@@ -368,6 +367,8 @@ export class FITracingProcessor implements TracingProcessor {
 
     span.updateName(getSpanName(agentSpan));
     const data = agentSpan.spanData;
+    // The SDK fills in an agent's tools and handoffs, and the target of a handoff, while the span is open.
+    if (data.type === "agent" || data.type === "handoff") span.setAttribute(SemanticConventions.RAW_INPUT, rawInput(data));
 
     // Handle different span types
     if (data.type === "response") {
@@ -380,7 +381,7 @@ export class FITracingProcessor implements TracingProcessor {
       span.setAttribute("guardrail.triggered", data.triggered);
     } else if (data.type === "mcp_tools") {
       span.setAttribute(SemanticConventions.TOOL_NAME, "list_tools");
-      if (data.server) span.setAttribute("mcp.server.name", data.server);
+      if (data.server) span.setAttribute("mcp.server.name", serverName(data.server));
       if (data.result !== undefined) {
         span.setAttribute(SemanticConventions.OUTPUT_VALUE, safeJsonStringify(data.result));
         span.setAttribute(SemanticConventions.OUTPUT_MIME_TYPE, MimeType.JSON);
@@ -447,7 +448,8 @@ export class FITracingProcessor implements TracingProcessor {
   private handleResponseSpan(span: Span, agentSpan: AgentSpan): void {
     const data = agentSpan.spanData;
     const input = data._input;
-    const response = data._response;
+    // The answer can repeat the tools of the request, and with them the settings of a remote MCP server.
+    const response = withoutMcpCredentials(data._response);
 
     // Track inputs for root span
     if (!this._traceInputs.has(agentSpan.traceId) && input) {
@@ -561,10 +563,15 @@ export class FITracingProcessor implements TracingProcessor {
     // This bridge has no export queue. Flush the owning OTel provider instead.
   }
 
+  /** Ends what is open and ignores the SDK from then on: it has no way to remove a processor and may keep this one. */
+  stop(): void {
+    void this.shutdown();
+    this._shutdown = true;
+  }
+
+  /** Ends what is open. Traces that start later are recorded. */
   async shutdown(): Promise<void> {
     if (this._shutdown) return;
-    // The SDK has no removeTraceProcessor API and may retain these callbacks.
-    this._shutdown = true;
     this._stopWorkflowCheck();
     // A failed run or workflow whose root is still open keeps its own error and time.
     for (const [traceId, { lastEnd }] of this._quietTraces) {
@@ -628,7 +635,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
     super.disable();
     // require hooks do not call unpatch for ESM/manual registration.
     if (this._patchedModule) this.unpatch(this._patchedModule);
-    this._processor?.shutdown();
+    this._processor?.stop();
     this._processor = undefined;
   }
 
@@ -701,7 +708,7 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase {
   ): void {
     // Another instrumentation instance may own this module's registration.
     if (this._patchedModule !== agentsModule) return;
-    this._processor?.shutdown();
+    this._processor?.stop();
     this._processor = undefined;
     this._patchedModule = undefined;
     markModulePatched(agentsModule, false);
@@ -758,6 +765,25 @@ function nativeTime(value?: string | null): Date | undefined {
   if (!value) return undefined;
   const time = new Date(value);
   return Number.isFinite(time.getTime()) ? time : undefined;
+}
+
+/**
+ * What the SDK says about a step when it starts, such as the tools and handoffs of an agent. Results are not
+ * part of it: they are outputs and have their own attributes. fi-core leaves raw values out with any hide setting.
+ */
+function rawInput({ output, result: _result, _response, ...data }: SpanData): string {
+  return safeJsonStringify({
+    ...data,
+    ...(output === "" ? { output } : {}),
+    ...(typeof data.server === "string" ? { server: serverName(data.server) } : {}),
+  });
+}
+
+/** Without a name of its own, a remote MCP server is named after its address, such as `streamable-http: https://...`. */
+function serverName(name: string): string {
+  const [, prefix, address] = /^((?:[\w-]+: )?)([a-z][a-z0-9+.-]*:\/\/[\s\S]*)$/i.exec(name) ?? [];
+  if (!address) return name;
+  return prefix + withoutMcpCredentials({ mcp_servers: [{ url: address }] }).mcp_servers[0].url;
 }
 
 function safeJsonStringify(obj: unknown): string {
@@ -817,7 +843,6 @@ function getSpanKind(data: SpanData): string {
       return FISpanKind.AGENT;
     case "function":
     case "handoff":
-    case "mcp_tools":
       return FISpanKind.TOOL;
     case "guardrail":
       return FISpanKind.GUARDRAIL;
