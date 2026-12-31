@@ -175,6 +175,8 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
   for (let i = 0; i < length; i++) if (truncatedValue(data(value, String(i), budget), limit, budget, depth + 1, reuseSuffix)) return true;
   return false;
 }
+/** The fields of a resource that say to which project its spans belong. */
+const PROJECT_FIELDS = ["project_name", "project_type", "project_version_name", "project_version_id"] as const;
 // Q8b: no prefix, length, hash, digest or other content-dependent marker choice.
 function withheldMarker(key: string): string { return key === "session.id" || key === "gen_ai.conversation.id" ? "<redacted>" : HOST_TRUNCATED; }
 // Session, conversation (gen_ai.conversation.id), user and session-name
@@ -1093,6 +1095,22 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     else if (typeof serialized === "string") for (const part of serialized.slice(0, 4096).split(",")) { const i = part.indexOf("="); if (i > 0) add(part.slice(0, i), part.slice(i + 1)); }
     return { ...identityOnly(value), ...(state.length ? { traceState: createTraceState(state.join(",")) } : {}) };
   };
+  /**
+   * The project of a span whose content is withheld, cleaned like any other field, on a small budget of its own.
+   * A server refuses all spans of a request when one of them has no project. span() restores the budgets.
+   */
+  const projectFields = (resource: unknown, extra: Attributes): Attributes => {
+    const result: Attributes = {};
+    spanBudget = { remaining: 64 * 1024, nodes: 1000, unknown: false };
+    activeInspection = spanScanBudget = { ...inspectionBudget(), remaining: 64 * 1024, nodes: 1000 };
+    for (const key of PROJECT_FIELDS) try {
+      const value = data(extra, key) ?? data(resource, key);
+      if (typeof value !== "string" || value.length > 1024) continue;
+      const secrets = snapshot(), clean = emitAttributes(attributes({ [key]: value }, secrets), secrets, spanBudget)[key];
+      if (typeof clean === "string") result[key] = clean;
+    } catch { /* This field stays away. */ }
+    return result;
+  };
   return {
     attributes,
     /** @internal Retain only tightening MIME/type/modality bits from FI-authored writes.
@@ -1143,7 +1161,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
       // Even failure to access the lineage registry must restore the active ledger.
       let cell: Lineage = { limit: Infinity, hostLoss: false, uncertain: false, authored: 0 };
-      let rawContext: unknown, statusCode = 0;
+      let rawContext: unknown, resourceRead: unknown, statusCode = 0;
       let identity: SpanContext = { ...INVALID_SPAN_CONTEXT };
       const base: any = { kind: 0, startTime: [0, 0], endTime: [0, 0], duration: [0, 0], ended: true, droppedAttributesCount: 0, droppedEventsCount: 0, droppedLinksCount: 0 };
       try {
@@ -1178,7 +1196,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // Preparation refusals must not bypass later independent surfaces. Empty
         // local placeholders are never certified: the failure flag survives.
         let rawAttrs: unknown = {}, events: any[] = [], links: any[] = [];
-        attemptDiscovery(() => { rawAttrs = readResource(resource, scanBudget); });
+        attemptDiscovery(() => { rawAttrs = readResource(resource, scanBudget); resourceRead = rawAttrs; });
         attemptDiscovery(() => { events = surfaceArray(data(span, "events"), scanBudget); });
         attemptDiscovery(() => { links = surfaceArray(data(span, "links"), scanBudget); });
         const nativeLimit = data(span, "_attributeValueLengthLimit") ?? data(data(span, "_spanLimits"), "attributeValueLengthLimit");
@@ -1300,7 +1318,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         root(cell).uncertain = true;
         // FI refusal is not host loss. Preserve validated structural fields and
         // discard all content without further host probes or stale exemptions.
-        const result = { ...base, spanContext: () => identity, name: HOST_TRUNCATED, attributes: root(cell).hostLoss ? { [HOST_DATA_UNKNOWN]: true } : {}, status: { code: statusCode }, events: [], links: [], resource: resourceFromAttributes({}), instrumentationScope: { name: HOST_TRUNCATED } } as ReadableSpan;
+        const result = { ...base, spanContext: () => identity, name: HOST_TRUNCATED, attributes: root(cell).hostLoss ? { [HOST_DATA_UNKNOWN]: true } : {}, status: { code: statusCode }, events: [], links: [], resource: resourceFromAttributes(projectFields(resourceRead, extraResource)), instrumentationScope: { name: HOST_TRUNCATED } } as ReadableSpan;
         try {
           rememberProjectedAttributeDrops(result, projectedAttributeDrops(span));
           bindLineage(cell, identity); bindLineage(cell, result);
