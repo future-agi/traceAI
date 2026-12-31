@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 # The objects hold this value and do not have it in their text.
 NOT_IN_TEXT = "value-that-the-object-does-not-write"
@@ -85,6 +85,25 @@ class Report(BaseModel):
         return "Report(...)"
 
 
+def report_of(module):
+    """The same model in a file or package whose name begins like the one of a library."""
+    return type("Report", (Report,), {"__module__": module, "__str__": Report.__str__, "__repr__": Report.__repr__})()
+
+
+class Turn(BaseModel):
+    """A message of the application that also says how it is written."""
+
+    role: str = "user"
+    content: Any = "hello"
+    detail: str = NOT_IN_TEXT
+
+    def __str__(self):
+        return "a turn"
+
+    def __repr__(self):
+        return "Turn(...)"
+
+
 class NoText:
     def __init__(self):
         self.detail = NOT_IN_TEXT
@@ -144,11 +163,16 @@ class Options(dict):
 
 
 class City(BaseModel):
-    """A model that is recorded as JSON, without the fields it leaves out itself."""
+    """A model that is recorded as JSON, without the fields it leaves out itself and one that cannot be read."""
 
     name: str = "Rome"
     size: str = Field(default=NOT_IN_TEXT, repr=False)
     owner: str = Field(default=NOT_IN_TEXT, exclude=True)
+
+    @computed_field
+    @property
+    def density(self) -> float:
+        raise RuntimeError("synthetic")
 
 
 class Holder(BaseModel):
@@ -165,6 +189,10 @@ OBJECTS = [
     pytest.param(Client(), "client", "Client(...)", id="methods"),
     pytest.param(Settings(), "Settings(...)", "Settings(...)", id="mapping"),
     pytest.param(Report(), "a report", "Report(...)", id="model-with-own-text"),
+    *(
+        pytest.param(report_of(module), "a report", "Report(...)", id=f"model-in-{module}")
+        for module in ("pydantic_models", "anthropic_app.models", "cohere_client", "dspy_programs", "langchain_tools")
+    ),
     pytest.param(NoText(), "<NoText>", "<NoText>", id="without-text"),
     pytest.param(Preset(), "", "Preset()", id="model-with-defaults"),
     pytest.param(Row(), "Row(id=1)", "Row(id=1)", id="lazy-field"),

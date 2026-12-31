@@ -188,3 +188,16 @@ def test_an_image_is_recorded_without_its_data(record):
     data = "iVBORw0KGgo" * 40
     (shown,) = record([dspy.Image(url=f"data:image/png;base64,{data}")])
     assert isinstance(shown, str) and shown != OMITTED and data not in shown
+
+
+def test_a_class_of_dspy_that_the_application_extends(record):
+    if not hasattr(dspy, "History"):
+        pytest.skip("this release has no history")
+
+    class CustomHistory(dspy.History):
+        detail: str = NOT_IN_TEXT
+
+        def __repr__(self):
+            return "CustomHistory(...)"
+
+    assert record([CustomHistory(messages=[]), dspy.History(messages=[{"q": "a"}])]) == [OMITTED, {"messages": [{"q": "a"}]}]
