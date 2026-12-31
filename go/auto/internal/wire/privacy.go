@@ -263,8 +263,17 @@ func (b *privacyBudget) wholeSecrets(s string, writes []sourceEdit, registered [
 		for k < len(writes) && writes[k].end <= run.start {
 			k++
 		}
-		if k < len(writes) && writes[k].start < run.end && (run.start < writes[k].start || writes[k].end < run.end) {
-			cut = append(cut, sourceEdit{run.start, run.end, dump(CredentialRedacted)})
+		for _, w := range writes[k:] {
+			if w.start >= run.end {
+				break
+			}
+			// A write that leaves its part of the secret as it is needs nothing: the text around it is read next, with the
+			// whole secret in it.
+			before, after := run.start < w.start, w.end < run.end
+			if before && !strings.HasPrefix(w.text, s[w.start:min(w.end, run.end)]) || after && !strings.HasSuffix(w.text, s[max(w.start, run.start):w.end]) {
+				cut = append(cut, sourceEdit{run.start, run.end, dump(CredentialRedacted)})
+				break
+			}
 		}
 	}
 	return mergeSourceEdits(writes, cut)

@@ -624,7 +624,7 @@ func userinfoSpan(base string) (start, end int, found bool) {
 	return start, start + at, true
 }
 
-// framedURL scrubs one already-framed URL. It returns the text and the spans (byte positions) the catalog itself replaced.
+// regionDecoded writes a query value that holds a data URI percent-decoded, with the omission of each data URI in it.
 func (w *rewrite) regionDecoded(rawValue string) {
 	dec, rawStarts, rawEnds := percentDecodePositions(rawValue)
 	type dataSpan struct {
@@ -672,8 +672,9 @@ func (w *rewrite) regionDecoded(rawValue string) {
 	w.srcPos = base + len(rawValue)
 }
 
-// framedURLWithEdits is framedURL that also returns its edits on original. pairs says whether it also reads the credential-named
-// pairs that are no query parameters: those in the path, after a second '?' and after the '#'.
+// framedURLWithEdits scrubs one already-framed URL. It returns the text, the spans (byte positions) the catalog itself replaced
+// and its edits on original. pairs says whether it also reads the credential-named pairs that are no query parameters: those in
+// the path, after a second '?' and after the '#'.
 func framedURLWithEdits(original string, cut, pairs bool) (string, []pairSpan, []sourceEdit) {
 	out := &rewrite{}
 	base, question, query, hash, fragment := splitURL(original)
@@ -1168,7 +1169,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 			// The value shapes read the text before a registered value can take a part of one.
 			maskRegistered()
 			var last []overlapStep
-			s, last = b.urlPairs(s, snapshot, structured, cut, recordAll)
+			s, last = urlPairs(s, snapshot, structured, cut, recordAll, payer)
 			steps = append(steps, last...)
 		}
 		if structured {
@@ -1269,7 +1270,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 	if !rule {
 		maskRegistered()
 		var last []overlapStep
-		value, last = b.urlPairs(value, snapshot, false, cut, union)
+		value, last = urlPairs(value, snapshot, false, cut, union, payer)
 		return closeOverlaps(value, runs, append(steps, last...))
 	}
 	if !union {
@@ -1292,15 +1293,17 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 
 // urlPairs is the last step of privacyText while textRule is off: every URL of s is read with all of its credential-named pairs.
 // By then no value shape or registered secret is left that a pair could take a part of; an escaped spelling of a registered
-// secret is replaced here first (not in a JSON document, whose strings were read one by one). The steps are for the overlap union
-// and are returned only with record.
-func (b *privacyBudget) urlPairs(s string, registered []string, structured, cut, record bool) (string, []overlapStep) {
+// secret is replaced here first (not in a JSON document, whose strings were read one by one); that read is charged to charge, when
+// it is not nil. The steps are for the overlap union and are returned only with record.
+func urlPairs(s string, registered []string, structured, cut, record bool, charge *privacyBudget) (string, []overlapStep) {
 	if !strings.ContainsAny(s, "=%@") {
 		return s, nil
 	}
 	var steps []overlapStep
 	if !structured && len(registered) > 0 && strings.Contains(s, `\`) {
-		b.chargeSpellings(len(s))
+		if charge != nil {
+			charge.chargeSpellings(len(s))
+		}
 		spelled := newSpellingView(s).secretEdits(registered)
 		steps = append(steps, overlapStep{edits: spelled})
 		s = applySourceEdits(s, spelled)

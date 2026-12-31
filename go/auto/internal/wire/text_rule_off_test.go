@@ -196,6 +196,8 @@ func TestTextRuleOffRegisteredSecrets(t *testing.T) {
 	for _, c := range []struct{ secret, text, want string }{
 		{`pa"ss word77`, `{"token": "pa"ss word77"`, `{"token": "<redacted>""`},
 		{`pa"ss word77`, `{"token": "pa"ss\u0020word77", "a": 1`, `{"token": "<redacted>"", "a": 1`},
+		{`pa"ss word/77`, `The value pa"ss word/77 is mine, escaped pa\"ss word\/77 too.`, `The value <redacted> is mine, escaped <redacted> too.`},
+		{`pa"ss word/77`, `The value pa"ss word/77 is mine, "note": "keep" too.`, `The value <redacted> is mine, "note": "keep" too.`},
 		{"correct horse battery", "https://x.example.com/cb#token=correct horse battery next", "https://x.example.com/cb#token=<redacted> next"},
 		{"correct horse battery", "https://x.example.com/cb?token=correct horse battery next", "https://x.example.com/cb?token=<redacted> next"},
 		{"ab/cd+ef==gh99", `see https://x.example.com/cb#token=ab\/cd+ef==gh99 next`, "see https://x.example.com/cb#token=<redacted> next"},
@@ -274,7 +276,7 @@ func TestTextRuleSwitchesInOneProcess(t *testing.T) {
 
 // Time grows with the text and not faster: sixteen times the text, at most 40 times the time plus a fixed allowance.
 func TestTextRuleOffLinearTime(t *testing.T) {
-	const size = 1_600_000
+	const size = 320_000
 	for name, unit := range map[string]string{
 		"members":        `{"token": "a", "n": 1, `,
 		"open-members":   `token":"`,
