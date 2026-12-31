@@ -5,12 +5,16 @@ every step of the program. The values stay in the memory of this process: they a
 exported.
 """
 
+import os
 import re
 import traceback
 from collections import OrderedDict
 from collections.abc import Mapping
 from threading import Lock
 from typing import Any, Iterator
+from urllib.parse import quote
+
+from fi_instrumentation import TraceConfig
 
 from traceai_dspy._privacy import _is_credential_key
 
@@ -18,11 +22,26 @@ from traceai_dspy._privacy import _is_credential_key
 # Replacing one of those would cut ordinary text.
 MIN_KEY_LENGTH = 12
 _ADDRESS_OR_PATH = re.compile(r"[\w.+-]+://|~?/[\w.-]+/|\.{1,2}/|[A-Za-z]:[\\/]")
+# Headers also hold model names, versions and dates: only these names and forms are a credential.
+_CREDENTIAL_HEADER = ("key", "token", "secret", "auth", "authorization", "password", "credential", "cookie")
+_CREDENTIAL_SCHEME = re.compile(r"\s*(?:bearer|basic|token|apikey|api-key)\s", re.IGNORECASE)
 # Programs that take a key per customer do not make this grow without end.
 MAX_KEYS = 1000
+_MAX_MESSAGES = 16
 
-_keys: "OrderedDict[str, None]" = OrderedDict()
+# Each key with its form in a URL
+_keys: "OrderedDict[str, str]" = OrderedDict()
 _lock = Lock()
+
+
+def _new_lock() -> None:
+    global _lock
+    _lock = Lock()
+
+
+# Another thread of the parent process can hold the lock at the moment of the fork.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_lock)
 
 
 def _looks_like_a_key(value: str) -> bool:
@@ -35,44 +54,93 @@ def _looks_like_a_key(value: str) -> bool:
     )
 
 
-def _credentials(settings: Any, named: bool = False, depth: int = 0) -> Iterator[str]:
-    """The texts under names such as ``api_key`` or ``extra_headers``."""
-    if isinstance(settings, Mapping) and depth < 5:
-        for name, value in settings.items():
-            credential = named or (isinstance(name, str) and _is_credential_key(name))
-            yield from _credentials(value, credential, depth + 1)
-    elif named and isinstance(settings, str):
-        # "Bearer <key>" in a header
-        yield settings.strip().rpartition(" ")[2]
+def _text(value: Any) -> Any:
+    return value.decode("latin-1") if isinstance(value, bytes) else value
+
+
+def _credentials(settings: Any, group: bool = False, depth: int = 0) -> Iterator[str]:
+    """The texts under names such as ``api_key``, also in a *group* such as ``extra_headers``."""
+    if depth >= 5:
+        return
+    if isinstance(settings, Mapping):
+        pairs = list(settings.items())
+    elif group and isinstance(settings, (list, tuple)):  # headers as a list of pairs
+        pairs = [pair for pair in settings if isinstance(pair, (list, tuple)) and len(pair) == 2]
+    else:
+        return
+    for name, value in pairs:
+        name, value = _text(name), _text(value)
+        credential = isinstance(name, str) and _is_credential_key(name)
+        if not isinstance(value, str):
+            yield from _credentials(value, group or credential, depth + 1)
+        elif (
+            credential
+            or (group and isinstance(name, str) and name.lower().endswith(_CREDENTIAL_HEADER))
+            or (group and _CREDENTIAL_SCHEME.match(value))
+        ):
+            # "Bearer <key>" in a header
+            yield value.strip().rpartition(" ")[2]
 
 
 def remember_keys(*settings: Any) -> None:
     """Remember the keys in the settings of a client or of one call."""
-    for source in settings:
-        for value in _credentials(source):
-            if _looks_like_a_key(value):
-                with _lock:
-                    _keys[value] = None
-                    _keys.move_to_end(value)
-                    if len(_keys) > MAX_KEYS:
-                        _keys.popitem(last=False)
+    try:
+        found = [value for source in settings for value in _credentials(source)]
+    except Exception:  # e.g. settings that another thread changes: the call goes on
+        return
+    for value in filter(_looks_like_a_key, found):
+        with _lock:
+            _keys[value] = quote(value, safe="")
+            _keys.move_to_end(value)
+            if len(_keys) > MAX_KEYS:
+                _keys.popitem(last=False)
 
 
 def replace_keys(text: str) -> str:
     """Replace every remembered key in *text*."""
     with _lock:
-        found = [key for key in _keys if key in text]
+        found = {form for pair in _keys.items() for form in pair if form in text}
     # Longest first, so a key that contains another one is replaced whole.
-    for key in sorted(found, key=len, reverse=True):
-        text = text.replace(key, "<API_KEY>")
+    for form in sorted(found, key=len, reverse=True):
+        text = text.replace(form, "<API_KEY>")
     return text
 
 
-def error_texts(exception: BaseException) -> "tuple[str, str] | None":
+def _messages(exception: BaseException) -> Iterator[str]:
+    """The messages in the stack trace of *exception*: its own, of its causes and its members."""
+    seen = set()
+    pending = [exception]
+    while pending and len(seen) < _MAX_MESSAGES:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        try:
+            yield str(current)
+        except Exception:
+            pass
+        members = getattr(current, "exceptions", None)  # of an ExceptionGroup
+        for linked in (
+            current.__cause__,
+            current.__context__,
+            *(members if isinstance(members, (list, tuple)) else ()),
+        ):
+            if isinstance(linked, BaseException):
+                pending.append(linked)
+
+
+def error_texts(exception: BaseException, config: TraceConfig) -> "tuple[str, str] | None":
     """The message and the stack trace without the remembered keys; None when they hold none."""
     message = str(exception)
     trace = "".join(
         traceback.format_exception(type(exception), exception, exception.__traceback__)
     )
-    clean = replace_keys(message), replace_keys(trace)
-    return None if clean == (message, trace) else clean
+    if replace_keys(message) == message and replace_keys(trace) == trace:
+        return None
+    # This stack trace is written in place of the one of FITracer. A message that is a JSON
+    # document is masked as one, which cannot be done once it stands inside the trace.
+    for text in _messages(exception):
+        masked = config.mask("exception.message", text)
+        if text and isinstance(masked, str) and masked != text:
+            trace = trace.replace(text, masked)
+    return replace_keys(message), replace_keys(trace)

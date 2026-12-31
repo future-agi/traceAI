@@ -9,7 +9,14 @@ from fi_instrumentation import FITracer, TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from traceai_dspy import _LMCallWrapper, _ModuleForwardWrapper
+from opentelemetry.trace import StatusCode
+from traceai_dspy import (
+    _AdapterCallWrapper,
+    _LMCallWrapper,
+    _ModuleForwardWrapper,
+    _RetrieverForwardWrapper,
+    _RetrieverModelCallWrapper,
+)
 
 
 @pytest.fixture
@@ -45,3 +52,26 @@ def test_module_whose_forward_does_not_call_its_instance_self(tracing):
     (span,) = exporter.get_finished_spans()
     assert span.attributes["gen_ai.span.kind"] == "CHAIN"
     assert json.loads(span.attributes["input.value"]) == {"question": "hi"}
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [_LMCallWrapper, _ModuleForwardWrapper, _AdapterCallWrapper, _RetrieverForwardWrapper, _RetrieverModelCallWrapper],
+)
+def test_key_given_in_code_in_a_failed_step(tracing, wrapper):
+    tracer, exporter = tracing
+    key = "Mn4Bv7StepKeyCx1Zq8"  # no known form of a provider key
+
+    def call(query=None, **kwargs):
+        raise ValueError(f"No such key: {key}")
+
+    _LMCallWrapper(tracer)(lambda **kwargs: [], SimpleNamespace(model="m", kwargs={"api_key": key}), (), {})
+    with pytest.raises(ValueError, match=key):  # the application gets the text as it is
+        wrapper(tracer)(call, SimpleNamespace(model="m", kwargs={}), (), {"query": "q"})
+    span = exporter.get_finished_spans()[-1]
+    (event,) = span.events
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "No such key: <API_KEY>"
+    assert event.attributes["exception.message"] == "No such key: <API_KEY>"
+    assert "ValueError: No such key: <API_KEY>" in event.attributes["exception.stacktrace"]
+    assert key not in span.to_json()

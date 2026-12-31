@@ -97,6 +97,9 @@ class _DSPyCallback(BaseCallback):
         kind: str = FiSpanKindValues.CHAIN.value,
     ) -> None:
         with self._lock:
+            if self._enabled and kind == FiSpanKindValues.LLM.value:
+                # Also of a call that is not traced: a step around it can fail with it.
+                remember_keys(getattr(instance, "kwargs", None), inputs)
             if (
                 not self._enabled
                 or call_id in self._calls
@@ -113,7 +116,6 @@ class _DSPyCallback(BaseCallback):
                 if isinstance(instance, dspy.Retrieve):
                     kind = FiSpanKindValues.RETRIEVER.value
             if kind == FiSpanKindValues.LLM.value:
-                remember_keys(getattr(instance, "kwargs", None), inputs)
                 inputs = lm_inputs(
                     inputs,
                     hide_parameters=self._config.hide_llm_invocation_parameters,
@@ -168,7 +170,7 @@ class _DSPyCallback(BaseCallback):
             ):
                 exception = active_exception
             if exception is not None:
-                _record_error(call.span, exception)
+                _record_error(call.span, exception, self._config)
             else:
                 call.span.set_attributes(
                     capture_attributes(

@@ -264,6 +264,23 @@ class _WithTracer(ABC):
     def _attributes(self, attributes: Iterable[Tuple[str, Any]]) -> Dict[str, Any]:
         return capture_attributes(dict(attributes), self._config)
 
+    def _suppressed(self) -> bool:
+        return not self._enabled or bool(
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+        )
+
+    @contextmanager
+    def _start_span(self, name: str, attributes: Dict[str, Any]) -> Iterator[trace_api.Span]:
+        """``start_as_current_span``, with the error text of ``_record_error``."""
+        with self._tracer.start_as_current_span(
+            name, attributes=attributes, record_exception=False, set_status_on_exception=False
+        ) as span:
+            try:
+                yield span
+            except Exception as exception:
+                _record_error(span, exception, self._config)
+                raise
+
 
 class _LMCallWrapper(_WithTracer):
     """
@@ -277,7 +294,9 @@ class _LMCallWrapper(_WithTracer):
         args: Tuple[type, Any],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._enabled:
+            remember_keys(getattr(instance, "kwargs", None), kwargs)
+        if self._suppressed():
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".__call__"
         attributes: Dict[str, AttributeValue] = {GEN_AI_SPAN_KIND: LLM}
@@ -308,7 +327,7 @@ class _LMCallWrapper(_WithTracer):
             # Attribute extraction must not prevent the application model call.
             # Do not include payloads or exception details in this diagnostic.
             logger.warning("Failed to extract model input attributes")
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=attributes,
         ) as span:
@@ -370,7 +389,7 @@ class _PredictForwardWrapper(_WithTracer):
         span_name = _get_predict_span_name(instance)
         arguments = _bind_arguments(wrapped, *args, **kwargs)
 
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -437,7 +456,7 @@ class _ModuleForwardWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".forward"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -517,7 +536,7 @@ class _RetrieverForwardWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".forward"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -569,7 +588,7 @@ class _RetrieverModelCallWrapper(_WithTracer):
         class_name = instance.__class__.__name__
         span_name = class_name + ".__call__"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -617,7 +636,7 @@ class _AdapterCallWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         arguments = _bind_arguments(wrapped, *args, **kwargs)
         span_name = instance.__class__.__name__ + ".__call__"
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -644,14 +663,19 @@ class _AdapterCallWrapper(_WithTracer):
         return response
 
 
-def _record_error(span: trace_api.Span, exception: BaseException) -> None:
+def _record_error(
+    span: trace_api.Span, exception: BaseException, config: TraceConfig
+) -> None:
     """Fail the span as start_as_current_span does; FITracer applies hide_error_details."""
     attributes = None
     try:
         description = f"{type(exception).__name__}: {exception}"
-        if texts := error_texts(exception):
+        if texts := error_texts(exception, config):
             description, stacktrace = texts
             attributes = {"exception.message": description, "exception.stacktrace": stacktrace}
+            # For a status with a stack trace in it FITracer takes the message of the exception
+            # itself, where the key still is.
+            description = description.split("Traceback (most recent call last)")[0].rstrip()
     except Exception:
         description = type(exception).__name__
     try:
@@ -666,7 +690,6 @@ class _EmbedderCallWrapper(_WithTracer):
     @contextmanager
     def _span(self, wrapped, instance, args, kwargs, operation):
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        remember_keys(getattr(instance, "default_kwargs", None), kwargs)
         input_texts = arguments.get("inputs", arguments.get("texts", args[0] if args else []))
         if isinstance(input_texts, str):
             input_texts = [input_texts]
@@ -687,17 +710,23 @@ class _EmbedderCallWrapper(_WithTracer):
                 yield span
             except BaseException as exception:
                 # asyncio.CancelledError is not an Exception on supported Python.
-                _record_error(span, exception)
+                _record_error(span, exception, self._config)
                 raise
             else:
                 span.set_status(StatusCode.OK)
+
+    def _not_traced(self, instance, kwargs):
+        if self._enabled:
+            # Also of a call that is not traced: a step around it can fail with it.
+            remember_keys(getattr(instance, "default_kwargs", None), kwargs)
+        return self._suppressed()
 
     def _finish(self, span, response):
         if not self._config.hide_embedding_vectors:
             span.set_attributes(self._attributes(_get_embedding_output(response)))
 
     def __call__(self, wrapped, instance, args, kwargs):
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._not_traced(instance, kwargs):
             return wrapped(*args, **kwargs)
         with self._span(wrapped, instance, args, kwargs, "__call__") as span:
             response = wrapped(*args, **kwargs)
@@ -707,7 +736,7 @@ class _EmbedderCallWrapper(_WithTracer):
 
 class _AsyncEmbedderCallWrapper(_EmbedderCallWrapper):
     async def __call__(self, wrapped, instance, args, kwargs):
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._not_traced(instance, kwargs):
             return await wrapped(*args, **kwargs)
         # Enter in the awaiting task, not when the coroutine is constructed.
         with self._span(wrapped, instance, args, kwargs, "acall") as span:
