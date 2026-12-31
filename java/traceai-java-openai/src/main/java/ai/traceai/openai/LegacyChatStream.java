@@ -124,7 +124,7 @@ final class LegacyChatStream implements StreamResponse<ChatCompletionChunk>, Ite
         if (!closed.compareAndSet(false, true)) return;
         try (Scope scope = context.makeCurrent()) {
             delegate.close();
-            OpenAITrace.outputMessages(tracer, span, List.of(OpenAITrace.streamedMessage(content.toString(), toolCalls)));
+            LegacyOpenAITrace.outputMessages(tracer, span, List.of(OpenAITrace.streamedMessage(content.toString(), toolCalls)));
             if (!failed && exhausted && observedFinishReason) span.setStatus(StatusCode.OK);
             if (!exhausted || !observedFinishReason) span.setAttribute("traceai.response.closed_early", true);
         } catch (Exception | Error error) {

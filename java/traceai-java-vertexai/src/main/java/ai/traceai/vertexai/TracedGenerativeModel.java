@@ -9,7 +9,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.util.JsonFormat;
-import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
@@ -152,8 +151,9 @@ public class TracedGenerativeModel {
     /**
      * Generates content with streaming and tracing.
      *
-     * <p>The span ends on exhaustion or an iteration failure. When stopping early,
-     * use {@code response.stream()} in try-with-resources to finish tracing.
+     * <p>The span ends on exhaustion or an iteration failure. When you stop early,
+     * use {@code response.stream()} in try-with-resources to end it at once; otherwise it
+     * ends when the stream is garbage collected, and in {@link TraceAI#shutdown()} at the latest.
      * Closing the Java stream does not cancel the legacy SDK's underlying RPC.</p>
      *
      * @param text the input text
@@ -244,8 +244,8 @@ public class TracedGenerativeModel {
 
             // Capture finish reason (enum fields don't have has*() in protobuf)
             if (firstCandidate.getFinishReasonValue() != 0) {
-                span.setAttribute(AttributeKey.stringArrayKey(SemanticConventions.LLM_RESPONSE_FINISH_REASON),
-                    Collections.singletonList(firstCandidate.getFinishReason().name()));
+                span.setAttribute(SemanticConventions.LLM_RESPONSE_FINISH_REASON,
+                    firstCandidate.getFinishReason().name());
             }
         }
 

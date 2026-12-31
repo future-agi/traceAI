@@ -53,6 +53,9 @@ class LegacyPrivacyTest {
         else if (!operation.equals("embedding")) assertThat(span.toString()).contains("private-question");
         if (hideOutput) assertThat(span.toString()).doesNotContain("private-answer");
         else if (!operation.equals("embedding")) assertThat(attr(span, "output.value")).isEqualTo("private-answer");
+        // Hidden messages leave a mark, so that a reader of the trace sees that there was an answer.
+        if (config.isHideOutputMessages() && !operation.equals("embedding"))
+            assertThat(attr(span, "output.value")).isEqualTo("__REDACTED__");
         assertThat(attr(span, "gen_ai.operation.name")).isEqualTo(operation.equals("embedding") ? "embeddings" : "chat");
     }
 

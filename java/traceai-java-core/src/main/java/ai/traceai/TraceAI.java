@@ -249,6 +249,7 @@ public final class TraceAI {
      */
     public static void shutdown() {
         synchronized (lock) {
+            OpenStreams.endAll();
             if (ownedTracerProvider != null) {
                 ownedTracerProvider.forceFlush().join(10, TimeUnit.SECONDS);
                 ownedTracerProvider.shutdown().join(10, TimeUnit.SECONDS);

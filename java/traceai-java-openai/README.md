@@ -89,7 +89,8 @@ MCP tool definitions omit `authorization` and the entire `headers` map from tele
 regardless of content settings, including when a compatible server echoes the tool
 definitions. `hideInputs(true)` or `hideInputMessages(true)` also omits echoed
 Responses `instructions` (strings or message lists) from raw output. Hidden fields
-are omitted, not replaced with placeholder text. These rules affect only telemetry;
+are omitted, not replaced with placeholder text; only `TracedOpenAIClient` writes
+`__REDACTED__` as `output.value` under `hideOutputMessages(true)`. These rules affect only telemetry;
 requests sent to the provider and responses delivered to the application are unchanged.
 Permitted model output, status and token usage remain available.
 
