@@ -6,6 +6,7 @@ from fi_instrumentation.fi_types import MessageAttributes, ToolCallAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
+from traceai_cohere._objects import MESSAGE_FIELDS, is_a, is_open_model, loaded, plain, request_fields, tool_calls
 from traceai_cohere._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -129,21 +130,26 @@ def _message_attributes(
     message: Any, prefix: str
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """Use canonical keys so the core masks message content and tool arguments."""
-    message = _to_dict(message)
-    yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", message.get("role") or ""
+    message = loaded(message)
+    in_model = is_open_model(message)
+    # A message of the v1 chat history always had its role and text here, also from fields with repr=False.
+    message = request_fields(message, MESSAGE_FIELDS, shown=("role", "message", "content"))
+    if not is_a(message, dict):
+        message = {}
+    yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", plain(message.get("role")) or ""
     content = message.get("content", message.get("message"))
     if content is not None:
+        content = plain(content, in_model)
         if not isinstance(content, str):
             content = safe_json_dumps(content)
         yield f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}", content
-    if message.get("tool_call_id"):
-        yield (
-            f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}",
-            message["tool_call_id"],
-        )
-    for index, item in enumerate(message.get("tool_calls") or []):
-        tool = _to_dict(item)
-        function = tool.get("function") or {}
+    if tool_call_id := plain(message.get("tool_call_id")):
+        yield f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}", tool_call_id
+    calls = tool_calls(message.get("tool_calls"))
+    for index, tool in enumerate(calls if isinstance(calls, list) else []):
+        tool = tool if isinstance(tool, dict) else {}
+        function = tool.get("function")
+        function = function if isinstance(function, dict) else {}
         key = f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}"
         if tool.get("id"):
             yield f"{key}.{ToolCallAttributes.TOOL_CALL_ID}", tool["id"]
