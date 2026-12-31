@@ -1,6 +1,3 @@
-import type { Attributes } from "@opentelemetry/api";
-import type { SpanExporter, SpanProcessor } from "@opentelemetry/sdk-trace-base";
-
 // Priority reserves a slot, not an exemption from export privacy. Only values
 // matching the SDK's bounded metadata shapes may receive admission evidence.
 const uuid = (v: unknown) => typeof v === "string" && v.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
@@ -36,20 +33,6 @@ export const validRuntimeValue = (key: string, value: unknown) => schema.get(key
 // and vice versa. Never publish evidence on span attributes or process globals.
 export const admittedRuntime = new WeakMap<object, Map<string, unknown>>();
 
-// The state of context-values.ts, here because it needs the same single instance.
-export const contextValues = new WeakMap<object, { values: Attributes; mayCarry: (exporter: object) => boolean }>();
-export interface ExporterRoute {
-  /** The class's own `export`: a replaced one is code of the application. */
-  send: SpanExporter["export"];
-  /** Where the exporter passes its spans, else `futureAgi` says whether it sends them to Future AGI itself. */
-  next?: SpanExporter;
-  futureAgi?: boolean;
-  /** Whether it hands the span to a function of the application. */
-  transforms: boolean;
-}
-export const exporterRoutes = new WeakMap<object, ExporterRoute>();
-export const processorRoutes = new WeakMap<object, { next?: SpanProcessor | SpanExporter }>();
-
 // Constructor identity only. Membership grants no receipt or span provenance.
 export const runtimeProcessorInstances = new WeakSet<object>();
 // A provider binds its own export policy to a runtime processor it receives;
@@ -71,10 +54,3 @@ export function startingStandalone<T>(start: () => T): T {
   try { return start(); } finally { standaloneStarts--; }
 }
 export const inStandaloneStart = () => standaloneStarts > 0;
-
-let fiTracerStarts = 0;
-export function startingFITracer<T>(start: () => T): T {
-  fiTracerStarts++;
-  try { return start(); } finally { fiTracerStarts--; }
-}
-export const inFITracerStart = () => fiTracerStarts > 0;

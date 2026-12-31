@@ -16,7 +16,6 @@ import {
   Span,
   SpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { rememberProcessorRoute } from "./context-values";
 import { getAttributesFromContext } from "./trace/contextAttributes";
 
 export const SAMPLE_BUCKET_ATTRIBUTE = "fi.sample.bucket";
@@ -216,7 +215,6 @@ export class SampleBucketSpanProcessor implements SpanProcessor {
     this.contactAttribute = options.contactAttribute ?? DEFAULT_CONTACT_ATTRIBUTE;
     this.salt = options.salt ?? "";
     this.fallbackToTraceId = options.fallbackToTraceId ?? true;
-    if (new.target === SampleBucketSpanProcessor) rememberProcessorRoute(this);
   }
 
   onStart(span: Span, parentContext: Context): void {
@@ -282,7 +280,6 @@ export class ContactFilteringSpanProcessor implements SpanProcessor {
     this.keepErrors = options.keepErrors ?? true;
     this.fallbackToTraceId = options.fallbackToTraceId ?? true;
     this.stampBucket = options.stampBucket ?? true;
-    if (new.target === ContactFilteringSpanProcessor) rememberProcessorRoute(this, options.delegate);
   }
 
   private spanKey(span: Span | ReadableSpan): string | undefined {

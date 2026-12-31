@@ -1,7 +1,5 @@
 import { ExportResult, ExportResultCode } from "@opentelemetry/core";
 import { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
-import { contextValuesFor, rememberExporterRoute } from "./context-values";
-import { rememberContextGrouping } from "./export-privacy";
 
 /** Return an export view; never mutate the SDK's ReadableSpan or its attributes. */
 export type SpanTransform = (span: ReadableSpan) => ReadableSpan;
@@ -11,23 +9,12 @@ export class TransformingSpanExporter implements SpanExporter {
   constructor(
     private readonly exporter: SpanExporter,
     private readonly transform: SpanTransform,
-  ) {
-    rememberExporterRoute(this, { send: TransformingSpanExporter.prototype.export, next: exporter, transforms: true });
-  }
-
-  /** The transform sees the context values that Future AGI gets, so it decides about them too. */
-  private transformed(span: ReadableSpan): ReadableSpan {
-    const { transform } = this, values = contextValuesFor(this, span);
-    if (!values) return transform(span);
-    const copy = transform(spanWithAttributes(span, { ...values, ...span.attributes }));
-    rememberContextGrouping(copy, Object.keys(values).filter(key => !(key in span.attributes)));
-    return copy;
-  }
+  ) {}
 
   export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
     let transformed: ReadableSpan[];
     try {
-      transformed = spans.map(span => this.transformed(span));
+      transformed = spans.map(this.transform);
     } catch {
       // A failed privacy transform must not fall back to the original payload.
       callback({ code: ExportResultCode.FAILED, error: new Error("Span transformation failed") });

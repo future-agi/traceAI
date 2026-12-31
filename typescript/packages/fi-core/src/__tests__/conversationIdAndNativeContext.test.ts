@@ -12,7 +12,7 @@ import { FITracer } from "../trace/trace-config/FITracer";
 import { register } from "../otel";
 import { ProjectType } from "../fi_types";
 
-describe("gen_ai.conversation.id and native OTel span context propagation", () => {
+describe("context attributes on FITracer and native OTel spans", () => {
   beforeEach(() => {
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   });
@@ -21,18 +21,15 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
     context.disable();
   });
 
-  it("emits both session.id and gen_ai.conversation.id from setSession and clears both", () => {
+  it("emits session.id from setSession and clears it", () => {
     const withSession = setSession(ROOT_CONTEXT, { sessionId: "conv-session-42" });
-    expect(getAttributesFromContext(withSession)).toEqual({
-      "session.id": "conv-session-42",
-      "gen_ai.conversation.id": "conv-session-42",
-    });
+    expect(getAttributesFromContext(withSession)).toEqual({ "session.id": "conv-session-42" });
 
     const cleared = clearSession(withSession);
     expect(getAttributesFromContext(cleared)).toEqual({});
   });
 
-  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags onto FITracer spans and leaves native OTel spans as their library made them", async () => {
+  it("propagates session.id, user.id, and tag.tags onto FITracer spans and leaves native OTel spans as made", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "context-propagation-test",
@@ -65,15 +62,11 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
       const spans = exporter.getFinishedSpans();
       expect(spans).toHaveLength(3);
 
-      const fiAttrs = spans[0].attributes;
-      expect(fiAttrs["session.id"]).toBe("probe-session");
-      expect(fiAttrs["gen_ai.conversation.id"]).toBe("probe-session");
-      expect(fiAttrs["user.id"]).toBe("probe-user");
-      expect(fiAttrs["tag.tags"]).toBe('["probe-one","probe-two"]');
-
-      // This exporter belongs to the application; contextValuesDestination.test.ts covers Future AGI.
-      expect(spans[1].attributes).toEqual({});
-      expect(spans[2].attributes).toEqual({ "session.id": "explicit-session" });
+      expect(spans.map((span) => span.attributes)).toEqual([
+        { "session.id": "probe-session", "user.id": "probe-user", "tag.tags": '["probe-one","probe-two"]' },
+        {},
+        { "session.id": "explicit-session" },
+      ]);
     } finally {
       await provider.shutdown();
     }
@@ -117,7 +110,6 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
 
       const attrs = spans[0].attributes;
       expect(attrs["session.id"]).toBe(phoneSessionId);
-      expect(attrs["gen_ai.conversation.id"]).toBe(phoneSessionId);
       expect(attrs["user.id"]).toBe(phoneUserId);
       expect(attrs["conversation.id"]).toBe("conv-415-555-0188");
       expect(attrs["input.value"]).toBe("call me at <PHONE_NUMBER>");

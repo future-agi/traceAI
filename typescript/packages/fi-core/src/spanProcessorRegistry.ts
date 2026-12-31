@@ -4,26 +4,20 @@ import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Context } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { rememberAutoSpanSink } from "./auto-span-delivery";
-import { carriesContextValues, rememberContextValues, rememberProcessorRoute } from "./context-values";
 import { observeBeforeHost } from "./trace/trace-config/agentIdentity";
-import { inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
+import { inStandaloneStart, runtimeSpans } from "./runtime-metadata";
 import { runtimeAttributesEnabled } from "./trace/runtimeAttributesEnabled";
-import { getAttributesFromContext } from "./trace/contextAttributes";
-import { maskAttributes } from "./trace/trace-config/maskingRules";
-import { generateTraceConfig } from "./trace/trace-config/traceConfig";
-import type { TraceConfig, TraceConfigOptions } from "./trace/trace-config/types";
 
 // Compatibility defaults stay real SDK processors at the top level, so native
 // adapters can borrow the transport while shutdown still drains accepted work.
 export class DefaultSimpleSpanProcessor extends SimpleSpanProcessor {
   private enabled = true;
-  constructor(exporter: SpanExporter) { super(exporter); rememberProcessorRoute(this, exporter); }
   disable(): void { this.enabled = false; rememberAutoSpanSink(this); }
   onEnd(span: ReadableSpan): void { if (this.enabled) super.onEnd(span); }
 }
 export class DefaultBatchSpanProcessor extends BatchSpanProcessor {
   private enabled = true;
-  constructor(private readonly destination: SpanExporter) { super(destination); rememberProcessorRoute(this, destination); }
+  constructor(private readonly destination: SpanExporter) { super(destination); }
   disable(): void { this.enabled = false; rememberAutoSpanSink(this); }
   onEnd(span: ReadableSpan): void { if (this.enabled) super.onEnd(span); }
   async forceFlush(): Promise<void> {
@@ -39,19 +33,10 @@ function reportHookFailure(): void {
 /** Keeps the legacy addSpanProcessor API on OTel 2's public processor interface. */
 export class SpanProcessorRegistry implements SpanProcessor {
   private readonly processors: SpanProcessor[];
-  private readonly traceConfig: TraceConfig;
   private shutdownPromise?: Promise<void>;
 
-  constructor(
-    processors: SpanProcessor[],
-    private readonly disableDefault?: () => void,
-    private readonly beforeUserHooks = true,
-    traceConfig?: TraceConfigOptions,
-    /** The provider's processors that run before this registry. */
-    private readonly before: readonly SpanProcessor[] = [],
-  ) {
+  constructor(processors: SpanProcessor[], private readonly disableDefault?: () => void, private readonly beforeUserHooks = true) {
     this.processors = [...processors];
-    this.traceConfig = generateTraceConfig(traceConfig);
     // Trusted core-owned composition, not an opaque onEnd claim. The census reads
     // this same live list on every request, including through retained Contexts.
     rememberAutoSpanSink(this, { _spanProcessors: this.processors });
@@ -65,28 +50,8 @@ export class SpanProcessorRegistry implements SpanProcessor {
     this.processors.push(processor);
   }
 
-  /** Asked at export time, so a processor added after the span started counts too. */
-  private readonly mayCarry = (exporter: object): boolean => carriesContextValues(exporter, [...this.before, ...this.processors]);
-
   onStart(span: Span, parentContext: Context): void {
     if (this.shutdownPromise) return;
-    try {
-      // Keep the active FI context attributes (session.id, gen_ai.conversation.id,
-      // user.id, tag.tags, metadata, etc.) for the Future AGI copy of spans started
-      // via native OTel tracers (such as SDKs with built-in OTel tracing). They are
-      // not set on the span: the application's own exporters receive that span.
-      // FITracer admits them itself.
-      if (!inFITracerStart() && parentContext) {
-        const contextAttributes = getAttributesFromContext(parentContext);
-        if (Object.keys(contextAttributes).length > 0) {
-          const masked = maskAttributes({
-            config: this.traceConfig,
-            attributes: contextAttributes,
-          });
-          rememberContextValues(span, masked, this.mayCarry);
-        }
-      }
-    } catch { /* Context propagation must not affect application execution. */ }
     try {
       // Only on a span this provider's opted-in runtime processor marked. A
       // configured SDK may then observe a plain native span too; without its

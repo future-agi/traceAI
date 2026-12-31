@@ -11,7 +11,6 @@ export * from "./fi_types";
 export { registerSecret, getRegisteredSecrets, seedSecrets, markSecretDiscoveryFailed } from "./secrets";
 export { privacyFilter, LIBRARY_SECRETS, rememberMediaAdmission, rememberSpanValueLimit, rememberFITracerSpan } from "./export-privacy";
 export type { PrivacyOptions } from "./export-privacy";
-export { contextValuesFor, rememberProcessorRoute } from "./context-values";
 export { projectAttributes, tracerAttributeLimit, DROPPED_CONTENT_COUNT } from "./attribute-projection";
 export * from "./awsLambda";
 

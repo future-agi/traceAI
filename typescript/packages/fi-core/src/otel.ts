@@ -29,7 +29,6 @@ import {
 } from "@opentelemetry/sdk-trace-node";
 import { Resource, ResourceDetector, resourceFromAttributes, detectResources, defaultResource, envDetector, hostDetector, osDetector, processDetector } from "@opentelemetry/resources";
 import { privacyFilter, PrivacyOptions } from "./export-privacy";
-import { contextValuesFor, rememberExporterRoute } from "./context-values";
 import { isolateGrpcExporterHeaders, isolateHttpExporterHeaders } from "./otlp-header-isolation";
 import {
   DEFAULT_OTLP_HTTP_MAX_REQUEST_BYTES,
@@ -63,9 +62,7 @@ function exportPrivacy(options: ExportPrivacyOptions, headers: FIHeaders = {}, c
   const credentials = credentialSecrets(headers, configured);
   seedSecrets(process.env, credentials);
   const filter = privacyFilter(options.traceConfig, credentials);
-  return function (this: SpanExporter, spans: ReadableSpan[]) {
-    return spans.map(span => filter.span(span, [], options.resourceAttributes, false, contextValuesFor(this, span)));
-  };
+  return (spans: ReadableSpan[]) => spans.map(span => filter.span(span, [], options.resourceAttributes));
 }
 /**
  * Apply the existing FI serialization boundary to an integration-owned transport.
@@ -78,7 +75,7 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
   const guarded: SpanExporter = {
     export(spans, callback) {
       let copies: ReadableSpan[];
-      try { copies = sanitize.call(guarded, spans); }
+      try { copies = sanitize(spans); }
       catch { callback({ code: ExportResultCode.FAILED }); return; } // Never send raw on failure.
       exporter.export(copies, callback);
     },
@@ -86,7 +83,6 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
     shutdown: () => exporter.shutdown(),
   };
   privacyDestinations.add(guarded);
-  rememberExporterRoute(guarded, { send: guarded.export, next: exporter, transforms: false });
   return guarded;
 }
 // The full process detector exports the command line (which can hold secrets passed as
@@ -186,8 +182,7 @@ class HTTPSpanExporter implements SpanExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
 
   constructor(options: HTTPSpanExporterOptions) {
-    const { headers, fiBound } = decide({ target: options.endpoint, transport: "http", headers: options.headers, allowInsecureHttp: options.allowInsecureHttp });
-    rememberExporterRoute(this, { send: HTTPSpanExporter.prototype.export, futureAgi: fiBound, transforms: false });
+    const { headers } = decide({ target: options.endpoint, transport: "http", headers: options.headers, allowInsecureHttp: options.allowInsecureHttp });
     this.intended = intendedFrom({ headers });
     this.allowInsecureHttp = options.allowInsecureHttp;
     this.httpsProxy = options.httpsProxy;
@@ -370,7 +365,6 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
       throw error;
     }
     if (fiBound) isolateGrpcExporterHeaders(this, grpcConfig);
-    rememberExporterRoute(this, { send: GRPCSpanExporter.prototype.export, futureAgi: fiBound, transforms: false });
     // Every send is judged on its final metadata, and a plaintext channel that carries keys, loopback included, is built with proxies off.
     guardOtlpGrpcExporter(this, intendedFrom(decision), allowInsecureHttp);
     
@@ -510,7 +504,6 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
     if (!fiBound) assertNoKeysInAmbientHeaders(fiKeyHeaderValues(options.headers));
     super({ url, headers });
     if (fiBound) isolateHttpExporterHeaders(this, { url, headers }, headers);
-    rememberExporterRoute(this, { send: OTLPHTTPSpanExporter.prototype.export, futureAgi: fiBound, transforms: false });
     // Every send is judged on its final url and headers, after every merge the exporter performs.
     guardOtlpHttpExporter(this, intendedFrom({ headers }), options.allowInsecureHttp, options.httpsProxy, url);
     this.sanitize = exportPrivacy(options, headers);
@@ -682,8 +675,6 @@ class FITracerProvider extends BasicTracerProvider {
       // A user-supplied runtime processor is moved ahead of the registry. It
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
-      config.traceConfig,
-      [runtimeProcessor, defaultProcessor].filter((processor): processor is SpanProcessor => processor !== undefined),
     );
     // Keep the actual SDK default at the top level for native adapters that borrow
     // its exporter, and for SDK-owned flush/shutdown of its accepted batch queue.

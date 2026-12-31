@@ -599,27 +599,13 @@ plus the resumed and forked-from session ids `claude_agent.resume_session_id`,
 as application spans that `@traceai/auto` forwards, keep the credential name rule
 for these keys, so a session-named value on them is exported as `<redacted>`.
 Their values are still never registered as secrets, so an FI span with the same
-session id keeps it. On FI tracer spans the session id also appears as
-`gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
-the span's `session.id` is exported as that `session.id` is.
+session id keeps it. On spans not made by an FI tracer, a `gen_ai.conversation.id`
+equal to the span's `session.id` is exported as that `session.id` is.
 
-Spans that another library starts on a provider of this package get the session, user,
-metadata and tags of the active context only on the copy sent to Future AGI, where the
-library did not set them itself. Your own processors and exporters receive the span as
-the library made it. This works with the default export, and in your own
-`spanProcessors` list with `createSpanExporter()` in a standard `SimpleSpanProcessor`
-or `BatchSpanProcessor`. A `spanTransform` sees the values and can change or remove them.
-
-Future AGI also receives these spans as the library made them, without the values, when:
-
-- the provider has another processor or exporter that is not a standard one: your own, a
-  subclass, or the class of another tool. Such code may mask or drop spans, and it does
-  not see the values. The two processors above, the OTLP, console and in-memory exporters
-  of OpenTelemetry and the ones of this package are standard.
-- the exporter is a plain OTLP exporter with the Future AGI address, or a self-hosted
-  address is given only as `endpoint`. Set `FI_BASE_URL` to that address instead.
-
-Set the values on the span yourself in these cases, or start it with `FITracer`.
+`setSession`, `setUser`, `setMetadata` and `setTags` fill the attributes of the spans
+that `FITracer` and the traceAI instrumentors start. A span that another library
+starts on the same provider stays as that library made it, for every processor and
+exporter.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,

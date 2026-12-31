@@ -3,7 +3,6 @@ import type { Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances, runtimeSpans } from "../runtime-metadata";
 import { runtimeAttributesEnabled } from "./runtimeAttributesEnabled";
 import { rememberAutoSpanSink } from "../auto-span-delivery";
-import { rememberProcessorRoute } from "../context-values";
 import { maskAttributes } from "./trace-config/maskingRules";
 import { generateTraceConfig } from "./trace-config/traceConfig";
 import type { TraceConfig, TraceConfigOptions } from "./trace-config/types";
@@ -109,7 +108,6 @@ export class FutureAGIRuntimeAttributesSpanProcessor implements SpanProcessor {
     // An onStart observer is not an export destination for auto instrumentation.
     rememberAutoSpanSink(this);
     runtimeProcessorInstances.add(this);
-    if (new.target === FutureAGIRuntimeAttributesSpanProcessor) rememberProcessorRoute(this);
   }
 
   /** @internal Called by a provider that receives this processor in `spanProcessors`. */

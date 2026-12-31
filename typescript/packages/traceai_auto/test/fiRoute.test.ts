@@ -36,14 +36,6 @@ describe("the Future AGI route", () => {
     expect(stdout).toContain("INIT_DONE");
     expect(stdout).not.toContain("ROUTE_BUILT");
   });
-  test.each([
-    ["the agent's exporter", "", { "session.id": "session-7", "gen_ai.conversation.id": "session-7", "user.id": "user-7" }],
-    ["a createSpanExporter() given to init()", "own", { "session.id": "session-7", "gen_ai.conversation.id": "session-7", "user.id": "user-7" }],
-    ["an exporter that the application wrapped", "wrapped", {}],
-  ])("a library span on the agent's provider carries the context values through %s", async (_name, APP_EXPORTER, expected) => {
-    const env = { FI_API_KEY: "synthetic-fi-key-0001", FI_SECRET_KEY: "synthetic-fi-secret-0001", FI_PROJECT_NAME: "route", APP_EXPORTER };
-    expect(JSON.parse(await run("library-span.ts", env, "stdout"))).toEqual(expected);
-  });
   test("a whitespace-only key is not a credential", () => {
     const config = resolveConfig({ apiKey: "   ", secretKey: "synthetic-secret-0001", configFile: "/nonexistent/futureagi.toml" }, {});
     expect(config.apiKey).toBeUndefined();

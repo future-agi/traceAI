@@ -30,16 +30,6 @@ const HOST_DATA_UNKNOWN = "traceai.capture.host_data_unknown";
 const IMAGE_CAP_WHOLE_MARKER = "[image-redacted]";
 const isImageCapWholeMarker = (value: string): boolean =>
   value === IMAGE_CAP_WHOLE_MARKER || value === OVERSIZED_REDACTED_MARKER;
-// On a copy that carries FI context values (context-values.ts), the FI-authored grouping
-// keys (session.id, user.id, etc.) are exempt from the credential-name rule (while still
-// applying value-level secret/media rules) without relaxing forwarded third-party
-// application spans.
-const contextStampedGrouping = new WeakMap<object, ReadonlyMap<string, unknown>>();
-/** `keys` of `copy` came from the FI context; the exemption holds for the values they have now. */
-export function rememberContextGrouping(copy: ReadableSpan, keys: readonly string[]): void {
-  if (!copy?.attributes) return;
-  contextStampedGrouping.set(copy, new Map(keys.filter(key => GROUPING_KEYS.has(key)).map(key => [key, copy.attributes[key]])));
-}
 const isJsonText = (text: string): boolean => { try { JSON.parse(text); return true; } catch { return false; } };
 // Closed keys AND types. No free-form text field is a non-content exemption.
 const NON_CONTENT = {
@@ -639,10 +629,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // span() turns the grouping-key name exemption off for spans not made by an FI
   // tracer. Discovery reads grouping values without their names on every span.
   let identityExemption = true;
-  let activeContextStamped: ReadonlyMap<string, unknown> | undefined;
-  const groupingKey = (key: string, val?: unknown): boolean =>
-    (identityExemption && identityKey(key)) ||
-    (activeContextStamped !== undefined && activeContextStamped.has(key) && activeContextStamped.get(key) === val);
+  const groupingKey = (key: string): boolean => identityExemption && identityKey(key);
   const attributes = (attrs: unknown, requestSecrets?: readonly string[], operation?: unknown, capsuleDepth = 0, admission = false, incomplete = false, valueLimit = Infinity, unattestedCopy = false, spanType?: unknown, responseContext?: object, outputResponseContext?: object, withholdContent = false, authoredHints?: PrivacyHints, genkit = false): Attributes => {
     if (capsuleDepth > 16) throw new Error("Privacy capsule budget");
     const secrets = requestSecrets ?? snapshot();
@@ -713,7 +700,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const lostContext = incomplete && !admitted;
       const ambiguousBase64 = !NON_CONTENT_KEYS.has(key) && (truncated || !runtimeMatch && !isProjectionMetadata(key.replace(/(?:\.\d+)+$/, "")));
       const mediaValue = (v: unknown) => mediaReplacement(v, key, hints, true, false, false, lostContext, ambiguousBase64);
-      const grouping = groupingKey(key, item);
+      const grouping = groupingKey(key);
       if (!admission && !grouping && isCredentialName(key)) return credentialAttributeSentinel;
       if (tc.hideEmbeddingVectors && /(?:^|\.)(?:embedding|embeddings|vector|vectors)(?:\.|$)/i.test(key) && !/(?:count|dimension|text)/i.test(key)) return REDACTED_VALUE;
       if (typeof item === "number" || typeof item === "boolean") {
@@ -1098,11 +1085,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       discoverAttributes(attrs, responseContext, true);
       return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
     },
-    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false, fromContext?: Attributes): ReadableSpan {
-      const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption, previousContextStamped = activeContextStamped;
+    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false): ReadableSpan {
+      const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
-      activeContextStamped = span && typeof span === "object" ? contextStampedGrouping.get(span) : undefined;
       const scanBudget = inspectionBudget();
       activeInspection = scanBudget; spanScanBudget = scanBudget;
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
@@ -1118,7 +1104,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           if (typeof method === "function") { requireInspection(scanBudget); rawContext = Reflect.apply(method, span, []); }
         }
         identity = identityOnly(rawContext);
-        if (fromContext) activeContextStamped = new Map(Object.entries(fromContext).filter(([key]) => GROUPING_KEYS.has(key)));
         const kind = data(span, "kind"); base.kind = [0, 1, 2, 3, 4].includes(kind) ? kind : 0;
         base.startTime = times(data(span, "startTime")); base.endTime = times(data(span, "endTime")); base.duration = times(data(span, "_duration") ?? data(span, "duration"));
         base.droppedAttributesCount = Math.max(hostCount(data(span, "_droppedAttributesCount")), hostCount(data(span, "droppedAttributesCount")));
@@ -1202,7 +1187,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         for (const event of events) attemptDiscovery(() => discoverSurface(data(event, "attributes")));
         for (const link of links) attemptDiscovery(() => discoverSurface(data(link, "attributes")));
         discoverSurface(extraResource);
-        if (fromContext) discoverSurface(fromContext);
         const discoverText = (value: unknown): void => {
           // Withheld names/messages are still discovered, debited once here.
           sources.push(withholdContent ? reserve(scanBudget, undefined, value) : value);
@@ -1242,10 +1226,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: cleanAttributes(data(event, "attributes")), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
           links: links.map(link => ({ context: unknownCopy ? identityOnly(data(link, "context")) : spanContext(data(link, "context"), secrets), attributes: cleanAttributes(data(link, "attributes")), droppedAttributesCount: Math.max(hostCount(data(link, "_droppedAttributesCount")), hostCount(data(link, "droppedAttributesCount"))) })),
         } as ReadableSpan;
-        // Added to the same map, which carries the evidence for a repeated export. What the library set itself wins.
-        if (fromContext) for (const [key, value] of Object.entries(cleanAttributes(fromContext))) {
-          if (!hasOwn(result.attributes, key)) result.attributes[key] = value;
-        }
         // Nothing partially built is returned after a late failure/observation.
         if (scanBudget.exhausted || spanBudget.unknown && !unknownCopy) throw new Error("Privacy incomplete output");
         const accounting = root(cell);
@@ -1263,7 +1243,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         }
         // The same secrets array as projection (no second registry read) and the span's remaining allowance.
         const emitted = emitSpan(result, secrets, spanBudget);
-        if (activeContextStamped) contextStampedGrouping.set(emitted, activeContextStamped);
         rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
         bindLineage(cell, emitted); return emitted;
       } catch {
@@ -1276,7 +1255,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           bindLineage(cell, identity); bindLineage(cell, result);
         } catch { /* Registry failure cannot expose a partial view. */ }
         return result;
-      } finally { spanBudget = previousBudget; spanScanBudget = previousScanBudget; activeInspection = previousInspection; identityExemption = previousExemption; activeContextStamped = previousContextStamped; }
+      } finally { spanBudget = previousBudget; spanScanBudget = previousScanBudget; activeInspection = previousInspection; identityExemption = previousExemption; }
     },
   };
 }
