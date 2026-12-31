@@ -820,7 +820,7 @@ production has no reset or reconfiguration API.
 ## Shared privacy catalog (S6)
 
 `Wire/privacy.json` and `Wire/privacy-fixtures.json` ship byte-identical to
-`spec/auto-instrumentation/` (catalog version 3); `sync.py` checks both. The runtime
+`spec/auto-instrumentation/` (catalog version 4); `sync.py` checks both. The runtime
 embeds the catalog, so startup-hook deployment does not depend on a source checkout
 or an external privacy file. `PrivacyCatalog.CredentialName` is the one normalized,
 path-aware credential predicate, shared by transport headers/query/body harvesting
@@ -830,7 +830,7 @@ token-timing exclusions (`time_to_first_token`, `tokens_per_second`, ...) apply 
 to their component, not independent credentials. Credential value shapes apply to
 every exported string after registered secrets.
 
-Catalog version 3 has no contextual logprob exemption: at generic sites a logprob
+The catalog has no contextual logprob exemption: at generic sites a logprob
 `token` is a credential name like any other. Wire spans export parsed messages, not
 provider response bodies, so the catalog's `logprob_tokens` provider-response paths
 are not used by this agent.

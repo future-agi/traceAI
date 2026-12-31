@@ -169,10 +169,11 @@ public static class TraceAI
             decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : Settings.TracesAddress(target),
                 options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
         }
-        catch (FiKeyRefusedException refused) when (options.Endpoint == null && options.Transport != Transport.Grpc && Settings.GetTracesUrl() != null)
+        catch (FiKeyRefusedException refused) when (options.Endpoint == null)
         {
-            // The address came from this variable, so the message says where to change it.
-            throw new FiKeyRefusedException(refused.Code, "FI_TRACES_URL: " + refused.Message);
+            // The address came from this variable (the default addresses are never refused), so the message says where to change it.
+            var variable = options.Transport == Transport.Grpc ? "FI_GRPC_URL" : Settings.GetTracesUrl() != null ? "FI_TRACES_URL" : "FI_BASE_URL";
+            throw new FiKeyRefusedException(refused.Code, variable + ": " + refused.Message);
         }
         if (decision == null) WarnNoGrpcAddress();
 

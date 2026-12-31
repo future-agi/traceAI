@@ -43,6 +43,7 @@ public class CollectorAddressTests : IDisposable
     [InlineData("http://v1/traces", null, "http://v1/traces")]
     // An address with a traces path in FI_BASE_URL is used as it is written.
     [InlineData(null, "http://localhost:8000/v1/traces", "http://localhost:8000/v1/traces")]
+    [InlineData(null, "  ", "https://api.futureagi.com")]
     public void TheTracesUrlNamesTheHttpCollector(string? traces, string? baseUrl, string expected)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
@@ -72,6 +73,8 @@ public class CollectorAddressTests : IDisposable
     [InlineData(null, "localhost:8000", null, null)]
     [InlineData(null, "http://", null, null)]
     [InlineData(null, "http://localhost:8000", "http://localhost:4317", "http://localhost:4317")]
+    [InlineData(null, null, " ", "https://grpc.futureagi.com")]
+    [InlineData(null, "http://localhost:8000", " ", null)]
     public void TheCloudGrpcAddressIsUsedOnlyWhenNoOtherHostIsNamed(string? traces, string? baseUrl, string? grpc, string? expected)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
@@ -118,12 +121,12 @@ public class CollectorAddressTests : IDisposable
     }
 
     [Theory]
-    [InlineData("collector:4318", null, null, true)]
-    [InlineData("not an address", "http://localhost:8000", null, true)]
-    [InlineData("ftp://collector", null, null, true)]
-    [InlineData(null, "collector:4318", null, false)]
-    [InlineData("http://localhost:8100", null, "collector:4318", false)]
-    public void ARefusedAddressFromTheTracesUrlIsNamedInTheMessage(string? traces, string? baseUrl, string? endpoint, bool named)
+    [InlineData("collector:4318", null, null, "FI_TRACES_URL: ")]
+    [InlineData("not an address", "http://localhost:8000", null, "FI_TRACES_URL: ")]
+    [InlineData("ftp://collector", null, null, "FI_TRACES_URL: ")]
+    [InlineData(null, "collector:4318", null, "FI_BASE_URL: ")]
+    [InlineData("http://localhost:8100", null, "collector:4318", "")]
+    public void ARefusedAddressIsNamedByItsVariable(string? traces, string? baseUrl, string? endpoint, string named)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
         Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
@@ -131,24 +134,33 @@ public class CollectorAddressTests : IDisposable
         var refused = Assert.Throws<FiKeyRefusedException>(() => Register(endpoint, Transport.Http));
 
         Assert.Equal("FI_TARGET_UNREADABLE", refused.Code);
-        Assert.Equal(named, refused.Message.StartsWith("FI_TRACES_URL: The endpoint is not an http or https URL", StringComparison.Ordinal));
-        Assert.Equal(named, refused.Message.Contains("FI_TRACES_URL"));
+        Assert.StartsWith(named + "The endpoint is not an http or https URL", refused.Message);
         Assert.DoesNotContain(traces ?? baseUrl!, refused.Message);
     }
 
+    [Fact]
+    public void ARefusedGrpcAddressIsNamedByItsVariable()
+    {
+        Environment.SetEnvironmentVariable("FI_GRPC_URL", "collector:4317");
+
+        var refused = Assert.Throws<FiKeyRefusedException>(() => Register(null));
+
+        Assert.StartsWith("FI_GRPC_URL: The endpoint is not an http or https URL", refused.Message);
+        Assert.DoesNotContain("collector:4317", refused.Message);
+    }
+
     [Theory]
-    [InlineData("collector:4318", null, true)]
-    [InlineData("not an address", "http://localhost:8000", true)]
-    [InlineData(null, "collector:4318", false)]
-    public void RegisterFromEnvironmentNamesTheTracesUrlWhenItsAddressIsRefused(string? traces, string? baseUrl, bool named)
+    [InlineData("collector:4318", null, "FI_TRACES_URL: ")]
+    [InlineData("not an address", "http://localhost:8000", "FI_TRACES_URL: ")]
+    [InlineData(null, "collector:4318", "FI_BASE_URL: ")]
+    public void RegisterFromEnvironmentNamesTheVariableOfARefusedAddress(string? traces, string? baseUrl, string named)
     {
         SetEnvironment(traces, baseUrl);
 
         var refused = Assert.Throws<FiKeyRefusedException>(() => TraceAI.RegisterFromEnvironment());
 
         Assert.Equal("FI_TARGET_UNREADABLE", refused.Code);
-        Assert.Equal(named, refused.Message.StartsWith("FI_TRACES_URL: The endpoint is not an http or https URL", StringComparison.Ordinal));
-        Assert.Equal(named, refused.Message.Contains("FI_TRACES_URL"));
+        Assert.StartsWith(named + "The endpoint is not an http or https URL", refused.Message);
         Assert.DoesNotContain(traces ?? baseUrl!, refused.Message);
     }
 

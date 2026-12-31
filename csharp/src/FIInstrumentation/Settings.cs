@@ -14,7 +14,11 @@ public static class Settings
     /// The base URL that spans are sent to over HTTP: FI_TRACES_URL, else FI_BASE_URL, else the Future AGI cloud.
     /// </summary>
     public static string GetCollectorEndpoint() =>
-        GetTracesUrl() ?? Environment.GetEnvironmentVariable("FI_BASE_URL") ?? DefaultBaseUrl;
+        GetTracesUrl() ?? Address("FI_BASE_URL") ?? DefaultBaseUrl;
+
+    /// <summary>The value of an address variable. One that is blank counts as not set.</summary>
+    private static string? Address(string name) =>
+        Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
 
     /// <summary>
     /// The base URL in FI_TRACES_URL, which names the trace collector when its address is not FI_BASE_URL, as on
@@ -61,7 +65,7 @@ public static class Settings
     }
 
     public static string GetGrpcEndpoint() =>
-        Environment.GetEnvironmentVariable("FI_GRPC_URL") ?? DefaultGrpcUrl;
+        Address("FI_GRPC_URL") ?? DefaultGrpcUrl;
 
     /// <summary>
     /// The gRPC address that spans are sent to: FI_GRPC_URL, else the Future AGI cloud when FI_BASE_URL and
@@ -69,7 +73,7 @@ public static class Settings
     /// its spans and keys must not go to another host. The same rule as in the Python and TypeScript packages.
     /// </summary>
     internal static string? FindGrpcEndpoint() =>
-        Environment.GetEnvironmentVariable("FI_GRPC_URL") ?? (OtherHost() == null ? DefaultGrpcUrl : null);
+        Address("FI_GRPC_URL") ?? (OtherHost() == null ? DefaultGrpcUrl : null);
 
     /// <summary>The host of the first address in the environment that is not the default one, in lower case.</summary>
     internal static string? OtherHost()

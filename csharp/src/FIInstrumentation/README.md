@@ -22,7 +22,8 @@ trace collector has a different address, as on self-hosted Docker installs, set
 `FI_TRACES_URL`, with or without the path: it is used in place of `FI_BASE_URL`. A
 `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`; a path in
 front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
-`https://`; `Register` stops with an error that names the variable when it cannot be read.
+`https://`; `Register` stops with an error that names the variable when it cannot be read. A variable
+that is blank counts as not set.
 
 A redirect of the collector with HTTP 307 or 308 is followed on the same host, on any port, but never
 from `https://` to `http://`. Any other redirect is not followed, so your keys never go to another
@@ -127,7 +128,8 @@ narrower flags preserve sibling metadata and other content types.
 `FI_HIDE_EMBEDDING_VECTORS` hides embedding vectors, including indexed values.
 
 Error messages and stack traces can contain the same sensitive content. By
-default, enabling any of these input/output hiding flags also omits error details:
+default, enabling any of these input/output hiding flags, except
+`FI_HIDE_INPUT_IMAGES` and `FI_HIDE_EMBEDDING_VECTORS`, also omits error details:
 status descriptions, `error.message`, `exception.message`, and
 `exception.stacktrace`. Error status and exception types remain available.
 Set `FI_HIDE_ERROR_DETAILS=true` or call `.HideErrorDetails()` to hide error details
