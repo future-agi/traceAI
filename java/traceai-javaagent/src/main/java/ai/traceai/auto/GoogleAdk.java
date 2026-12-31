@@ -310,6 +310,9 @@ public final class GoogleAdk {
         void llm(Map<String, Object> request, Map<String, Object> response, String session, Throwable error) {
             // The model has answered: its HTTP call is done, so nothing after this is that call's.
             answered = true; IN_FLIGHT_LLM.remove(flight);
+            // Values of credential fields are remembered, as the wire capture does with a request body. Once: for a streamed answer ADK
+            // reports the same request with every part.
+            if (this.request == null) KnownSecrets.PROCESS.observeWhole(request);
             this.request = request; this.response = response;
             if (session != null) sessionId = session;
             if (error != null) { failed = true; thrown = error; }
@@ -416,8 +419,10 @@ public final class GoogleAdk {
                 attrs = AdkAttributes.withoutFailedOutput(attrs);
             }
             // The arguments and the result of a tool call go through the credential pair rule before the span holds them, as in ToolSpans.
+            // The two attributes of each hold one text, which is read once.
+            Map<String, String> cleaned = new HashMap<>();
             if ("TOOL".equals(kind)) for (String key : TOOL_CONTENT)
-                if (attrs.get(key) instanceof String text) attrs.put(key, CredentialPairs.cleanCaptured(key, text, config));
+                if (attrs.get(key) instanceof String text) attrs.put(key, cleaned.computeIfAbsent(text, t -> CredentialPairs.cleanCaptured(key, t, config)));
             try {
                 int samplingSlots = shadow instanceof io.opentelemetry.sdk.trace.ReadableSpan readable
                     && readable.getAttribute(io.opentelemetry.api.common.AttributeKey.doubleKey("fi.sampling.ratio")) != null ? 1 : 0;

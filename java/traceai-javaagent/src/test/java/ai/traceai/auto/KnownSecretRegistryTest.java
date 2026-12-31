@@ -102,6 +102,18 @@ class KnownSecretRegistryTest {
             assertThrows(IllegalStateException.class, () -> registry.snapshot().scrub("public"));
         }
     }
+    @Test void aWholeRequestIsReadWithoutLimitsAndNeverClosesTheRegistry() {
+        Object nested = Map.of("password", "SYNTHETIC_TOO_DEEP_CREDENTIAL");
+        for (int i = 0; i < 100; i++) nested = Map.of("n", nested);
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("deep", nested); request.put("rows", Collections.nCopies(20_000, 0));
+        request.put("token", "x".repeat(5 * 1024 * 1024)); request.put("password", "SYNTHETIC_TRAILING_CREDENTIAL");
+        var registry = new KnownSecrets(); registry.observeWhole(request);
+        assertFalse(registry.snapshot().unavailable());
+        assertEquals("a <redacted> b", registry.snapshot().scrub("a SYNTHETIC_TRAILING_CREDENTIAL b"));
+        registry.observeWhole(new HashMap<String, Object>() { @Override public Set<Entry<String, Object>> entrySet() { throw new IllegalStateException(); } });
+        assertFalse(registry.snapshot().unavailable());
+    }
     private void assertAllSurfacesScrubbed(String secret, Runnable register) throws Exception {
         var attrs = Attributes.builder().put("value", secret).put("name-" + secret, secret).put(AttributeKey.stringArrayKey("array"), List.of(secret, "public")).build();
         var memory = InMemorySpanExporter.create();

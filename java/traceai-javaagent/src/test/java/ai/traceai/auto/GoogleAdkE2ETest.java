@@ -290,6 +290,21 @@ class GoogleAdkE2ETest {
         }
     }
 
+    /** The value of a credential field in a model request is remembered: here a tool returned it, and the last answer repeats it. The
+     *  large result before it costs no span its content. */
+    @Test void aCredentialThatAToolReturnedIsInNoSpanWhenTheAnswerRepeatsIt() throws Exception {
+        spans.clear(); exported.clear(); appClass = "ai.traceai.googleadk.AdkToolsApp";
+        String log = run("plain", PROMPT, Map.of(), "none", "repeats"), answer = "Here is your new API key: <redacted>. Keep it safe.";
+        assertEquals(Collections.nCopies(4, "UNCHANGED=true"), log.lines().filter(l -> l.startsWith("UNCHANGED=")).toList(), log);
+        assertTrue(log.contains("ANSWER=" + answer.replace("<redacted>", "SeedKey55Qx9")), "the application gets the whole answer");
+        assertFalse(exported.toString().contains("SeedKey55Qx9"), "the key is in no span");
+        List<Map<String, Object>> llm = named("call_llm");
+        assertEquals(3, llm.size(), llm.toString());
+        for (Map<String, Object> span : llm) assertEquals(PROMPT, attributes(span).get("input.value"));
+        assertEquals(1, llm.stream().filter(span -> answer.equals(attributes(span).get("output.value"))).count());
+        assertEquals(answer, attributes(only("invoke_agent tools_agent")).get("output.value"));
+    }
+
     @Test void theErrorTextOfAToolThatThrowsGoesThroughTheCredentialPairRule() throws Exception {
         for (boolean hide : new boolean[] {false, true}) {
             Map<String, Object> tool = toolSpans(PROMPT, hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of(), "throws", 2).get("throwing");

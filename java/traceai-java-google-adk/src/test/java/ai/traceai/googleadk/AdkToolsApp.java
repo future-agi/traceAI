@@ -28,10 +28,12 @@ import java.util.Optional;
  * Child process for the javaagent module's GoogleAdkE2ETest: a real ADK for Java agent whose model asks for one tool after the other
  * and makes no HTTP call. No tracing code.
  *
- * <p>Arguments: as {@link AdkApp}; the scenario is "tools" (every tool of {@link #TOOLS}) or "throws" (a tool that throws). It prints
- * whether each tool got the arguments of the model and the events carry the tool's own result ({@code UNCHANGED=}).
+ * <p>Arguments: as {@link AdkApp}; the scenario is "tools" (every tool of {@link #TOOLS}), "throws" (a tool that throws) or "repeats"
+ * (the last answer repeats the key that a tool returned, after a tool with a large and deeply nested result). It prints whether each
+ * tool got the arguments of the model and the events carry the tool's own result ({@code UNCHANGED=}), and the last answer.
  */
 public class AdkToolsApp {
+    static final String KEY_ANSWER = "Here is your new API key: SeedKey55Qx9. Keep it safe.";
     /** The tools in the order the model asks for them. */
     static final List<String> TOOLS = List.of("printed", "account", "failed", "sentence");
     static final String NOTE = "log in with password=SeedArg55Qx";
@@ -42,7 +44,11 @@ public class AdkToolsApp {
         "account", Map.of("user", "ann", "password", "SeedField55Qx", "port", 5432),
         // The shape ADK's own function tool answers with when its function throws.
         "failed", Map.of("status", "error", "message", noDriver().getMessage()),
-        "sentence", SENTENCE);
+        "sentence", SENTENCE,
+        "large", Map.of("rows", java.util.stream.IntStream.range(0, 9000).boxed().toList(), "tree", nested(60)),
+        "profile", Map.of("api_key", "SeedKey55Qx9", "owner", "ann"));
+
+    private static Object nested(int depth) { return depth == 0 ? "leaf" : Map.of("n", nested(depth - 1)); }
 
     private static SQLException noDriver() {
         try {
@@ -68,12 +74,13 @@ public class AdkToolsApp {
 
     static final class ScriptedModel extends BaseLlm {
         private final List<String> tools;
-        ScriptedModel(List<String> tools) { super("scripted-model"); this.tools = tools; }
+        private final String answer;
+        ScriptedModel(List<String> tools, String answer) { super("scripted-model"); this.tools = tools; this.answer = answer; }
 
         @Override
         public Flowable<LlmResponse> generateContent(LlmRequest request, boolean stream) {
             long answered = request.contents().stream().flatMap(c -> c.parts().orElse(List.of()).stream()).filter(p -> p.functionResponse().isPresent()).count();
-            Part part = answered >= tools.size() ? Part.fromText("done")
+            Part part = answered >= tools.size() ? Part.fromText(answer)
                 : Part.builder().functionCall(FunctionCall.builder().name(tools.get((int) answered)).args(ARGUMENTS).id("call-" + answered).build()).build();
             return Flowable.just(LlmResponse.builder().content(Content.builder().role("model").parts(part).build()).build());
         }
@@ -83,8 +90,9 @@ public class AdkToolsApp {
     }
 
     public static void main(String[] args) {
-        List<String> names = args[4].equals("throws") ? List.of("throwing") : TOOLS;
-        LlmAgent agent = LlmAgent.builder().name("tools_agent").description("uses tools").model(new ScriptedModel(names)).instruction("Be brief")
+        boolean repeats = args[4].equals("repeats");
+        List<String> names = args[4].equals("throws") ? List.of("throwing") : repeats ? List.of("large", "profile") : TOOLS;
+        LlmAgent agent = LlmAgent.builder().name("tools_agent").description("uses tools").model(new ScriptedModel(names, repeats ? KEY_ANSWER : "done")).instruction("Be brief")
             .tools(names.stream().map(ScriptedTool::new).toArray()).build();
         InMemoryRunner runner = new InMemoryRunner(agent);
         var session = runner.sessionService().createSession(runner.appName(), "user-1").blockingGet();
@@ -98,6 +106,7 @@ public class AdkToolsApp {
         }
         for (Event event : events) event.functionResponses().forEach(response ->
             System.out.println("UNCHANGED=" + RESULTS.get(response.name().orElseThrow()).equals(response.response().orElseThrow())));
+        if (!events.isEmpty()) System.out.println("ANSWER=" + events.get(events.size() - 1).stringifyContent());
         AdkApp.printAndFinish(InMemorySpanExporter.create());
     }
 }
