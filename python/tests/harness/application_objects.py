@@ -15,6 +15,7 @@ Each case is the object, its ``str()``, and its ``repr()``, which Python uses in
 
 import dataclasses
 import sys
+import weakref
 from collections.abc import Mapping
 from enum import Enum
 from typing import Any
@@ -112,6 +113,21 @@ class NoText:
         raise RuntimeError("synthetic")
 
 
+class Lazy:
+    """An object that loads what it stands for when it is asked for anything, also for its class. It cannot load."""
+
+    def _load(self, *args):
+        raise RuntimeError("synthetic")
+
+    __class__ = property(_load)
+    __str__ = __repr__ = __getattr__ = _load
+
+
+def dead_reference():
+    """A reference to an object that is gone: only its text can be read, and the text has an address."""
+    return weakref.proxy(Plain())
+
+
 class Preset(BaseModel):
     """A model that leaves fields with their default value out of its text, as LangChain's tools do."""
 
@@ -194,6 +210,7 @@ OBJECTS = [
         for module in ("pydantic_models", "anthropic_app.models", "cohere_client", "dspy_programs", "langchain_tools")
     ),
     pytest.param(NoText(), "<NoText>", "<NoText>", id="without-text"),
+    pytest.param(Lazy(), "<Lazy>", "<Lazy>", id="lazy-object"),
     pytest.param(Preset(), "", "Preset()", id="model-with-defaults"),
     pytest.param(Row(), "Row(id=1)", "Row(id=1)", id="lazy-field"),
 ]

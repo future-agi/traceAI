@@ -23,7 +23,7 @@ from traceai_dspy import DSPyInstrumentor
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 from harness.application_objects import (  # noqa: E402
-    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Color, Holder, Query, Row as DatabaseRow, Store, assert_not_opened,
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Color, Holder, Query, Row as DatabaseRow, Store, assert_not_opened, dead_reference,
 )
 
 OMITTED = "[object omitted]"
@@ -91,6 +91,29 @@ def test_a_lazy_field_of_a_dataclass_is_not_read(record):
 
     User.orders = Query()
     assert record([User(1), Holder(item=User(2))]) == [{"id": 1}, {"item": {"id": 2}}]
+
+
+class Changing(dict):
+    """A dict that another thread changes while it is read."""
+
+    def items(self):
+        raise RuntimeError("dictionary changed size during iteration")
+
+
+def test_a_value_that_cannot_be_read_costs_no_other_value(record):
+    value = {"first": 1, "gone": dead_reference(), "changing": Changing(a=1), "last": 2}
+    assert record(value) == {"first": 1, "gone": OMITTED, "changing": OMITTED, "last": 2}
+
+
+def test_a_model_of_the_old_pydantic(record):
+    old = pytest.importorskip("pydantic.v1")
+
+    class OldCity(old.BaseModel):
+        name: str = "Rome"
+        size: str = old.Field(NOT_IN_TEXT, repr=False)
+        owner: str = old.Field(NOT_IN_TEXT, exclude=True)
+
+    assert record(OldCity()) == {"name": "Rome"}
 
 
 def test_a_dataclass_with_slots(record):

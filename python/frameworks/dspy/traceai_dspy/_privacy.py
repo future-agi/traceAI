@@ -95,14 +95,24 @@ _OMITTED = "[object omitted]"
 _VALUE_TYPES = (date, time, timedelta, Decimal, Enum, Number, PurePath, UUID)
 
 
+def _is_a(value: Any, *kinds: type) -> bool:
+    """``isinstance()`` that does not ask the object for its ``__class__``: a lazy object loads itself for that."""
+    return issubclass(type(value), kinds)
+
+
+def _is_old_model(record: Any) -> bool:
+    """A model of ``pydantic.v1``."""
+    return any(kind.__name__ == "BaseModel" and kind.__module__ == "pydantic.v1.main" for kind in type(record).__mro__)
+
+
 def _module(kind: type) -> str:
     return (getattr(kind, "__module__", None) or "").partition(".")[0]
 
 
 def _is_open_mapping(value: Any) -> bool:
     """A dict, or a mapping of Python or DSPy; a mapping class of the application is an object."""
-    return isinstance(value, dict) or (
-        isinstance(value, Mapping) and _module(type(value)) in {"builtins", "collections", "types", "dspy"}
+    return _is_a(value, dict) or (
+        _is_a(value, Mapping) and _module(type(value)) in {"builtins", "collections", "types", "dspy"}
     )
 
 
@@ -120,12 +130,13 @@ def _text_owner(record: Any) -> Any:
 
 def _record_fields(record: Any) -> Any:
     """The fields of a dataclass or a pydantic model without those that it leaves out itself, else ``None``."""
-    if isinstance(record, type):
-        return None
-    if isinstance(record, BaseModel):
-        described = type(record).model_fields
-    elif is_dataclass(record):
-        described = {field.name: field for field in fields(record)}
+    kind = type(record)
+    if _is_a(record, BaseModel):
+        described = kind.model_fields
+    elif _is_old_model(record):
+        described = {name: field.field_info for name, field in kind.__fields__.items()}
+    elif is_dataclass(kind):
+        described = {field.name: field for field in fields(kind)}
     else:
         return None
     shown = {}
@@ -134,7 +145,7 @@ def _record_fields(record: Any) -> Any:
             value = _held(record, name)
             if value is not _NOT_HELD:
                 shown[name] = value
-    if isinstance(record, BaseModel):
+    if _is_a(record, BaseModel):
         for name, field in type(record).model_computed_fields.items():
             if field.repr is not False:
                 with suppress(Exception):
@@ -174,9 +185,9 @@ def _is_written_by_its_class(container: Any) -> bool:
 
 def _plain_text(record: Any) -> Any:
     """The text of a value that is plain data, else ``None``."""
-    if isinstance(record, (bytes, bytearray, memoryview)):
+    if _is_a(record, bytes, bytearray, memoryview):
         return f"<bytes len={len(record)}>"
-    if isinstance(record, _VALUE_TYPES):
+    if _is_a(record, *_VALUE_TYPES):
         return str(record)
     if _module(type(record)) == "numpy" and not getattr(getattr(record, "dtype", None), "hasobject", True):
         return str(record)
@@ -188,15 +199,19 @@ def _plain_text(record: Any) -> Any:
 
 def sanitize(value: Any) -> Any:
     """Copy payloads; credential configuration never depends on FI_HIDE_* flags."""
-    if isinstance(value, (dict, list, tuple)) and _is_written_by_its_class(value):
+    if _is_a(value, dict, list, tuple) and _is_written_by_its_class(value):
         return _OMITTED
     if _is_open_mapping(value):
+        try:
+            entries = list(value.items())
+        except Exception:  # noqa: BLE001 - for example a dict that another thread changes
+            return _OMITTED
         return {
             key: REDACTED if isinstance(key, str) and _is_credential_key(key)
             else sanitize(item)
-            for key, item in value.items()
+            for key, item in entries
         }
-    if isinstance(value, (list, tuple)):
+    if _is_a(value, list, tuple):
         return [sanitize(item) for item in value]
     return value
 
@@ -227,19 +242,19 @@ def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
                 return text
             if _is_open_mapping(record):
                 return json.loads(json.dumps(sanitize(record), cls=CaptureEncoder))
-            if isinstance(record, (set, frozenset)):
+            if _is_a(record, set, frozenset):
                 return json.loads(json.dumps(sanitize(list(record)), cls=CaptureEncoder))
             shown = _record_fields(record)
             if shown is not None:
                 owner = _text_owner(record)
-                if owner == "dspy" and isinstance(record, BaseModel):
+                if owner == "dspy" and _is_a(record, BaseModel):
                     return repr(record)  # an image or a file without its data
                 if owner not in (None, "dspy"):
                     return _OMITTED
                 return json.loads(json.dumps(sanitize(shown), cls=CaptureEncoder))
             from dspy.primitives.example import Example
 
-            if isinstance(record, Example) or hasattr(type(record), "_asdict"):
+            if _is_a(record, Example) or hasattr(type(record), "_asdict"):
                 return sanitize(super().default(record))
             return _OMITTED
 
