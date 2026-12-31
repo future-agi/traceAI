@@ -936,7 +936,7 @@ final class PrivacyCatalog {
      *  spaces and separators included), otherwise ASCII whitespace. No other whitespace rule depends on the pair rule. */
     private static boolean uriSpace(char c) { return CredentialPairs.active() ? CredentialPairs.pySpace(c) : c == ' ' || c >= '\t' && c <= '\r'; }
     /** A URI token ends at {@link #uriSpace whitespace}, or at a quote, an angle bracket or a backslash. */
-    private static boolean uriChar(char c) { return !uriSpace(c) &&c != '"' && c != '<' && c != '>' && c != '\\'; }
+    private static boolean uriChar(char c) { return !uriSpace(c) && c != '"' && c != '<' && c != '>' && c != '\\'; }
     static int markerEnd(String text, int start) {
         if (text.startsWith("<redacted>", start)) return start + 10;
         if (text.startsWith("<omitted: ", start)) {
@@ -980,7 +980,7 @@ final class PrivacyCatalog {
     /** The end of the match of {@code data:[^\s"'<>\\]*(?:[\r\n]+[A-Za-z0-9+/_=\-]+)*} at {@code start} (\s is {@link #uriSpace}). */
     private static int dataMatchEnd(String text, int start) {
         int i = start + 5, length = text.length();
-        while (i < length && !uriSpace(text.charAt(i)) &&"\"'<>\\".indexOf(text.charAt(i)) < 0) i++;
+        while (i < length && !uriSpace(text.charAt(i)) && "\"'<>\\".indexOf(text.charAt(i)) < 0) i++;
         while (i < length) {
             int j = i;
             while (j < length && (text.charAt(j) == '\r' || text.charAt(j) == '\n')) j++;
