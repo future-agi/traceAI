@@ -552,6 +552,11 @@ module TraceAI
           Auto.register_secret(value.sub(/\A\S+\s+/, '')) if leaf(key).end_with?('authorization')
         end
       end
+      # Text that only starts with a square bracket: "[1] Paris" or "[ ] open", where a list without strings is closed and
+      # text follows, and "[x] done" or "[Paris](https://example.com)", where a character that no list has comes first. It
+      # is read as the same text is behind a word. Cut or broken JSON, a list of numbers that is cut, and the printed form
+      # of an object, a pair or a symbol are not such text.
+      BRACKETED_PROSE = /\A\s*\[(?:[\s\d.,eE+-]*+\]\s*+\S|(?:[\s\[\],]|-?\d[\d.eE+-]*|true|false|null)*+[^"'\\({:])/
       # `policy` is set only by scrub_provider_response, for the parsed provider
       # response it was given. Nested JSON strings never inherit it.
       # `hinted` says that `hints` already hold the media context of this value's own siblings, read from the attributes as
@@ -621,7 +626,7 @@ module TraceAI
             return replacement
           end
           structured = false
-          if value.lstrip.start_with?('{', '[')
+          if value.lstrip.start_with?('{', '[') && !BRACKETED_PROSE.match?(value)
             # Preserve S1's fail-closed policy for partial/malformed JSON strings.
             parsed, duplicates = Codec.parse_members(value)
             context = media_context(path, media, audio, hints)
