@@ -18,7 +18,7 @@ from agents.tracing.span_data import (
     SpanData,
 )
 from fi_instrumentation import safe_json_dumps
-from fi_instrumentation.instrumentation.config import REDACTED_VALUE
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     FiLLMProviderValues,
     FiLLMSystemValues,
@@ -358,7 +358,14 @@ class FiTracingProcessor(TracingProcessor):
 
     def _custom_data(self, value_key: str, mime_type_key: str, data: CustomSpanData) -> dict[str, AttributeValue]:
         """The data of a custom span. It can hold input and output, so each of the settings that hide one covers it."""
-        hidden = any(getattr(self._trace_config, setting, False) is True for setting in _CONTENT_SETTINGS)
+        # The provider has the settings given to register(), else those of the environment. The environment does not
+        # count here: a configuration given to the instrumentor in code decides instead of it.
+        given, environment = getattr(self._tracer_provider, "trace_config", None), TraceConfig()
+        hidden = any(
+            getattr(self._trace_config, setting, False) is True
+            or (getattr(given, setting, False) is True and getattr(environment, setting, False) is not True)
+            for setting in _CONTENT_SETTINGS
+        )
         return {value_key: REDACTED_VALUE if hidden else safe_json_dumps(data.data), mime_type_key: JSON}
 
     def _propagate_model_io(
