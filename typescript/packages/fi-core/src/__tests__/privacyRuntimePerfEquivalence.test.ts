@@ -886,7 +886,12 @@ function withMinChars(input: string): string {
   const out = swapOnce(swapOnce(input, pinnedType, type), pinnedCheck, check);
   return swapOnce(out, "\nfunction magic(value: string", definition + "function magic(value: string");
 }
-const baseRuntimeSource = restoreV4(beforeEscapedSpellings(withoutMinChars(source)));
+// The pinned sources read each piece of a streamed text on its own; the runtime reads the pieces of one text as a whole.
+function beforeStreamPieces(input: string): string {
+  const out = replaceSection(input, "  // Every text of a stream comes in pieces,", "  for (const root of responseRoots(value, budget)) {\n    const choices = own(root, \"choices\");", "");
+  return replaceSection(swapOnce(out, "      collect(choice);\n", ""), "  for (const { text, at } of pieces.values())", "  return walkValue(", "");
+}
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(withoutMinChars(beforeStreamPieces(source))));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");
