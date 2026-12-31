@@ -17,7 +17,7 @@ import { types } from "node:util";
 import { hideSemanticContent, isGenkitMappedAlias, carryGenkitAliases } from "./genkit-content-policy";
 import { withTextRule } from "./privacy-text-rule";
 import type { PrivacyBudget, PrivacyHints } from "./privacy-runtime";
-import { emitBudget, emitString, emitValue, longEnoughSecret, completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
+import { emitBudget, emitString, emitValue, fixedSecrets, longEnoughSecret,completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
 
 // Compatibility name for integration tests/packages migrating this round; the agent never reads or propagates it.
 export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credentials");
@@ -625,7 +625,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   const snapshot = () => {
     const current = getRegisteredSecrets();
     if (current !== lastRegistry) {
-      lastSnapshot = fixed.length ? [...new Set([...current, ...fixed])].sort((a, b) => b.length - a.length) : current;
+      lastSnapshot = fixedSecrets(fixed.length ? Object.freeze([...new Set([...current, ...fixed])].sort((a, b) => b.length - a.length)) : current);
       lastRegistry = current;
     }
     return lastSnapshot;
@@ -1232,7 +1232,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (spanBudget.unknown) root(cell).uncertain = true;
         if (root(cell).uncertain) throw new Error("Privacy lineage inspection incomplete");
         const unknownCopy = root(cell).hostLoss;
-        const currentSecrets = snapshot(), secrets = imageReferences.length ? [...currentSecrets, ...imageReferences] : currentSecrets;
+        const currentSecrets = snapshot(), secrets = imageReferences.length ? fixedSecrets(Object.freeze([...currentSecrets, ...imageReferences])) : currentSecrets;
         const ctx = unknownCopy ? identity : spanContext(rawContext, secrets);
         bindLineage(cell, ctx);
         const unattestedCopy = nativeLimit === undefined && !Number.isFinite(priorLimit) && valueLimit < Infinity;

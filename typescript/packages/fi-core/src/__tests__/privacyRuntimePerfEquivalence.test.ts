@@ -755,7 +755,54 @@ function restoreV4(input: string): string {
   for (const [, current, base] of CROSS_OWNER_RESTORE) out = swapOnce(out, current, base);
   return out;
 }
-const v4Section = source.slice(source.indexOf(V4_START), source.indexOf(V4_END) + V4_END.length);
+/** The one search for many registered values (fixedSecrets, indexSecrets) is new with no change of a result: the runtime without it, which
+ * the pins and the oracles read. The candidate runs with it. manyRegisteredValues.test.ts compares the two. */
+function beforeSecretIndex(input: string): string {
+  const native = "  // A value that ends in no part it begins with never overlaps itself: the native search finds each occurrence past the one before.\n";
+  let out = replaceSection(input, "/** The order of each list `fixedSecrets` admitted.", "function prepareSecrets(", "");
+  out = swapOnce(out, "  const fixed = fixedOrders.get(secrets);\n  if (fixed) return fixed;\n", "");
+  if (out.split("occurring(value, prepareSecrets(secrets))").length !== 6) throw new Error("Privacy oracle source boundary drift: occurring");
+  out = out.split("occurring(value, prepareSecrets(secrets))").join("prepareSecrets(secrets)");
+  out = replaceSection(out, "  const list = prepareSecrets(secrets), present =", "    charge(budget, depth);\n    let remaining", "  for (const secret of prepareSecrets(secrets)) {\n");
+  out = swapOnce(out, "  if (present !== list) absent(list.length);\n", "");
+  out = replaceSection(out, native + "  if (!border[", "  for (let i = 0, k = 0; i < value.length; i++) {", "");
+  out = replaceSection(out, native + "  if (!back[", "  for (let i = 0, m = 0; i < text.length; i++) {", "");
+  out = replaceSection(out, "/** `count` charges one after another;", "/** A scan of a text (its known secrets", "");
+  out = replaceSection(out, "  const held: number[] = [], spans: [number, number, boolean, number][]", "  if (run && raw) runs.push(run);\n  return runs;", `  const held: number[] = [], spans: [number, number, boolean][] = [];
+  for (let at = text.indexOf(replacement); at >= 0; at = text.indexOf(replacement, at + replacement.length)) held.push(at);
+  for (const secret of list) {
+    let h = 0;
+    eachStart(text, secret, start => {
+      const end = start + secret.length;
+      while (h < held.length && held[h] + replacement.length <= start) h++;
+      if (h === held.length || held[h] >= end) spans.push([start, end, true]);
+    });
+    if (view) eachStart(view.view, secret, start => { const span = escapedSpan(view, start, start + secret.length); if (span) spans.push([span[0], span[1], false]); });
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const runs: UnionRun[] = [];
+  let run: UnionRun | undefined, raw = false;
+  for (const [start, end, isRaw] of spans) {
+    if (run && start < run.end) { run.end = Math.max(run.end, end); run.count++; run.escaped ||= !isRaw; raw ||= isRaw; continue; }
+    if (run && raw) runs.push(run);
+    run = { start, end, count: 1, escaped: !isRaw }; raw = isRaw;
+  }
+`);
+  const swaps: [string, string][] = [
+    ["occurring(value, prepareSecrets(secrets), true)", "prepareSecrets(secrets)"],
+    ["        for (const secret of occurring(view.view, list)) {", "        for (const secret of list) {"],
+    ["for (const secret of occurring(view.view, list)) eachStart(", "for (const secret of list) eachStart("],
+    ["rawPassRuns(text, occurring(text, list))", "rawPassRuns(text, list)"],
+    ["fixedOrders.get(secrets) ?? unionSecrets(secrets)", "unionSecrets(secrets)"],
+    ["occurring(value, list, true).some(", "list.some("],
+    ["    // A long list keeps no tables: the few values a text holds are prepared for that text.\n    if (!tables && !secretIndexes.has(snapshot)) ", "    if (!tables) "],
+    ["of occurring(view, snapshot)) for", "of snapshot) for"],
+  ];
+  for (const [current, before] of swaps) out = swapOnce(out, current, before);
+  return out;
+}
+const unindexedSource = beforeSecretIndex(source);
+const v4Section = unindexedSource.slice(unindexedSource.indexOf(V4_START), unindexedSource.indexOf(V4_END) + V4_END.length);
 const ESCAPED_VIEW_START = "/** Source offsets in UTF-16 (as used by", ESCAPED_VIEW_END = "/** Two already ordered streams;";
 if (source.split(ESCAPED_VIEW_START).length !== 2 || source.indexOf(ESCAPED_VIEW_END) < source.indexOf(ESCAPED_VIEW_START)) {
   throw new Error("Privacy oracle source boundary drift: escapedView");
@@ -805,7 +852,7 @@ function extendOracleV4(input: string): string {
 }
 // Reconstruct the older BASE, not the candidate. Keep all source/catalog digest checks intact.
 function beforeEscapedSpellings(input: string): string {
-  let out = replaceSection(input, "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
+  let out = replaceSection(beforeSecretIndex(input), "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
   const kmp = V4_ORACLE_TEXT.slice(V4_ORACLE_TEXT.indexOf('    if (typeof secret !== "string"'), V4_ORACLE_TEXT.indexOf("      while (j < count"));
   out = replaceSection(out, "    let run: OccurrenceRun | undefined, j = 0;", "      // The first edit that ends after the occurrence starts.", kmp);
   out = replaceSection(out, "/** Source offsets in UTF-16 (as used by", "function unspell(", "");
