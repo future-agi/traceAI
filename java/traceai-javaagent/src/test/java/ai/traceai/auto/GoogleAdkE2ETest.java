@@ -26,6 +26,8 @@ class GoogleAdkE2ETest {
     final java.util.concurrent.atomic.AtomicInteger geminiCalls = new java.util.concurrent.atomic.AtomicInteger();
     final List<String> geminiBodies = new CopyOnWriteArrayList<>();
     final List<String> geminiRequests = new CopyOnWriteArrayList<>();
+    /** The Gemini stub answers every request with HTTP 400. */
+    volatile boolean refuse;
     /** A directory added to the child's class path, or null. */
     Path extraClasspath;
     HttpServer server;
@@ -48,8 +50,14 @@ class GoogleAdkE2ETest {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             geminiCalls.incrementAndGet(); geminiBodies.add(request);
             geminiRequests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " key=" + exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            if (refuse) {
+                byte[] body = "{\"error\":{\"code\":400,\"message\":\"SEED-REFUSED-TEXT\",\"status\":\"INVALID_ARGUMENT\"}}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json"); exchange.sendResponseHeaders(400, body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
             String part = request.contains("functionResponse")
-                ? "{\"text\":\"" + ANSWER + "\"}"
+                ?"{\"text\":\"" + ANSWER + "\"}"
                 : "{\"functionCall\":{\"name\":\"weather\",\"args\":{\"city\":\"Kyoto\"},\"id\":\"call-1\"}}";
             byte[] body = ("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[" + part + "]},\"finishReason\":\"STOP\"}],"
                 + "\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":7,\"totalTokenCount\":18}}").getBytes(StandardCharsets.UTF_8);
@@ -487,6 +495,31 @@ class GoogleAdkE2ETest {
         assertTrue(geminiRequests.get(0).contains("key=test-secret-key"), "control: the client sent the key: " + geminiRequests);
         assertFalse(spans.toString().contains("test-secret-key"), spans.toString());
         for (String bytes : exported) assertFalse(bytes.contains("test-secret-key"), bytes);
+    }
+
+    /** ADK reports no content for a call that the provider refuses: its span has the request and the status code all the same. */
+    @Test void aModelCallThatTheProviderRefusesHasItsRequestAndTheStatusCode() throws Exception {
+        refuse = true; appClass = "ai.traceai.googleadk.AdkGeminiApp";
+        for (String hidden : List.of("", "FI_HIDE_INPUTS", "FI_HIDE_ERROR_DETAILS")) {
+            spans.clear(); geminiCalls.set(0);
+            String log = run("plain", PROMPT, hidden.isEmpty() ? Map.of() : Map.of(hidden, "true"), "none", "refused");
+            assertTrue(log.contains("REFUSED=") && log.contains("SEED-REFUSED-TEXT"), "the application's own exception: " + log);
+            assertEquals(1, geminiCalls.get(), geminiRequests.toString());
+            assertEquals(List.of(), byLayer("wire"), spans.toString());
+            Map<String, Object> llm = only("call_llm"), attrs = attributes(llm);
+            assertEquals("400", String.valueOf(attrs.get("http.response.status_code")), llm.toString());
+            assertEquals(2, ((Number) ((Map<?, ?>) llm.get("status")).get("code")).intValue());
+            assertEquals(hidden.isEmpty(), String.valueOf(((Map<?, ?>) llm.get("status")).get("message")).contains("SEED-REFUSED-TEXT"), llm.toString());
+            assertEquals("gemini-2.0-flash", attrs.get("gen_ai.request.model"));
+            assertFalse(attrs.containsKey("output.value"), llm.toString());
+            boolean inputs = !hidden.equals("FI_HIDE_INPUTS");
+            String prompt = inputs ? PROMPT : null;
+            assertEquals(prompt, attrs.get("input.value"));
+            assertEquals(prompt, attrs.get("gen_ai.input.messages.1.message.content"));
+            assertEquals(inputs, String.valueOf(attrs.get("gen_ai.input.messages.0.message.content")).contains("Be brief"), llm.toString());
+            assertEquals(prompt, attributes(only("invocation")).get("input.value"));
+            assertEquals(inputs, spans.toString().contains(PROMPT));
+        }
     }
 
     /** Positive control: without the google-adk integration the wire capture records both generateContent requests. */

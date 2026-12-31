@@ -77,6 +77,10 @@ public final class GoogleAdk {
                 .type(named("com.google.adk.telemetry.Tracing"))
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(TraceAdvice.class)
                     .on(namedOneOf("traceAgentInvocation", "traceToolExecution", "traceCallLlm").and(isStatic()).and(isPublic()))))
+                // The request of a model call that fails: ADK reports no content for it.
+                .type(named("com.google.adk.flows.llmflows.BaseLlmFlow"))
+                .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(ModelErrorAdvice.class)
+                    .on(named("handleOnModelErrorCallback").and(takesArguments(4)))))
                 .installOn(instrumentation);
         } catch (Throwable ignored) { TraceAIAuto.integrationFailed(INTEGRATION); }
     }
@@ -96,6 +100,13 @@ public final class GoogleAdk {
         @Advice.OnMethodEnter(suppress = Throwable.class)
         public static void enter(@Advice.Origin("#m") String method, @Advice.AllArguments Object[] arguments) throws Exception {
             ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("trace", String.class, Object[].class).invoke(null, method, arguments);
+        }
+    }
+
+    public static class ModelErrorAdvice {
+        @Advice.OnMethodEnter(suppress = Throwable.class)
+        public static void enter(@Advice.AllArguments Object[] arguments) throws Exception {
+            ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.GoogleAdk").getMethod("modelFailed", Object[].class).invoke(null, (Object) arguments);
         }
     }
 
@@ -292,7 +303,7 @@ public final class GoogleAdk {
                 switch (methodName) {
                     case "setAttribute" -> { if (args.length == 2) synchronized (attributes) { record(attributes, args[0], args[1]); } }
                     case "setStatus" -> { if (args.length >= 1 && args[0] != null && String.valueOf(args[0]).equals("ERROR")) { failed = true; if (args.length == 2) errorText = String.valueOf(args[1]); } }
-                    case "recordException" -> { if (args.length >= 1 && args[0] instanceof Throwable t) { failed = true; thrown = t; } }
+                    case "recordException" -> { if (args.length >= 1 && args[0] instanceof Throwable t) { failed = true; thrown = t; refused(t); } }
                     default -> { }
                 }
             } catch (Throwable ignored) { }
@@ -316,6 +327,15 @@ public final class GoogleAdk {
             this.request = request; this.response = response;
             if (session != null) sessionId = session;
             if (error != null) { failed = true; thrown = error; }
+        }
+        /** ADK records the error of a model call on its span and reports no content: the request is the one that failed with this error. */
+        private void refused(Throwable error) throws ReflectiveOperationException {
+            FailedCall call = "LLM".equals(kind) ? takeFailedCall(error) : null;
+            if (call == null || request != null) return;
+            modelCall(this, call.invocationContext(), call.request(), null, error);
+            // After an error ADK ends the enclosing spans before this one, so they learn the prompt now.
+            Map<String, Object> mapped = mapped();
+            for (AdkSpan up = parent; up != null && ("AGENT".equals(up.kind) || "CHAIN".equals(up.kind)); up = up.parent) up.child(this, mapped);
         }
         void tool(String name, String description, String type, Object arguments, Object result, String callId, Throwable error) {
             toolName = name; toolDescription = description; toolType = type; toolArguments = arguments; toolResult = result; toolCallId = callId;
@@ -377,7 +397,11 @@ public final class GoogleAdk {
         private Map<String, Object> mapped() {
             Map<String, Object> out;
             switch (kind) {
-                case "LLM" -> out = AdkAttributes.llm(request, response);
+                case "LLM" -> {
+                    out = AdkAttributes.llm(request, response);
+                    Long status = httpStatus(thrown);
+                    if (status != null) { out = new LinkedHashMap<>(out); out.put("http.response.status_code", status); }
+                }
                 case "TOOL" -> out = AdkAttributes.tool(toolName != null ? toolName : toolNameFromSpan(), toolDescription, toolType, toolArguments, toolResult, toolCallId);
                 case "AGENT" -> out = AdkAttributes.agent(agentName != null ? agentName : agentNameFromSpan(), agentDescription);
                 default -> out = AdkAttributes.invocation();
@@ -463,12 +487,7 @@ public final class GoogleAdk {
             switch (method) {
                 case "traceCallLlm" -> {
                     // (span, invocationContext, eventId, llmRequest, llmResponse[, error])
-                    Throwable error = args.length > 5 && args[5] instanceof Throwable t ? t : null;
-                    ClassLoader loader = args[3].getClass().getClassLoader();
-                    span.llm(adkJson(requestShape(args[3]), loader), adkJson(args[4], loader), sessionOf(args[1]), error);
-                    if (skipWrappedCalls() && modelIsWrapper(args[1])) span.skip();
-                    String user = userOf(args[1]);
-                    if (user != null) span.agent(null, null, null, user);
+                    modelCall(span, args[1], args[3], args[4], args.length > 5 && args[5] instanceof Throwable t ? t : null);
                 }
                 case "traceToolExecution" -> {
                     // (span, toolName, toolDescription, toolType, args, functionResponseEvent, error)
@@ -492,6 +511,53 @@ public final class GoogleAdk {
                 default -> { }
             }
         } catch (Throwable error) { TraceAIAuto.debug("google-adk content not read (" + error.getClass().getSimpleName() + ")"); }
+    }
+
+    /** {@code response} is null for a call that failed. */
+    private static void modelCall(AdkSpan span, Object invocationContext, Object request, Object response, Throwable error) throws ReflectiveOperationException {
+        ClassLoader loader = request.getClass().getClassLoader();
+        span.llm(adkJson(requestShape(request), loader), adkJson(response, loader), sessionOf(invocationContext), error);
+        if (skipWrappedCalls() && modelIsWrapper(invocationContext)) span.skip();
+        String user = userOf(invocationContext);
+        if (user != null) span.agent(null, null, null, user);
+    }
+
+    /** The request of a model call that failed, kept until ADK records the error on the call's span. */
+    private record FailedCall(java.lang.ref.WeakReference<Throwable> error, Object invocationContext, Object request, long registered) {}
+    private static final List<FailedCall> FAILED_CALLS = new ArrayList<>();
+    private static final int MAX_FAILED_CALLS = 32;
+
+    /**
+     * Called reflectively when a model call has failed, before ADK asks the application's error callbacks. When none of them answers, ADK
+     * records the same exception on the call's span. (invocationContext, llmRequestBuilder, event, error)
+     */
+    public static void modelFailed(Object[] args) {
+        try {
+            if (IN_FLIGHT_LLM.isEmpty() || !(args[3] instanceof Throwable error)) return;
+            Object request = invoke(args[1], "build");
+            long now = System.nanoTime();
+            synchronized (FAILED_CALLS) {
+                FAILED_CALLS.removeIf(call -> call.error().get() == null || now - call.registered() > STALE_NANOS);
+                if (FAILED_CALLS.size() == MAX_FAILED_CALLS) FAILED_CALLS.remove(0);
+                FAILED_CALLS.add(new FailedCall(new java.lang.ref.WeakReference<>(error), args[0], request, now));
+            }
+        } catch (Throwable error) { TraceAIAuto.debug("google-adk failed request not read (" + error.getClass().getSimpleName() + ")"); }
+    }
+
+    private static FailedCall takeFailedCall(Throwable error) {
+        synchronized (FAILED_CALLS) {
+            for (int i = 0; i < FAILED_CALLS.size(); i++) if (FAILED_CALLS.get(i).error().get() == error) return FAILED_CALLS.remove(i);
+        }
+        return null;
+    }
+
+    /** The status the provider answered with, which google-genai's ApiException holds; null for any other error. */
+    private static Long httpStatus(Throwable error) {
+        try {
+            for (int depth = 0; error != null && depth < 8; error = error.getCause(), depth++)
+                if (isInstanceOfClassNamed(error, "com.google.genai.errors.ApiException")) return ((Number) invoke(error, "code")).longValue();
+        } catch (Throwable ignored) { }
+        return null;
     }
 
     /** ADK's own trace shape of a request: the model, the generation config and the contents. */
