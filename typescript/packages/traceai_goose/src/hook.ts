@@ -34,10 +34,12 @@ import {
 } from "./transcript.js";
 
 const STATE_LIMIT = 1024 * 1024;
-// Leave time for export inside the bundled hook's eight-second capture budget.
+// The bundled hook ends itself after this time; Goose stops it after ten seconds.
+const HOOK_BUDGET_MS = 8500;
+// Leave time for export inside that budget.
 const TERMINAL_WAIT_MS = 6500;
-// Content is read until here; the rest of the eight seconds sends what is left without it.
-const CONTENT_BUDGET_MS = 7000;
+// Content is read until here; the rest of the budget sends what is left without it.
+const CONTENT_BUDGET_MS = 7900;
 // Only called while holding this session's recoverable .hook-lock. Keep one
 // lease per state write; legacy O_EXCL .lock claims are intentionally inert.
 const saveState = (file: string, state: SessionState) =>
@@ -345,7 +347,7 @@ async function main() {
     process.env.FI_AGENT_CONFIG_DIR = process.argv[2];
   }
   // Never emit stdout, stderr or a nonzero exit into the host's decision channel.
-  const deadline = setTimeout(() => process.exit(0), 8000);
+  const deadline = setTimeout(() => process.exit(0), HOOK_BUDGET_MS);
   let size = 0;
   const buffers: Buffer[] = [];
   try {

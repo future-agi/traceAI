@@ -408,7 +408,7 @@ test("a turn that needs more than the hook's time for content still sends every 
   await f.hook("Stop");
   // The clock jumps to the end of the time for content once the first request has arrived.
   const now = Date.now;
-  t.mock.method(Date, "now", () => now() + (f.received.length ? 7000 : 0));
+  t.mock.method(Date, "now", () => now() + (f.received.length ? 7900 : 0));
   await f.hook("SessionEnd");
   t.mock.restoreAll();
   const spans = f.spans();
