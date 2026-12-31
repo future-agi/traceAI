@@ -24,6 +24,10 @@ trace collector has a different address, as on self-hosted Docker installs, set
 front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
 `https://`; `Register` stops with an error that names the variable when it cannot be read.
 
+A redirect of the collector with HTTP 307 or 308 is followed on the same host, on any port, but never
+from `https://` to `http://`. Any other redirect is not followed, so your keys never go to another
+host; one line on the error output says why. Set the final address then.
+
 `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other
 OpenTelemetry exporters: traceAI neither reads nor sends them.
 

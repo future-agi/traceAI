@@ -25,7 +25,7 @@ public sealed record FiKeyDecision(bool Keys, bool Tls, bool PlaintextOptIn, boo
 /// <item>a Future AGI host (*.futureagi.com, one trailing dot allowed) always uses TLS: gRPC, and HTTP on the default port, are made https; plaintext HTTP on another port is refused;</item>
 /// <item>a target whose written and parsed host disagree is refused: a backslash or %5C in the authority, an @ in the path, query or fragment, an empty authority, or a host name whose Host and IdnHost differ (non-ASCII letters, full-width dots);</item>
 /// <item>any other host may use plaintext, with one warning per process; FI_ALLOW_INSECURE_HTTP=1 or the option leaves the warning out, FI_ALLOW_INSECURE_HTTP=0 refuses plaintext;</item>
-/// <item>a request to loopback is sent with proxies off, every other one keeps the normal proxy behaviour, and no key-carrying request follows a redirect (see <see cref="CreateHttpClient"/>).</item>
+/// <item>a request to loopback is sent with proxies off, every other one keeps the normal proxy behaviour, and no redirect takes the keys to another host (see <see cref="CreateHttpClient"/> and <see cref="CollectorRedirects"/>).</item>
 /// </list>
 /// </summary>
 public static class FiKeyTransport

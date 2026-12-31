@@ -255,6 +255,44 @@ public class KeyTransportSendTests : IDisposable
     }
 
     [Theory]
+    [InlineData(307)]
+    [InlineData(308)]
+    public void ARedirectToAnotherPortOfTheSameHostIsFollowed(int redirectStatus)
+    {
+        using var target = new Sink();
+        using var first = new Sink(redirectTo: $"http://127.0.0.1:{target.Port}/moved/v1/traces?tenant=a", redirectStatus: redirectStatus);
+        RegisterAndSend($"http://127.0.0.1:{first.Port}", project: "redirected");
+        Assert.Equal(1, first.Count);
+        Assert.Equal(("POST", "/moved/v1/traces", "synthetic-fi-key-0001", "synthetic-fi-secret-0001"), Assert.Single(target.Requests));
+        Assert.Contains("redirected", target.Bodies[0]);
+        Assert.Equal(first.Bodies[0], target.Bodies[0]);
+    }
+
+    [Fact]
+    public void AnotherRedirectWritesOneLineForAllBatches()
+    {
+        using var target = new Sink(hostPrefix: "localhost");
+        using var first = new Sink(redirectTo: $"http://localhost:{target.Port}/moved", redirectStatus: 307);
+        var errors = new StringWriter(); Console.SetError(errors);
+        RegisterAndSend($"http://127.0.0.1:{first.Port}");
+        RegisterAndSend($"http://127.0.0.1:{first.Port}");
+        Assert.Equal(2, first.Count);
+        Assert.Equal(0, target.Count);
+        var line = Assert.Single(errors.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries), l => l.Contains("redirect"));
+        Assert.Equal($"[traceAI] Spans were not sent: the redirect (HTTP 307) leads to another host. Set the final address as the endpoint. Collector: http://127.0.0.1:{first.Port}", line.TrimEnd());
+    }
+
+    [Fact]
+    public void ARedirectWithoutEndStops()
+    {
+        using var first = new Sink(redirectTo: "/again", redirectStatus: 307);
+        var errors = new StringWriter(); Console.SetError(errors);
+        RegisterAndSend($"http://127.0.0.1:{first.Port}");
+        Assert.Equal(21, first.Count);
+        Assert.Contains("the collector redirects without end", errors.ToString());
+    }
+
+    [Theory]
     [InlineData("x-api-key=other-tool-key-synthetic-0001")]
     [InlineData("X-Secret-Key=other-tool-secret-synthetic-0001,authorization=Bearer%20x")]
     [InlineData("x%2Dapi%2Dkey=other-tool-key-synthetic-0001")]

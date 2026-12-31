@@ -111,7 +111,7 @@ public static class TraceAI
         var headers = BuildHeaders(options);
 
         // The destination of the keys is decided before anything is attached to a request: a Future AGI host is TLS only, another host may be
-        // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and the client follows no redirect.
+        // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and no redirect takes the keys to another host.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
             ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
@@ -195,7 +195,7 @@ public static class TraceAI
                     exporterOptions.ExportProcessorType = ExportProcessorType.Simple;
                 }
                 // Last, so the client carries the exporter's own timeout (a custom factory replaces the default one that sets it).
-                exporterOptions.HttpClientFactory = FiKeyTransport.HttpClientFactory(decision, exporterOptions.TimeoutMilliseconds);
+                exporterOptions.HttpClientFactory = CollectorRedirects.HttpClientFactory(decision, exporterOptions.TimeoutMilliseconds);
             });
         }
 
