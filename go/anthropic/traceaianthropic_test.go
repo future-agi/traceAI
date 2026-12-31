@@ -419,6 +419,21 @@ func TestAPIErrorBodyIsOutputByDefault(t *testing.T) {
 	}
 }
 
+func TestAPIErrorBodyHasNoRequestCredential(t *testing.T) {
+	body := `{"type":"error","error":{"type":"authentication_error","message":"no access for ` + apiKey + `"}}`
+	srv := newServer(t, jsonHandler(401, []byte(body)))
+	h := newHarness(t, modes[1], srv.URL, traceaianthropic.WithTraceConfig(traceaianthropic.TraceConfig{}))
+	_, err := h.client.Messages.New(context.Background(), params())
+	if err == nil || !strings.Contains(err.Error(), apiKey) {
+		t.Fatalf("the application's error must be unchanged, got %v", err)
+	}
+	_, a := onlySpan(t, h, modes[1])
+	wantContains(t, a, "output.value", "no access for __REDACTED__")
+	if all := allText(h.rec.Ended()); strings.Contains(all, apiKey) {
+		t.Errorf("span carries the request credential:\n%s", all)
+	}
+}
+
 func errorsAs(err error, target **anthropic.Error) bool {
 	for e := err; e != nil; {
 		if v, ok := e.(*anthropic.Error); ok {
