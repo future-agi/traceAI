@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
 import json
 import logging
 from typing import Any, AsyncIterator, Iterator, List, Optional
@@ -415,12 +414,11 @@ async def test_async_anthropic_inside_langchain_chat_model_nests_without_warning
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class _AgentState:
+class _AgentState(BaseModel):
     messages: list[BaseMessage]
 
 
-def test_chain_and_tool_io_serialize_messages_and_dataclasses_as_json():
+def test_chain_and_tool_io_serialize_messages_and_models_as_json():
     @tool
     def lookup(query: str) -> str:
         """Lookup query."""

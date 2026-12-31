@@ -7,9 +7,11 @@ import time
 import traceback
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from enum import Enum
 from itertools import chain
+from pathlib import PurePath
 from threading import RLock
 from typing import (
     TYPE_CHECKING,
@@ -797,11 +799,11 @@ def _update_span(
     if not filtered_data:
         if isinstance(run.inputs, dict):
             if input_value := run.inputs.get("input"):
-                filtered_data = str(input_value)
+                filtered_data = _text(input_value)
             elif query := run.inputs.get("query"):
-                filtered_data = str(query)
+                filtered_data = _text(query)
             elif question := run.inputs.get("question"):
-                filtered_data = str(question)
+                filtered_data = _text(question)
         else:
             filtered_data = None
 
@@ -1175,7 +1177,7 @@ def _serialize_base_message(
         )
     result: Dict[str, Any] = {
         "role": role,
-        "content": _to_jsonable(getattr(msg, "content", ""), depth + 1, seen),
+        "content": _to_jsonable(getattr(msg, "content", ""), depth + 1, seen, True),
     }
     for field in (
         "name",
@@ -1194,28 +1196,49 @@ def _serialize_base_message(
             continue
         if isinstance(val, (dict, list)) and not val:
             continue
-        result[field] = _to_jsonable(val, depth + 1, seen)
+        result[field] = _to_jsonable(val, depth + 1, seen, True)
     return result
 
 
+# Dataclasses of ``langgraph.types`` that a graph has as its input or output.
+_LANGGRAPH_TYPES = frozenset({"Command", "GraphOutput", "Interrupt", "Overwrite"})
+_VALUE_TYPES = (date, timedelta, Decimal, Enum, PurePath, UUID)
+
+
+def _text(obj: Any, inside: bool = False) -> str:
+    """The text an object has for itself. ``inside`` a message or a model Python writes an object with ``repr()``."""
+    try:
+        return repr(obj) if inside else str(obj)
+    except Exception:  # noqa: BLE001 - an object without a text must not cost the other values
+        return f"<{type(obj).__name__}>"
+
+
+def _has_own_text(model: PydanticBaseModel) -> bool:
+    """Whether the application's class says how the model is written."""
+    for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
+        owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
+        if owner is not None and not owner.__module__.startswith(("pydantic", "langchain", "langgraph")):
+            return True
+    return False
+
+
 def _to_jsonable(
-    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
+    obj: Any, _depth: int = 0, _seen: Optional[Set[int]] = None, _inside: bool = False
 ) -> Any:
-    """Convert LangChain messages, documents, dataclasses, and Pydantic models into clean JSON values."""
+    """Convert dicts, lists, messages, documents, pydantic models and LangGraph's own types into clean JSON values.
+
+    An object of the application is recorded with its text.
+    """
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
     if isinstance(obj, (bytes, bytearray, memoryview)):
         return f"<bytes len={len(obj)}>"
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
-    if isinstance(obj, Enum):
-        return _to_jsonable(obj.value, _depth + 1, _seen)
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, UUID):
-        return str(obj)
+    if isinstance(obj, _VALUE_TYPES):
+        return _text(obj)
     if _depth >= _MAX_JSON_DEPTH:
-        return str(obj)
+        return _text(obj, _inside)
     if _seen is None:
         _seen = set()
     obj_id = id(obj)
@@ -1228,67 +1251,50 @@ def _to_jsonable(
         if isinstance(obj, Document):
             doc: Dict[str, Any] = {
                 "page_content": getattr(obj, "page_content", ""),
-                "metadata": _to_jsonable(getattr(obj, "metadata", {}), _depth + 1, _seen),
+                "metadata": _to_jsonable(getattr(obj, "metadata", {}), _depth + 1, _seen, True),
             }
             if (doc_id := getattr(obj, "id", None)) is not None:
-                doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen)
+                doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen, True)
             return doc
-        if isinstance(obj, Mapping):
+        if isinstance(obj, dict):
+            entries: Dict[Any, Any] = {}
+            for k, v in obj.items():
+                key = k if k is None or isinstance(k, (str, int, float)) else _text(k, not isinstance(k, _VALUE_TYPES))
+                entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
+            return entries
+        if isinstance(obj, (list, tuple)):
+            return [_to_jsonable(item, _depth + 1, _seen, _inside) for item in obj]
+        if type(obj).__module__ == "langgraph.types" and type(obj).__name__ in _LANGGRAPH_TYPES:
             return {
-                str(k): _to_jsonable(v, _depth + 1, _seen)
-                for k, v in obj.items()
-            }
-        if isinstance(obj, (list, tuple, set, frozenset)):
-            return [_to_jsonable(item, _depth + 1, _seen) for item in obj]
-        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            return {
-                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen)
+                f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen, True)
                 for f in dataclasses.fields(obj)
             }
-        if isinstance(obj, PydanticBaseModel):
-            fields = getattr(type(obj), "model_fields", None)
-            if isinstance(fields, Mapping):
-                out: Dict[str, Any] = {}
-                for field_name, field_info in fields.items():
-                    if (
-                        getattr(field_info, "exclude", None) is True
-                        or getattr(field_info, "repr", None) is False
-                    ):
-                        continue
-                    out[field_name] = _to_jsonable(
-                        getattr(obj, field_name, None), _depth + 1, _seen
-                    )
-                extra = getattr(obj, "model_extra", None)
-                if isinstance(extra, Mapping):
-                    for ek, ev in extra.items():
-                        out[str(ek)] = _to_jsonable(ev, _depth + 1, _seen)
-                computed = getattr(type(obj), "model_computed_fields", None)
-                if isinstance(computed, Mapping):
-                    for ck, cinfo in computed.items():
-                        if getattr(cinfo, "repr", None) is False:
-                            continue
-                        try:
-                            out[ck] = _to_jsonable(getattr(obj, ck), _depth + 1, _seen)
-                        except Exception:
-                            pass
-                return out
-            for method_name in ("model_dump", "dict"):
-                dumper = getattr(obj, method_name, None)
-                if callable(dumper):
-                    try:
-                        return _to_jsonable(dumper(), _depth + 1, _seen)
-                    except Exception:
-                        continue
-        for method_name in ("model_dump", "to_dict", "dict"):
-            dumper = getattr(obj, method_name, None)
-            if callable(dumper) and type(obj).__module__ != "unittest.mock":
-                try:
-                    dumped = dumper()
-                except Exception:
+        if isinstance(obj, PydanticBaseModel) and not _has_own_text(obj):
+            out: Dict[str, Any] = {}
+            for field_name, field_info in type(obj).model_fields.items():
+                if (
+                    getattr(field_info, "exclude", None) is True
+                    or getattr(field_info, "repr", None) is False
+                ):
                     continue
-                if isinstance(dumped, (Mapping, list, tuple, str, int, float, bool, type(None))):
-                    return _to_jsonable(dumped, _depth + 1, _seen)
-        return str(obj)
+                out[field_name] = _to_jsonable(
+                    getattr(obj, field_name, None), _depth + 1, _seen, True
+                )
+            extra = getattr(obj, "model_extra", None)
+            if isinstance(extra, Mapping):
+                for ek, ev in extra.items():
+                    out[str(ek)] = _to_jsonable(ev, _depth + 1, _seen, True)
+            computed = getattr(type(obj), "model_computed_fields", None)
+            if isinstance(computed, Mapping):
+                for ck, cinfo in computed.items():
+                    if getattr(cinfo, "repr", None) is False:
+                        continue
+                    try:
+                        out[ck] = _to_jsonable(getattr(obj, ck), _depth + 1, _seen, True)
+                    except Exception:
+                        pass
+            return out
+        return _text(obj, _inside)
     finally:
         _seen.discard(obj_id)
 
@@ -1301,23 +1307,9 @@ def _as_raw_input_output(
     run: Run, outputs: Optional[Mapping[str, Any]]
 ) -> Iterator[Tuple[str, Any]]:
     if raw_input := run.inputs:
-        if isinstance(raw_input, (Mapping, BaseMessage, PydanticBaseModel)) or (
-            dataclasses.is_dataclass(raw_input) and not isinstance(raw_input, type)
-        ):
-            yield INPUT_VALUE, safe_json_dumps(
-                _replace_image_blocks(_to_jsonable(raw_input))
-            )
-        elif hasattr(raw_input, "__dict__"):
-            yield INPUT_VALUE, safe_json_dumps(
-                _replace_image_blocks(_to_jsonable(raw_input.__dict__))
-            )
+        yield INPUT_VALUE, safe_json_dumps(_replace_image_blocks(_to_jsonable(raw_input)))
     if raw_output := outputs:
-        if isinstance(raw_output, (Mapping, BaseMessage, PydanticBaseModel)) or (
-            dataclasses.is_dataclass(raw_output) and not isinstance(raw_output, type)
-        ):
-            yield OUTPUT_VALUE, _safe_json_dumps(raw_output)
-        elif hasattr(raw_output, "__dict__"):
-            yield OUTPUT_VALUE, _safe_json_dumps(raw_output.__dict__)
+        yield OUTPUT_VALUE, _safe_json_dumps(raw_output)
 
 
 def _as_query(values: Iterable[str]) -> Iterator[Tuple[str, str]]:
@@ -1766,7 +1758,7 @@ def _metadata(run: Run, captured_context: Mapping[str, Any]) -> Iterator[Tuple[s
     for key, value in metadata.items():
         if value is not None:
             # Convert value to string for span attributes
-            str_value = str(value)
+            str_value = _text(value)
 
             # Map specific keys to standard attribute names
             if key == "user_id":
