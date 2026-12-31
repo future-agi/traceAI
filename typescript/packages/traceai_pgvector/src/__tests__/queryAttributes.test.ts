@@ -76,7 +76,61 @@ describe("vector query metadata", () => {
     expect(queryAttributes(sql, []).attributes["db.collection.name"]).toBeUndefined();
   });
 
+  test.each([
+    [String.raw`SELECT 'C:\' AS p, 'x from private_word --' AS n FROM docs`],
+    [String.raw`SELECT 'C:\' AS p, 'x from private_word' AS n FROM docs -- it's a note`],
+  ])("leaves the name out when it is not certain where a plain literal ends: %s", sql => {
+    expect(queryAttributes(sql, []).attributes["db.collection.name"]).toBeUndefined();
+  });
+
+  test.each([
+    [String.raw`SELECT E'it\'s from here', e'\\' FROM docs`, "docs"],
+    [String.raw`SELECT 'C:\dir\', name FROM docs`, undefined],
+    [String.raw`SELECT 'C:\dir\file' FROM docs`, "docs"],
+  ])("reads backslashes in a literal: %s", (sql, table) => {
+    expect(queryAttributes(sql, []).attributes["db.collection.name"]).toBe(table);
+  });
+
+  const MB = 1_000_000;
+  test.each([
+    ["one text", `'${"x".repeat(12 * MB)}'`, true],
+    ["a text in dollar quotes", `$$${"it's ".repeat(4 * MB)}$$`, true],
+    ["a text in JSON", `'${'{"a":"b"} '.repeat(2 * MB)}'`, true],
+    // Only the start of these is read.
+    ["a text with a quote in every word", `'${"it''s ".repeat(4 * MB)}'`, false],
+    ["a text with a backslash in every word", `E'${"a\\\\b\\n ".repeat(3 * MB)}'`, false],
+    ["many texts", `'a'${", 'a'".repeat(MB)}`, false],
+    ["many numbers", `1${", 1".repeat(4 * MB)}`, false],
+  ])("reads a statement with %s", (_name, value, whole) => {
+    const start = performance.now();
+    const { attributes } = queryAttributes(`INSERT INTO files(body, e) VALUES (${value}, '[1,2]'::vector) RETURNING e <=> $1`, []);
+    expect(attributes).toMatchObject({ "db.collection.name": "files", "db.operation.name": "insert" });
+    expect(attributes["db.vector.distance_metric"]).toBe(whole ? "cosine" : undefined);
+    expect(isVectorOnlyQuery(`SELECT ${value}`)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(4_000);
+  });
+
+  test("a name at the end of the part that is read is left out", () => {
+    for (const [padding, table] of [[900_000, "documents"], [999_980, undefined], [1_100_000, undefined]] as const) {
+      expect(queryAttributes(`SELECT 1${" ".repeat(padding)}FROM documents WHERE ${"1 = 1 AND ".repeat(200_000)} true`, []).attributes["db.collection.name"]).toBe(table);
+    }
+  });
+
+  test("an error while it reads a statement does not leave the function", () => {
+    const values = Object.defineProperty([], "0", { get() { throw new Error("private value"); } });
+    expect(queryAttributes("SELECT id FROM docs ORDER BY e <=> $1", values)).toEqual({
+      name: "pgvector query", attributes: { "db.system": "postgresql", "db.operation.name": "query", "fi.span.kind": "VECTOR_DB" },
+    });
+    // Brackets inside brackets can still need more stack than there is.
+    expect(queryAttributes(`SELECT trim(${"(1),".repeat(8 * MB)}(1)) FROM docs`, []).name).toBe("pgvector query");
+  });
+
   test("reads a long statement in a short time", () => {
+    for (const part of ["'\\'", "$a$ $b", "/* ", "' \\"]) {
+      const start = performance.now();
+      queryAttributes(`SELECT ${part.repeat(4 * MB / part.length)}`, []);
+      expect(performance.now() - start).toBeLessThan(3_000);
+    }
     for (const part of ["from ", 'from "', "with a as (", "extract(", "a.b.", "'a' ", "from a . "]) {
       const start = performance.now();
       queryAttributes(`SELECT ${part.repeat(200_000 / part.length)}`, []);

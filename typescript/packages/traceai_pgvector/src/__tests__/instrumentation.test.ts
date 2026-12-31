@@ -301,6 +301,42 @@ for (const [version, pg] of versions) {
       expect(exporter.getFinishedSpans()).toHaveLength(1);
     });
 
+    test("a statement with a file in it reaches the database", async () => {
+      const { client, submitted } = controlledClient(pg);
+      const text = `INSERT INTO files(body) VALUES ('${"it''s ".repeat(4_000_000)}')`;
+      const pending = client.query(text);
+      expect(submitted[0].text).toBe(text);
+      submitted[0].callback(null, result);
+      await pending;
+      expect(exporter.getFinishedSpans()[0].attributes["db.collection.name"]).toBe("files");
+    });
+
+    describe("an error of the instrumentation does not reach the application", () => {
+      const reader = require("../queryAttributes");
+      const core = require("@traceai/fi-core");
+      const failure = () => { throw new Error("instrumentation failed"); };
+      const places: Array<[string, () => void]> = [
+        ["isVectorOnlyQuery", () => { jest.spyOn(instrumentation, "vectorOnly", "get").mockReturnValue(true); jest.spyOn(reader, "isVectorOnlyQuery").mockImplementation(failure); }],
+        ["queryAttributes", () => { jest.spyOn(reader, "queryAttributes").mockImplementation(failure); }],
+        ["startSpan", () => { jest.spyOn(core.FITracer.prototype, "startSpan").mockImplementation(failure); }],
+        ["the span at the end", () => { jest.spyOn(core.FITracer.prototype, "startSpan").mockReturnValue({ setAttribute: failure, setStatus: failure, recordException: failure, end: failure, spanContext: failure }); }],
+      ];
+      afterEach(() => jest.restoreAllMocks());
+
+      test.each(places)("%s", async (_name, breakIt) => {
+        breakIt();
+        const { client, submitted } = controlledClient(pg);
+        const byPromise = client.query({ text: sql, values: [1] });
+        const callback = jest.fn();
+        client.query(sql, [2], callback);
+        expect(submitted.map(query => [query.text, query.values])).toEqual([[sql, [1]], [sql, [2]]]); // Each one once.
+        submitted[0].callback(null, result);
+        submitted[1].callback(null, result);
+        await expect(byPromise).resolves.toBe(result);
+        expect(callback.mock.calls).toEqual([[null, result]]);
+      });
+    });
+
     test("records its own span next to another instrumentation of pg, and leaves that one in place", async () => {
       instrumentation.disable();
       const original = pg.Client.prototype.query;
