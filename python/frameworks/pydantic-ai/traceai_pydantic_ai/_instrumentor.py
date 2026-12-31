@@ -4,6 +4,7 @@ Main instrumentor class that provides OpenTelemetry tracing for Pydantic AI.
 """
 
 import functools
+import importlib
 import inspect
 import logging
 import sys
@@ -16,9 +17,11 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 
 from ._agent_wrapper import (
+    _active_operation,
     _OperationUsage,
+    _owns_iter,
     _record_output_value,
-    _record_usage,
+    _record_summary_usage,
     _run_attributes,
     wrap_agent_run,
     wrap_legacy_usage_incr,
@@ -26,6 +29,7 @@ from ._agent_wrapper import (
 from ._attributes import PydanticAIAttributes, PydanticAISpanKind
 from ._privacy import _PydanticTraceConfig
 from ._execution_wrappers import wrap_model_request, wrap_tool_call
+from ._iter_wrapper import supports_iter, wrap_agent_iter, wrap_node_stream, wrap_step
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -39,7 +43,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
     """OpenTelemetry Instrumentor for Pydantic AI.
 
     This instrumentor provides comprehensive tracing for Pydantic AI including:
-    - Agent run execution (run, run_sync, run_stream)
+    - Agent run execution (run, run_sync, run_stream, iter)
     - Tool function calls
     - Model requests with usage tracking
     - Structured output validation
@@ -178,6 +182,11 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         if hasattr(Agent, "run_stream"):
             Agent.run_stream = self._wrap_run_stream(Agent.run_stream)
 
+        if hasattr(Agent, "iter") and supports_iter(Agent.iter):
+            self._original_methods["iter"] = Agent.iter
+            Agent.iter = wrap_agent_iter(Agent.iter, self._tracer, capture_legacy)
+            self._patch_iter_steps()
+
         self._patch_execution_methods()
 
         # Also patch in any modules that have already imported Agent
@@ -189,6 +198,24 @@ class PydanticAIInstrumentor(BaseInstrumentor):
                 continue
 
         logger.debug("Patched Pydantic AI Agent")
+
+    def _patch_iter_steps(self) -> None:
+        """Observe the calls with which the caller moves an ``iter()`` run on."""
+        for module_name, class_name, methods in (
+            ("pydantic_ai.agent", "AgentRun", {"__anext__": wrap_step, "next": wrap_step}),
+            ("pydantic_ai._agent_graph", "ModelRequestNode", {"stream": wrap_node_stream}),
+            ("pydantic_ai._agent_graph", "CallToolsNode",
+             {"stream": functools.partial(wrap_node_stream, tools=True)}),
+        ):
+            try:
+                cls = getattr(importlib.import_module(module_name), class_name)
+            except (ImportError, AttributeError):
+                logger.debug("%s.%s was not found", module_name, class_name)
+                continue
+            for name, wrap in methods.items():
+                original = cls.__dict__.get(name)
+                if callable(original):
+                    self._install_execution_patch(cls, name, wrap(original))
 
     def _patch_execution_methods(self) -> None:
         """Observe execution, including tools registered before instrument()."""
@@ -290,7 +317,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
                 attributes=attributes,
                 record_exception=False,
                 set_status_on_exception=False,
-            ) as span:
+            ) as span, _active_operation(_OperationUsage(kwargs.get("usage"))), _owns_iter(self):
                 try:
                     # Retain the original manager and its exit/suppression
                     # rules, including factories that return awaitable managers.
@@ -500,7 +527,7 @@ class _TracedStream:
         output = self._final_output
         if _is_complete(self._stream):
             # Only a finished stream has the run's usage and final output.
-            _record_usage(span, _stream_usage(self._stream, self._budget))
+            _record_summary_usage(span, _stream_usage(self._stream, self._budget))
             output = _settled_output(self._stream, output)
         if output is not _NO_OUTPUT:
             _record_output_value(span, output)
