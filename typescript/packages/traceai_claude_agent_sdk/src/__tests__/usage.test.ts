@@ -816,12 +816,17 @@ describe("a stopped query is counted with the next one of its session in the sam
       yield result(id, totals);
     }
 
-    /** What the next query starts with: a turn without a model call that tells that `task` was stopped. */
-    function* toldOf(id: string, task: string, totals: Totals): Generator<SDKMessage> {
-      const content = `<task-notification>\n<task-id>${task}</task-id>`;
+    /** The prompt that Claude Code writes when a background task tells something. */
+    function writeNotice(id: string, uuid: string, task: string, rest: string): void {
+      const content = `<task-notification>\n<task-id>${task}</task-id>\n${rest}\n</task-notification>`;
       const timestamp = new Date().toISOString();
       const origin = { kind: "task-notification" };
-      writeEntries(id, { type: "user", uuid: `n-${task}`, promptId: `n-${task}`, timestamp, origin, message: { content } });
+      writeEntries(id, { type: "user", uuid, promptId: uuid, timestamp, origin, message: { content } });
+    }
+
+    /** What the next query starts with: a turn without a model call that tells that `task` was stopped. */
+    function* toldOf(id: string, task: string, totals: Totals): Generator<SDKMessage> {
+      writeNotice(id, `n-${task}`, task, "<status>stopped</status>\n<summary>It did not finish</summary>");
       yield { ...taskNotification(`tool-${task}`, "stopped"), task_id: task, session_id: id };
       yield init({ session_id: id });
       yield result(id, totals, 0);
@@ -879,6 +884,22 @@ describe("a stopped query is counted with the next one of its session in the sam
         expect(second["claude_agent.usage.baseline_unknown"]).toBe(false);
         expect(second["claude_agent.usage.unknown"]).toBeUndefined();
       });
+    });
+
+    it("an event of a monitor after the result is counted once, also when the next query is told that the monitor ended", async () => {
+      const id = newSessionId();
+      await ask({ sessionId: id }, () => startsAgent(id, "p1", ONE, "monitor"), 1);
+      const second = await ask({ resume: id }, function* () {
+        // Claude Code answers an event, and ends after the next query began.
+        writeNotice(id, "event", "monitor", "<summary>Monitor event</summary>\n<event>ready: <status>up</status></event>");
+        writeEntries(id, { type: "assistant", uuid: "event-answer", parentUuid: "event", message: { model: MODEL } });
+        writeState(id, times(2));
+        yield* toldOf(id, "monitor", times(2));
+        writePrompt(id, "p2");
+        yield* answers(id, "p2", times(3));
+      });
+      expect(second["gen_ai.usage.input_tokens"]).toBe(40);
+      expect(second["claude_agent.usage.baseline_unknown"]).toBe(false);
     });
 
     it("a query that ends at the result about the agent before it: its own prompt is counted with the one after", async () => {

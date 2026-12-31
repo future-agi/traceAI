@@ -70,7 +70,7 @@ interface Fact {
   /** The id of the prompt. */
   prompt?: string;
   text?: string;
-  /** Claude Code wrote the prompt itself: this background task ended. */
+  /** Claude Code wrote the prompt itself: this background task ended. Empty when one told something and goes on. */
   task?: string;
   answer?: boolean;
 }
@@ -159,7 +159,11 @@ function factOf(entry: Entry | null | undefined): Fact {
   if (entry.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true && !isTool) {
     fact.prompt = entry.promptId;
     fact.text = typeof content === "string" ? content : blocks.map((block) => block?.text ?? "").join("");
-    if (entry.origin?.kind === "task-notification") fact.task = /<task-id>([^<]*)/.exec(fact.text)?.[1] ?? "";
+    if (entry.origin?.kind === "task-notification") {
+      // Without a status the task goes on: this is an event of a monitor, and there can be more of them.
+      const [head] = fact.text.split("<summary>", 1);
+      fact.task = (head.includes("<status>") && /<task-id>([^<]*)/.exec(head)?.[1]) || "";
+    }
   }
   // Claude Code writes a synthetic answer itself, also for the query before.
   fact.answer = entry.type === "assistant" && entry.message?.model !== SYNTHETIC_MODEL;
