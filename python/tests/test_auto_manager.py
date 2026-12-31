@@ -2290,6 +2290,67 @@ def test_the_mask_of_the_settings_stays_with_the_agent(fresh_state, monkeypatch,
     assert "umbrella" not in _future_agi_text(exporter)
 
 
+def _settings_with_parts(kind):
+    """An application's own settings that lack names of a TraceConfig."""
+    from fi_instrumentation import TraceConfig
+
+    config = TraceConfig()
+
+    class OnlyMask:
+        def mask(self, key, value):
+            return None if key == "shop.question" else config.mask(key, value)
+
+    class HideSettings(OnlyMask):
+        hide_inputs = hide_outputs = hide_input_messages = hide_output_messages = hide_error_details = False
+
+    class Slots(OnlyMask):
+        __slots__ = ("hide_error_details", "redact_value")
+
+        def __init__(self):
+            self.hide_error_details, self.redact_value = False, config.redact_value
+
+    return {"mask": OnlyMask, "mask and hide settings": HideSettings, "slots": Slots}[kind]()
+
+
+@pytest.mark.parametrize("given_to", ["init", "tracer", "init and tracer", "register"])
+@pytest.mark.parametrize("kind", ["mask", "mask and hide settings", "slots"])
+def test_settings_that_lack_a_name_send_spans(fresh_state, kind, given_to):
+    from fi_instrumentation import FITracer, register
+
+    exporter, settings = InMemorySpanExporter(), _settings_with_parts(kind)
+    if given_to == "register":
+        provider = register(project_name="mine", span_exporter=exporter, batch=False, verbose=False, trace_config=settings)
+    else:
+        provider = _manager.init(span_exporter=exporter, batch=False, config=settings if "init" in given_to else None)
+    tracer = provider.get_tracer(AI_SCOPE)
+    if given_to != "init":
+        tracer = FITracer(tracer, config=settings)
+    with tracer.start_as_current_span("one", attributes={"shop.question": "umbrella"}) as span:
+        span.set_attributes({"shop.question": "umbrella", "shop.note": f"login {_GITHUB_KEY}"})
+        span.add_event("asked", {"shop.question": "umbrella", "shop.note": f"login {_GITHUB_KEY}"})
+    # The application's own error reaches it.
+    with pytest.raises(ValueError, match="no coat"):
+        with tracer.start_as_current_span("two"):
+            raise ValueError(f"no coat for {_GITHUB_KEY}")
+    one, two = exporter.get_finished_spans()
+    assert one.attributes["shop.note"] == one.events[0].attributes["shop.note"] == "login <API_KEY>"
+    assert two.status.status_code.name == "ERROR"
+    sent = _future_agi_text(exporter)
+    assert "umbrella" not in sent and _GITHUB_KEY not in sent
+    # The text of an error is sent where the settings allow it and redact it: by redact_value(), or in the event of a plain
+    # tracer by mask().
+    assert ("no coat for <API_KEY>" in sent) is (kind == "slots" or (kind == "mask and hide settings" and given_to == "init"))
+
+
+def test_the_environment_decides_about_keys_where_the_settings_do_not_say(fresh_state, monkeypatch):
+    monkeypatch.setenv("FI_SECRET_REDACTION", "false")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False, config=_settings_with_parts("mask"))
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("one", attributes={"shop.note": f"login {_GITHUB_KEY}"}):
+        pass
+    assert exporter.get_finished_spans()[0].attributes["shop.note"] == f"login {_GITHUB_KEY}"
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_credentials_behind_personal_data_are_replaced_in_json_with_escaped_slashes(fresh_state, monkeypatch, wrapped):
     import json

@@ -30,7 +30,7 @@ from ._errors import (
     summarize_exception,
 )
 from ._types import FiMimeType
-from .config import TraceConfig
+from .config import TraceConfig, error_details_are_hidden, error_texts_are_hidden, redacted_value
 
 _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.GEN_AI_SPAN_KIND,
@@ -160,7 +160,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         self._remember_recorded(error_type, summarize_exception(exception))
         if escaped:
             self._self_escaped_error_type = error_type
-        if not self._self_config.hide_error_details:
+        if not error_texts_are_hidden(self._self_config):
             self._self_exception_summaries.append(summarize_exception(exception))
             del self._self_exception_summaries[:-_MAX_EXCEPTION_SUMMARIES]
             # Materialize and redact the exact strings that will be exported.
@@ -195,8 +195,8 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             attributes = strip_error_details(attributes)
         # Generated metadata needs the same cap-then-PII policy as caller values.
         # Mask before merging overrides so caller exception.type stays authoritative.
-        event_attributes[EXCEPTION_TYPE] = self._self_config.redact_value(
-            event_attributes[EXCEPTION_TYPE]
+        event_attributes[EXCEPTION_TYPE] = redacted_value(
+            self._self_config, event_attributes[EXCEPTION_TYPE]
         )
         event_attributes.update(attributes or {})
         span.add_event(
@@ -244,7 +244,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
                 if str(escaped).lower() == "true":
                     self._self_escaped_error_type = exception_type
         attributes = self._mask_event_attributes(attributes)
-        if self._self_config.hide_error_details:
+        if error_details_are_hidden(self._self_config):
             attributes = strip_error_details(attributes)
         span.add_event(name, attributes=attributes, timestamp=timestamp)
 
@@ -273,7 +273,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             get_error_type(in_flight) if in_flight is not None else None
         )
         self._self_status_description = status_description
-        if self._self_config.hide_error_details:
+        if error_texts_are_hidden(self._self_config):
             status_description = None
         else:
             status_description = clean_error_description(
