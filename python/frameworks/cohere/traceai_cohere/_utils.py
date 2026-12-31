@@ -6,7 +6,7 @@ from fi_instrumentation.fi_types import MessageAttributes, ToolCallAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
-from traceai_cohere._objects import MESSAGE_FIELDS, is_a, is_open_model, plain, request_fields, tool_calls
+from traceai_cohere._objects import MESSAGE_FIELDS, is_a, is_open_model, loaded, plain, request_fields, tool_calls
 from traceai_cohere._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,7 @@ def _message_attributes(
     message: Any, prefix: str
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """Use canonical keys so the core masks message content and tool arguments."""
+    message = loaded(message)
     in_model = is_open_model(message)
     message = request_fields(message, MESSAGE_FIELDS)
     if not is_a(message, dict):

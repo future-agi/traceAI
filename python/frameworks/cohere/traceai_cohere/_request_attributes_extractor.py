@@ -23,6 +23,7 @@ from traceai_cohere._objects import (
     MESSAGE_FIELDS,
     is_a,
     is_open_model,
+    loaded,
     plain,
     request_fields,
     request_value,
@@ -48,6 +49,7 @@ class _ChatRequestAttributesExtractor:
         # Both input.value and message.content serialize entire content blocks.
         # Apply the core's image mask before either copy loses its semantic keys.
         # Copy only telemetry data: never redact the request sent to Cohere.
+        message = loaded(message)
         in_model = is_open_model(message)
         message = request_fields(message, MESSAGE_FIELDS)
         if not is_a(message, dict):

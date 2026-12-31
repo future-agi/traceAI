@@ -3,9 +3,12 @@
 import dataclasses
 import json
 import sys
+import time
 from contextlib import suppress
+from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Annotated, Any, Dict, List, Literal, Union
 
 import cohere
 import httpx
@@ -14,7 +17,10 @@ from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import (
+    BaseModel, ConfigDict, Field, PlainSerializer, RootModel, computed_field, field_serializer, model_serializer,
+)
+from pydantic.v1 import BaseModel as OldBaseModel
 
 from traceai_cohere import CohereInstrumentor
 
@@ -25,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from harness.application_objects import (  # noqa: E402
     CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Store, Turn, assert_not_opened, dead_reference,
 )
+from harness.application_values import SHORTENED, Payment, assert_not_recorded  # noqa: E402
 
 TOOL = "gen_ai.tool.definitions.0.tool.json_schema"
 DOCUMENT = "reranker.input_documents.0.document.content"
@@ -129,6 +136,23 @@ def test_a_container_with_its_own_text_in_a_document(call, item, inside):
     assert json.loads(attributes[DOCUMENT.replace(".0.", ".1.")]) == {"item": inside}
 
 
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_that_shortens_itself_in_a_model(call, item, inside, value):
+    nested = Payment(item=[Payment(item=item), {"number": item}])
+    recorded = {"amount": 5, "item": [{"amount": 5, "item": inside}, {"number": inside}]}
+    attributes = call(1, "rerank", query="q", documents=[Payment(item=item), nested])
+    assert json.loads(attributes[DOCUMENT]) == {"amount": 5, "item": inside}
+    assert json.loads(attributes[DOCUMENT.replace(".0.", ".1.")]) == recorded
+    assert_not_recorded(attributes, value)
+
+
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_that_shortens_itself_in_a_message(call, item, inside, value):
+    message = Reply(role="user", content=[{"type": "text", "text": "hello", "source": item}])
+    tool = {"type": "function", "function": {"name": "f", "parameters": Payment(item=item)}}
+    assert_not_recorded(call(2, "chat", messages=[message], tools=[tool]), value)
+
+
 @pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_inside_a_dict(call, item, text, inside):
     attributes = call(1, "rerank", query="q", documents=[{"text": "a", "source": item}])
@@ -177,6 +201,140 @@ def test_a_model_with_a_serializer_is_recorded_as_it_is_sent(call):
 
     attributes = call(1, "rerank", query="q", documents=[Account(), {"text": "a"}])
     assert json.loads(attributes[DOCUMENT]) == {"name": "Rome", "number": "***"}
+
+
+class Headers(BaseModel):
+    text: str = "Rome"
+    headers: Dict[str, str] = {"key": NOT_IN_TEXT}
+
+    @field_serializer("headers")
+    def mask(self, value):
+        return dict.fromkeys(value, "***")
+
+
+class Codes(BaseModel):
+    text: str = "Rome"
+    codes: List[Annotated[str, PlainSerializer(lambda value: "***")]] = [NOT_IN_TEXT]
+
+
+class Inner(BaseModel):
+    text: str = "Rome"
+    code: str = NOT_IN_TEXT
+
+
+class Outer(BaseModel):
+    inner: Inner = Inner()
+
+    @field_serializer("inner")
+    def shorten(self, value):
+        return {"text": value.text}
+
+
+class Page(BaseModel):
+    text: str = "Rome"
+    address: str = NOT_IN_TEXT
+
+    @model_serializer
+    def only_text(self):
+        return {"text": self.text}
+
+
+class AsText(BaseModel):
+    address: str = NOT_IN_TEXT
+
+    @model_serializer
+    def only_text(self):
+        return "Rome"
+
+
+class Note(BaseModel):
+    text: str = "Rome"
+    owner: str = NOT_IN_TEXT
+
+    def model_dump(self, **options):
+        return super().model_dump(**{**options, "exclude": {"owner"}})
+
+
+class OldNote(OldBaseModel):
+    text: str = "Rome"
+    owner: str = NOT_IN_TEXT
+
+    def dict(self, **options):
+        return super().dict(**{**options, "exclude": {"owner"}})
+
+
+SENT = [
+    pytest.param(Headers(), {"text": "Rome", "headers": {"key": "***"}}, id="field-serializer"),
+    pytest.param(Codes(), {"text": "Rome", "codes": ["***"]}, id="plain-serializer"),
+    pytest.param(Outer(), {"inner": {"text": "Rome"}}, id="field-serializer-of-a-model"),
+    pytest.param(Page(), {"text": "Rome"}, id="model-serializer"),
+    pytest.param(AsText(), "Rome", id="model-serializer-text"),
+    pytest.param(Note(), {"text": "Rome"}, id="model_dump"),
+    pytest.param(OldNote(), {"text": "Rome"}, id="dict"),
+]
+
+
+@pytest.mark.parametrize("item,sent", SENT)
+def test_a_model_that_decides_what_is_sent_is_recorded_as_sent(call, item, sent):
+    attributes = call(1, "rerank", query="q", documents=[item, Holder(item=[item]), {"text": "a"}])
+    first = attributes[DOCUMENT]
+    assert (first if isinstance(sent, str) else json.loads(first)) == sent
+    assert json.loads(attributes[DOCUMENT.replace(".0.", ".1.")]) == {"item": [sent]}
+    call(2, "chat", messages=[{"role": "user", "content": "x"}, Reply(role="user", content=[item])], tools=[item])
+
+
+def test_a_field_that_is_left_out_by_its_value(call):
+    if not hasattr(Field(), "exclude_if"):
+        pytest.skip("this pydantic has no exclude_if")
+
+    class Document(BaseModel):
+        text: str = "Rome"
+        code: str = Field(default=NOT_IN_TEXT, exclude_if=lambda value: True)
+
+    attributes = call(1, "rerank", query="q", documents=[Document(), {"text": "a"}])
+    assert json.loads(attributes[DOCUMENT]) == {"text": "Rome"}
+
+
+class UserTurn(BaseModel):
+    role: Literal["user"] = "user"
+    content: str
+
+
+class BotTurn(BaseModel):
+    role: Literal["assistant"] = "assistant"
+    content: str
+
+
+class AnyTurn(RootModel[Annotated[Union[UserTurn, BotTurn], Field(discriminator="role")]]):
+    pass
+
+
+def test_the_value_of_a_root_model_is_recorded(call):
+    messages = [AnyTurn.model_validate({"role": "user", "content": "hello"}), AnyTurn(BotTurn(content="hi"))]
+    attributes = call(2, "chat", messages=messages, tools=[RootModel[Dict[str, Any]]({"type": "function"})])
+    assert json.loads(attributes["input.value"]) == [
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"},
+    ]
+    assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
+    second = MESSAGE.replace(".0.", ".1.")
+    assert (attributes[second + "role"], attributes[second + "content"]) == ("assistant", "hi")
+    assert json.loads(attributes[TOOL]) == {"type": "function"}
+
+
+def test_fields_keep_the_order_in_which_they_are_sent(call):
+    class Document(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        text: str = "Rome"
+        address: Any = IPv4Address("10.0.0.1")
+
+        @computed_field
+        @property
+        def size(self) -> int:
+            return 4
+
+    attributes = call(1, "rerank", query="q", documents=[Document(title="t"), {"text": "a"}])
+    recorded = json.loads(attributes[DOCUMENT])
+    assert list(recorded.items()) == [("text", "Rome"), ("address", "10.0.0.1"), ("title", "t"), ("size", 4)]
 
 
 def test_a_class_of_the_sdk_that_the_application_extends(call):
@@ -310,6 +468,152 @@ def test_a_database_row_is_not_loaded(call):
         attributes = call(2, "chat", messages=[entry], tools=[entry])
         assert queries == [] and json.loads(attributes[TOOL]) == "Entry('user')"
         assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
+
+
+@dataclasses.dataclass
+class Hit:
+    text: str
+    row: Any
+
+
+class Hits(dict):
+    def __repr__(self):
+        return f"Hits({dict(self)})"
+
+
+def test_a_database_row_inside_another_object_is_not_loaded(call):
+    sqlmodel = pytest.importorskip("sqlmodel")
+    sqlalchemy = pytest.importorskip("sqlalchemy")
+
+    class Found(sqlmodel.SQLModel, table=True):
+        id: int = sqlmodel.Field(primary_key=True)
+        title: str
+
+        def __repr__(self):
+            return f"Found({self.title!r})"
+
+    engine, queries = sqlmodel.create_engine("sqlite://"), []
+    sqlmodel.SQLModel.metadata.create_all(engine)
+    sqlalchemy.event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+    with sqlmodel.Session(engine) as session:
+        row = Found(id=1, title="Rome")
+        session.add(row)
+        session.commit()
+        objects = [Hit("Rome", [row]), SimpleNamespace(row=row), {"a": Hits(row=row)}, Reply(content=Hit("x", row))]
+        queries.clear()
+        attributes = call(1, "rerank", query="q", documents=objects)
+        documents = [attributes[DOCUMENT.replace(".0.", f".{index}.")] for index in range(4)]
+        assert queries == []
+        assert documents[0] == "Hit(text='Rome', row=[<Found>])" and documents[1] == "<SimpleNamespace>"
+        assert json.loads(documents[2]) == {"a": "<Hits>"}
+        assert json.loads(documents[3])["content"] == "Hit(text='x', row=<Found>)"
+        session.refresh(row)
+        queries.clear()
+        attributes = call(1, "rerank", query="q", documents=[Hit("Rome", row), "a"])
+        assert "Found('Rome')" in attributes[DOCUMENT] and queries == []
+
+
+def test_a_large_object_is_recorded_at_once():
+    from traceai_cohere._objects import request_value
+
+    modules = [SimpleNamespace(**vars(module)) for module in list(sys.modules.values()) if hasattr(module, "__dict__")]
+    many = SimpleNamespace(modules=modules, rows=[[{"n": n}] for n in range(200_000)])
+    many.itself = many
+
+    class Large:
+        def __init__(self):
+            self.many = many
+
+        def __repr__(self):
+            return "Large(...)"
+
+    started = time.process_time()
+    assert request_value(Large()) == "Large(...)"
+    assert time.process_time() - started < 0.5
+
+
+def test_a_loaded_database_row_does_not_load_its_relation(call):
+    sqlalchemy = pytest.importorskip("sqlalchemy")
+    orm = pytest.importorskip("sqlalchemy.orm")
+
+    class Base(orm.DeclarativeBase):
+        pass
+
+    class Author(Base):
+        __tablename__ = "author"
+        id: orm.Mapped[int] = orm.mapped_column(primary_key=True)
+        name: orm.Mapped[str] = orm.mapped_column()
+
+    class Book(Base):
+        __tablename__ = "book"
+        id: orm.Mapped[int] = orm.mapped_column(primary_key=True)
+        author_id: orm.Mapped[int] = orm.mapped_column(sqlalchemy.ForeignKey("author.id"))
+        author: orm.Mapped[Author] = orm.relationship()
+
+        def __repr__(self):
+            return f"Book({self.author.name!r})"
+
+    engine, queries = sqlalchemy.create_engine("sqlite://"), []
+    Base.metadata.create_all(engine)
+    with orm.Session(engine) as session:
+        session.add(Book(id=1, author=Author(id=1, name="Ann")))
+        session.commit()
+    with orm.Session(engine) as session:
+        book = session.scalars(sqlalchemy.select(Book)).one()
+        sqlalchemy.event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+        with suppress(Exception):  # the SDK itself reads the relation, or cannot send the row
+            call(1, "rerank", query="q", documents=["a"])
+        from traceai_cohere._objects import request_value
+
+        assert request_value(Hit("Rome", book)).endswith("Hit(text='Rome', row=<Book>)")
+        assert request_value({"book": book, "hits": [Hit("x", book)]})["book"] == "<Book>"
+        assert queries == []
+        assert book.author.name == "Ann"
+        queries.clear()
+        assert request_value(Hit("Rome", book)).endswith("Hit(text='Rome', row=Book('Ann'))") and queries == []
+
+
+def proxies(value):
+    """A lazy proxy for ``value`` of each installed library, and how often it was loaded."""
+    kinds = []
+    with suppress(ImportError):
+        from django.utils.functional import SimpleLazyObject
+
+        kinds.append(SimpleLazyObject)
+    with suppress(ImportError):
+        import lazy_object_proxy
+
+        kinds.append(lazy_object_proxy.Proxy)
+    for kind in kinds:
+        loads = []
+        yield kind(lambda loads=loads: loads.append(1) or value), loads
+
+
+@pytest.mark.parametrize("make", [dict, lambda **fields: Reply(**fields)], ids=["dict", "model"])
+def test_a_lazy_message_is_read_and_loaded_once(call, make):
+    for proxy, loads in proxies(make(role="user", content="hello")):
+        attributes = call(2, "chat", messages=[proxy])
+        assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello") and len(loads) == 1
+        assert json.loads(attributes["input.value"])[0]["content"] == "hello"
+    for proxy, loads in proxies(make(role="USER", content="hello")):
+        attributes = call(1, "chat", message="x", chat_history=[proxy])
+        assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("USER", "hello") and len(loads) == 1
+
+
+def test_a_lazy_message_that_cannot_load_costs_no_other_message(call):
+    def fail():
+        raise RuntimeError("synthetic")
+
+    lazy = pytest.importorskip("lazy_object_proxy").Proxy(fail)
+    attributes = call(2, "chat", messages=[lazy, {"role": "user", "content": "hello"}])
+    second = MESSAGE.replace(".0.", ".1.")
+    assert (attributes[second + "role"], attributes[second + "content"]) == ("user", "hello")
+
+
+def test_a_wrapped_message_is_read(call):
+    wrapt = pytest.importorskip("wrapt")
+    attributes = call(2, "chat", messages=[wrapt.ObjectProxy({"role": "user", "content": "hello"})])
+    assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
 
 
 def test_a_database_row_that_is_a_dataclass(call):
