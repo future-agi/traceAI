@@ -64,6 +64,7 @@ from ._attributes import (
     get_span_kind_attributes,
     get_tool_attributes,
 )
+from ._span_limits import OTEL_1_46, keep_newest_attributes, newest_attributes
 from ._spans import FiSpan
 from .config import TraceConfig
 from .context_attributes import get_attributes_from_context
@@ -275,7 +276,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 context=context,
                 kind=kind,
-                attributes=masked_attributes,
+                attributes=newest_attributes(masked_attributes, tracer),
                 links=masked_links,
                 start_time=start_time,
                 record_exception=record_exception,
@@ -283,6 +284,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             )
         finally:
             self._self_active_sampler.reset(token)
+        keep_newest_attributes(otel_span)
         fi_span = FiSpan(
             otel_span,
             config=self._self_config,
@@ -296,6 +298,9 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             # The SDK's attribute limit may evict the selected kind before we
             # wrap the span. Retain only a kind the sampler actually returned.
             sampled_kind = privacy_sampler.selected_kind
+            if sampled_kind is None and OTEL_1_46:
+                # The caller's kind counts too: a sampler only adds to it.
+                sampled_kind = masked_attributes.get(SpanAttributes.GEN_AI_SPAN_KIND)
         # Only a caller-declared kind has FI's retention priority. A kind added
         # solely by the sampler must obey the SDK's normal attribute limits.
         if sampled_kind is not None and SpanAttributes.GEN_AI_SPAN_KIND in masked_attributes:

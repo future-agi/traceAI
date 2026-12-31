@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanLimits, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
@@ -85,6 +85,17 @@ def _attrs(exporter, name):
     spans = [s for s in exporter.get_finished_spans() if s.name == name]
     assert spans, "no span named {0!r}".format(name)
     return dict(spans[-1].attributes)
+
+
+def test_the_added_keys_stay_on_a_full_span():
+    provider = TracerProvider(span_limits=SpanLimits(max_span_attributes=2))
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SemanticKernelSpanProcessor())
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    _emit(provider, MODEL_SCOPE, "chat gpt-4o-mini", {"first": 1, "gen_ai.operation.name": "chat"})
+    attributes = _attrs(exporter, "chat gpt-4o-mini")
+    assert len(attributes) == 2
+    assert "first" not in attributes and FI_SPAN_KIND in attributes
 
 
 # Kind mapping ------------------------------------------------------------------

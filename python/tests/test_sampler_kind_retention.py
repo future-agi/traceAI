@@ -3,6 +3,7 @@ from opentelemetry.sdk.trace import SpanLimits, TracerProvider
 from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
 
 from fi_instrumentation.fi_types import SpanAttributes
+from fi_instrumentation.instrumentation._span_limits import keep_newest_attributes
 from fi_instrumentation.instrumentation._tracers import FITracer
 from fi_instrumentation.instrumentation.config import TraceConfig
 
@@ -36,6 +37,8 @@ def test_sampler_only_kind_does_not_change_sdk_retention(limit, add_late_attribu
             if instrumented:
                 tracer = FITracer(tracer, TraceConfig())
             span = tracer.start_span("sampled-kind")
+            if not instrumented:
+                keep_newest_attributes(span)  # FITracer does this for its spans.
             if add_late_attribute:
                 span.set_attribute("late", "value")
             before = (dict(span.attributes), span.dropped_attributes)

@@ -6,6 +6,7 @@ from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
 from opentelemetry.trace import TraceState
 
 from fi_instrumentation.fi_types import SpanAttributes
+from fi_instrumentation.instrumentation._span_limits import OTEL_1_46
 from fi_instrumentation.instrumentation._tracers import FITracer
 from fi_instrumentation.instrumentation.config import TraceConfig
 
@@ -89,7 +90,8 @@ class SamplerPrivacy(unittest.TestCase):
                 self.assertEqual(double(3), 6)
                 provider.shutdown()
                 if decision is not Decision.DROP:
-                    self.assertNotIn(SpanAttributes.GEN_AI_SPAN_KIND, capture.ends[0][0])
+                    # Since 1.46 the SDK keeps the caller's attributes next to the sampler's.
+                    self.assertEqual(SpanAttributes.GEN_AI_SPAN_KIND in capture.ends[0][0], OTEL_1_46)
                     self.assertEqual(capture.ends[0][0]['metadata'], 'selected')
 
     def test_sampler_selected_kind_not_overwritten(self):
@@ -118,7 +120,7 @@ class SamplerPrivacy(unittest.TestCase):
                 span = tracer.start_span('test', attributes={kind: 'CALLER'})
                 span.end()
                 provider.shutdown()
-                self.assertEqual(capture.ends[0][0].get(kind), 'SELECTED' if selected else None)
+                self.assertEqual(capture.ends[0][0].get(kind), 'SELECTED' if selected else 'CALLER' if OTEL_1_46 else None)
 
     def test_hide_input_images_covers_public_image_field(self):
         config = TraceConfig(hide_input_images=True)

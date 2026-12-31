@@ -280,9 +280,10 @@ def _replace_attributes(span: ReadableSpan, mapped: Dict[str, Any]) -> None:
         from opentelemetry.attributes import BoundedAttributes
 
         if isinstance(old, BoundedAttributes):
+            # On a full span the oldest keys make room for the added ones.
             new = BoundedAttributes(
                 maxlen=old.maxlen,
-                attributes=mapped,
+                attributes=dict(list(mapped.items())[-old.maxlen:]) if old.maxlen else mapped,
                 immutable=True,
                 max_value_len=old.max_value_len,
             )

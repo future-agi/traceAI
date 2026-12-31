@@ -1,6 +1,7 @@
 """Operational metadata stays above flattened input and output message attributes."""
 
 import pytest
+from fi_instrumentation import FITracer
 from fi_instrumentation.fi_types import SpanAttributes
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -16,7 +17,7 @@ def test_operational_metadata_is_reapplied_after_large_response(status, response
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    wrapper = _WithTracer(provider.get_tracer(__name__))
+    wrapper = _WithTracer(FITracer(provider.get_tracer(__name__)))  # As the instrumentor does.
     attribution = {
         SpanAttributes.GEN_AI_PROVIDER_NAME: "mistralai",
         SpanAttributes.GEN_AI_REQUEST_MODEL: "requested-alias",

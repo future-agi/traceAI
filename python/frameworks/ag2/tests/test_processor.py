@@ -342,14 +342,14 @@ def test_normalizing_keeps_the_sdk_dropped_attribute_count():
     reads the BoundedAttributes counter; replacing the attributes must keep it."""
     from opentelemetry.attributes import BoundedAttributes
 
-    provider, exporter = _limited_pipeline(2, TraceConfig(hide_inputs=True), max_attribute_length=64)
-    # The SDK keeps the two newest keys and counts "a" as dropped.
-    _emit(provider, {"a": 1, "b": 2, "gen_ai.input.messages": "secret"})
+    provider, exporter = _limited_pipeline(3, TraceConfig(hide_inputs=True), max_attribute_length=64)
+    # The SDK keeps three keys and counts one as dropped: "a", or "c" since 1.46.
+    _emit(provider, {"a": 1, "gen_ai.input.messages": "secret", "b": 2, "c": 3})
     (span,) = exporter.get_finished_spans()
-    assert attrs(span) == {"b": 2}
+    assert attrs(span) in ({"b": 2, "c": 3}, {"a": 1, "b": 2})
     assert span.dropped_attributes == 1
     assert isinstance(span._attributes, BoundedAttributes)
-    assert (span._attributes.maxlen, span._attributes.max_value_len) == (2, 64)
+    assert (span._attributes.maxlen, span._attributes.max_value_len) == (3, 64)
     with pytest.raises(TypeError):
         span._attributes["late"] = "write"  # ended spans stay immutable
 
