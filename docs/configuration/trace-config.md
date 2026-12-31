@@ -111,6 +111,12 @@ Configuration is applied in this order (later overrides earlier):
 2. Environment variables
 3. Programmatic configuration
 
+## Ids that hold a key (Python)
+
+A session, user or conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`, `conversation.id`) that holds a key becomes a marker of its own, such as `<API_KEY:3f2a9c1be07d>`: the key is hidden, and two sessions stay two sessions. The digits depend on your Future AGI secret key, so the markers change when you change that key; without a key they change with every start of the program. Services that send with different keys give one id different markers, so a session that runs through both is shown as two. A program that calls `register()` twice with different keys uses the last key for the markers of both.
+
+In a hand-written setup this holds for spans that are written through a traceAI tracer: `FITracer` and the traceAI integrations.
+
 ## Common Use Cases
 
 ### Production Privacy

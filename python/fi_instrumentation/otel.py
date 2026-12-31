@@ -74,6 +74,13 @@ except ImportError:
     def grpc_off_message(host: str) -> str:
         return "gRPC export is off"
 
+try:
+    from fi_instrumentation.instrumentation._id_marker import remember_send_keys
+except ImportError:
+    # Older fi_instrumentation modules beside this one, as above.
+    def remember_send_keys(secret_key: Any, api_key: Any) -> None:
+        return None
+
 from jsonschema import ValidationError
 from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -819,6 +826,7 @@ def _with_fi_auth_headers(headers: Any, add_env_keys: bool = True) -> Dict[str, 
         auth_header = get_env_fi_auth_header()
         if auth_header:
             merged.update({k.lower(): v for k, v in auth_header.items()})
+    remember_send_keys(merged.get("x-secret-key"), merged.get("x-api-key"))
     return merged
 
 

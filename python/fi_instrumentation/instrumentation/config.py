@@ -22,6 +22,7 @@ from opentelemetry.util.types import AttributeValue
 
 from ._chat_input import ChatInput, mask_chat_input
 from ._errors import is_error_detail_key
+from ._id_marker import redact_secrets_in_identifier
 from ._image_cap import _normalize_image_cap, cap_base64_images
 from ._message_images import without_images
 from .logging import logger
@@ -592,6 +593,8 @@ class TraceConfig:
         if self.pii_redaction and (attribute_key is None or key_carries_free_text(attribute_key)):
             return redact_pii_in_value(capped)
         if self.secret_redaction:
+            if attribute_key is not None and not key_carries_free_text(attribute_key):
+                return redact_secrets_in_identifier(capped)
             return redact_secrets_in_value(capped)
         return capped
 

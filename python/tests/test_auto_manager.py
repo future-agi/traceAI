@@ -2,6 +2,7 @@
 
 import importlib
 import logging
+import re
 import signal
 import sys
 
@@ -2133,10 +2134,43 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
     _manager.init(span_exporter=fi_exporter, batch=False)
     import fakeailib
 
-    with using_session(_PROVIDER_KEY):
-        fakeailib.complete("ping")
-    (span,) = fi_exporter.get_finished_spans()
-    assert span.attributes["session.id"] == "<redacted>"
+    for session in (_PROVIDER_KEY, _PROVIDER_KEY, _PROVIDER_KEY + "x"):
+        with using_session(session):
+            fakeailib.complete("ping")
+    first, again, other = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
+    assert re.fullmatch("<(?:redacted|API_KEY):[0-9a-f]{12}>", first)
+    # The key is hidden, and two sessions stay two sessions.
+    assert first == again != other
+
+
+@pytest.mark.parametrize("own_span", ["FITracer", "OpenTelemetry"])
+def test_a_span_of_the_application_has_the_session_marker_of_the_model_call_in_it(fresh_state, own_span):
+    from opentelemetry import context
+
+    from fi_instrumentation import FITracer, using_session
+
+    app_provider, _ = _application_provider()
+    fi_exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=fi_exporter, batch=False)
+    import fakeailib
+
+    tracer = app_provider.get_tracer("checkout.agent")
+    markers = []
+    for session in (_PROVIDER_KEY, _PROVIDER_KEY + "x"):
+        fi_exporter.clear()
+        with using_session(session):
+            if own_span == "FITracer":
+                span = FITracer(tracer).start_as_current_span("support agent", fi_span_kind="agent")
+            else:
+                attributes = {"fi.span.kind": "AGENT", "session.id": context.get_value("session.id")}
+                span = tracer.start_as_current_span("support agent", attributes=attributes)
+            with span:
+                fakeailib.complete("ping")
+        model_call, agent = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
+        assert re.fullmatch("<(?:redacted|API_KEY):[0-9a-f]{12}>", agent)
+        assert model_call == agent
+        markers.append(agent)
+    assert markers[0] != markers[1]
 
 
 def test_a_registered_future_agi_provider_gets_the_privacy_catalog_too(fresh_state):

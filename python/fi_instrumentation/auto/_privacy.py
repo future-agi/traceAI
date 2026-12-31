@@ -63,6 +63,8 @@ from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import Link, Status
 
+from fi_instrumentation.instrumentation._id_marker import id_marker_digits, remember_send_keys
+
 logger = logging.getLogger("fi_instrumentation.auto")
 
 #: The catalog the predicates come from, shipped next to this module (not an importable package).
@@ -72,6 +74,10 @@ CATALOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wire", 
 HIDDEN = "__REDACTED__"
 #: The key traceAI's context helpers and integrations record a session id under.
 SESSION_ID = "session.id"
+# The other ids that Future AGI groups spans by.
+_IDENTIFIERS = frozenset(("user.id", "gen_ai.conversation.id", "conversation.id"))
+# An id that held a credential: written here, or by TraceConfig before the export.
+_IDENTIFIER_MARKER = re.compile("<(?:redacted|API_KEY):[0-9a-f]{12}>")
 #: The process-wide known secrets: at most this many values (least recently registered go first),
 #: each at least this long.
 SECRET_LIMIT = 1024
@@ -3539,6 +3545,7 @@ def seed_known_secrets(
                 known.register(value)
     except Exception:
         logger.debug("traceAI: could not read credential-named environment values", exc_info=True)
+    remember_send_keys(secret_key, api_key)
     known.register(api_key)
     known.register(secret_key)
     for secret in extra_secrets:
@@ -3728,8 +3735,23 @@ class _Walker:
                 key = catalog.export_text(name, self.secrets, budget)
             except _EmitBudget:
                 key = clean = catalog.redacted
-            out[key] = catalog.redacted if key in out else catalog.emit(clean, self.secrets, budget)
+            if key in out:
+                out[key] = catalog.redacted
+            elif (key == SESSION_ID or key in _IDENTIFIERS) and type(clean) is str and _IDENTIFIER_MARKER.fullmatch(clean):
+                out[key] = clean  # the text rules would read "API_KEY:" as the name of a value
+            else:
+                out[key] = catalog.emit(clean, self.secrets, budget)
         return out
+
+    def _identifier(self, item: str, clean: Any) -> Any:
+        """The exported value of a session, user or conversation id. One that holds a credential gets a marker of its own,
+        so that two ids stay two ids."""
+        if _IDENTIFIER_MARKER.fullmatch(item):
+            return item
+        redacted = self.catalog.redacted
+        if type(clean) is str and clean.count(redacted) > item.count(redacted):
+            return f"<redacted:{id_marker_digits(item)}>"
+        return clean
 
     def _walk_attributes(self, attributes: Optional[Mapping[str, Any]], session_id: Optional[str] = None,
                          cut: FrozenSet[str] = frozenset(), budgets: Optional[Dict[str, List[int]]] = None) -> Dict[str, Any]:
@@ -3764,12 +3786,15 @@ class _Walker:
                 name = catalog.scrub(key, "", None, self.secrets, _budget=budget)
                 was_cut = key in cut
                 if session_id is not None and key == SESSION_ID and item == session_id:
-                    clean = catalog.scrub(item, "", None, self.secrets, _budget=budget, _cut=was_cut)
+                    clean = self._identifier(
+                        item, catalog.scrub(item, "", None, self.secrets, _budget=budget, _cut=was_cut))
                 elif hints is None:
                     clean = catalog.redacted
                 else:
                     clean = catalog.scrub(item, key, None, self.secrets, _depth=1, _budget=budget, _hints=hints,
                                           _cut=was_cut)
+                    if key in _IDENTIFIERS and type(item) is str:
+                        clean = self._identifier(item, clean)
             except Exception as error:
                 logger.debug("traceAI: an attribute could not be checked for Future AGI and was not sent (%s)",
                              type(error).__name__)
