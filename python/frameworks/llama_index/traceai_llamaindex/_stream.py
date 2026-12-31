@@ -79,6 +79,9 @@ class _Stream(ObjectProxy):
 
 
 class _AsyncStream(_Stream):
+    # With this method isinstance() takes it for a Generator, and an outer call would wrap it as one.
+    __next__ = None  # type: ignore[assignment]
+
     def __aiter__(self) -> "_AsyncStream":
         return self
 

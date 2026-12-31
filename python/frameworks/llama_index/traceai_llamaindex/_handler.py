@@ -220,6 +220,8 @@ class _StreamingStatus(Enum):
 
 class _Span(BaseSpan):
     if not hasattr(BaseSpan, "model_fields"):
+        __slots__ = ("__weakref__",)  # Pydantic v1 models have none
+
         class Config:
             # Pydantic v1 otherwise turns dispatch descriptors into fields.
             keep_untouched = (singledispatchmethod,)
@@ -954,6 +956,7 @@ class _ExportQueue:
                     continue
                 item.last_touched_at = t
                 q.put(item)
+            item = span = None  # do not keep the last span while waiting
             sleep(0.1)
 
 
@@ -961,25 +964,23 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
     _otel_tracer: Tracer = PrivateAttr()
     _config: TraceConfig = PrivateAttr()
     _export_queue: _ExportQueue = PrivateAttr()
-    _aliased_spans: Dict[str, str] = PrivateAttr()
+    # The id of a folded inner call to its outer span. An entry lives as long as that span: the
+    # events of a stream carry the inner id and come after both calls have returned.
+    _aliased_spans: "weakref.WeakValueDictionary[str, _Span]" = PrivateAttr()
 
     def __init__(self, tracer: Tracer, config: Optional[TraceConfig] = None) -> None:
         super().__init__()
         self._config = config if config is not None else TraceConfig()
         self._otel_tracer = tracer
         self._export_queue = _ExportQueue()
-        self._aliased_spans = {}
+        self._aliased_spans = weakref.WeakValueDictionary()
 
     def resolve_span_id(self, span_id: Optional[str]) -> Optional[str]:
         if not span_id:
             return span_id
         with self.lock:
-            seen = set()
-            current = span_id
-            while current in self._aliased_spans and current not in seen:
-                seen.add(current)
-                current = self._aliased_spans[current]
-            return current
+            outer = self._aliased_spans.get(span_id)
+        return span_id if outer is None else outer.id_
 
     def new_span(
         self,
@@ -1014,7 +1015,7 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             # can trigger @dispatcher.span twice for the same call; fold the inner
             # frame into the outer span instead of emitting a duplicate LLM span.
             with self.lock:
-                self._aliased_spans[id_] = parent.id_
+                self._aliased_spans[id_] = parent
             return None
         otel_span = self._otel_tracer.start_span(
             name=span_name,
@@ -1053,7 +1054,6 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             return None
         with self.lock:
             if id_ in self._aliased_spans:
-                self._aliased_spans.pop(id_, None)
                 return None
             span = self.open_spans.get(id_)
         if span and span._workflow_run:
@@ -1122,7 +1122,6 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             return None
         with self.lock:
             if id_ in self._aliased_spans:
-                self._aliased_spans.pop(id_, None)
                 return None
             span = self.open_spans.get(id_)
         if span is None:
