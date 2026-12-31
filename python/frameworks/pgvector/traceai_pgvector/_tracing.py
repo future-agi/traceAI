@@ -1,13 +1,16 @@
 """Runs the commands of psycopg and psycopg2 cursors inside a span."""
 
+import logging
 from collections.abc import Callable, Iterator, Sized
 from contextlib import contextmanager
 from typing import Any
 
 from opentelemetry.instrumentation.utils import is_instrumentation_enabled
-from opentelemetry.trace import Span, SpanKind, Status, StatusCode, Tracer
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode, Tracer, use_span
 
 from traceai_pgvector._wrappers import query_attributes
+
+logger = logging.getLogger(__name__)
 
 
 class CursorTracing:
@@ -81,21 +84,30 @@ class CursorTracing:
             rows = args[1] if len(args) > 1 else kwargs.get("params_seq", kwargs.get("vars_list"))
             if isinstance(rows, Sized):  # an iterator belongs to the driver
                 attributes["db.vector.batch.size"] = len(rows)
-        with self._tracer.start_as_current_span(
-            f"pgvector {attributes['db.operation.name']}",
-            kind=SpanKind.CLIENT,
-            attributes={
-                "gen_ai.span.kind": "VECTOR_DB",
-                "db.system": "postgresql",
-                **attributes,
-            },
-            record_exception=False,
-            set_status_on_exception=False,
-        ) as span:
+        try:
+            span = self._tracer.start_span(
+                f"pgvector {attributes['db.operation.name']}",
+                kind=SpanKind.CLIENT,
+                attributes={
+                    "gen_ai.span.kind": "VECTOR_DB",
+                    "db.system": "postgresql",
+                    **attributes,
+                },
+            )
+        except Exception:  # noqa: BLE001 - settings that fail must not stop the command
+            logger.warning("traceAI: no span for a pgvector command", exc_info=True)
+            yield
+            return
+        with use_span(
+            span, end_on_exit=True, record_exception=False, set_status_on_exception=False
+        ):
             try:
                 yield
             except BaseException as error:
-                _set_error(span, error)
+                try:
+                    _set_error(span, error)
+                except Exception:  # noqa: BLE001 - the application gets its own error
+                    logger.warning("traceAI: no error on a pgvector span", exc_info=True)
                 raise
             span.set_status(StatusCode.OK)
 

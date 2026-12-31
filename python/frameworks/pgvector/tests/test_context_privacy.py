@@ -63,6 +63,21 @@ def test_hide_and_redaction_settings_apply(execute, monkeypatch, source):
         assert private not in str(attributes)
 
 
+@pytest.mark.parametrize("driver", [psycopg2, psycopg], ids=["psycopg2", "psycopg"])
+def test_the_command_runs_with_settings_that_fail(telemetry, driver):  # noqa: F811 - imported pytest fixture
+    class Broken(TraceConfig):
+        def mask(self, key, value):
+            raise RuntimeError("cannot mask")
+
+    provider, exporter, instrumentor = telemetry
+    instrumentor.uninstrument()
+    instrumentor.instrument(tracer_provider=provider, config=Broken())
+    cursor = open_cursor(driver)
+    cursor.execute(SEARCH)
+    assert len(cursor.calls) == 1
+    assert not exporter.get_finished_spans()
+
+
 def test_settings_of_a_provider_that_comes_after_instrument(execute):
     """instrument(), then register(trace_config=..., set_global_tracer_provider=True)."""
     settings = TraceConfig(hide_inputs=True, pii_redaction=True)
