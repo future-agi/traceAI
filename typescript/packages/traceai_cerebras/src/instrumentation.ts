@@ -39,6 +39,7 @@ interface Request {
 }
 interface Completion {
   id?: string;
+  object?: string;
   model?: string;
   choices?: Array<{
     index: number;
@@ -471,7 +472,9 @@ function observeStream(
     }
   >();
   const finishReasons = new Map<number, string>();
-  const chunks: Completion[] = [];
+  const textChoices = new Set<number>();
+  // What the chunks say about the whole answer, such as id, usage and time_info.
+  const answer: Record<string, unknown> = {};
   // The span is written once, at the end: each write is checked for credentials.
   const collected: Attributes = {};
   let finished = false;
@@ -486,8 +489,8 @@ function observeStream(
       );
     }
     if (!hideOutputs) {
-      const messages = Array.from(choices)
-        .sort(([a], [b]) => a - b)
+      const sorted = Array.from(choices).sort(([a], [b]) => a - b);
+      const messages = sorted
         .map(([, choice]) => ({
           role: choice.role,
           content: choice.content,
@@ -509,12 +512,65 @@ function observeStream(
           : (choices.get(0)?.content ?? ""),
         [S.OUTPUT_MIME_TYPE]: hasTools ? MimeType.JSON : MimeType.TEXT,
         [S.LLM_OUTPUT_MESSAGES]: json(messages),
-        [S.RAW_OUTPUT]: json(chunks),
+        // The joined answer in the form of one that is not streamed. A list of all chunks would be too large for a
+        // span, and a credential that two chunks share could not be recognized in it.
+        [S.RAW_OUTPUT]: json({
+          ...answer,
+          choices: sorted.map(([index], i) => ({
+            index,
+            ...(textChoices.has(index)
+              ? { text: messages[i].content }
+              : { message: messages[i] }),
+            finish_reason: finishReasons.get(index) ?? null,
+          })),
+        }),
       });
     }
     span.setAttributes(collected);
     stream.controller?.signal.removeEventListener("abort", aborted);
     finish(error, complete);
+  };
+  const read = (chunk: Completion) => {
+    Object.assign(collected, metadataAttributes(chunk));
+    if (!hideOutputs) {
+      const { choices: _choices, object: _object, ...rest } = chunk;
+      for (const [key, value] of Object.entries(rest))
+        if (value != null) answer[key] = value;
+    }
+    for (const choice of getChoices(chunk)) {
+      if (choice.finish_reason != null)
+        finishReasons.set(choice.index, choice.finish_reason);
+      if (hideOutputs) continue;
+      let accumulated = choices.get(choice.index);
+      if (!accumulated) {
+        accumulated = {
+          role: "assistant",
+          content: "",
+          toolCalls: new Map(),
+        };
+        choices.set(choice.index, accumulated);
+      }
+      if (choice.delta?.role) accumulated.role = choice.delta.role;
+      if (choice.delta === undefined && typeof choice.text === "string")
+        textChoices.add(choice.index);
+      accumulated.content += choice.delta?.content ?? choice.text ?? "";
+      if (typeof choice.delta?.reasoning === "string")
+        accumulated.reasoning =
+          (accumulated.reasoning ?? "") + choice.delta.reasoning;
+      const calls = choice.delta?.tool_calls;
+      for (const delta of Array.isArray(calls) ? calls : []) {
+        if (!delta || typeof delta !== "object") continue;
+        let call = accumulated.toolCalls.get(delta.index);
+        if (!call) {
+          call = { function: { name: "", arguments: "" } };
+          accumulated.toolCalls.set(delta.index, call);
+        }
+        if (delta.id) call.id = delta.id;
+        if (delta.type) call.type = delta.type;
+        call.function.name += delta.function?.name ?? "";
+        call.function.arguments += delta.function?.arguments ?? "";
+      }
+    }
   };
   const aborted = () => {
     // The SDK also aborts while unwinding stream errors. Let the iterator's
@@ -536,37 +592,10 @@ function observeStream(
           return;
         }
         if (!finished && next.value && typeof next.value === "object") {
-          Object.assign(collected, metadataAttributes(next.value));
-          if (!hideOutputs) chunks.push(next.value);
-          for (const choice of getChoices(next.value)) {
-            if (choice.finish_reason != null)
-              finishReasons.set(choice.index, choice.finish_reason);
-            if (hideOutputs) continue;
-            let accumulated = choices.get(choice.index);
-            if (!accumulated) {
-              accumulated = {
-                role: "assistant",
-                content: "",
-                toolCalls: new Map(),
-              };
-              choices.set(choice.index, accumulated);
-            }
-            if (choice.delta?.role) accumulated.role = choice.delta.role;
-            accumulated.content += choice.delta?.content ?? choice.text ?? "";
-            if (typeof choice.delta?.reasoning === "string")
-              accumulated.reasoning =
-                (accumulated.reasoning ?? "") + choice.delta.reasoning;
-            for (const delta of choice.delta?.tool_calls ?? []) {
-              let call = accumulated.toolCalls.get(delta.index);
-              if (!call) {
-                call = { function: { name: "", arguments: "" } };
-                accumulated.toolCalls.set(delta.index, call);
-              }
-              if (delta.id) call.id = delta.id;
-              if (delta.type) call.type = delta.type;
-              call.function.name += delta.function?.name ?? "";
-              call.function.arguments += delta.function?.arguments ?? "";
-            }
+          try {
+            read(next.value);
+          } catch {
+            // A chunk in another shape reaches the application; the span has what could be read.
           }
         }
         yield next.value;
