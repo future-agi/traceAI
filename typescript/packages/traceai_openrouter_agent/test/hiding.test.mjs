@@ -64,9 +64,9 @@ async function received(t, text) {
   const provider = buildTracerProvider({ projectName: 'offline', baseUrl: `http://127.0.0.1:${server.address().port}`, apiKey: 'fi-made-up-api-0001', secretKey: 'fi-made-up-secret-0001' });
   t.after(() => provider.shutdown());
   await run(provider, text);
-  return JSON.parse(bodies[0]).resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans)).map(span => ({
-    ...span, attributes: Object.fromEntries(span.attributes.map(a => [a.key, Object.values(a.value)[0]])),
-  }));
+  const values = attributes => Object.fromEntries(attributes.map(a => [a.key, Object.values(a.value)[0]]));
+  return bodies.flatMap(body => JSON.parse(body).resourceSpans).flatMap(r => r.scopeSpans.flatMap(s => s.spans)
+    .map(span => ({ ...span, attributes: values(span.attributes), project: values(r.resource.attributes).project_name })));
 }
 
 test('credentials in the prompt, tool calls, answer and errors are replaced', async t => {
@@ -88,6 +88,34 @@ test('ordinary content, names and the session arrive as they are', async t => {
   assert.equal(spans.find(span => span.name === 'execute_tool works').attributes['output.value'], ORDINARY);
   for (const span of spans) assert.match(span.attributes['session.id'], /^(?!<redacted>$)\S{8,}$/);
   assert.equal(new Set(spans.map(span => span.attributes['session.id'])).size, 1);
+});
+
+const SENTENCE = 'The museum opens at nine and the guide waits at the door. ';
+const PROSE = `Start of the text. ${SENTENCE.repeat(600)}`;
+const ROWS = JSON.stringify({ title: 'Items', password: 'DicPw3H8j2k', rows: Array.from({ length: 900 }, (_, id) => ({ id, name: `Item ${id}`, city: 'Paris' })) });
+
+for (const [name, text, check] of [
+  ['a text', PROSE, value => { assert.ok(value.startsWith('Start of the text. The museum')); assert.ok(value.endsWith(' (cut: too long)')); }],
+  ['JSON', ROWS, value => {
+    const { title, password, rows } = JSON.parse(value);
+    assert.deepEqual([title, password, rows[0]], ['Items', '<redacted>', { id: 0, name: 'Item 0', city: 'Paris' }]);
+    // A span can hold a limited number of JSON values, so each field has its share.
+    assert.ok(rows.length > 200 && rows.length < 900);
+    assert.match(rows.at(-1), /cut: too long/);
+  }],
+  // The credential begins before the limit and ends after it.
+  ['a text with a credential on the limit', `${SENTENCE.repeat(700).slice(0, 31_985)} EnvPayQ7w3e9r5t1y ${PROSE}`, value => { assert.ok(value.startsWith(SENTENCE)); assert.ok(!value.includes('EnvPay')); }],
+]) test(`more than 32,000 characters: ${name} arrives with its start, and the span with its names`, async t => {
+  const spans = await received(t, text);
+  assert.equal(spans.length, 5);
+  assert.deepEqual(spans.map(span => span.name).sort(), ['chat synthetic/model', 'chat synthetic/model', 'execute_tool fails', 'execute_tool works', 'invoke_agent openrouter-agent']);
+  assert.equal(new Set(spans.map(span => span.attributes['session.id'])).size, 1);
+  assert.deepEqual([...new Set(spans.map(span => span.project))], ['offline']);
+  const of = name => spans.find(span => span.name === name);
+  const [root, works, fails] = ['invoke_agent openrouter-agent', 'execute_tool works', 'execute_tool fails'].map(of);
+  const values = [root.attributes['input.value'], root.attributes['output.value'], works.attributes['output.value'], fails.attributes['error.message'], fails.status.message];
+  for (const value of values) { check(value); assert.ok(value.length < 33_000); }
+  for (const span of [works, fails]) assert.match(span.attributes['input.value'], /cut: too long/);
 });
 
 test('FI_PII_REDACTION replaces personal data', async t => {

@@ -175,7 +175,7 @@ test('bounded content handles undefined, BigInt and cycles without breaking call
   await emit('SessionEnd', { reason: 'complete' });
   const values = spansOf(exporter, 'TOOL').map(s => s.attributes['output.value']);
   assert.deepEqual(values.slice(0, 3), ['null', '[unserializable]', '[unserializable]']);
-  assert.equal(values[3].length, 32014);
+  assert.equal(values[3], `${'x'.repeat(32000)}... (cut: too long)`);
 });
 
 test('hide flags override explicit opt-in', async t => {
