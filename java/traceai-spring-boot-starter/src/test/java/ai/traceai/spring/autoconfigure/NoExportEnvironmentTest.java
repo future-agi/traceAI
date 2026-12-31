@@ -40,7 +40,7 @@ class NoExportEnvironmentTest {
     private String approvedUrl() { return "http://127.0.0.1:" + approved.getAddress().getPort(); }
     private String refusedUrl() { return "http://127.0.0.2:" + refused.getAddress().getPort(); }
 
-    private String run(Map<String, String> env, String... properties) throws Exception {
+    static String run(Map<String, String> env, String... properties) throws Exception {
         String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", classpath, NoExportChild.class.getName()));
         command.addAll(List.of(properties));

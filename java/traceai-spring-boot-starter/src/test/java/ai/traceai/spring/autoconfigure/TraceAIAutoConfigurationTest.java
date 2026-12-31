@@ -3,6 +3,7 @@ package ai.traceai.spring.autoconfigure;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.TraceAI;
+import ai.traceai.TraceConfig;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
@@ -12,11 +13,16 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+
+import java.util.List;
+import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,6 +53,43 @@ class TraceAIAutoConfigurationTest {
         }
         assertThat(output.getOut().lines().filter(line -> line.contains("TraceAI sends no traces"))).singleElement().asString()
             .contains("or traceai.use-application-opentelemetry=true to send them");
+    }
+
+    /** An aspect of the application can put a proxy in front of the properties bean: its getters answer, its own fields are empty. */
+    @Test
+    void theHidePropertiesCountBehindAProxy() {
+        runner.withBean(BeanPostProcessor.class, () -> replacingProperties(properties -> {
+            ProxyFactory proxy = new ProxyFactory(properties);
+            proxy.setProxyTargetClass(true);
+            return (TraceAIProperties) proxy.getProxy();
+        })).withPropertyValues("traceai.hide-inputs=true", "traceai.hide-outputs=true", "traceai.hide-input-messages=true", "traceai.hide-output-messages=true")
+            .run(context -> {
+                assertThat(context.getBean(TraceAIProperties.class).getClass()).isNotEqualTo(TraceAIProperties.class);
+                assertEverythingIsHidden(context.getBean(FITracer.class).getConfig());
+            });
+    }
+
+    @Test
+    void theGettersOfASubclassOfThePropertiesCount() {
+        runner.withBean(BeanPostProcessor.class, () -> replacingProperties(properties -> new TraceAIProperties() {
+            @Override public boolean isHideInputs() { return true; }
+            @Override public boolean isHideOutputs() { return true; }
+            @Override public boolean isHideInputMessages() { return true; }
+            @Override public boolean isHideOutputMessages() { return true; }
+        })).run(context -> assertEverythingIsHidden(context.getBean(FITracer.class).getConfig()));
+    }
+
+    private static BeanPostProcessor replacingProperties(UnaryOperator<TraceAIProperties> replacement) {
+        return new BeanPostProcessor() {
+            @Override public Object postProcessAfterInitialization(Object bean, String name) {
+                return bean instanceof TraceAIProperties properties ? replacement.apply(properties) : bean;
+            }
+        };
+    }
+
+    private static void assertEverythingIsHidden(TraceConfig config) {
+        assertThat(List.of(config.isHideInputs(), config.isHideOutputs(), config.isHideInputMessages(), config.isHideOutputMessages()))
+            .containsOnly(true);
     }
 
     @Test

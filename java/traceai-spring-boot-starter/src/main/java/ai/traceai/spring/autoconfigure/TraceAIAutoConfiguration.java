@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Bean;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Spring Boot configuration for {@link FITracer}.
@@ -150,7 +151,7 @@ public class TraceAIAutoConfiguration implements DisposableBean {
     }
 
     private static TraceConfig configuration(TraceAIProperties properties, String serviceName, boolean export) {
-        return TraceConfig.builder()
+        TraceConfig.Builder builder = TraceConfig.builder()
             .exportEnabled(export)
             .baseUrl(export ? properties.getBaseUrl() : null)
             .apiKey(export ? properties.getApiKey() : null)
@@ -158,14 +159,20 @@ public class TraceAIAutoConfiguration implements DisposableBean {
             .allowInsecureHttp(properties.isAllowInsecureHttp())
             .projectName(properties.getProjectName())
             .serviceName(serviceName)
-            .hideInputs(properties.isHideInputs())
-            .hideOutputs(properties.isHideOutputs())
-            .hideInputMessages(properties.isHideInputMessages())
-            .hideOutputMessages(properties.isHideOutputMessages())
             .enableConsoleExporter(properties.isEnableConsoleExporter())
             .batchSize(properties.getBatchSize())
-            .exportIntervalMs(properties.getExportIntervalMs())
-            .build();
+            .exportIntervalMs(properties.getExportIntervalMs());
+        // Only what the application sets: a value given to the builder, false included, wins over the FI_HIDE_* variables.
+        hide(properties.isHideInputs(), properties.hideInputs, builder::hideInputs);
+        hide(properties.isHideOutputs(), properties.hideOutputs, builder::hideOutputs);
+        hide(properties.isHideInputMessages(), properties.hideInputMessages, builder::hideInputMessages);
+        hide(properties.isHideOutputMessages(), properties.hideOutputMessages, builder::hideOutputMessages);
+        return builder.build();
+    }
+
+    /** The getter decides: the fields of a proxy are empty, and a subclass can answer for itself. The field only tells an explicit false from none. */
+    private static void hide(boolean getter, Boolean field, Consumer<Boolean> setting) {
+        if (getter || field != null) setting.accept(getter);
     }
 
     private OpenTelemetry applicationOpenTelemetry() {

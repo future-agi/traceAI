@@ -74,23 +74,27 @@ public class TraceAIProperties {
 
     /**
      * Whether to hide input values in traces.
+     * If not set, FI_HIDE_INPUTS decides.
      */
-    private boolean hideInputs = false;
+    Boolean hideInputs;
 
     /**
      * Whether to hide output values in traces.
+     * If not set, FI_HIDE_OUTPUTS decides.
      */
-    private boolean hideOutputs = false;
+    Boolean hideOutputs;
 
     /**
      * Whether to hide input messages in traces.
+     * If not set, FI_HIDE_INPUT_MESSAGES decides.
      */
-    private boolean hideInputMessages = false;
+    Boolean hideInputMessages;
 
     /**
      * Whether to hide output messages in traces.
+     * If not set, FI_HIDE_OUTPUT_MESSAGES decides.
      */
-    private boolean hideOutputMessages = false;
+    Boolean hideOutputMessages;
 
     /**
      * Enable console span exporter for debugging.
@@ -158,7 +162,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideInputs() {
-        return hideInputs;
+        return Boolean.TRUE.equals(hideInputs);
     }
 
     public void setHideInputs(boolean hideInputs) {
@@ -166,7 +170,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideOutputs() {
-        return hideOutputs;
+        return Boolean.TRUE.equals(hideOutputs);
     }
 
     public void setHideOutputs(boolean hideOutputs) {
@@ -174,7 +178,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideInputMessages() {
-        return hideInputMessages;
+        return Boolean.TRUE.equals(hideInputMessages);
     }
 
     public void setHideInputMessages(boolean hideInputMessages) {
@@ -182,7 +186,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideOutputMessages() {
-        return hideOutputMessages;
+        return Boolean.TRUE.equals(hideOutputMessages);
     }
 
     public void setHideOutputMessages(boolean hideOutputMessages) {

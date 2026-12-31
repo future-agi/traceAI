@@ -242,7 +242,7 @@ TraceConfig config = TraceConfig.builder()
 - `hideInputMessages` and `hideOutputMessages` suppress the message attributes of their direction (including Cohere's preamble and tool calls respectively) and also redact that direction's aggregate and raw text (string) content, because it can contain the same text: `input.value`, `raw.input`, `fi.raw_input` and the prompt-template variables under `hideInputMessages`; `output.value`, `raw.output` and `fi.raw_output` under `hideOutputMessages`. Embedding input text is redacted under `hideInputMessages` too. Setting a message flag to `false` cannot override `hideInputs(true)` or `hideOutputs(true)`.
 - `hideErrorDetails` suppresses `error.message`, exception messages, exception stack traces and ERROR status descriptions written by `FITracer.setError`, including errors from Cohere chat, embed and rerank. ERROR status, `error.type` and an exception event containing `exception.type` remain available.
 
-Input, output and error-detail hiding each default to `false`. Both `TraceConfig.builder().build()` and `TraceConfig.fromEnvironment()` read `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS` and `FI_HIDE_ERROR_DETAILS`. Each variable enables its flag only for `true` (case-insensitive); unset or other values mean `false`. Explicit builder values, including `false`, override the corresponding environment variable. For example, `.hideInputs(false)` intentionally disables input hiding even when `FI_HIDE_INPUTS=true`. Input/output hiding does not implicitly enable error-detail hiding. The message-only flags remain builder options.
+Input, output and error-detail hiding each default to `false`. Both `TraceConfig.builder().build()` and `TraceConfig.fromEnvironment()` read `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS` and `FI_HIDE_ERROR_DETAILS`. Each variable enables its flag only for `true` (case-insensitive); unset or other values mean `false`. Explicit builder values, including `false`, override the corresponding environment variable. For example, `.hideInputs(false)` intentionally disables input hiding even when `FI_HIDE_INPUTS=true`. Input/output hiding does not implicitly enable error-detail hiding. `FI_HIDE_INPUT_MESSAGES` and `FI_HIDE_OUTPUT_MESSAGES` set the message-only flags in the same way.
 
 For Bedrock, input hiding also suppresses tool definitions; output hiding suppresses streamed text and tool arguments, and prevents content accumulation by the stream adapter. Model IDs, finish reasons and usage/cache counters remain available. Error details use their separate flag.
 
@@ -260,14 +260,13 @@ traceai:
   secret-key: ${FI_SECRET_KEY}
   project-name: ${FI_PROJECT_NAME}
   service-name: my-java-service
-  hide-inputs: false
-  hide-outputs: false
-  hide-input-messages: false
-  hide-output-messages: false
+  # hide-inputs: true             # also hide-outputs, hide-input-messages and hide-output-messages
   allow-insecure-http: false      # the explicit form of FI_ALLOW_INSECURE_HTTP=1
   fail-on-refused-transport: false # true: fail the startup instead of logging one value-free warning and disabling export
   use-application-opentelemetry: false # true: without base-url and api-key, send traces to the application's own OpenTelemetry
 ```
+
+A `hide-*` property that is not set leaves the choice to its variable: `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS`, `FI_HIDE_INPUT_MESSAGES` or `FI_HIDE_OUTPUT_MESSAGES`. A property that is set wins, `false` included.
 
 `allow-insecure-http: true` says that a plaintext `http://` collector is intended and hides the warning about it. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other OpenTelemetry exporters: traceAI neither reads nor sends them. When the target may not receive the keys, the application starts, one value-free warning is logged and nothing is exported anywhere: no exporter is created and `FI_BASE_URL` and the keys are not read again, so an approved `FI_BASE_URL` is not used either. With `fail-on-refused-transport: true` the starter fails the application context instead, with a `KeyTransport.Refused` error whose message names no value (and `FI_ALLOW_INSECURE_HTTP` when plaintext is the reason).
 
