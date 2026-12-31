@@ -51,6 +51,20 @@ type privacyBudget struct {
 	// cutText follows a possibly-truncated string into decoded JSON tokens and
 	// URL query values; their shorter lengths cannot disprove the original cut.
 	cutText bool
+	// pairs applies the text rule to this one walk or emission (see PrivacyPairRuleValue).
+	pairs bool
+}
+
+// pairRule reports that this walk reads credential pairs in its texts.
+func (b *privacyBudget) pairRule() bool { return b.pairs || textRule.Load() }
+
+// shapeRules are the readings of the value shapes this walk applies, in order (see shapeRuns): the one of the switch, and before
+// it the text rule's own when only this walk follows that rule.
+func (b *privacyBudget) shapeRules() []bool {
+	if b.pairs && !textRule.Load() {
+		return []bool{true, false}
+	}
+	return []bool{textRule.Load()}
 }
 
 func newPrivacyBudget() *privacyBudget {
@@ -79,6 +93,24 @@ func PrivacyAttributeString(key, value string, secrets []string) string {
 }
 func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
 	return PrivacyValueWithMasker(value, key, nil, mask, registered...).(string)
+}
+
+// PrivacyPairRuleValue is PrivacyValueWithMasker, or with risk PrivacyValueFailClosed, for a value whose texts always follow the
+// credential pair rule with the vocabulary words, whatever textRule says. The rule belongs to this walk only. The value's final
+// emission needs PrivacyEmitter.Pairs.
+func PrivacyPairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, registered ...string) any {
+	budget := newPrivacyBudget()
+	budget.mask, budget.registered, budget.pairs = mask, registered, true
+	if risk != nil {
+		budget.degraded, budget.risk = true, *risk
+	}
+	return privacyWalk(value, path, nil, budget, 0, mediaHint{}, indexHints(siblings, "", nil), true)
+}
+
+// PrivacyPairRuleString is PrivacyPairRuleValue and the final emission of one text.
+func PrivacyPairRuleString(key, value string, mask func(string) string, risk *MediaRisk, registered ...string) string {
+	walked := PrivacyPairRuleValue(value, key, nil, mask, risk, registered...)
+	return PrivacyEmitter{Registered: registered, Pairs: true}.String(walked.(string))
 }
 
 // PrivacyString is shared by core attributes, status descriptions and OTel
@@ -183,8 +215,8 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			for start < len(s) && jsonSpace(s[start]) {
 				start++
 			}
-			if CredentialAttributeKey(key) {
-				if !textRule.Load() {
+			if len(pathParts(key)) > privacyRules.Limits.Depth || credentialNameRule(key, budget.pairRule()) {
+				if !budget.pairRule() {
 					stop = partialValueEnd(s, start)
 					writes = append(writes, sourceEdit{start, stop, dump(CredentialRedacted)})
 					i = stop - 1
@@ -239,7 +271,7 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 		}
 		i = stop - 1
 	}
-	if !textRule.Load() {
+	if !budget.pairRule() {
 		writes = budget.wholeSecrets(s, writes, registered)
 	}
 	return applySourceEdits(s, writes)

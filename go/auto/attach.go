@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/future-agi/traceAI/go/auto/internal/wire"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -214,11 +215,11 @@ func (t *moduleTracer) Start(ctx context.Context, spanName string, opts ...trace
 	if s == nil {
 		return noop.NewTracerProvider().Tracer(t.name).Start(ctx, spanName, opts...)
 	}
-	m := moduleMask{cfg: s.config}
+	m := moduleMask{cfg: s.config, pairs: t.a.name == einoModule && t.name == einoScope}
 	cfg := trace.NewSpanStartConfig(opts...)
 	raw := m.captured(cfg.Attributes())
 	written := m.replaced(raw)
-	rawName := captureString(spanName, s.config)
+	rawName := m.capture(spanName)
 	// Links are not given to the SDK here: the span records them when it ends, with the credentials known then.
 	masked := []trace.SpanStartOption{
 		trace.WithAttributes(written...),
@@ -247,7 +248,26 @@ func (t *moduleTracer) Start(ctx context.Context, spanName string, opts ...trace
 // exports, with the snapshot of the moment (see maskedSpan); the copy sent to
 // Future AGI starts from the values without that replacement and takes the
 // export-time snapshot, as the agent's wire spans do.
-type moduleMask struct{ cfg Config }
+type moduleMask struct {
+	cfg Config
+	// pairs: the texts of this module's spans always follow the credential pair rule.
+	pairs bool
+}
+
+// The spans of the go/eino/auto blank import: it attaches as einoModule, and its handler starts spans in einoScope. A go/eino
+// handler that an application registers has the scope too, but its spans do not come through an Attachment.
+const (
+	einoModule = "eino"
+	einoScope  = "github.com/future-agi/traceAI/go/eino"
+)
+
+// capture is captureString under this module's rule.
+func (m moduleMask) capture(s string) string {
+	if !m.pairs {
+		return captureString(s, m.cfg)
+	}
+	return sanitize(wire.PrivacyPairRuleValue(s, "", nil, nil, nil), m.cfg.TraceConfig).(string)
+}
 
 // text replaces the agent's known credentials in s.
 func (m moduleMask) text(s string) string { return processSecrets.snapshot().replace(s) }
@@ -256,11 +276,11 @@ func (m moduleMask) text(s string) string { return processSecrets.snapshot().rep
 func (m moduleMask) attribute(kv attribute.KeyValue) (attribute.KeyValue, bool) {
 	switch kv.Value.Type() {
 	case attribute.STRING:
-		kv = attribute.String(string(kv.Key), captureString(kv.Value.AsString(), m.cfg))
+		kv = attribute.String(string(kv.Key), m.capture(kv.Value.AsString()))
 	case attribute.STRINGSLICE:
 		values := append([]string(nil), kv.Value.AsStringSlice()...)
 		for i, v := range values {
-			values[i] = captureString(v, m.cfg)
+			values[i] = m.capture(v)
 		}
 		kv = attribute.StringSlice(string(kv.Key), values)
 	}
@@ -303,7 +323,7 @@ func (m moduleMask) replaced(kvs []attribute.KeyValue) []attribute.KeyValue {
 // anything the module put in it.
 func (m moduleMask) event(name string, kvs []attribute.KeyValue) (string, []attribute.KeyValue) {
 	if !hidesContent(m.cfg.TraceConfig) {
-		return captureString(name, m.cfg), m.captured(kvs)
+		return m.capture(name), m.captured(kvs)
 	}
 	if name != "exception" {
 		name = RedactedValue
@@ -312,7 +332,7 @@ func (m moduleMask) event(name string, kvs []attribute.KeyValue) (string, []attr
 	for _, kv := range kvs {
 		switch {
 		case kv.Key == "exception.type":
-			out = append(out, attribute.String("exception.type", captureString(kv.Value.Emit(), m.cfg)))
+			out = append(out, attribute.String("exception.type", m.capture(kv.Value.Emit())))
 		default:
 			out = append(out, attribute.String(string(kv.Key), RedactedValue))
 		}
@@ -398,6 +418,7 @@ func (s *maskedSpan) keep(raw, written []attribute.KeyValue, name *string) {
 		if name != nil {
 			r.rawName = name
 		}
+		r.pairs = s.m.pairs
 	})
 }
 
@@ -481,14 +502,14 @@ func (s *maskedSpan) SetStatus(code codes.Code, description string) {
 		s.Span.SetStatus(code, description)
 		return
 	}
-	raw := captureString(description, s.m.cfg)
+	raw := s.m.capture(description)
 	s.reg.update(s.Span.SpanContext(), func(r *spanRecord) { r.status = &rawStatus{code: code, description: raw} })
 	s.Span.SetStatus(code, s.m.text(raw))
 }
 
 // SetName gives a rename the treatment the name given at start gets.
 func (s *maskedSpan) SetName(name string) {
-	raw := captureString(name, s.m.cfg)
+	raw := s.m.capture(name)
 	s.keep(nil, nil, &raw)
 	s.Span.SetName(s.m.text(raw))
 }

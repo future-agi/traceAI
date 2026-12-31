@@ -49,6 +49,7 @@ type spanRecord struct {
 	// the SDK does); the span gets that many placeholders when it ends so its dropped counts stay the SDK's.
 	eventsDropped, linksDropped int
 	status                      *rawStatus
+	pairs                       bool // the module's texts follow the credential pair rule (see moduleMask)
 	// ending is set by the update that takes End's snapshot: what is added after it is ignored, so the record stays the
 	// snapshot the span replayed.
 	ending bool
@@ -186,7 +187,7 @@ func (p *processorRegistration) endPrivacy(span sdktrace.ReadOnlySpan) (*string,
 	if r := store.spans[key]; r != nil {
 		session = r.session
 		if r.raw != nil || r.rawName != nil || r.events != nil || r.links != nil || r.status != nil {
-			raw = &rawSpan{attrs: r.raw, name: r.rawName, events: r.events, links: r.links, status: r.status}
+			raw = &rawSpan{attrs: r.raw, name: r.rawName, events: r.events, links: r.links, status: r.status, pairs: r.pairs}
 		}
 	}
 	delete(store.spans, key)
@@ -204,6 +205,7 @@ type rawSpan struct {
 	events []rawEvent
 	links  []rawLink
 	status *rawStatus
+	pairs  bool // see spanRecord
 	// What the record let go of past the provider's count limits (see spanRecord).
 	eventsDropped, linksDropped int
 }
@@ -432,6 +434,9 @@ type spanSanitizer struct {
 	// ContextWithSessionID (see sessionID). Every other session.id, including
 	// one another span processor set or replaced, is redacted by name.
 	session *string
+	// pairs, set for what a module wrote on its span (see moduleMask), walks and
+	// emits those texts under the credential pair rule.
+	pairs bool
 }
 
 func (s *spanSanitizer) spend(n, bytes, depth int) {
@@ -442,6 +447,10 @@ func (s *spanSanitizer) spend(n, bytes, depth int) {
 	}
 }
 func (s *spanSanitizer) text(key, value string) string {
+	if s.pairs {
+		s.spend(1, len(value), 0)
+		return sanitize(wire.PrivacyPairRuleValue(value, key, nil, s.secrets.replace, nil, s.registered()...), s.config.TraceConfig).(string)
+	}
 	s.spend(1, len(value), 0)
 	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace, s.registered()...)
 	return sanitize(value, s.config.TraceConfig).(string)
@@ -469,7 +478,7 @@ func (s *spanSanitizer) takeText(size int) bool {
 // emitter is the span's one final emitter. Build it only after every walk and
 // projection of the span has run: nothing spends the budget after emission.
 func (s *spanSanitizer) emitter() spanEmitter {
-	return spanEmitter{emit: wire.PrivacyEmitter{Registered: s.registered(), TakeText: s.takeText}}
+	return spanEmitter{emit: wire.PrivacyEmitter{Registered: s.registered(), TakeText: s.takeText, Pairs: s.pairs}}
 }
 
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
@@ -493,6 +502,9 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 // walk is the catalog walk of one attribute object, in the fail-closed media
 // mode when its MIME/type context may be incomplete.
 func (s *spanSanitizer) walk(values, siblings map[string]any) any {
+	if s.pairs {
+		return wire.PrivacyPairRuleValue(values, "", siblings, s.secrets.replace, s.risk, s.registered()...)
+	}
 	if s.risk != nil {
 		return wire.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk, s.registered()...)
 	}
@@ -947,6 +959,8 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 			s.operation = kv.Value.AsString()
 		}
 	}
+	raw, _ := rawView(span)
+	s.pairs = raw.pairs
 	status := span.Status()
 	status.Description = s.text("", status.Description)
 	if hidesContent(c.TraceConfig) {
@@ -971,7 +985,8 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 		links[i].Attributes = s.attrs(links[i].Attributes, false, 0, 0)
 		links[i].SpanContext = s.spanContext(links[i].SpanContext)
 	}
-	s.risk = nil // Resource and scope attributes have no span limits.
+	// Resource and scope attributes have no span limits, and are the same for every span of the provider.
+	s.risk, s.pairs = nil, false
 	r := exportResource(span.Resource(), res)
 	if r != nil {
 		r = resource.NewWithAttributes(s.text("", r.SchemaURL()), s.attrs(r.Attributes(), false, 0, 0)...)
@@ -979,15 +994,78 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 	scope := span.InstrumentationScope()
 	scope.Name, scope.Version, scope.SchemaURL = s.text("", scope.Name), s.text("", scope.Version), s.text("", scope.SchemaURL)
 	scope.Attributes = attribute.NewSet(s.attrs(scope.Attributes.ToSlice(), false, 0, 0)...)
-	s.risk = mediaRisk(span.Attributes(), span.DroppedAttributes(), valueLimit)
+	s.risk, s.pairs = mediaRisk(span.Attributes(), span.DroppedAttributes(), valueLimit), raw.pairs
 	if own, ok := span.(sessionSpan); ok {
 		s.session = &own.session
 	}
-	attrs := s.attrs(span.Attributes(), false, 0, 0)
+	written := span.Attributes()
+	if failedResult(span, s.operation) {
+		written = s.resultErrors(written)
+		if status.Description != "" {
+			status.Description = s.resultStatus(span)
+		}
+	}
+	attrs := s.attrs(written, false, 0, 0)
 	attrs, events = capAfterReplacement(span, attrs, events, valueLimit)
 	view := privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())}
 	// Every walk and projection above is done; emission reads only the view.
 	return s.emitter().span(view)
+}
+
+const (
+	responsesScope  = "github.com/future-agi/traceAI/go/openai"
+	errorMessageKey = "error.message"
+)
+
+// failedResult reports a go/openai span of a Responses call that was answered without an HTTP error and has an error message: the
+// provider's message of a failed result or of a stream's error event, which always follows the credential pair rule.
+func failedResult(span sdktrace.ReadOnlySpan, operation string) bool {
+	if operation != "generate_content" || span.InstrumentationScope().Name != responsesScope {
+		return false
+	}
+	answered, message := false, false
+	for _, kv := range span.Attributes() {
+		switch kv.Key {
+		case "http.response.status_code":
+			answered = kv.Value.AsInt64() < 400
+		case errorMessageKey:
+			message = true
+		}
+	}
+	return answered && message
+}
+
+// pairText is text for a value that always follows the credential pair rule.
+func (s *spanSanitizer) pairText(key, value string, risk *wire.MediaRisk) string {
+	s.spend(1, len(value), 0)
+	value = wire.PrivacyPairRuleString(key, value, s.secrets.replace, risk, s.registered()...)
+	return sanitize(value, s.config.TraceConfig).(string)
+}
+
+// resultErrors is a failed result's attributes with the error message through the pair rule, before the walk of all of them.
+func (s *spanSanitizer) resultErrors(attrs []attribute.KeyValue) []attribute.KeyValue {
+	out := append([]attribute.KeyValue(nil), attrs...)
+	for i, kv := range out {
+		if kv.Key == errorMessageKey && kv.Value.Type() == attribute.STRING {
+			out[i].Value = attribute.StringValue(s.pairText(errorMessageKey, kv.Value.AsString(), s.risk))
+		}
+	}
+	return out
+}
+
+// resultStatus is a failed result's status text. The message at its end is read on its own, so that the provider's error code
+// before it is no name of a pair.
+func (s *spanSanitizer) resultStatus(span sdktrace.ReadOnlySpan) string {
+	description := span.Status().Description
+	for _, kv := range span.Attributes() {
+		if kv.Key != errorMessageKey || kv.Value.Type() != attribute.STRING || kv.Value.AsString() == "" {
+			continue
+		}
+		if start, found := strings.CutSuffix(description, ": "+kv.Value.AsString()); found {
+			return s.text("", start) + ": " + s.pairText("", kv.Value.AsString(), nil)
+		}
+	}
+	return s.pairText("", description, nil)
 }
 
 // spanEmitter is the final emission of one span's export view. Its one
@@ -1017,6 +1095,7 @@ func (e spanEmitter) span(s privateSpan) privateSpan {
 		l.SpanContext, l.Attributes = e.context(l.SpanContext), e.attrs(l.Attributes)
 	}
 	s.ctx, s.parent = e.context(s.ctx), e.context(s.parent)
+	e.emit.Pairs = false // As they were walked: see exportSpanLimited.
 	if s.res != nil {
 		s.res = resource.NewWithAttributes(e.emit.String(s.res.SchemaURL()), e.attrs(s.res.Attributes())...)
 	}
