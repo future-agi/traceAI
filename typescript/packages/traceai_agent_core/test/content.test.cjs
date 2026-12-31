@@ -3,6 +3,82 @@ const assert = require('node:assert/strict');
 const { createContentBuffer, createContentSanitizer } = require('../dist/src/content.js');
 const { registerSecret } = require('@traceai/fi-core');
 
+/** The result with `known` as a configured credential, in a registry of its own. */
+function withKnown(known, text) {
+  const registry = Symbol.for('traceai.secrets'), saved = globalThis[registry];
+  delete globalThis[registry];
+  try { return createContentSanitizer(known, {})(text, 1e6); } finally { globalThis[registry] = saved; }
+}
+const WORDS_OF_RULES = ['password', 'postgres', 'api_token', 'smtp_password', 'authorization', 'example.com', 'https://auth.example.com', '--password', 'password: ', 'PRIVATE KEY'];
+
+test('a known value that is a word of a rule hides no less than the rules alone', () => {
+  const other = 'other-value-0123';
+  const texts = [
+    `password: ${other}`, `smtp_password=${other}`, `spring.datasource.password=${other}`, `export DB_PASSWORD='${other}'`,
+    `mysql -u root --password=${other} -e "select 1"`, `mysql -u root --password=${other};date`, `run --password ${other} now`,
+    `docker login -u app --password '${other}' registry`, `{"password": "${other}", "n": 1`, `api_token: ${other}`, `authorization: ${other}`,
+    `mail ${other}@example.com ok`, `see https://auth.example.com/reset?code=${other} ok`, `postgres_password: ${other}`,
+    JSON.stringify({ database: { password: other, pool: 5 } }), JSON.stringify({ note: `smtp_password=${other}` }),
+  ];
+  for (const known of WORDS_OF_RULES)
+    for (const text of texts)
+      for (const wrap of [(output) => output, (output) => JSON.stringify({ output, exit: 0 })]) {
+        const form = wrap(`first: 5\n${text}\nlast: 5`), read = (clean) => (form.startsWith('{') ? JSON.parse(clean).output : clean);
+        const alone = withKnown([], form), clean = withKnown([known], form);
+        assert.ok(!alone.includes(other), form);
+        assert.ok(!clean.includes(other), `${known} in ${form}: ${clean}`);
+        assert.match(read(clean), /^first: 5\n/);
+        // The rules alone omit the end of a text after JSON that is cut off.
+        if (read(alone).endsWith('last: 5')) assert.match(read(clean), /\nlast: 5$/);
+      }
+});
+
+test('key blocks stay hidden next to a known value that is a word of a rule', () => {
+  const lines = ['Zq101MIIEvQIBADANBg', 'Zq102MIIEvQIBADANBg'];
+  const block = (kind, indent = '', body = lines) => [`-----BEGIN ${kind}-----`, ...body.map((line) => indent + line), `${indent}-----END ${kind}-----`].join('\n');
+  const key = (indent, kind = 'PRIVATE KEY') => block(kind, indent), cert = (indent, kind = 'CERTIFICATE') => block(kind, indent, ['MIIDcertcert']);
+  const files = {
+    alone: `${key()}\n`,
+    'after an environment file': `DB_PASSWORD=password\n${key()}\n${cert()}\n`,
+    'password block and public key': `const PRIVATE = \`${key('', 'RSA PRIVATE KEY')}\`;\nconst user = new Schema({\n  password: { type: String, required: true },\n});\nconst PUBLIC = \`${cert('', 'PUBLIC KEY')}\`;\n`,
+    'password list': `const priv = \`${key('', 'EC PRIVATE KEY')}\`;\nconst passwords = [\n  'one', 'two',\n];\nconst pub = \`${cert('', 'PUBLIC KEY')}\`;\n`,
+    'YAML with a password from elsewhere': `tls:\n  key: |\n    ${key('    ')}\n  crt: |\n    ${cert('    ')}\npostgresql:\n  password:\n    valueFrom:\n      key: password\n`,
+    'two keys': `tls:\n  key: |\n    ${key('    ')}\ndb:\n  password: password\nother:\n  key: |\n    ${key('    ')}\n`,
+    diff: `diff --git a/k.pem b/k.pem\n+${key('+')}\ndiff --git a/user.js b/user.js\n+  password: { type: String },\ndiff --git a/c.pem b/c.pem\n+${cert('+')}\n`,
+    'grep output': `config.js:const k = \`${key()}\`\nmodel.js:  password: { type: String },\nca.js:const c = \`${cert()}\`\n`,
+  };
+  for (const [name, text] of Object.entries(files))
+    for (const known of [[], ...WORDS_OF_RULES.map((word) => [word]), WORDS_OF_RULES])
+      for (const form of [text, JSON.stringify({ output: text, exit: 0 }), `tool says\n${text}`]) {
+        const clean = withKnown(known, form);
+        for (const line of lines) assert.ok(!clean.includes(line), `${name}, ${known}: ${clean}`);
+      }
+});
+
+test('ordinary text around a known value stays as the rules alone leave it', () => {
+  const known = 'sample-value-0123';
+  for (const [text, expected] of [
+    [`the value ${known} was used, status: ok`, 'the value [REDACTED] was used, status: ok'],
+    [`GET /x?q=${known}&page=2 200`, 'GET /x?q=[REDACTED]&page=2 200'],
+    [`a-${known}-b (${known}) 5 5`, 'a-[REDACTED]-b ([REDACTED]) 5 5'],
+    ['image: postgres:16\nport: 5432', 'image: [REDACTED]:16\nport: 5432'],
+    ['nothing known here\\n, port: 5432', 'nothing known here\\n, port: 5432'],
+  ]) assert.equal(withKnown([known, 'postgres'], text), expected);
+  // A rule that hides several lines does not touch the lines before and after them.
+  const clean = withKnown(['password'], 'user: a 5\ndb:\n  password:\n    from: vault 5\nuse password here\nport: 5\nend: a 5');
+  assert.match(clean, /^user: a 5\ndb:\n/);
+  assert.match(clean, /\nport: 5\nend: a 5$/);
+});
+
+test('JSON with a known value stays valid, with its numbers and keys', () => {
+  const value = { user: 'shop', port: 5432, on: true, none: null, list: [1, 'use password here', { n: 1.5 }], inner: JSON.stringify({ port: 1, text: 'password ok' }), db: { password: 'other-value-0123', pool: 5 } };
+  const clean = JSON.parse(withKnown(['password'], JSON.stringify(value)));
+  assert.deepEqual({ ...clean, db: undefined }, {
+    ...value, db: undefined, list: [1, 'use [REDACTED] here', { n: 1.5 }], inner: JSON.stringify({ port: 1, text: '[REDACTED] ok' }),
+  });
+  assert.equal(JSON.stringify(clean.db).includes('other-value-0123'), false);
+});
+
 for (const shape of ['text', 'json', 'encoded', 'double']) {
   for (const source of ['configured', 'registered', 'environment']) {
     test(`complete ${source} secret before PII and UTF-8 cut: ${shape}`, () => {

@@ -49,6 +49,60 @@ const bytes = (text: string): number => Buffer.byteLength(text);
 const contextKey = (key: string): boolean => ["type", "object"].includes(normalizePrivacyName(key)) ||
   indexPrivacyHints([[key, undefined]]).size > 0;
 
+const HIDDEN = "[REDACTED]";
+const WORD = /[^\s"'`,;<>()[\]{}=:&?@/\\|]+/g;
+const MARKER_WORD = /^(?:REDACTED(?:_[A-Z]+)*|redacted)$/;
+/** `text` with every word replaced that `whole` does not show, or shows less often. */
+function wordsOfBoth(text: string, whole: string): string {
+  if (text === whole) return text;
+  const lines = text.split("\n"), others = whole.split("\n");
+  // Line by line, so that a number or a short word counts only where it stands.
+  if (lines.length > 1 && lines.length === others.length)
+    return lines.map((line, i) => wordsOfBoth(line, others[i])).join("\n");
+  // A rule that hides several lines moves the rest: the same lines at both ends stay.
+  let start = 0, end = 0;
+  const most = Math.min(lines.length, others.length);
+  while (start < most && lines[start] === others[start]) start++;
+  while (end < most - start && lines.at(-1 - end) === others.at(-1 - end)) end++;
+  const shown = new Map<string, number>(), hidden = new Set<string>();
+  for (const [word] of others.slice(start, others.length - end).join("\n").matchAll(WORD))
+    shown.set(word, (shown.get(word) ?? 0) + 1);
+  const middle = lines.slice(start, lines.length - end).join("\n");
+  for (const [word] of middle.matchAll(WORD)) {
+    const left = (shown.get(word) ?? 0) - 1;
+    shown.set(word, left);
+    if (left < 0 && !MARKER_WORD.test(word)) hidden.add(word);
+  }
+  return [
+    ...lines.slice(0, start),
+    ...(lines.length - end > start
+      ? [middle.replace(WORD, (word) => (hidden.has(word) ? HIDDEN : word))]
+      : []),
+    ...lines.slice(lines.length - end),
+  ].join("\n");
+}
+const json = (text: string): { value: unknown } | undefined => {
+  if (!/^\s*[[{"]/.test(text)) return undefined;
+  try { return { value: JSON.parse(text) }; } catch { return undefined; }
+};
+/** What both results show. JSON is read value by value, so that it stays valid. */
+function shownByBoth(value: unknown, whole: unknown, exact: (text: string) => string): unknown {
+  if (typeof value === "string" && typeof whole === "string") {
+    if (value === whole) return exact(value);
+    const parsed = json(value), other = parsed && json(whole);
+    if (!parsed) return wordsOfBoth(value, exact(whole));
+    return other ? JSON.stringify(shownByBoth(parsed.value, other.value, exact)) : HIDDEN;
+  }
+  if (Array.isArray(value) && Array.isArray(whole))
+    return value.map((item, i) => (i < whole.length ? shownByBoth(item, whole[i], exact) : HIDDEN));
+  if (value && whole && typeof value === "object" && typeof whole === "object" && !Array.isArray(value) && !Array.isArray(whole)) {
+    const others = new Map(Object.entries(whole).map(([key, item]) => [exact(key), item]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+      others.has(key) ? [key, shownByBoth(item, others.get(key), exact)] : [HIDDEN, HIDDEN]));
+  }
+  return value === whole ? value : HIDDEN;
+}
+
 /** Resolve policy once, just like FITracer. Never shorten a value before the
  * complete credential, media, PII and embedding inspection has succeeded.
  * This is preparation, not an alternative to FITracer admission/export. */
@@ -58,22 +112,37 @@ export function createContentSanitizer(
 ): (text: string, limit?: number) => string {
   const keys = [...credentials], policy = generateTraceConfig(options);
   const privacy = privacyFilter(policy, keys);
+  const key = "fi.agent.content";
+  // The exact-value pass before this consumed the complete registry snapshot.
+  // Apply the remaining FI policies without repeatedly charging every absent
+  // credential against every quoted prose token. The actual FITracer still
+  // performs its normal admission/discovery/export with the full registry.
+  const remaining = (text: string): unknown => {
+    const discovered = discoverSecrets([text]);
+    for (const secret of discovered) registerSecret(secret);
+    return privacy.attributes({ [key]: text }, discovered)[key];
+  };
   return (text: string, limit = 20_000): string => {
     if (text.length > LIMITS.ingress || bytes(text) > LIMITS.ingress)
       return "[REDACTED_SIZE_LIMIT]";
     try {
       seedSecrets(process.env, keys);
-      const key = "fi.agent.content";
       const secrets = [...new Set([...keys, ...getRegisteredSecrets()])].sort((a, b) => b.length - a.length);
-      text = redact(text, secrets, contextKey);
-      // Exact-value matching just consumed the complete registry snapshot above.
-      // Apply the remaining FI policies without repeatedly charging every absent
-      // credential against every quoted prose token. The actual FITracer still
-      // performs its normal admission/discovery/export with the full registry.
-      const discovered = discoverSecrets([text]);
-      for (const secret of discovered) registerSecret(secret);
-      const clean = privacy.attributes({ [key]: text }, discovered)[key];
-      if (typeof clean !== "string") return "[REDACTED]";
+      const without = redact(text, secrets, contextKey);
+      // Known values leave the text first, so that no rule cuts one in two. A known value can also be
+      // a word that a rule looks for, such as a field name. So all rules also read the whole text, and
+      // only what both results show is kept. An escaped text can hold a value in another spelling.
+      const whole = text.includes("\\") || secrets.some((secret) => secret && text.includes(secret))
+        ? redact(text, [], contextKey) : without;
+      let clean = remaining(without);
+      if (whole !== without) {
+        const exact = (part: string) => secrets.reduce((rest, secret) =>
+          secret && rest.includes(secret)
+            ? rest.split(HIDDEN).map((piece) => piece.split(secret).join(HIDDEN)).join(HIDDEN)
+            : rest, part);
+        clean = shownByBoth(clean, remaining(whole), exact);
+      }
+      if (typeof clean !== "string") return HIDDEN;
       return truncateContent(clean, limit);
     } catch {
       // Budget/discovery errors may never fall back to raw or partially read data.

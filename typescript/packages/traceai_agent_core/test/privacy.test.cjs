@@ -2,33 +2,6 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { redact, redactStructured } = require("../dist/src/privacy.js");
 
-test("a known value that is a word of a rule hides no less than the rules alone", () => {
-  const other = "other-value-0123";
-  const texts = [
-    `password: ${other}`, `smtp_password=${other}`, `spring.datasource.password=${other}`, `export DB_PASSWORD='${other}'`,
-    `mysql -u root --password=${other} -e "select 1"`, `run --password ${other} now`, `{"password": "${other}", "n": 1`,
-    `api_token: ${other}`, `authorization: ${other}`, `mail ${other}@example.com ok`, `see https://auth.example.com/reset?code=${other} ok`,
-    `postgres_password: ${other}`, JSON.stringify({ database: { password: other, pool: 5 } }), JSON.stringify({ note: `smtp_password=${other}` }),
-  ];
-  for (const known of ["password", "postgres", "api_token", "smtp_password", "authorization", "example.com", "https://auth.example.com", "--password", "password: "])
-    for (const text of texts) {
-      assert.ok(!redact(text, []).includes(other), text);
-      const clean = redact(`first: 5\n${text}\nlast: 5`, [known]);
-      assert.ok(!clean.includes(other), `${known} in ${text}: ${clean}`);
-      assert.match(clean, /^first: 5\n[^]*\nlast: 5$/);
-    }
-});
-test("ordinary text around a known value stays as the rules alone leave it", () => {
-  const known = "sample-value-0123";
-  for (const [text, expected] of [
-    [`the value ${known} was used, status: ok`, "the value [REDACTED] was used, status: ok"],
-    [`GET /x?q=${known}&page=2 200`, "GET /x?q=[REDACTED]&page=2 200"],
-    [`a-${known}-b (${known}) 5 5`, "a-[REDACTED]-b ([REDACTED]) 5 5"],
-    ["image: postgres:16\nport: 5432", "image: [REDACTED]:16\nport: 5432"],
-  ]) assert.equal(redact(text, [known, "postgres"]), expected);
-  assert.equal(redact("nothing known here, port: 5432", [known]), redact("nothing known here, port: 5432"));
-});
-
 test("shared redaction protects normalized sensitive-key aliases, nested objects and encoded JSON", () => {
   const keys = [
     "secretkey",
