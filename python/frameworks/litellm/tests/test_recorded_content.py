@@ -145,6 +145,39 @@ def test_the_output_of_a_text_completion_is_its_first_answer(monkeypatch):
     assert actual["gen_ai.output.messages.1.message.content"] == "two"
 
 
+REASONING_ITEM = {"type": "reasoning", "id": "rs_1", "summary": []}
+TEXT_ITEM = {"type": "message", "role": "assistant", "content": [
+    {"type": "output_text", "text": "Paris"}, {"type": "output_text", "text": " is it."},
+]}
+CALL_ITEM = {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"}
+
+
+@pytest.mark.skipif(not hasattr(litellm, "responses"), reason="LiteLLM without the Responses API")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("hide", [False, True])
+@pytest.mark.parametrize("items", [
+    [REASONING_ITEM, TEXT_ITEM, CALL_ITEM],
+    [CALL_ITEM],
+    [{**REASONING_ITEM, "summary": [{"type": "summary_text", "text": "lookup"}]}, TEXT_ITEM],
+    [{"type": "web_search_call", "id": "ws_1", "action": {"query": "lookup"}}, TEXT_ITEM],
+], ids=["text", "no text", "text and a summary", "text and a built-in tool"])
+def test_the_output_of_a_response_is_its_text(monkeypatch, items, hide, streaming):
+    reply = {"object": "response", "id": "resp_1", "model": "m", "status": "completed", "output": items}
+    result = iter([{"type": "response.completed", "response": reply}]) if streaming else reply
+    monkeypatch.setattr(litellm, "responses", lambda **kwargs: result)
+    with capture(TraceConfig(hide_output_text=hide)) as exporter:
+        answer = litellm.responses(model="m", input="where", stream=streaming)
+        if streaming:
+            list(answer)
+    actual = attrs(exporter)
+    if hide:
+        assert "Paris" not in json.dumps(actual)
+    elif items[0] is REASONING_ITEM:
+        assert actual["output.value"] == "Paris is it."
+    else:
+        assert "lookup" in json.dumps(json.loads(actual["output.value"]))
+
+
 class Role(Enum):
     USER = "user"
 

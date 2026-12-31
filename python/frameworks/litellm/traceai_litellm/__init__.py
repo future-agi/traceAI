@@ -572,6 +572,27 @@ def _private_response(data, config):
     return data
 
 
+def _answer_text(items):
+    """The text of the first message with text in the output of the Responses API.
+
+    Nothing when the output has more that the output messages do not show, such as a summary
+    of the reasoning or the call of a built-in tool.
+    """
+    for item in map(as_dict, items or []):
+        kind = item.get("type", "message")
+        if kind == "reasoning" and not item.get("summary") and not item.get("content"):
+            continue
+        if kind not in ("message", "function_call"):
+            return ""
+    for message in response_messages(items):
+        content = message.get("content")
+        if message.get("role") == "assistant" and isinstance(content, list):
+            parts = (part.get("text") for part in content if part.get("type") == "text")
+            if text := "".join(part for part in parts if isinstance(part, str)):
+                return text
+    return ""
+
+
 def _set_response_messages(span, messages, config=None):
     for index, message in enumerate(messages):
         for key, value in _message_attributes(message, config):
@@ -775,7 +796,10 @@ def _finalize_span(span: trace_api.Span, result: Any, config: Optional[TraceConf
             for key, value in _message_attributes(message, config):
                 _set_span_attribute(span, f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.{index}.{key}", value)
     elif as_dict(result).get("object") == "response":
-        _set_response_messages(span, response_messages(as_dict(result).get("output")), config)
+        response = as_dict(result)
+        if not hide_message_output and not response.get("error"):
+            _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, _answer_text(response.get("output")))
+        _set_response_messages(span, response_messages(response.get("output")), config)
     _set_finish_reasons(span, _finish_reasons(as_dict(result).get("choices")))
     _set_result_metadata(span, result)
 
@@ -1249,6 +1273,8 @@ class _StreamState:
             # The first answer with text. All answers and tool calls are in the output messages.
             answers = sorted(self.content_by_choice.items())
             content = next((text for _, text in answers if text), "")
+            if not content and not self.responses.failed:
+                content = _answer_text([item for _, item in sorted(self.responses.items.items())])
             if not (self.config and (self.config.hide_output_text or self.config.hide_output_messages)):
                 _set_span_attribute(
                     self.span,
