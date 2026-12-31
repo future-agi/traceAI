@@ -74,6 +74,25 @@ def test_the_whole_request_is_the_input(traced, sdk, name):
     assert json.loads(attributes[_wrapper.INPUT_VALUE]) == type(request).to_dict(request)
 
 
+@pytest.mark.parametrize("sdk", [v1, beta], ids=["v1", "v1beta1"])
+@pytest.mark.parametrize("text", ["prompt", "content"])
+def test_the_input_of_a_prediction_with_a_prompt(traced, sdk, text):
+    instance = {text: "canary", "context": "other-field", "image": {"bytesBase64Encoded": "image-data"}}
+    request = sdk.PredictRequest.from_json(instances(sdk, instance, parameters={"temperature": 0.4}))
+    attributes = traced(request)
+    assert json.loads(attributes[_wrapper.INPUT_VALUE]) == type(request).to_dict(request)
+    assert json.loads(attributes[f"{_wrapper.GEN_AI_INPUT_MESSAGES}.0.message.content"]) == "canary"
+
+
+@pytest.mark.parametrize("setting", INPUT_SETTINGS)
+def test_settings_that_hide_the_input_of_a_prediction_with_a_prompt(traced, setting):
+    instance = {"prompt": "canary", "context": "other-field", "image": {"bytesBase64Encoded": "image-data"}}
+    attributes = str(dict(traced(v1.PredictRequest.from_json(instances(v1, instance)), **{setting: True})))
+    assert "other-field" not in attributes and "image-data" not in attributes
+    # Hidden images leave the text of the prompt.
+    assert "canary" not in attributes or setting == "hide_input_images"
+
+
 @pytest.mark.parametrize("kind", ["PredictRequest", "ExplainRequest"])
 @pytest.mark.parametrize("fields", [
     {"instances": [0]},

@@ -21,10 +21,10 @@ _CREDENTIAL_NAME = re.compile(
     r"api_?key|access_?key|private_?key|virtual_?key|secret(?!ar[iy])|passw|passphrase|credential"
     r"|authori[sz]ation|bearer|cookie|signature(_?v?\d+)?$|token$|headers?$|^(auth|sig|jwt|pwd)$"
 )
-# Tokens a model reads and marks of a position in a list, such as eos_token and nextPageToken.
+# Tokens a model reads and marks of a position in a list, such as eos_token, nextPageToken and sync_token.
 _PLAIN_TOKEN = re.compile(
     r"(?:^|[^A-Za-z]|(?<=[a-z])(?=[A-Z]))"
-    r"(?i:bos|cls|continuation|end|eos|mask|max|next|pad|page|prev|previous|sep|start|stop|unk)"
+    r"(?i:bos|cls|continuation|cursor|end|eos|input|mask|max|next|output|pad|page|prev|previous|sep|start|stop|sync|unk)"
     r"[\W_]?(?i:token)$"
 )
 _CREDENTIAL_URL = re.compile(r"://[^/\s?#]*@")

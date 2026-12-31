@@ -141,7 +141,8 @@ def test_credentials_are_left_out(call, gateway):
 def test_names_that_only_look_like_credentials_are_recorded(call):
     metadata = {"secretary": "Ann", "signature_style": "x", "page_token": "p", "nextPageToken": "n",
                 "session_token_count": "3", "author": "Ann", "passenger": "Zoë"}
-    extra = {"stop_token": "</s>", "eos_token": "EOS", "signature_model": "m"}
+    extra = {"stop_token": "</s>", "eos_token": "EOS", "signature_model": "m",
+             "sync_token": "s", "cursor_token": "c", "input_token": "i", "outputToken": "o"}
     attributes = call({"model": "synthetic", "messages": MESSAGES, "metadata": metadata, **extra})
     assert parameters_of(attributes) == {"model": "synthetic", "metadata": metadata, **extra}
 
@@ -149,7 +150,7 @@ def test_names_that_only_look_like_credentials_are_recorded(call):
 @pytest.mark.parametrize("name", [
     "token", "authToken", "GITHUB_TOKEN", "backendToken", "legendToken", "secret_page_token", "client-secret",
     "clientSecret", "secrets", "SecretAccessKey", "X-Api-Key", "PassWord", "db_password", "X-Amz-Signature",
-    "signature_v4", "Set-Cookie", "X-Custom-Headers", "sig",
+    "signature_v4", "Set-Cookie", "X-Custom-Headers", "sig", "auth", "async_token", "sync_access_token",
 ])
 def test_names_of_credentials_are_left_out(call, name):
     attributes = call({"model": "synthetic", "messages": MESSAGES, "metadata": {"team": "blue", name: "canary"}})

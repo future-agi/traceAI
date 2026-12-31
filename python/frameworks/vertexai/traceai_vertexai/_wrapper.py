@@ -446,15 +446,15 @@ def _update_predict_request(
         span.set_attribute(f"{prefix}.{MESSAGE_ROLE}", "user")
         prompts.append(prompt)
 
-    if prompts and not (config.hide_input_messages or config.hide_input_text):
-        # The span applies the installed core's hide_inputs value and MIME policy.
-        span.set_attribute(INPUT_VALUE, "\n".join(prompts))
-        span.set_attribute(INPUT_MIME_TYPE, "text/plain")
-    elif not prompts and not _hides_input(config):
-        # A custom model has its own instance fields: the input is the whole request.
+    if not _hides_input(config):
+        # The input is the whole request: the parameters and the other fields of an instance are only here.
         data = req.__class__.to_dict(req)
         if _has_input(data):
             span.set_attribute(INPUT_VALUE, _request_json(data, config))
+    elif prompts and not (config.hide_input_messages or config.hide_input_text):
+        # The span applies the installed core's hide_inputs value and MIME policy.
+        span.set_attribute(INPUT_VALUE, "\n".join(prompts))
+        span.set_attribute(INPUT_MIME_TYPE, "text/plain")
 
 
 @_update_span.register(v1.PredictResponse)
