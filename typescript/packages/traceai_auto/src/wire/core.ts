@@ -3,6 +3,7 @@ import protocols from "./wire-protocols.json";
 import { decodeBytes, latin1, fromLatin1 } from "./bytes";
 import { Arrival, jsonFrames, streamFrames, streamingMilestones } from "./stream-timing";
 import { credentialSecrets, discoverSecrets, MAX_DISCOVERY_BODY_BYTES, scrubAttribute, scrubText } from "./privacy-runtime";
+import { withoutMcpCredentials } from "./mcp-credentials";
 
 // This catalog is intentionally shared, not a second hand-maintained endpoint list.
 interface Endpoint {
@@ -342,11 +343,11 @@ export function checkRequest(m: Match, req: RequestData): Parsed | undefined {
     p.extra["gen_ai.audio.mime_type"] = header(req.headers, "content-type");
     put(p.extra, "traceai.audio.input_bytes", req.bodySize ?? req.body?.length);
   } else if (req.body !== undefined) {
-    const b = json(req.body);
+    const sent = json(req.body), b = withoutMcpCredentials(sent);
     if (b === undefined) { if (!req.truncated && !["deepgram.listen", "assemblyai.transcript"].includes(format)) return undefined; }
     else {
       if (!requestParser(format, b, p)) return undefined;
-      if (p.inputValue === undefined) { p.inputValue = decodeBytes(req.body); p.inputMime = "application/json"; }
+      if (p.inputValue === undefined) { p.inputValue = b === sent ? decodeBytes(req.body) : JSON.stringify(b); p.inputMime = "application/json"; }
       if (object(b)) {
         for (const key of ["model", "model_id", "speech_model", "modelId"]) if (typeof b[key] === "string") { p.requestModel = b[key]; break; }
         if (!p.params._json) p.params._json = Object.fromEntries(Object.entries(b).filter(([k]) => !CONTENT_KEYS.has(k)));

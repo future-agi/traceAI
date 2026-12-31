@@ -17,7 +17,7 @@ import {
 } from "@opentelemetry/api";
 import { SemanticConventions, FISpanKind, LLMProvider, MimeType } from "@traceai/fi-semantic-conventions";
 import { isTracingSuppressed } from "@opentelemetry/core";
-import { FITracer, generateTraceConfig, safelyJSONStringify, TraceConfigOptions } from "@traceai/fi-core";
+import { FITracer, generateTraceConfig, safelyJSONStringify, TraceConfigOptions, withoutMcpCredentials } from "@traceai/fi-core";
 import { VERSION } from "./version";
 import {
     getAnthropicInputMessagesAttributes,
@@ -580,7 +580,8 @@ export class AnthropicInstrumentation extends InstrumentationBase{
           if (!params) return originalCreate.apply(this, args);
           // Read before the call: a hosted client rewrites the shared request body (model, stream) while building the request.
           const streaming = params.stream === true;
-          const { messages: _messages, system: _system, tools: _tools, ...invocationParameters } = params;
+          const recorded = withoutMcpCredentials(params);
+          const { messages: _messages, system: _system, tools: _tools, ...invocationParameters } = recorded;
 
           const provider = providerOf(this);
           const span = instrumentation.fiTracer.startSpan("Anthropic Messages Create", {
@@ -594,7 +595,7 @@ export class AnthropicInstrumentation extends InstrumentationBase{
               ...readAttributes(() => getAnthropicInputMessagesAttributes(params)),
               ...getAnthropicToolsAttributes(params),
               // The raw request is not recorded while any hide setting is on.
-              ...(privacy.hidesAny ? {} : { [SemanticConventions.RAW_INPUT]: safelyJSONStringify(params) ?? "" }),
+              ...(privacy.hidesAny ? {} : { [SemanticConventions.RAW_INPUT]: safelyJSONStringify(recorded) ?? "" }),
             },
           });
 
