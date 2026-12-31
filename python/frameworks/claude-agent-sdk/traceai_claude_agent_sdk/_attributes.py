@@ -147,6 +147,8 @@ class ClaudeAgentAttributes:
     GEN_AI_COST_TOTAL = "gen_ai.cost.total"
     # True when a resumed session's earlier totals are not known in this process.
     USAGE_BASELINE_UNKNOWN = "claude_agent.usage.baseline_unknown"
+    # True when the model answered and the SDK gave no result with the usage for it.
+    USAGE_UNKNOWN = "claude_agent.usage.unknown"
     COST_INPUT_USD = "claude_agent.cost.input_usd"
     COST_OUTPUT_USD = "claude_agent.cost.output_usd"
 

@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from traceai_claude_agent_sdk import ClaudeAgentInstrumentor
+from traceai_claude_agent_sdk._client_wrapper import wrap_claude_query
 
 CONVERSATION = "claude_agent.conversation"
 
@@ -117,6 +118,7 @@ def sdk(monkeypatch, tmp_path):
     instrumentor = ClaudeAgentInstrumentor()
     instrumentor.instrument(tracer_provider=provider, skip_dep_check=True)
     module.spans = exporter.get_finished_spans
+    module.tracer = provider.get_tracer("test")
     yield module
     instrumentor.uninstrument()
 
@@ -423,3 +425,131 @@ async def test_continue_with_a_session_that_is_not_in_the_folder(sdk, elsewhere,
         write_state(result((20, 5), session=(40, 9), cost=0.5), folder="-another-project")
     await run(sdk, result((10, 2), session=(52, 12), cost=0.75), options=Options(continue_conversation=True))
     assert used(sdk) == [expected]
+
+
+@dataclass
+class AssistantMessage:
+    content: List[Any] = field(default_factory=list)
+    model: str = "claude-sonnet-4-5"
+
+
+def usage_unknown(sdk):
+    """The mark of each conversation; no other span has it."""
+    marks = {span.name: [] for span in sdk.spans()}
+    for span in sdk.spans():
+        marks[span.name].append(span.attributes.get("claude_agent.usage.unknown"))
+    assert not any(any(found) for name, found in marks.items() if name != CONVERSATION)
+    return marks[CONVERSATION]
+
+
+COUNTED = result((20, 5), session=(40, 9), cost=0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messages, expected", [
+    ([AssistantMessage()], True),
+    ([AssistantMessage(), COUNTED, AssistantMessage()], True),
+    ([AssistantMessage(), result((0, 0), cost=0.0)], True),
+    # A streamed prompt: the second of three answers is in no result.
+    ([AssistantMessage(), COUNTED, AssistantMessage(), COUNTED,
+      AssistantMessage(), result((10, 2), session=(50, 11), cost=0.75)], True),
+    ([AssistantMessage(), COUNTED], None),
+    ([AssistantMessage(), COUNTED, AssistantMessage(), result((10, 2), session=(50, 11), cost=0.75)], None),
+    ([AssistantMessage(), result((20, 5))], None),
+    ([AssistantMessage(model="<synthetic>"), result((0, 0), cost=0.0)], None),
+    ([], None),
+])
+@pytest.mark.parametrize("entry", ["query", "client"])
+async def test_an_answer_without_its_usage_is_marked(sdk, entry, messages, expected):
+    sdk.writes_state = False
+    if entry == "client":
+        sdk.turns = [messages]
+        assert [m async for m in sdk.ClaudeSDKClient(options=Options()).receive_response()] == messages
+    else:
+        assert await run(sdk, *messages, ResultMessage(session_id="s1")) == [*messages, ResultMessage(session_id="s1")]
+    assert usage_unknown(sdk) == [expected]
+
+
+@dataclass
+class StreamEvent:
+    event: Dict[str, Any]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, expected", [
+    (AssistantMessage(), True),
+    (StreamEvent({"type": "message_start"}), True),
+    (StreamEvent({"type": "ping"}), None),
+])
+@pytest.mark.parametrize("entry", ["query", "client"])
+async def test_a_loop_that_is_left_early_is_marked_when_the_model_has_begun_to_answer(sdk, entry, first, expected):
+    sdk.turns = [[first, COUNTED]]
+    client = sdk.ClaudeSDKClient(options=Options())
+    messages = client.receive_response() if entry == "client" else sdk.query(prompt="hi")
+    async for _ in messages:
+        break
+    await messages.aclose()
+    assert usage_unknown(sdk) == [expected]
+    assert used(sdk) == [(None, None, None, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left_first", [True, False])
+async def test_turns_of_a_client_that_overlap_have_their_own_marks(sdk, left_first):
+    """The next receive_response() starts before the earlier one is closed."""
+    client = sdk.ClaudeSDKClient(options=Options())
+    left, complete = [AssistantMessage(), COUNTED], [AssistantMessage(), COUNTED]
+    sdk.turns = [left, complete] if left_first else [complete, left]
+
+    async def read(messages, until):
+        async for message in messages:
+            if message is until:
+                break
+
+    first, second = client.receive_response(), client.receive_response()
+    await read(first, left[0] if left_first else complete[1])
+    await read(second, complete[1] if left_first else left[0])
+    await second.aclose()
+    await first.aclose()
+    # The spans in the order they ended.
+    assert usage_unknown(sdk) == ([None, True] if left_first else [True, None])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_result_adds_nothing_is_marked(sdk):
+    """Some releases report no usage for a turn that was interrupted while the model answered."""
+    client = sdk.ClaudeSDKClient(options=Options())
+    sdk.turns = [
+        [AssistantMessage(), COUNTED],
+        [AssistantMessage(), result((0, 0), session=(40, 9), cost=0.5)],
+        [AssistantMessage(), result((10, 2), session=(50, 11), cost=0.75)],
+    ]
+    for _ in range(3):
+        [m async for m in client.receive_response()]
+    assert usage_unknown(sdk) == [None, True, None]
+    assert [v[:3] for v in used(sdk)] == [(40, 9, 0.5), (0, 0, 0.0), (10, 2, 0.25)]
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_turn_without_the_earlier_total_has_its_own_mark_only(sdk):
+    await run(sdk, AssistantMessage(), COUNTED, options=Options(resume="elsewhere"))
+    assert usage_unknown(sdk) == [None]
+    assert used(sdk)[0][3] is True
+
+
+@pytest.mark.asyncio
+async def test_closing_the_query_closes_the_query_of_the_sdk_after_the_span_has_ended(sdk):
+    ended = []
+
+    async def query(prompt, options=None):
+        try:
+            yield AssistantMessage()
+            yield COUNTED
+        finally:
+            ended.append(len(sdk.spans()))
+
+    messages = wrap_claude_query(query, sdk.tracer)(prompt="hi")
+    async for _ in messages:
+        break
+    await messages.aclose()
+    assert ended == [2]  # the turn and the conversation
