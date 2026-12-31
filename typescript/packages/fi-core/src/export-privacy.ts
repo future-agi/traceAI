@@ -1100,9 +1100,11 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       if (total <= kept) return undefined;
       for (const [key, value] of texts) {
         if (total <= kept) break;
-        const budget = activeInspection = spanScanBudget = inspectionBudget();
+        // A search reads each character several times. A conversation that fills the context of a model still fits.
+        if (value.length > 2 * 1024 * 1024) return undefined;
+        const budget = activeInspection = spanScanBudget = { ...inspectionBudget(), remaining: 16 * 1024 * 1024, nodes: 80_000 };
         // A cut text can hide the beginning of a credential: the span stays withheld, as when the loss check sees it.
-        if (truncatedValue(value, valueLimit, budget)) return undefined;
+        if (truncatedValue(value, valueLimit, inspectionBudget())) return undefined;
         discoverAttributes({ [key]: value }, responseContext, false, 0, budget);
         if (budget.exhausted) return undefined;
         attrs[key] = REDACTED_VALUE;
@@ -1111,6 +1113,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const copy = Object.create(Object.getPrototypeOf(span), { ...Object.getOwnPropertyDescriptors(span), attributes: { value: attrs, enumerable: true, writable: true, configurable: true } });
       const stamped = contextStampedGrouping.get(span);
       if (stamped) contextStampedGrouping.set(copy, stamped);
+      rememberProjectedAttributeDrops(copy, projectedAttributeDrops(span));
       return copy;
     } catch { return undefined; }
   };

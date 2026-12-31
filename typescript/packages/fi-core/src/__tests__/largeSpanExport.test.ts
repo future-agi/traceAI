@@ -18,9 +18,9 @@ const LIST = Array.from({ length: 16_000 }, (_, i) => `w${i}`);
 /** 15 texts of about 290,000 characters, and `last` after them. */
 const texts = (last: string): Attributes => ({ ...Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`text${i}`, `${ANSWER} `.repeat(6_450)])), last });
 
-interface Large { prompt?: string; answer?: string; request?: object; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes; limit?: number }
+interface Large { prompt?: string | string[]; answer?: string; request?: object; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes; limit?: number; raw?: boolean }
 /** Sends one batch: a small call, the large one, a small call. Both small ones arrive whole. */
-async function batch({ prompt = "hello", answer = ANSWER, request, attributes, resource, native = false, destination, limit }: Large): Promise<ReadableSpan[]> {
+async function batch({ prompt = "hello", answer = ANSWER, request, attributes, resource, native = false, destination, limit, raw = true }: Large): Promise<ReadableSpan[]> {
   const sent = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     ...(limit && { spanLimits: { attributeValueLengthLimit: limit } }),
@@ -28,10 +28,10 @@ async function batch({ prompt = "hello", answer = ANSWER, request, attributes, r
     spanProcessors: [new BatchSpanProcessor(withExportPrivacy(sent, { resourceAttributes: destination }))],
   });
   const tracer: Pick<Tracer, "startSpan"> = native ? provider.getTracer("test") : new FITracer({ tracer: provider.getTracer("test") });
-  const call = (name: string, text: string, reply = ANSWER, fields?: object, more?: Attributes) => {
-    const messages = [{ role: "user", content: text }];
+  const call = (name: string, text: string | string[], reply = ANSWER, fields?: object, more?: Attributes) => {
+    const messages = [text].flat().map((content, i) => ({ role: i % 2 ? "assistant" : "user", content }));
     const body = JSON.stringify({ model: "gpt-4o", messages, ...fields });
-    const span = tracer.startSpan(name, { attributes: { "gen_ai.request.model": "gpt-4o", "input.value": body, "raw.input": body, "gen_ai.input.messages": JSON.stringify(messages), ...more } });
+    const span = tracer.startSpan(name, { attributes: { "gen_ai.request.model": "gpt-4o", "input.value": body, ...(raw && { "raw.input": body }), "gen_ai.input.messages": JSON.stringify(messages), ...more } });
     span.setAttributes({ "output.value": reply, "gen_ai.usage.total_tokens": 18 });
     span.end();
   };
@@ -62,6 +62,16 @@ describe.each([["a tracer of FI", false], ["another tracer", true]])("too much t
     expect(large.attributes).toMatchObject({ "gen_ai.request.model": "gpt-4o", "input.value": "__REDACTED__", "output.value": ANSWER, "gen_ai.usage.total_tokens": 18 });
   });
 
+  it.each([700_000, 1_000_000])("a conversation of %d characters of source code in 50 messages arrives with its name, model, tokens and answer", async (length) => {
+    const part = sourceCode(length / 50), key = `Lm4Tz8WKx7Rq2Vb9${native ? "native" : "traced"}${length}`;
+    const [, large, after] = await batch({ prompt: Array(50).fill(part), raw: false, native, request: { api_key: key }, answer: `${ANSWER} ${key}` });
+    expect(large.name).toBe("large");
+    expect(large.resource.attributes).toMatchObject(PROJECT);
+    expect(large.attributes).toMatchObject({ "gen_ai.request.model": "gpt-4o", "gen_ai.usage.total_tokens": 18 });
+    expect(large.attributes["output.value"]).toContain(ANSWER);
+    expect(JSON.stringify([large.attributes, after.attributes])).not.toContain(key);
+  }, 60_000);
+
   it("a key that only a replaced text makes known stays hidden where the answer repeats it", async () => {
     const key = `Kx7Rq2Vb9Lm4Tz8W${native ? "native" : "traced"}`;
     const [, large, after] = await batch({ prompt: sourceCode(300_000), native, request: { api_key: key }, answer: `Refused: ${key}. ${ANSWER}` });
@@ -75,6 +85,14 @@ it("more JSON values than one reading takes, in several fields", async () => {
   const values = JSON.stringify(Array.from({ length: 1_500 }, (_, i) => ({ i })));
   const [, large] = await batch({ native: true, attributes: { first: values, second: `${values} `, third: ` ${values}` } });
   expect(large).toMatchObject({ name: "large", attributes: { first: "__REDACTED__", second: "__REDACTED__", third: "__REDACTED__", "output.value": ANSWER } });
+});
+
+it("more attributes than a span takes, with too much text: the span arrives in its own project", async () => {
+  const chunks = Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`chunk.${i}`, `${ANSWER} `.repeat(256)]));
+  const [, large] = await batch({ attributes: chunks });
+  expect(large.name).toBe("large");
+  expect(large.resource.attributes).toMatchObject(PROJECT);
+  expect(large.attributes).toMatchObject({ "gen_ai.request.model": "gpt-4o", "gen_ai.usage.total_tokens": 18 });
 });
 
 it.each([
