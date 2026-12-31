@@ -36,6 +36,7 @@ const patchedResources = new Set<object>();
 export function isPatched() {
   return patchedResources.size > 0;
 }
+let warnedUntraced = false;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Resource = { create: (...args: any[]) => any };
@@ -227,7 +228,8 @@ export class TogetherInstrumentation extends InstrumentationBase {
   protected init() {
     const module = new InstrumentationNodeModuleDefinition(
       "together-ai",
-      [">=0.6.0 <2"],
+      // 0.5 is another SDK without the traced resources; patch() says so once.
+      [">=0.5.0 <2"],
       this.patch.bind(this),
       this.unpatch.bind(this),
     );
@@ -271,6 +273,12 @@ export class TogetherInstrumentation extends InstrumentationBase {
         `${MODULE_NAME}: found ${available}/${candidates.length} supported resource hooks; ` +
         "expected together-ai >=0.6.0 <2 (Chat.Completions, Completions, Embeddings).",
       );
+    }
+    if (available === 0 && !warnedUntraced) {
+      warnedUntraced = true;
+      try {
+        console.warn("[@traceai/together] No traces: this version of together-ai is not supported. Update together-ai to 0.6 or later.");
+      } catch { /* The host may replace console. */ }
     }
 
     return module;

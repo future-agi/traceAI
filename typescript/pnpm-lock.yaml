@@ -2089,6 +2089,12 @@ importers:
       '@opentelemetry/instrumentation':
         specifier: ^0.202.0
         version: 0.202.0(@opentelemetry/api@1.9.0)
+      '@traceai/fi-core':
+        specifier: workspace:^1.1.1
+        version: link:../fi-core
+      '@traceai/fi-semantic-conventions':
+        specifier: workspace:^1.0.0
+        version: link:../fi-semantic-conventions
     devDependencies:
       '@modelcontextprotocol/client':
         specifier: 2.4.0

@@ -207,7 +207,7 @@ async function streamChat(message: string) {
 Streamed chat and generation retain the native SDK's `abort()` method when it is
 available. Call `stream.abort()` to cancel one request, or `ollama.abort()` to
 cancel that client's active requests. Handle an abort rejection if a read is in
-progress. Per-stream `stream.abort()` requires `ollama` >= 0.5.2; on `ollama` 0.4.9 through 0.5.1, use client-wide `ollama.abort()`.
+progress. Per-stream `stream.abort()` requires `ollama` >= 0.5.2; on `ollama` 0.4.6 through 0.5.1, use client-wide `ollama.abort()`. Releases before 0.4.6 have no `abort()`.
 
 Exiting a `for await` loop with `break`, calling the iterator's `return()`, or
 aborting closes the span with the output received so far. These cancellation
@@ -507,7 +507,7 @@ Ollama supports a wide variety of open-source models. Some popular ones include:
 ## Requirements
 
 - Node.js >= 18
-- ollama SDK (npm package)
+- ollama SDK (npm package) 0.4.0 or later
 - Ollama running locally or accessible via network
 
 ## Prerequisites

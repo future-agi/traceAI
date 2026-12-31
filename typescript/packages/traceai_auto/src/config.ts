@@ -130,6 +130,7 @@ const configCredentials = new WeakMap<Config, readonly unknown[]>();
 // Host rules describe private topology: never spread them into config/report/debug.
 const outgoingPolicies = new WeakMap<Config, OutgoingPolicy>();
 let warnedOutgoingPolicy = false;
+let warnedDestination = false;
 export function outgoingPolicyForConfig(config: Config): OutgoingPolicy {
   return outgoingPolicies.get(config) ?? compileOutgoingPolicy("none", undefined);
 }
@@ -215,11 +216,7 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
   const normalizedDestination = typeof rawDestination === "string" ? rawDestination.trim().toLowerCase() : "";
   let destination: Destination = "futureagi";
   let destinationProblem: string | undefined;
-  if (normalizedDestination === "omega") {
-    destination = "omega";
-  } else if (normalizedDestination !== "" && normalizedDestination !== "futureagi") {
-    destinationProblem = "Unsupported destination; expected \"futureagi\" or \"omega\". Auto-instrumentation is disabled.";
-  }
+  if (normalizedDestination === "omega") destination = "omega";
 
   const explicitConfigFile = Boolean(options.configFile ?? env.FI_CONFIG_FILE);
   const pickString = (...candidates: Array<{ readonly val: unknown; readonly source: string }>): { readonly value?: string; readonly source?: string } => {
@@ -247,6 +244,16 @@ export function resolveConfig(options: Options = {}, env: NodeJS.ProcessEnv = pr
     { val: env.OMEGA_OTLP_TOKEN_HEADER, source: "env" },
     { val: file.omega_token_header, source: "file" }
   );
+  if (normalizedDestination !== "" && normalizedDestination !== "futureagi" && normalizedDestination !== "omega") {
+    // Other tools use these names too. Only a choice made in code or an Omega address shows
+    // that the traces were meant to go elsewhere; then they are not sent to Future AGI.
+    if (options.destination != null || omegaEndpointPicked.value !== undefined) {
+      destinationProblem = "Unsupported destination; expected \"futureagi\" or \"omega\". Auto-instrumentation is disabled.";
+    } else if (!warnedDestination) {
+      warnedDestination = true;
+      try { console.warn("[traceai:auto] Ignoring an unknown destination (TRACEAI_DESTINATION, FI_DESTINATION or \"destination\" in the config file); expected \"futureagi\" or \"omega\". Traces go to Future AGI."); } catch { /* No raw values in diagnostics. */ }
+    }
+  }
   if (
     destination === "omega" &&
     !destinationProblem &&

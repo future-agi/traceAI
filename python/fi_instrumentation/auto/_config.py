@@ -293,9 +293,16 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
     dest_val, dest_src = pick_env("destination", "TRACEAI_DESTINATION", "FI_DESTINATION")
     if dest_val is not None:
         dest_text = str(dest_val).strip().lower()
-        if dest_text not in ("futureagi", "omega"):
-            raise ConfigError(f"destination must be futureagi or omega ({dest_src})")
-        config.destination, config.sources["destination"] = dest_text, dest_src
+        if dest_text in ("futureagi", "omega"):
+            config.destination, config.sources["destination"] = dest_text, dest_src
+        elif dest_text:
+            # Other tools use these names too. Only an argument or an Omega address shows that the
+            # traces were meant to go elsewhere; then they are not sent to Future AGI.
+            address, _ = pick_env("omega_endpoint", "OMEGA_OTLP_ENDPOINT", "OMEGA_OTLP_TRACES_ENDPOINT")
+            if dest_src == "argument" or (address is not None and str(address).strip()):
+                raise ConfigError(f"destination must be futureagi or omega ({dest_src})")
+            logger.warning("traceAI: ignoring an unknown destination (%s); expected futureagi or omega. "
+                           "Traces go to Future AGI.", dest_src)
     omega_token_val, omega_token_src = pick_env("omega_token", "OMEGA_OTLP_TOKEN", "OMEGA_TRACE_TOKEN")
     if omega_token_val is not None and str(omega_token_val).strip():
         config.omega_token = str(omega_token_val).strip()

@@ -98,8 +98,31 @@ def test_omega_config_precedence_masking_and_cwd_file_guard(tmp_path, monkeypatc
     assert guarded.has_omega_destination is False
     assert guarded.export_off is not None
 
+
+@pytest.mark.parametrize("variables, toml", [
+    ({"TRACEAI_DESTINATION": "staging"}, ""), ({"FI_DESTINATION": "eu"}, ""), ({}, 'destination = "eu"\n'),
+])
+def test_unknown_destination_is_ignored_with_one_warning(tmp_path, caplog, variables, toml):
+    cfg = tmp_path / "futureagi.toml"
+    cfg.write_text(toml)
+    settings = resolve(environ={"FI_API_KEY": "key", "FI_SECRET_KEY": "secret", **variables}, config_file=str(cfg))
+    assert settings.destination == "futureagi"
+    assert settings.has_credentials is True
+    assert [record.getMessage() for record in caplog.records if "destination" in record.getMessage()] == [
+        f"traceAI: ignoring an unknown destination ({'file ' + str(cfg) if toml else 'env ' + next(iter(variables))}); "
+        "expected futureagi or omega. Traces go to Future AGI."
+    ]
+
+
+@pytest.mark.parametrize("overrides, variables", [
+    ({"destination": "omgea"}, {}),
+    ({"omega_endpoint": "https://omega.example"}, {"FI_DESTINATION": "omgea"}),
+    ({}, {"TRACEAI_DESTINATION": "omgea", "OMEGA_OTLP_ENDPOINT": "https://omega.example"}),
+    ({}, {"TRACEAI_DESTINATION": "omgea", "OMEGA_OTLP_TRACES_ENDPOINT": "https://omega.example"}),
+])
+def test_unknown_destination_meant_for_omega_is_refused(overrides, variables):
     with pytest.raises(ConfigError):
-        resolve(environ={"TRACEAI_DESTINATION": "unknown"})
+        resolve(overrides, environ={"FI_API_KEY": "key", "FI_SECRET_KEY": "secret", **variables})
 
 
 def test_init_omega_destination_delivers_spans_without_fi_keys_and_masks_secrets(clean_manager, monkeypatch):

@@ -239,7 +239,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
   protected init() {
     const module = new InstrumentationNodeModuleDefinition(
       MODULE_NAME,
-      [">=0.4.9"],
+      [">=0.4.0"],
       this.patch.bind(this),
       this.unpatch.bind(this),
     );

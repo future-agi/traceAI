@@ -10,7 +10,7 @@ Install the package alongside the MCP SDK your application uses:
 npm install @traceai/mcp
 ```
 
-Use `@modelcontextprotocol/sdk` 1.x (1.10.2 or later), or `@modelcontextprotocol/server` 2.4.x. The SDK peers are optional so split-package applications do not have to install the legacy SDK. Initialize your OpenTelemetry provider and async context manager in **both** processes before handling requests. For Future AGI, use [`register()` from `@traceai/fi-core`](https://docs.futureagi.com/docs/integrations/traceai/mcp); version 1.1.0 installs no context manager, so configure one yourself there. MCP requests use the propagator your application registered with OpenTelemetry. When there is none, they carry W3C trace context (`traceparent`), and no other request of your application changes.
+Use `@modelcontextprotocol/sdk` 1.x (1.10.2 or later), or `@modelcontextprotocol/server` 2.4.x. npm adds `@modelcontextprotocol/sdk` when your application does not list it; an application that uses only the server package can leave it unused. `@traceai/fi-core` and `@traceai/fi-semantic-conventions` are included. Initialize your OpenTelemetry provider and async context manager in **both** processes before handling requests. For Future AGI, use [`register()` from `@traceai/fi-core`](https://docs.futureagi.com/docs/integrations/traceai/mcp); version 1.1.0 installs no context manager, so configure one yourself there. MCP requests use the propagator your application registered with OpenTelemetry. When there is none, they carry W3C trace context (`traceparent`), and no other request of your application changes.
 
 ## Instrument a server
 
