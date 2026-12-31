@@ -434,7 +434,69 @@ function longestFirst(secrets: string[]): string[] {
 }
 let preparedSecrets = new WeakMap<object, PreparedSecrets>();
 let preparedSecretAdmissions = 0;
+/** The order of each list `fixedSecrets` admitted. Looked up by identity alone, which reads nothing of a caller's array. */
+const fixedOrders = new WeakMap<readonly string[], readonly string[]>();
+/** The lookup of each such order that holds many values (indexSecrets). */
+type SecretIndex = (value: string, first: boolean) => readonly string[];
+const secretIndexes = new WeakMap<readonly string[], SecretIndex>();
+const INDEXED_SECRETS = 16;
+/** @internal Admits a frozen list of strings that the export boundary owns: nothing can change it any more, so its order, and with many
+ * values its index, are made once for the list and not for each text. Returns the list as it is, also one it does not admit. */
+export function fixedSecrets(secrets: readonly string[]): readonly string[] {
+  if (fixedOrders.has(secrets) || !Object.isFrozen(secrets) || !secrets.every(secret => typeof secret === "string")) return secrets;
+  const ordered = longestFirst([...new Set(secrets.filter(secret => longEnoughSecret(secret) && secret !== replacement))]);
+  fixedOrders.set(secrets, ordered);
+  if (ordered.length >= INDEXED_SECRETS) secretIndexes.set(ordered, indexSecrets(ordered));
+  return secrets;
+}
+/** Finds the values of `ordered` that occur in a text, in their order, in one pass over the text. Every value has eight code units or
+ * more and is entered by eight of them, its last or, where many values end alike, its first. `hash` depends on the last eight units read
+ * alone (a unit's share is shifted out of 32 bits after eight steps), so only the values entered under it are compared there. The
+ * comparisons are counted: a text that takes too many (values that begin and end alike, again and again) is searched for each value on
+ * its own instead. */
+function indexSecrets(ordered: readonly string[]): SecretIndex {
+  const marks = new Uint8Array(1 << 16), entries = new Map<number, { at: number; end: number }[]>(), none: readonly string[] = [];
+  const next = (hash: number, unit: number) => ((hash << 4) + unit) | 0, mark = (hash: number) => Math.imul(hash, 0x9e3779b1) >>> 16;
+  ordered.forEach((secret, at) => {
+    const entry = (end: number) => {
+      let hash = 0;
+      for (let i = end - 8; i < end; i++) hash = next(hash, secret.charCodeAt(i));
+      return { hash, end, alike: entries.get(hash) };
+    };
+    let best = entry(secret.length);
+    if (best.alike && best.alike.length >= 4) { const first = entry(8); if (!first.alike || first.alike.length < best.alike.length) best = first; }
+    marks[mark(best.hash)] = 1;
+    if (best.alike) best.alike.push({ at, end: best.end }); else entries.set(best.hash, [{ at, end: best.end }]);
+  });
+  return (value, first) => {
+    if (value.length < 8) return none;
+    const found = new Set<number>();
+    let hash = 0, work = ordered.length + value.length;
+    for (let i = 1; i <= value.length; i++) {
+      hash = next(hash, value.charCodeAt(i - 1));
+      const alike = marks[mark(hash)] ? entries.get(hash) : undefined;
+      if (!alike) continue;
+      for (const { at, end } of alike) {
+        const secret = ordered[at];
+        work -= 1 + secret.length / 16;
+        if (i < end || found.has(at) || !value.startsWith(secret, i - end)) continue;
+        if (first) return [secret];
+        found.add(at);
+      }
+      if (work < 0) return first ? ordered : ordered.filter((secret, at) => found.has(at) || value.indexOf(secret) >= 0);
+    }
+    return found.size ? [...found].sort((a, b) => a - b).map(at => ordered[at]) : none;
+  };
+}
+/** The values of a prepared list that can occur in the text, in the list's order: those that do, where the list has an index, otherwise
+ * the whole list, so a caller still looks for each one. With `first`, for a caller that asks only whether one occurs, one is enough. */
+function occurring(value: string, list: readonly string[], first = false): readonly string[] {
+  const index = typeof value === "string" ? secretIndexes.get(list) : undefined;
+  return index ? index(value, first) : list;
+}
 function prepareSecrets(secrets: readonly string[]): readonly string[] {
+  const fixed = fixedOrders.get(secrets);
+  if (fixed) return fixed;
   const input = [...new Set(secrets.filter(s => longEnoughSecret(s) && s !== replacement))];
   const keyed = secrets !== null && (typeof secrets === "object" || typeof secrets === "function");
   let characters = 0;
@@ -458,7 +520,7 @@ function prepareSecrets(secrets: readonly string[]): readonly string[] {
   return ordered;
 }
 function knownSecretText(value: string, secrets: readonly string[]): string {
-  for (const secret of prepareSecrets(secrets)) {
+  for (const secret of occurring(value, prepareSecrets(secrets))) {
     // Absent from the whole value implies absent from every sentinel-separated
     // part. This pure no-op has no charge; do NOT apply it to knownSecretRanges.
     // Preserve the original operation for non-string runtime inputs as well.
@@ -488,7 +550,13 @@ function knownSecretRanges(value: string, secrets: readonly string[], depth: num
   if (at < value.length) gaps.push({ start: at, end: value.length });
   // How many gaps each secret is charged for: every gap but those an inserted placeholder ends.
   let charged = gaps.filter(gap => !gap.free).length;
-  for (const secret of prepareSecrets(secrets)) {
+  const list = prepareSecrets(secrets), present = occurring(value, list);
+  // An absent secret leaves the gaps as they are and is charged for itself and for each of them. Where the absent ones are known from
+  // the index, those before `secret` in the list are charged at once.
+  let passed = 0;
+  const absent = (next: number) => { chargeEach(budget, depth, (next - passed) * (1 + charged)); passed = next + 1; };
+  for (const secret of present) {
+    if (present !== list) absent(list.indexOf(secret, passed));
     charge(budget, depth);
     let remaining: typeof gaps = [], read = 0, kept = 0, matched = false;
     // The first occurrence at or after where the last look started: the gaps are in order, so one that ends past a gap is the first
@@ -518,6 +586,7 @@ function knownSecretRanges(value: string, secrets: readonly string[], depth: num
     }
     gaps = remaining; charged = kept;
   }
+  if (present !== list) absent(list.length);
   return matches.sort((a, b) => a.start - b.start);
 }
 const wholeSecret = (value: string, secrets: readonly string[]) => longEnoughSecret(value) && value !== replacement && value !== "__REDACTED__" && secrets.includes(value);
@@ -608,6 +677,8 @@ function* secretStarts(value: string, secret: string, tables?: Map<string, Int32
     }
     tables?.set(secret, border);
   }
+  // A value that ends in no part it begins with never overlaps itself: the native search finds each occurrence past the one before.
+  if (!border[secret.length - 1]) { for (let at = value.indexOf(secret); at >= 0; at = value.indexOf(secret, at + secret.length)) yield at; return; }
   for (let i = 0, k = 0; i < value.length; i++) {
     const c = value.charCodeAt(i);
     while (k && c !== secret.charCodeAt(k)) k = border[k - 1];
@@ -625,7 +696,7 @@ function occurrenceRuns(value: string, secrets: readonly string[], edits: readon
   const cutting = new Int32Array(count + 1);
   cutting[count] = count;
   for (let k = count - 1; k >= 0; k--) cutting[k] = edits[k].whole ? cutting[k + 1] : k;
-  for (const secret of prepareSecrets(secrets)) {
+  for (const secret of occurring(value, prepareSecrets(secrets))) {
     let run: OccurrenceRun | undefined, j = 0;
     for (const start of secretStarts(value, secret)) {
       const end = start + secret.length;
@@ -756,7 +827,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
 }
 /** Whether any known secret occurs in the text. */
 function secretIn(value: string, secrets: readonly string[]): boolean {
-  return secrets.length > 0 && prepareSecrets(secrets).some(secret => typeof secret === "string" && value.indexOf(secret) >= 0);
+  return secrets.length > 0 && occurring(value, prepareSecrets(secrets), true).some(secret => typeof secret === "string" && value.indexOf(secret) >= 0);
 }
 /** A complete bare JPEG/MP3 token (it can begin with '/') is omitted after the pair rule has read the names in the text: a name written
  * right against the token is part of it, and must still be read as a name. Check the WHOLE framed token, never a slash-prefixed
@@ -1907,7 +1978,7 @@ function jwtRuns(value: string): [number, number][] {
 }
 /** Known secrets, then value shapes, over a whole URL value: the catalog's spans move with each replacement. */
 function credentialRuns(value: string, spans: Span[], secrets: readonly string[]): [string, Span[]] {
-  for (const secret of prepareSecrets(secrets)) {
+  for (const secret of occurring(value, prepareSecrets(secrets))) {
     if (typeof value === "string" && typeof secret === "string" && value.indexOf(secret) < 0) continue;
     const runs: [number, number][] = [];
     let offset = 0;
@@ -2164,7 +2235,7 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
       const list = prepareSecrets(forcedSecrets);
       if (list.length) {
         const view = escapedView(output);
-        for (const secret of list) {
+        for (const secret of occurring(view.view, list)) {
           eachStart(view.view, secret, pos => {
             const span = escapedSpan(view, pos, pos + secret.length);
             if (span) escapedOverlaps.push(span);
@@ -2341,6 +2412,8 @@ function eachStart(text: string, secret: string, found: (start: number) => void)
     if (secret.charCodeAt(i) === secret.charCodeAt(m)) m++;
     back[i] = m;
   }
+  // A value that ends in no part it begins with never overlaps itself: the native search finds each occurrence past the one before.
+  if (!back[size - 1]) { for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + size)) found(at); return; }
   for (let i = 0, m = 0; i < text.length; i++) {
     while (m && text.charCodeAt(i) !== secret.charCodeAt(m)) m = back[m - 1];
     if (text.charCodeAt(i) === secret.charCodeAt(m)) m++;
@@ -2361,24 +2434,34 @@ interface UnionRun { start: number; end: number; count: number; escaped: boolean
  * occurrence are returned. A raw occurrence that holds a character of a placeholder already in the text is not one. With `view` (the
  * decoded view of the text), an occurrence there that holds no boundary and whose source holds an escape is one too, over its source. */
 function unionRuns(text: string, list: readonly string[], view?: UnionView): UnionRun[] {
-  const held: number[] = [], spans: [number, number, boolean][] = [];
+  const held: number[] = [], spans: [number, number, boolean, number][] = [];
   for (let at = text.indexOf(replacement); at >= 0; at = text.indexOf(replacement, at + replacement.length)) held.push(at);
-  for (const secret of list) {
+  // The occurrences of one value come by position: those that overlap are one span with their count, so a value that overlaps itself all
+  // over a text takes one span and not one for each character.
+  const add = (from: number, start: number, end: number, isRaw: boolean) => {
+    const last = spans.length > from ? spans[spans.length - 1] : undefined;
+    if (last && start < last[1]) { last[1] = Math.max(last[1], end); last[3]++; } else spans.push([start, end, isRaw, 1]);
+  };
+  for (const secret of occurring(text, list)) {
+    const from = spans.length;
     let h = 0;
     eachStart(text, secret, start => {
       const end = start + secret.length;
       while (h < held.length && held[h] + replacement.length <= start) h++;
-      if (h === held.length || held[h] >= end) spans.push([start, end, true]);
+      if (h === held.length || held[h] >= end) add(from, start, end, true);
     });
-    if (view) eachStart(view.view, secret, start => { const span = escapedSpan(view, start, start + secret.length); if (span) spans.push([span[0], span[1], false]); });
+  }
+  if (view) for (const secret of occurring(view.view, list)) {
+    const from = spans.length;
+    eachStart(view.view, secret, start => { const span = escapedSpan(view, start, start + secret.length); if (span) add(from, span[0], span[1], false); });
   }
   spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const runs: UnionRun[] = [];
   let run: UnionRun | undefined, raw = false;
-  for (const [start, end, isRaw] of spans) {
-    if (run && start < run.end) { run.end = Math.max(run.end, end); run.count++; run.escaped ||= !isRaw; raw ||= isRaw; continue; }
+  for (const [start, end, isRaw, count] of spans) {
+    if (run && start < run.end) { run.end = Math.max(run.end, end); run.count += count; run.escaped ||= !isRaw; raw ||= isRaw; continue; }
     if (run && raw) runs.push(run);
-    run = { start, end, count: 1, escaped: !isRaw }; raw = isRaw;
+    run = { start, end, count, escaped: !isRaw }; raw = isRaw;
   }
   if (run && raw) runs.push(run);
   return runs;
@@ -2442,7 +2525,7 @@ function writeRanges(text: string, edits: readonly (readonly [number, number, st
 function joinedRanges(text: string, list: readonly string[], view: UnionView): [number, number][] {
   const reach = new Int32Array(view.view.length);
   let any = false;
-  for (const secret of list) eachStart(view.view, secret, start => {
+  for (const secret of occurring(view.view, list)) eachStart(view.view, secret, start => {
     const end = start + secret.length;
     if (end > reach[start] && escapedSpan(view, start, end)) { reach[start] = end; any = true; }
   });
@@ -2456,7 +2539,7 @@ function joinedRanges(text: string, list: readonly string[], view: UnionView): [
     items.push([view.offsets[i], view.offsets[end], true]);
     i = end - 1;
   }
-  for (const [start, end] of rawPassRuns(text, list)) items.push([start, end, false]);
+  for (const [start, end] of rawPassRuns(text, occurring(text, list))) items.push([start, end, false]);
   let e = 0;
   for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {
     while (e < escaped.length && escaped[e][1] <= start) e++;
@@ -2680,10 +2763,10 @@ function closeRuns(source: string, output: string, runs: readonly UnionRun[], op
  * runs out throws UNION_BUDGET; `budget` undefined (a map key) is not charged. `structured` reads a scrubbed JSON document as the
  * reference reads structured text: its raw occurrences only, with no decoded view and no joined edits. */
 function overlapUnion(value: string, secrets: readonly string[], budget: PrivacyBudget | undefined, framed: boolean, incomplete: boolean, container = true, structured = false): { text: string; close: (output: string) => string } | undefined {
-  const list = unionSecrets(secrets);
+  const list = fixedOrders.get(secrets) ?? unionSecrets(secrets);
   if (!list.length) return undefined;
   const slash = !structured && value.includes("\\");
-  if (!slash && !list.some(secret => value.indexOf(secret) >= 0)) return undefined;
+  if (!slash && !occurring(value, list, true).some(secret => value.indexOf(secret) >= 0)) return undefined;
   if (container && wholeContainer(value)) return undefined;
   const whole = framed && isURLValue(value);
   let text = value, joined: [number, number][] = [], view: UnionView | undefined;
@@ -2742,6 +2825,15 @@ function charge(budget: PrivacyBudget, depth: number, length = 0): void {
   if (scanTally) scanTally.last = left;
   if (scanTally ? ++scanTally.nodes >= catalog.limits.max_nodes || depth > catalog.limits.max_depth : left < 0 || depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
   if ((budget.text -= length) < 0) throw new Error("Privacy text budget");
+}
+/** `count` charges one after another; written as one where none of them is refused. */
+function chargeEach(budget: PrivacyBudget, depth: number, count: number): void {
+  const refused = depth > catalog.limits.max_depth || budget.text < 0
+    || (scanTally ? scanTally.nodes + count >= catalog.limits.max_nodes : budget.nodes < count);
+  if (refused) { for (; count > 0; count--) charge(budget, depth); return; }
+  if (!count) return;
+  budget.nodes -= count;
+  if (scanTally) { scanTally.last = budget.nodes; scanTally.nodes += count; }
 }
 /** A scan of a text (its known secrets, its owners, the secrets that cross them) bounds its own work by the node limit and leaves the
  * node charge of the value to the one walk that the reference charges: what the scan charged is given back when it completes, so a
@@ -3091,8 +3183,9 @@ function escapedEdits(text: string, secrets: readonly string[], budget: PrivacyB
     const reach = new Int32Array(view.length);
     const snapshot = prepareSecrets(secrets);
     let tables = escapedTables.get(snapshot);
-    if (!tables) escapedTables.set(snapshot, tables = new Map());
-    for (const secret of snapshot) for (const start of secretStarts(view, secret, tables)) {
+    // A long list keeps no tables: the few values a text holds are prepared for that text.
+    if (!tables && !secretIndexes.has(snapshot)) escapedTables.set(snapshot, tables = new Map());
+    for (const secret of occurring(view, snapshot)) for (const start of secretStarts(view, secret, tables)) {
       const end = start + secret.length;
       if (blocked[start] === blocked[end] && offsets[start] >= 0 && offsets[end] >= 0) reach[start] = Math.max(reach[start], end);
     }
@@ -4039,7 +4132,7 @@ function positionalUnion(original: string, first: string, second: string): strin
  * pass to write: linear in the text and the secrets. */
 function occurrencesHidden(value: string, secrets: readonly string[]): string {
   const n = value.length, cover = new Int32Array(n + 1);
-  for (const secret of prepareSecrets(secrets)) {
+  for (const secret of occurring(value, prepareSecrets(secrets))) {
     // A secret the text does not hold is passed over with one native search, as knownSecretText does.
     if (typeof secret !== "string" || !secret || value.indexOf(secret) < 0) continue;
     const size = secret.length, border = new Int32Array(size);
@@ -4070,7 +4163,7 @@ function occurrencesHidden(value: string, secrets: readonly string[]): string {
  * occurrencesHidden. */
 function heldOccurrences(value: string, secrets: readonly string[]): string {
   let held = 0;
-  for (const secret of prepareSecrets(secrets)) if (typeof secret === "string" && secret && value.indexOf(secret) >= 0 && ++held * value.length > 8 * value.length + (1 << 20)) return replacement;
+  for (const secret of occurring(value, prepareSecrets(secrets))) if (typeof secret === "string" && secret && value.indexOf(secret) >= 0 && ++held * value.length > 8 * value.length + (1 << 20)) return replacement;
   return occurrencesHidden(value, secrets);
 }
 /** Where each character of the string a quoted root encodes is spelled in the root (`value`, a JSON text that is one string with only JSON
