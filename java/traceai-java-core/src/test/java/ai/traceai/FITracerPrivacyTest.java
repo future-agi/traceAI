@@ -88,6 +88,31 @@ class FITracerPrivacyTest {
         }
     }
 
+    @Test
+    void contentErrorIsTheTypeAndTheMessageWithoutTheStackTrace() {
+        AttributeKey<String> type = AttributeKey.stringKey("exception.type"), message = AttributeKey.stringKey("exception.message");
+        for (String text : new String[] {"no order 7", null}) {
+            for (TraceConfig config : new TraceConfig[] {TraceConfig.builder().build(), TraceConfig.builder().hideErrorDetails(true).build(),
+                    TraceConfig.builder().hideOutputMessages(true).build()}) {
+                otel.clearSpans();
+                FITracer tracer = tracer(config);
+                Span span = tracer.startSpan("privacy", FISpanKind.TOOL);
+                tracer.setContentError(span, new IllegalStateException(text, new RuntimeException("private-cause")));
+                span.end();
+
+                SpanData data = otel.getSpans().get(0);
+                boolean shown = text != null && !config.isHideErrorDetails() && !config.isHideOutputMessages();
+                assertThat(data.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+                assertThat(data.getStatus().getDescription()).isEqualTo(shown ? text : "");
+                assertThat(value(data, SemanticConventions.ERROR_TYPE)).isEqualTo(IllegalStateException.class.getName());
+                assertThat(value(data, SemanticConventions.ERROR_MESSAGE)).isEqualTo(shown ? text : null);
+                assertThat(data.getEvents()).hasSize(1);
+                assertThat(data.getEvents().get(0).getAttributes().asMap()).isEqualTo(shown
+                    ? java.util.Map.of(type, IllegalStateException.class.getName(), message, text) : java.util.Map.of(type, IllegalStateException.class.getName()));
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void shouldPreserveThrownExceptionInBothTraceHelpers(boolean supplier) {
