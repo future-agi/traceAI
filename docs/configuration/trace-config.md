@@ -14,7 +14,7 @@ By default, traceAI captures all data including prompts, completions, and model 
 | `hide_outputs` | bool | `false` | Hide all output values and messages |
 | `hide_input_messages` | bool | `false` | Hide input message content only |
 | `hide_output_messages` | bool | `false` | Hide output message content only |
-| `hide_input_images` | bool | `false` | Hide base64 images in inputs |
+| `hide_input_images` | bool | `false` | Hide images in inputs, embedded (base64) and by URL |
 | `hide_input_text` | bool | `false` | Hide text content in inputs |
 | `hide_output_text` | bool | `false` | Hide text content in outputs |
 | `hide_embedding_vectors` | bool | `false` | Hide embedding vector values |

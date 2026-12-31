@@ -22,6 +22,7 @@ from opentelemetry.util.types import AttributeValue
 from ._chat_input import ChatInput, mask_chat_input
 from ._errors import is_error_detail_key
 from ._image_cap import _normalize_image_cap, cap_base64_images
+from ._message_images import without_images
 from .logging import logger
 from .pii_redaction import (
     key_carries_free_text,
@@ -556,6 +557,10 @@ class TraceConfig:
         resolved = value() if callable(value) else value
         if resolved is None:
             return None
+        if self.hide_input_images and _is_input_message_content(key):
+            # Some packages record a list of content parts as one value. Embedded images of any size go
+            # first and by the rule of the image cap, then the parts that name an image by its address.
+            resolved = without_images(cap_base64_images(resolved, 0, REDACTED_VALUE), REDACTED_VALUE)
         # Image policy still applies to every retained value. Only the PII pass
         # exempts correlation identifier fields (#195); metadata stays redacted.
         return self.redact_value(
@@ -637,6 +642,11 @@ class TraceConfig:
             raise
         else:
             return cast_to(value)
+
+
+def _is_input_message_content(key: str) -> bool:
+    messages = SpanAttributes.GEN_AI_INPUT_MESSAGES
+    return key == messages or (key.startswith(messages) and key.endswith(f".{MessageAttributes.MESSAGE_CONTENT}"))
 
 
 def _is_image_key(key: str) -> bool:
