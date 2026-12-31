@@ -226,6 +226,50 @@ def test_a_group_that_another_account_uses_is_shared(monkeypatch, tmp_path, grou
     assert shared_writable(st) is True
 
 
+@pytest.mark.parametrize('mode,private_group,accepted', [
+    (0o600, False, True),
+    (0o644, False, True),
+    (0o664, True, True),
+    (0o664, False, False),
+    (0o666, True, False),
+])
+def test_settings_files_follow_the_rule_of_their_folders(monkeypatch, tmp_path, mode, private_group, accepted):
+    path = tmp_path / 'private' / 'futureagi.json'
+    write(path, {'schemaVersion': 1}, mode)
+    # Only the mode of the file differs; whether its group is private is tested above.
+    monkeypatch.setattr('traceai_hermes_agent._config.shared_writable',
+                        lambda st: bool(st.st_mode & (0o002 if private_group else 0o022)))
+    if accepted:
+        assert read_json(path, private=False) == {'schemaVersion': 1}
+    else:
+        with pytest.raises(ValueError, match='^UNSAFE_FILE$'):
+            read_json(path, private=False)
+
+
+def test_user_settings_file_must_belong_to_the_user_alone(shared):
+    env, _, host, _ = shared
+    config = resolve(env.get, host=host)
+    assert permitted(config)
+    (host / 'futureagi.json').chmod(0o666)
+    assert not permitted(config)
+    with pytest.raises(ValueError, match='^UNSAFE_FILE$'):
+        resolve(env.get, host=host)
+    (host / 'futureagi.json').chmod(0o644)
+    assert permitted(config) and resolve(env.get, host=host)['enabled']
+
+
+@pytest.mark.parametrize('mode', [0o600, 0o644, 0o666])
+def test_project_opt_out_counts_with_every_file_mode(shared, mode):
+    env, _, host, root = shared
+    path = root / 'project' / '.futureagi/agents.json'
+    write(path, {'hermes': dict(schemaVersion=1, enabled=False)}, mode)
+    c = resolve(env.get, host=host, project=root / 'project')
+    assert not c['enabled'] and c['issues'] == []
+    write(path, {'hermes': dict(schemaVersion=1, captureContent=False)}, mode)
+    c = resolve(env.get, host=host, project=root / 'project')
+    assert c['enabled'] and not c['capture_content']
+
+
 def test_unwritten_project_fifo_returns_from_real_observer_promptly(shared):
     import subprocess
     import sys
