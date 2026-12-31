@@ -1,8 +1,9 @@
 import json
 import inspect
+import sys
 import traceback
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from enum import Enum
 from functools import wraps
 from threading import get_ident
@@ -901,12 +902,14 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            with _provider_context(span, get_ident()):
+            own_provider = _observe(_has_own_provider, request)
+            with _provider_context(span, get_ident(), own_provider):
                 result = original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__next__"):
                 stream = StreamingIteratorWrapper(result, span, config=self._config)
                 stream._self_state.credentials = _credentials(kwargs)
+                stream._self_state.own_provider = own_provider
                 return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
@@ -928,12 +931,14 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            with _provider_context(span):
+            own_provider = _observe(_has_own_provider, request)
+            with _provider_context(span, own_provider=own_provider):
                 result = await original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__anext__"):
                 stream = AsyncStreamingIteratorWrapper(result, span, config=self._config)
                 stream._self_state.credentials = _credentials(kwargs)
+                stream._self_state.own_provider = own_provider
                 return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
@@ -1018,13 +1023,23 @@ def _observe(function, *args):
 
 
 @contextmanager
-def _provider_context(span, thread=None):
+def _provider_context(span, thread=None, own_provider=False):
     # Keep a span current only during provider work, never across a yielded chunk.
     # Nested LiteLLM/OpenAI instrumentation passes over the same request.
+    # The caller is the function with this context: below it are _provider_context and contextlib.
     with trace_api.use_span(
         span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-    ), recorded_request(thread):
+    ), nullcontext() if own_provider else recorded_request(sys._getframe(2), thread):
         yield
+
+
+def _has_own_provider(request):
+    """Whether a CustomLLM class of the application answers. The model requests it makes are its own."""
+    provider = request.get("custom_llm_provider") or str(request.get("model")).partition("/")[0]
+    return any(
+        entry.get("provider") == provider
+        for entry in getattr(litellm, "custom_provider_map", None) or ()
+    )
 
 
 # Arguments whose value a provider or gateway can repeat in its error text.
@@ -1126,6 +1141,8 @@ class _StreamState:
         self.content_by_choice = {}
         self.finish_reasons_by_choice = {}
         self.has_tool_context = False
+        # An own provider class of the application makes requests of its own.
+        self.own_provider = False
         self.tools_by_choice = {}
         self.functions_by_choice = {}
         self.responses = ResponseEvents()
@@ -1311,7 +1328,7 @@ class StreamingIteratorWrapper(_StreamWrapper):
             # event); anything the provider still yields passes through.
             return next(self.__wrapped__)
         try:
-            with _provider_context(self.span, get_ident()):
+            with _provider_context(self.span, get_ident(), self._self_state.own_provider):
                 chunk = next(self.__wrapped__)
         except StopIteration:
             self._finish()
@@ -1369,7 +1386,7 @@ class AsyncStreamingIteratorWrapper(_StreamWrapper):
             # event); anything the provider still yields passes through.
             return await self.__wrapped__.__anext__()
         try:
-            with _provider_context(self.span):
+            with _provider_context(self.span, own_provider=self._self_state.own_provider):
                 chunk = await self.__wrapped__.__anext__()
         except StopAsyncIteration:
             self._finish()

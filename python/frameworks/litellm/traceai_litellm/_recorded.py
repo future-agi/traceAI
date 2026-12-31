@@ -1,5 +1,6 @@
 """One span per model request, without turning off any other tracing."""
 
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -14,6 +15,8 @@ from wrapt import FunctionWrapper
 # A plain string and not create_key(): traceAI-portkey sets and reads the same mark.
 _KEY = "traceai_recorded_model_request"
 _HOLDER = ContextVar(_KEY)
+# LiteLLM calls the callbacks of the application from this module, some of them inside a request.
+_CALLBACKS = "litellm.litellm_core_utils.litellm_logging"
 
 # What the traceAI integrations of the OpenAI client wrap.
 _CLIENT_METHODS = (
@@ -24,9 +27,26 @@ _CLIENT_METHODS = (
 )
 
 
+class _Holder:
+    """The request of this context, unless a callback inside it asks. Both packages read it."""
+
+    @staticmethod
+    def get(default: Any = None) -> Any:
+        request = _HOLDER.get(default)
+        if not request:
+            return default
+        frame = sys._getframe()
+        # A callback can make a request with a callback of its own: look no further than the last one.
+        while frame is not None and frame is not request["caller"]:
+            if frame.f_globals.get("__name__") == _CALLBACKS:
+                return default
+            frame = frame.f_back
+        return request
+
+
 @contextmanager
-def recorded_request(thread: Optional[int] = None) -> Iterator[None]:
-    """Run the provider work of a request that already has its span.
+def recorded_request(caller: Any, thread: Optional[int] = None) -> Iterator[None]:
+    """Run the provider work of a request that already has its span, started by the frame *caller*.
 
     LiteLLM starts callbacks in other threads before the request returns. A synchronous
     request names its thread, because LiteLLM gives its callbacks a copy of the context.
@@ -35,15 +55,16 @@ def recorded_request(thread: Optional[int] = None) -> Iterator[None]:
     """
     for client, method in _CLIENT_METHODS:
         _skip_recorded_requests(vars(client).get(method))
-    request = {"running": True, "thread": thread, "holder": _HOLDER}
+    request = {"running": True, "thread": thread, "holder": _Holder, "caller": caller}
     token = attach(set_value(_KEY, request))
+    outer = _HOLDER.get(None)
     _HOLDER.set(request)
     try:
         yield
     finally:
         # Callbacks keep a copy of the context. Their own model requests are not this one.
-        request["running"] = False
-        _HOLDER.set(None)
+        request.update(running=False, caller=None)
+        _HOLDER.set(outer)
         detach(token)
 
 

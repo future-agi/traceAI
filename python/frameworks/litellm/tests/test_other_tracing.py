@@ -1,12 +1,15 @@
 """A LiteLLM request has one model span, and all other tracing goes on inside it."""
 
+import json
 from contextvars import copy_context
 from functools import partial
 from threading import Thread
 
+import httpx
 import litellm
 import pytest
-from openai import AsyncOpenAI, OpenAI
+from litellm.integrations.custom_logger import CustomLogger
+from openai import APIError, AsyncOpenAI, OpenAI
 from openai.resources.chat.completions import AsyncCompletions, Completions
 from opentelemetry import context, trace
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
@@ -214,6 +217,86 @@ async def test_async_request_in_another_thread_and_a_callback_there(
     with instrument(acompletion=acompletion):
         await litellm.acompletion(model="m", messages=MESSAGES)
     assert recorded == [0, 1]
+
+
+CHAT = {
+    "id": "synthetic", "object": "chat.completion", "created": 1, "model": "m",
+    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+
+@pytest.fixture
+def provider_requests(monkeypatch, instrument):  # noqa: F811
+    """The real SDKs on a local transport, with an integration of the OpenAI client."""
+    integration = ReleasedIntegration()
+    monkeypatch.setattr(OpenAI, "request", OpenAI.request)
+    wrap_function_wrapper(OpenAI, "request", integration)
+
+    def respond(request):
+        failing = json.loads(request.content)["model"] == "fails"
+        return httpx.Response(500 if failing else 200, json={"error": {"message": "no"}} if failing else CHAT)
+
+    client = OpenAI(api_key="synthetic", max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    for name in ("callbacks", "success_callback", "failure_callback", "input_callback"):
+        monkeypatch.setattr(litellm, name, [])
+    with instrument() as (exporter, _):
+        yield exporter, integration, client
+    client.close()
+
+
+def models_of(exporter):
+    return sorted(span.attributes["gen_ai.request.model"] for span in exporter.get_finished_spans())
+
+
+@pytest.mark.parametrize("hook, model", [("log_failure_event", "fails"), ("log_pre_api_call", "m")])
+@pytest.mark.parametrize("through", ["litellm", "openai"])
+def test_model_request_of_a_callback_inside_the_call_is_recorded(provider_requests, hook, model, through):
+    exporter, integration, client = provider_requests
+    asked = []
+
+    def ask(self, *args, **kwargs):
+        if asked:
+            return
+        asked.append(1)
+        if through == "litellm":
+            litellm.completion(model="openai/judge", messages=MESSAGES, client=client)
+        else:
+            client.chat.completions.create(model="judge", messages=MESSAGES)
+
+    litellm.callbacks = [type("Callback", (CustomLogger,), {hook: ask})()]
+    try:
+        litellm.completion(model=f"openai/{model}", messages=MESSAGES, client=client, num_retries=0)
+    except APIError:
+        assert model == "fails"
+    assert asked
+    # The own request of the call is never counted again, also not after the callback.
+    judge = ["openai/judge"] if through == "litellm" else []
+    assert models_of(exporter) == sorted([f"openai/{model}", *judge])
+    assert integration.recorded == (0 if through == "litellm" else 1)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_model_requests_of_an_own_provider_class_are_recorded(provider_requests, monkeypatch, streaming):
+    exporter, integration, client = provider_requests
+
+    class Own(litellm.CustomLLM):
+        def completion(self, *args, **kwargs):
+            client.chat.completions.create(model="m", messages=MESSAGES)
+            return litellm.completion(model="openai/behind", messages=MESSAGES, client=client)
+
+        def streaming(self, *args, **kwargs):
+            answer = self.completion()
+            yield {"text": answer.choices[0].message.content, "is_finished": True, "finish_reason": "stop",
+                   "index": 0, "tool_use": None, "usage": None}
+
+    monkeypatch.setattr(litellm, "custom_provider_map", [{"provider": "own", "custom_handler": Own()}])
+    result = litellm.completion(model="own/front", messages=MESSAGES, stream=streaming)
+    if streaming:
+        assert "".join(chunk.choices[0].delta.content or "" for chunk in result) == "ok"
+    assert models_of(exporter) == ["openai/behind", "own/front"]
+    assert integration.recorded == 1
 
 
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811
