@@ -5,6 +5,7 @@ comprehensive tracing beyond the built-in instrumentation.
 """
 
 import functools
+import inspect
 import json
 import logging
 import time
@@ -351,6 +352,26 @@ def _run_attributes(
     return attributes
 
 
+def _infer_agent_name(agent, kwargs, original, frame):
+    """Name an unnamed agent after its variable in the caller of ``frame``.
+
+    The SDK does this from the frame that called it. With tracing on, that frame is
+    our wrapper, and many releases would call every agent ``self``. Returns the
+    arguments for the SDK, which does not infer a second time.
+    """
+    try:
+        if (
+            kwargs.get("infer_name", True)
+            and agent.name is None
+            and "infer_name" in inspect.signature(original).parameters
+        ):
+            agent._infer_name(frame)
+            return {**kwargs, "infer_name": False}
+    except Exception as error:  # noqa: BLE001 - the SDK then infers the name itself
+        logger.debug("The agent name was not inferred: %s", type(error).__name__)
+    return kwargs
+
+
 def wrap_agent_run(
     original_method: Callable,
     tracer: trace_api.Tracer,
@@ -378,6 +399,7 @@ def wrap_agent_run(
             finally:
                 _SYNC_DELEGATION.reset(token)
 
+        kwargs = _infer_agent_name(self, kwargs, original_method, inspect.currentframe())
         attributes = _run_attributes(self, args, kwargs, method_name)
         operation_usage = _OperationUsage(kwargs.get("usage"), capture_legacy_usage)
 
@@ -425,6 +447,7 @@ def wrap_agent_run(
 
     @functools.wraps(original_method)
     def sync_wrapper(self, *args, **kwargs):
+        kwargs = _infer_agent_name(self, kwargs, original_method, inspect.currentframe())
         attributes = _run_attributes(self, args, kwargs, method_name)
         operation_usage = _OperationUsage(kwargs.get("usage"), capture_legacy_usage)
 
