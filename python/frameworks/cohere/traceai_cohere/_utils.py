@@ -97,6 +97,9 @@ def _model_fields(model: BaseModel) -> Dict[str, Any]:
         for name, field in type(model).model_fields.items()
         if name in held and field.exclude is not True and field.repr is not False
     }
+    # A serializer of the model decides what the SDK sends, for example a masked value.
+    with suppress(Exception):
+        fields.update(model.model_dump(include={name for name, value in fields.items() if isinstance(value, (str, int, float))}))
     for name, field in type(model).model_computed_fields.items():
         if field.repr is not False:
             with suppress(Exception):

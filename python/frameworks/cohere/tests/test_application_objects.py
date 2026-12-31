@@ -13,7 +13,7 @@ from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import Field
+from pydantic import BaseModel, Field, field_serializer
 
 from traceai_cohere import CohereInstrumentor
 
@@ -148,6 +148,19 @@ def test_a_message_with_its_own_text_is_read_as_a_message(call):
         {"role": "user", "content": "hello"}, {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
     ]
     assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
+
+
+def test_a_model_with_a_serializer_is_recorded_as_it_is_sent(call):
+    class Account(BaseModel):
+        name: str = "Rome"
+        number: str = NOT_IN_TEXT
+
+        @field_serializer("number")
+        def mask(self, value):
+            return "***"
+
+    attributes = call(1, "rerank", query="q", documents=[Account(), {"text": "a"}])
+    assert json.loads(attributes[DOCUMENT]) == {"name": "Rome", "number": "***"}
 
 
 def test_a_class_of_the_sdk_that_the_application_extends(call):
