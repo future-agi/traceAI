@@ -858,6 +858,11 @@ class _ResourceOverlayProcessor(SpanProcessor):
             events = [Event(event.name, _masked(event.attributes or {}, config), timestamp=event.timestamp)
                       for event in events]
             links = [Link(link.context, _masked(link.attributes or {}, config)) for link in links]
+        if self._config is not None and self._config.secret_redaction:
+            # Before the catalog, so that a hand-written setup writes the same marker. It stands for the whole id.
+            for name in (_privacy.SESSION_ID, *_privacy._IDENTIFIERS):
+                if name in attributes:
+                    attributes[name] = redact_secrets_in_identifier(attributes[name])
         # A new span: the application's processors keep their own view of the original.
         resource = self._routed_resource(span.resource) if self._resource is not None else span.resource
         copy = ReadableSpan(
