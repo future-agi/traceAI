@@ -65,7 +65,7 @@ from ._attributes import (
     get_tool_attributes,
 )
 from ._spans import FiSpan
-from .config import TraceConfig
+from .config import TraceConfig, without_key_step
 from .context_attributes import get_attributes_from_context
 
 if TYPE_CHECKING:
@@ -205,7 +205,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
     def _span_config(self) -> TraceConfig:
         """The settings for a span that starts now."""
         config = self._self_config
-        return config._without_key_step() if _agent_replaces_keys(self.__wrapped__) else config
+        return without_key_step(config) if _agent_replaces_keys(self.__wrapped__) else config
 
     @property
     def sampler(self) -> Sampler:

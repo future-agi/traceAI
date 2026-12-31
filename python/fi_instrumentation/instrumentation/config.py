@@ -602,15 +602,6 @@ class TraceConfig:
             return redact_secrets_in_value(capped)
         return capped
 
-    def _without_key_step(self) -> "TraceConfig":
-        """These settings without the replacement of keys: on a span that the zero-code agent sends
-        on, the agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``)."""
-        if not self.secret_redaction:
-            return self
-        settings = copy(self)
-        object.__setattr__(settings, "secret_redaction", False)
-        return settings
-
     def _parse_value(
         self,
         field_name: str,
@@ -666,6 +657,42 @@ class TraceConfig:
 def _is_input_message_content(key: str) -> bool:
     messages = SpanAttributes.GEN_AI_INPUT_MESSAGES
     return key == messages or (key.startswith(messages) and key.endswith(f".{MessageAttributes.MESSAGE_CONTENT}"))
+
+
+# Settings of an application's own class can lack a name that a TraceConfig has. A span asks for them here.
+def keys_are_replaced(config: Any) -> bool:
+    """Whether the settings ask for the replacement of keys; the environment decides (FI_SECRET_REDACTION, on by
+    default) where they do not say."""
+    replaced = getattr(config, "secret_redaction", None)
+    return bool(TraceConfig().secret_redaction if replaced is None else replaced)
+
+
+def error_details_are_hidden(config: Any) -> bool:
+    """Whether the details of errors stay out of a span; with settings that do not say so they do."""
+    return bool(getattr(config, "hide_error_details", True))
+
+
+def error_texts_are_hidden(config: Any) -> bool:
+    """The same for the texts that only ``redact_value`` reads: settings without it cannot let them through."""
+    return error_details_are_hidden(config) or getattr(config, "redact_value", None) is None
+
+
+def redacted_value(config: Any, value: Any) -> Any:
+    """``value`` as the settings redact it, or as those of the environment do where they cannot."""
+    redact = getattr(config, "redact_value", None)
+    return (TraceConfig().redact_value if redact is None else redact)(value)
+
+
+def without_key_step(config: TraceConfig) -> TraceConfig:
+    """The settings without the replacement of keys: on a span that the zero-code agent sends on, the
+    agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``). Settings of
+    any other class (a subclass, a wrapper) are returned as they are: they can have a ``mask`` of
+    their own, and a copy of the settings inside a wrapper would not."""
+    if type(config) is not TraceConfig or not config.secret_redaction:
+        return config
+    settings = copy(config)
+    object.__setattr__(settings, "secret_redaction", False)
+    return settings
 
 
 def _is_image_key(key: str) -> bool:

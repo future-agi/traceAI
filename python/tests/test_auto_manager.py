@@ -17,7 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.sdk.trace.sampling import (
     ALWAYS_OFF, ALWAYS_ON, Decision, ParentBased, Sampler, SamplingResult, TraceIdRatioBased,
 )
-from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
+from opentelemetry.trace import Link, NonRecordingSpan, SpanContext, TraceFlags, TraceState
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.util._once import Once
 
@@ -2300,6 +2300,127 @@ def test_proxies_that_lead_back_to_one_another_are_left(length):
     for index, proxy in enumerate(proxies):
         proxy._self_next = proxies[(index + 1) % length]
     assert _agent_replaces_keys(proxies[0]) is False
+
+
+def _own_settings(kind):
+    """Settings with a mask() of their own, as integrations and applications write them."""
+    from fi_instrumentation import TraceConfig
+
+    aliases = {"shop.question": "input.value", "shop.answer": "output.value"}
+
+    class Wrapper(wrapt.ObjectProxy):
+        def mask(self, key, value):
+            return self.__wrapped__.mask(aliases.get(key, key), value)
+
+    class Subclass(TraceConfig):
+        def mask(self, key, value):
+            return super().mask(aliases.get(key, key), value)
+
+    class Delegate:  # passes every other name on
+        def __init__(self, config):
+            self._config = config
+
+        def __getattr__(self, name):
+            return getattr(self._config, name)
+
+        def mask(self, key, value):
+            return self._config.mask(aliases.get(key, key), value)
+
+    class Lookalike:  # has only the names a span asks for
+        secret_redaction = True
+        hide_error_details = False
+
+        def __init__(self, config):
+            self.redact_value = config.redact_value
+            self.mask = lambda key, value: config.mask(aliases.get(key, key), value)
+
+    if kind == "subclass":
+        return Subclass()
+    return {"wrapper": Wrapper, "delegate": Delegate, "lookalike": Lookalike}[kind](TraceConfig())
+
+
+@pytest.mark.parametrize("given_to", ["tracer", "init"])
+@pytest.mark.parametrize("kind", ["wrapper", "subclass", "delegate", "lookalike"])
+def test_the_mask_of_the_settings_stays_with_the_agent(fresh_state, monkeypatch, kind, given_to):
+    from fi_instrumentation import FITracer
+
+    monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+    monkeypatch.setenv("SHOP_SECRET", f"{_GITHUB_KEY}:wJalrXUtnFEMI")
+    exporter, settings = InMemorySpanExporter(), _own_settings(kind)
+    tracer = _manager.init(span_exporter=exporter, batch=False,
+                           config=settings if given_to == "init" else None).get_tracer(AI_SCOPE)
+    if given_to == "tracer":
+        tracer = FITracer(tracer, config=settings)
+    context = SpanContext(1, 2, False, TraceFlags(1))
+    with tracer.start_as_current_span("call", attributes={"shop.question": "umbrella"},
+                                      links=[Link(context, {"shop.question": "umbrella"})]) as span:
+        span.add_event("asked", {"shop.question": "umbrella"})
+        span.set_attributes({"shop.question": "umbrella", "shop.note": f"login {_GITHUB_KEY}:wJalrXUtnFEMI, then {_GITHUB_KEY}"})
+        span.set_attribute("shop.answer", "bring a coat")
+    (sent,) = exporter.get_finished_spans()
+    assert (sent.attributes["shop.answer"], sent.attributes["shop.note"]) == ("bring a coat", "login <redacted>, then <API_KEY>")
+    assert "umbrella" not in _future_agi_text(exporter)
+
+
+def _settings_with_parts(kind):
+    """An application's own settings that lack names of a TraceConfig."""
+    from fi_instrumentation import TraceConfig
+
+    config = TraceConfig()
+
+    class OnlyMask:
+        def mask(self, key, value):
+            return None if key == "shop.question" else config.mask(key, value)
+
+    class HideSettings(OnlyMask):
+        hide_inputs = hide_outputs = hide_input_messages = hide_output_messages = hide_error_details = False
+
+    class Slots(OnlyMask):
+        __slots__ = ("hide_error_details", "redact_value")
+
+        def __init__(self):
+            self.hide_error_details, self.redact_value = False, config.redact_value
+
+    return {"mask": OnlyMask, "mask and hide settings": HideSettings, "slots": Slots}[kind]()
+
+
+@pytest.mark.parametrize("given_to", ["init", "tracer", "init and tracer", "register"])
+@pytest.mark.parametrize("kind", ["mask", "mask and hide settings", "slots"])
+def test_settings_that_lack_a_name_send_spans(fresh_state, kind, given_to):
+    from fi_instrumentation import FITracer, register
+
+    exporter, settings = InMemorySpanExporter(), _settings_with_parts(kind)
+    if given_to == "register":
+        provider = register(project_name="mine", span_exporter=exporter, batch=False, verbose=False, trace_config=settings)
+    else:
+        provider = _manager.init(span_exporter=exporter, batch=False, config=settings if "init" in given_to else None)
+    tracer = provider.get_tracer(AI_SCOPE)
+    if given_to != "init":
+        tracer = FITracer(tracer, config=settings)
+    with tracer.start_as_current_span("one", attributes={"shop.question": "umbrella"}) as span:
+        span.set_attributes({"shop.question": "umbrella", "shop.note": f"login {_GITHUB_KEY}"})
+        span.add_event("asked", {"shop.question": "umbrella", "shop.note": f"login {_GITHUB_KEY}"})
+    # The application's own error reaches it.
+    with pytest.raises(ValueError, match="no coat"):
+        with tracer.start_as_current_span("two"):
+            raise ValueError(f"no coat for {_GITHUB_KEY}")
+    one, two = exporter.get_finished_spans()
+    assert one.attributes["shop.note"] == one.events[0].attributes["shop.note"] == "login <API_KEY>"
+    assert two.status.status_code.name == "ERROR"
+    sent = _future_agi_text(exporter)
+    assert "umbrella" not in sent and _GITHUB_KEY not in sent
+    # The text of an error is sent where the settings allow it and redact it: by redact_value(), or in the event of a plain
+    # tracer by mask().
+    assert ("no coat for <API_KEY>" in sent) is (kind == "slots" or (kind == "mask and hide settings" and given_to == "init"))
+
+
+def test_the_environment_decides_about_keys_where_the_settings_do_not_say(fresh_state, monkeypatch):
+    monkeypatch.setenv("FI_SECRET_REDACTION", "false")
+    exporter = InMemorySpanExporter()
+    provider = _manager.init(span_exporter=exporter, batch=False, config=_settings_with_parts("mask"))
+    with provider.get_tracer(AI_SCOPE).start_as_current_span("one", attributes={"shop.note": f"login {_GITHUB_KEY}"}):
+        pass
+    assert exporter.get_finished_spans()[0].attributes["shop.note"] == f"login {_GITHUB_KEY}"
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
