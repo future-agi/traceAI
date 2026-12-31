@@ -5,6 +5,7 @@ import { join, dirname, delimiter, isAbsolute, relative } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import {
+  compatiblePlugin,
   ensurePrivateDirectory,
   safeParents,
   writeProtected,
@@ -234,7 +235,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   const registered =
     items.length === 1 &&
     items[0].enabled === true &&
-    items[0].version === VERSION;
+    compatiblePlugin(items[0].version, VERSION);
   if (!registered)
     return {
       registered: false,
@@ -256,6 +257,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   );
   return {
     registered: true,
+    pluginVersion: items[0].version,
     hostVersion: detected.version,
     trust: reviewed ? "confirmed" : "required",
     detail: reviewed
@@ -319,6 +321,13 @@ export const codexAdapter: CoreAdapter = {
     }
   },
   async install(context) {
+    // Setup keeps an installed plugin that still works, so Codex asks for no new review.
+    const before = await inspect(context).catch(() => undefined);
+    return before?.registered && before.pluginVersion !== VERSION
+      ? before
+      : codexAdapter.update!(context);
+  },
+  async update(context) {
     const detected = await this.detect(context);
     if (!detected.supported)
       return {

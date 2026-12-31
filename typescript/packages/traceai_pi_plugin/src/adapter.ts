@@ -8,6 +8,7 @@ import {
   readProtected,
   updateJson,
   contentHash,
+  compatiblePlugin,
   deliveryStatePath,
   type DeliveryState,
   type CoreAdapter,
@@ -113,7 +114,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
   const scopes = [paths.user, paths.project].filter((v): v is string => !!v);
   let count = 0,
     disabled = false,
-    installed = false,
+    installed: string | undefined,
     legacy = false;
   for (const path of scopes) {
     if (
@@ -140,10 +141,10 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
           false,
         );
         if (
-          native?.version === VERSION &&
-          native.pi?.extensions?.includes("./extension.mjs")
+          compatiblePlugin(native?.version, VERSION) &&
+          native?.pi?.extensions?.includes("./extension.mjs")
         )
-          installed = true;
+          installed = native.version;
         if (
           typeof p !== "string" &&
           !extensionEnabled(p, join(dirname(path), "npm/node_modules/@traceai/pi-plugin"))
@@ -167,7 +168,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
   } catch {
     /* not installed */
   }
-  const registered = count === 1 && installed && !disabled && !legacy;
+  const registered = count === 1 && !!installed && !disabled && !legacy;
   const delivery = await readJson<DeliveryState>(deliveryStatePath(c.config));
   const activated = registered && !!delivery?.activatedAt &&
     (!c.config.deliveryBinding || delivery.binding === c.config.deliveryBinding);
@@ -175,6 +176,7 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
     registered,
     activated,
     duplicate: count > 1 || legacy,
+    pluginVersion: installed,
     hostVersion: version,
     issues: [
       ...(!version ? ["PI_NOT_FOUND"] : !supportedPiVersion(version) ? ["PI_VERSION_NOT_QUALIFIED"] : []),
@@ -220,9 +222,14 @@ export const piAdapter: CoreAdapter = {
   },
   inspect,
   async install(c) {
+    // Setup keeps an installed plugin that still works; only an update replaces it.
+    const before = await inspect(c);
+    return before.registered ? before : piAdapter.update!(c);
+  },
+  async update(c) {
     const before = await inspect(c);
     if (before.duplicate || before.issues?.includes("EXTENSION_DISABLED")) return before;
-    if (before.registered) return before; // do not take ownership of a pre-existing native install
+    if (before.registered && before.pluginVersion === VERSION) return before; // do not take ownership of a pre-existing native install
     const paths = locations(c),
       target = c.scope === "project" ? paths.project : paths.user;
     if (!target) throw new Error("PROJECT_DIRECTORY_REQUIRED");

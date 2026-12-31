@@ -9,7 +9,7 @@ import * as json5 from 'jju';
 import { withBootstrap } from './node-options';
 import { createLauncherDelivery } from './launcher-delivery';
 import {
-  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId,
+  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId, compatiblePlugin,
   type CoreAdapter, type AdapterContext, type AdapterInspection,
 } from '@traceai/agent-core';
 
@@ -107,9 +107,9 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     const current = parseHost(await readProtected(nativePath(context), false));
     const registered = supportedHostVersion(hostVersion) && !!official?.enabled && official?.status === 'loaded' && supportedHostVersion(official?.version) &&
       official?.trustedOfficialInstall === true && !!lifecycle?.enabled && lifecycle?.status === 'loaded' &&
-      lifecycle?.packageName === '@traceai/futureagi-openclaw' && lifecycle?.version === VERSION && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
+      lifecycle?.packageName === '@traceai/futureagi-openclaw' && compatiblePlugin(lifecycle?.version, VERSION) && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
     return {
-      registered, activated: false, hostVersion,
+      registered, activated: false, hostVersion, pluginVersion: lifecycle?.version,
       trust: official?.enabled && lifecycle?.enabled ? 'confirmed' : 'unknown',
       duplicate: hasOtherExporter(current),
       detail: hasOtherExporter(current) ? 'EXISTING_OPENCLAW_EXPORTER' : registered ? undefined : 'OPENCLAW_SETUP_REQUIRED',
@@ -118,7 +118,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         : undefined,
     };
   }
-  return {
+  const adapter = {
     id: 'openclaw', version: VERSION, requiresWorker: false,
     diagnostics: {
       OPENCLAW_SETUP_REQUIRED: 'Native plugin registration missing, modified, or incompatible; run setup again. The native direct exporter is disabled.',
@@ -140,7 +140,9 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
       return { supported: supportedHostVersion(version), version, reason: supportedHostVersion(version) ? undefined : 'OPENCLAW_VERSION_NOT_QUALIFIED' };
     },
-    async install(context) {
+    // Setup keeps an installed plugin that still fits; only an update replaces it.
+    update(context: AdapterContext): Promise<AdapterInspection> { return adapter.install(context, true); },
+    async install(context: AdapterContext, replace = false): Promise<AdapterInspection> {
       const path = nativePath(context);
       const original = parseHost(await readProtected(path, false));
       if (hasOtherExporter(original)) throw new Error('EXISTING_OPENCLAW_EXPORTER');
@@ -158,7 +160,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       const lifecycle = await plugin(PLUGIN);
       if (lifecycle && lifecycle.packageName !== '@traceai/futureagi-openclaw')
         throw new Error('OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION');
-      if (!lifecycle || lifecycle.version !== VERSION) {
+      if (!lifecycle || (replace ? lifecycle.version !== VERSION : !compatiblePlugin(lifecycle.version, VERSION))) {
         const distribution = join(context.config.paths.configDir, 'openclaw-lifecycle', VERSION);
         for (const name of ['package.json', 'openclaw.plugin.json', 'index.cjs']) {
           const asset = await readFile(join(__dirname, '..', 'native', name), 'utf8');
@@ -171,8 +173,11 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         const remove = lifecycle ? `run openclaw plugins uninstall ${PLUGIN} interactively, then ` : '';
         const quoted = "'" + distribution.replace(/'/g, "'\\''") + "'";
         const detail = `Review ${distribution}, then ${remove}run openclaw plugins install ${quoted} interactively, run openclaw plugins enable ${PLUGIN}, and rerun setup/update.`;
+        const pending = async (): Promise<AdapterInspection> => ({
+          ...(await inspect(context)), trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail,
+        });
         if (!process.stdin.isTTY || !process.stdout.isTTY || process.argv.includes('--json'))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
         const installEnv = { ...process.env };
         delete installEnv.FI_API_KEY; delete installEnv.FI_SECRET_KEY;
         const confirmed = (args: string[]) => new Promise<boolean>((done) => {
@@ -180,14 +185,15 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
           child.once('error', () => done(false));
           child.once('close', (code) => done(code === 0));
         });
-        if (lifecycle && !(await confirmed(['plugins', 'uninstall', PLUGIN])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+        // OpenClaw also ends with exit code 0 when the user answers no.
+        if (lifecycle && (!(await confirmed(['plugins', 'uninstall', PLUGIN])) || (await plugin(PLUGIN))))
+          return pending();
         if (!(await confirmed(['plugins', 'install', distribution])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
         // OpenClaw can preserve a disabled entry across uninstall/reinstall.
         // Enable only our reviewed plugin through the native consent-aware command.
         if (!(await confirmed(['plugins', 'enable', PLUGIN])))
-          return { registered: false, trust: 'required', detail: 'OPENCLAW_LIFECYCLE_REVIEW_REQUIRED', recovery: detail };
+          return pending();
       }
       // Installer owns plugins.allow; never replace or create an exclusive allowlist.
       // Re-read after it writes and preserve JSON5 comments and all unrelated settings.
@@ -268,6 +274,7 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
         await unlink(temp).catch(() => {});
       }
     },
-  };
+  } satisfies CoreAdapter;
+  return adapter;
 }
 export const openclawAdapter = createOpenClawAdapter();
