@@ -208,6 +208,34 @@ def _trace_config(file_values: Mapping[str, Any], path: Optional[Path], environ:
         raise ConfigError(f"{path}: {error}") from None
 
 
+def file_trace_config(config_file: str) -> Any:
+    """The privacy settings alone of a named config file, below those of the environment."""
+    path, values = load_config_file(config_file, os.environ, _SETTINGS)
+    return _trace_config(values, path, os.environ, {})
+
+
+def settings_left_out(config: Any, used: Any, config_file: Optional[str]) -> Tuple[str, List[str]]:
+    """The config file, and the settings that are on in it, not named in ``config`` and not on in ``used``.
+
+    ``config``, given in code, replaces the privacy settings of the file; ``used`` are the settings in force.
+    """
+    from fi_instrumentation.instrumentation.config import _SWITCH_OFF, TraceConfig, as_trace_config, given_settings
+    from fi_instrumentation.instrumentation._export_settings import is_covered
+
+    try:
+        path, values = load_config_file(config_file, os.environ, _SETTINGS)
+        named = given_settings(as_trace_config(config))
+    except ValueError:  # a ConfigError too: a file that cannot be read was reported by resolve() if it matters
+        return "", []
+    switches = {f.name.lstrip("_"): f.metadata["env_var"] for f in fields(TraceConfig) if get_args(f.type)[:1] == (bool,)}
+    return str(path or ""), [
+        name for name, variable in switches.items()
+        if str(values.get(name, "")).strip().lower() not in ("", *_SWITCH_OFF)
+        and not os.environ.get(variable, "").strip()
+        and name not in named and not is_covered(name, used)
+    ]
+
+
 def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Mapping[str, str]] = None,
             config_file: Optional[str] = None, *, trace_config: Any = None) -> AutoConfig:
     """Resolve settings with precedence: overrides, environment, config file, defaults.

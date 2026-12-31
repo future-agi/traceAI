@@ -5,6 +5,7 @@ import logging
 import re
 import signal
 import sys
+import weakref
 
 import pytest
 import wrapt
@@ -22,6 +23,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from opentelemetry.util._once import Once
 
 from auto_mock_server import MockServer, decode_spans
+from fi_instrumentation import otel
 from fi_instrumentation.auto import _manager, _registry
 from fi_instrumentation.auto._registry import Integration
 from fi_instrumentation.otel import HTTPSpanExporter
@@ -269,6 +271,8 @@ def fresh_state(monkeypatch, tmp_path):
     monkeypatch.setattr(_manager, "_state", _manager._State())
     monkeypatch.setattr(_manager, "_warned_credentials", False)
     monkeypatch.setattr(_manager, "_sigterm_chained", False)
+    # init() looks at the settings of the providers that register() made: none of another test.
+    monkeypatch.setattr(otel, "_registered_tracer_providers", weakref.WeakSet())
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     for key in _ENVIRONMENT:
         monkeypatch.delenv(key, raising=False)

@@ -24,7 +24,9 @@ from opentelemetry.trace import Span, Status
 from fi_instrumentation.fi_types import SpanAttributes
 
 from ._request_parameters import without_prompts
-from .config import REDACTED_VALUE, TraceConfig, error_details_are_hidden
+from .config import (
+    REDACTED_VALUE, TraceConfig, error_details_are_hidden, given_settings, redacted_value, stricter,
+)
 from .logging import logger
 
 _INPUT, _OUTPUT = 1, 2
@@ -661,6 +663,37 @@ def _without_content(span: ReadableSpan) -> ReadableSpan:
     return result
 
 
+def _replaces_more(config: Any, span: ReadableSpan) -> bool:
+    """Whether ``config``, given to ``register()``, replaces values that traceAI wrote on ``span`` with weaker settings.
+
+    That is personal data, keys and images over the limit. Values on spans of other libraries stay.
+    """
+    written_with = getattr(span.context, _WRITTEN_WITH_SETTINGS, None)
+    if written_with is None and not (getattr(span.instrumentation_scope, "name", None) or "").startswith(_TRACEAI_SCOPES):
+        return False
+    if getattr(config, "pii_redaction", False) and not getattr(written_with, "pii_redaction", False):
+        return True
+    # On by default, so they count only when the code named them.
+    named = given_settings(config)
+    if "secret_redaction" in named and config.secret_redaction and not getattr(written_with, "secret_redaction", False):
+        return True
+    limit = getattr(written_with, "base64_image_max_length", None)
+    return "base64_image_max_length" in named and (limit is None or config.base64_image_max_length < limit)
+
+
+def _with_replaced_values(span: ReadableSpan, config: Any) -> ReadableSpan:
+    def masked(attributes: Any) -> Dict[str, Any]:
+        values = ((key, config.mask(key, value)) for key, value in (attributes or {}).items())
+        return {key: value for key, value in values if value is not None}
+
+    result = _with_attributes(span, masked(span.attributes))
+    result._events = _like(span._events, [_with_attributes(event, masked(event.attributes)) for event in span.events])
+    result._links = _like(span._links, [_with_attributes(link, masked(link.attributes)) for link in span.links])
+    if span.status.description is not None:
+        result._status = Status(span.status.status_code, redacted_value(config, span.status.description))
+    return result
+
+
 def apply_settings(spans: Iterable[ReadableSpan]) -> Sequence[ReadableSpan]:
     """The spans as they may leave through a Future AGI exporter."""
     result, changed = [], False
@@ -681,5 +714,32 @@ def apply_settings(spans: Iterable[ReadableSpan]) -> Sequence[ReadableSpan]:
             except Exception as error:
                 logger.debug("A span was sent without its content: %s", type(error).__name__)
                 span = _without_content(span)
+        if bound.for_all and _replaces_more(bound.settings.config, span):
+            changed = True
+            try:
+                span = _with_replaced_values(span, bound.settings.config)
+            except Exception as error:
+                logger.debug("A span was sent without its content: %s", type(error).__name__)
+                span = _without_content(span)
         result.append(span)
     return result if changed or not isinstance(spans, (list, tuple)) else spans
+
+
+def is_covered(name: str, config: Any) -> bool:
+    """Whether ``config`` hides what the setting ``name`` hides."""
+    return any(getattr(config, setting, False) for setting in (name, *_COVERED_BY.get(name, ())))
+
+
+def settings_of(provider: Any) -> Any:
+    """The settings that code gave to ``register()`` for ``provider``, or None."""
+    bound = getattr(getattr(provider, "resource", None), _SETTINGS, None)
+    return bound.settings.config if isinstance(bound, _Bound) and bound.for_all else None
+
+
+def lacks(settings: Any, wanted: Any) -> bool:
+    """Whether ``wanted`` hides something that ``settings`` (None: those of the environment) lets through."""
+    settings = TraceConfig() if settings is None else settings
+    try:
+        return stricter(settings, wanted) is not settings
+    except Exception:  # settings of an application's own class can fail in their own way
+        return True

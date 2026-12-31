@@ -443,6 +443,7 @@ def register(
         )
     else:
         global_provider_msg = ""
+    _reach_of_settings(tracer_provider, trace_config, set_global_tracer_provider)
 
     tracer_provider.setup_signal_handlers()
 
@@ -456,6 +457,41 @@ def register(
             _provider_registration_order[tracer_provider] = next(_provider_registration_sequence)
             _registered_tracer_providers.add(tracer_provider)
     return tracer_provider
+
+
+def _sends_to_future_agi(provider: Any) -> bool:
+    """Whether a processor of ``provider`` exports to Future AGI, itself or in the exporter it wraps."""
+    for processor in getattr(getattr(provider, "_active_span_processor", None), "_span_processors", ()):
+        exporter = getattr(processor, "span_exporter", None)
+        if exporter is None:
+            exporter = getattr(getattr(processor, "_batch_processor", None), "_exporter", None)
+        if any(isinstance(sent_by, (HTTPSpanExporter, GRPCSpanExporter))
+               for sent_by in (exporter, getattr(exporter, "exporter", None))):
+            return True
+    return False
+
+
+def _reach_of_settings(provider: Any, trace_config: Any, asked_for_global: bool) -> None:
+    """``register(trace_config=...)`` holds for ``provider``; say so when tracing goes through another one.
+
+    Without settings of its own ``provider`` can lack those that code gave to the zero-code agent.
+    """
+    from fi_instrumentation.instrumentation._configured_keys import _zero_code_start
+    from fi_instrumentation.instrumentation._export_settings import lacks, settings_of
+
+    if _zero_code_start.get():
+        return  # the agent's own call
+    # Not loaded for this: without it, or while another thread still loads it, the zero-code agent does not run.
+    ask_agent = getattr(sys.modules.get("fi_instrumentation.auto._manager"), "settings_of_register", None)
+    if ask_agent is not None and ask_agent(provider, trace_config):
+        return
+    first = trace_api.get_tracer_provider()
+    if (trace_config is not None and asked_for_global and first is not provider and _sends_to_future_agi(first)
+            and lacks(settings_of(first), trace_config)):
+        logger.warning(
+            "register(): the global tracer provider was set before and stays. trace_config holds for the spans of "
+            "the provider that this call returns, not for those of the global one."
+        )
 
 
 class TracerProvider(_TracerProvider):

@@ -44,7 +44,7 @@ import fi_instrumentation
 fi_instrumentation.init(project_name="my-ai-app")
 ```
 
-`init()` configures the process once. Later calls return the same tracer provider and change nothing.
+`init()` configures the process once. Later calls return the same tracer provider and change nothing but the [privacy settings](../configuration/trace-config.md#which-settings-apply): what a later `config`, `trace_config` or `config_file` hides is hidden from then on, and nothing that is hidden becomes readable.
 
 If the app already calls `register()` and `instrument()` itself, do not also start it with `fi-instrument` or `FI_AUTO_INSTRUMENT`. The agent would register its own provider first, and your calls would have no effect. Remove those calls, or keep them and call `fi_instrumentation.init()` after them.
 

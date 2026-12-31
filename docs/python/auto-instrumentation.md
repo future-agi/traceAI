@@ -53,7 +53,7 @@ import fi_instrumentation
 fi_instrumentation.init(project_name="my-ai-app")
 ```
 
-`init()` configures the process once. Later calls return the same tracer provider and change nothing. Libraries imported before `init()` are traced from then on; libraries imported later are traced when they are imported.
+`init()` configures the process once. Later calls return the same tracer provider and change nothing but the [privacy settings](../configuration/trace-config.md#which-settings-apply): what a later `config`, `trace_config` or `config_file` hides is hidden from then on, and nothing that is hidden becomes readable. Libraries imported before `init()` are traced from then on; libraries imported later are traced when they are imported.
 
 ## What is traced
 
