@@ -144,7 +144,7 @@
   "typescript/packages/traceai_antigravity_plugin": "0.1.0",
   "typescript/packages/traceai_copilot": "0.1.0",
   "typescript/packages/traceai_hermes_agent": "0.1.0",
-  "typescript/packages/traceai_openclaw": "0.1.0",
+  "typescript/packages/traceai_openclaw": "0.1.1",
   "typescript/packages/traceai_grok_plugin": "0.1.0",
   "typescript/packages/traceai_muse_plugin": "0.1.0",
   "typescript/packages/traceai_gemini_cli": "0.1.0",
