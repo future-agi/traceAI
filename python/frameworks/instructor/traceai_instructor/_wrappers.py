@@ -1,5 +1,6 @@
 """Trace extraction calls, not factories or SDK client objects."""
 
+import asyncio
 import atexit
 import inspect
 import json
@@ -296,11 +297,13 @@ class _AsyncStream:
     async def aclose(self):
         with self._request.activate():
             try:
+                # An event loop that ends closes all its generators at once, the one of the SDK too. Each second
+                # close is an error that asyncio prints. Other loops (uvloop) do not tell that they are ending.
+                ending = getattr(asyncio._get_running_loop(), "_asyncgens_shutdown_called", False)
                 close = getattr(self._stream, "aclose", None)
-                if close is not None:
+                if close is not None and not ending:
                     await close()
             except BaseException as error:
-                # An event loop that ends closes all its generators at once, also the one that is closed here.
                 if not (isinstance(error, RuntimeError) and "generator is already running" in str(error)):
                     self._request.finish(error)
                 raise
@@ -357,8 +360,8 @@ async def _async_items(stream):
         while True:
             try:
                 sent = yield item
-            except GeneratorExit:
-                raise
+            except (GeneratorExit, asyncio.CancelledError):
+                raise  # Python 3.10 sends the second one when a loop that ends cancels the clean-up.
             except BaseException as error:
                 item = await stream.athrow(error)
             else:

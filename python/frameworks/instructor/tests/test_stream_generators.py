@@ -174,6 +174,64 @@ async def test_async_stream_that_the_event_loop_is_closing_already_is_no_error(t
     assert span.status.status_code is trace.StatusCode.UNSET
 
 
+LEFT_AT_THE_END_OF_THE_LOOP = """
+import asyncio
+from fi_instrumentation import TraceConfig
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from traceai_instructor._wrappers import _Request
+
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+
+async def slow_to_close():
+    try:
+        yield 1
+    finally:
+        await asyncio.sleep(0.01)
+        print("closed")
+
+async def application():
+    global stream
+    request = _Request(provider.get_tracer("t"), "instructor.create_partial", {}, None, TraceConfig())
+    stream = request.result(slow_to_close())
+    await stream.__anext__()
+
+asyncio.run(application())
+"""
+
+
+def test_async_stream_open_at_the_end_of_the_loop_prints_nothing():
+    program = subprocess.run([sys.executable, "-c", LEFT_AT_THE_END_OF_THE_LOOP],
+                             capture_output=True, text=True, timeout=60)
+    assert program.returncode == 0, program.stderr
+    assert program.stderr == ""
+    assert program.stdout.count("closed\n") == 1
+    assert program.stdout.count('"instructor.stream.closed_early": true') == 1
+    assert '"status_code": "UNSET"' in program.stdout
+
+
+@pytest.mark.asyncio
+async def test_cancelled_clean_up_closes_the_stream_of_the_sdk(traces):  # noqa: F811
+    exporter, provider, _ = traces
+    seen = []
+
+    async def items():
+        try:
+            yield 1
+        except BaseException as error:
+            seen.append(type(error))
+            raise
+
+    stream = request(provider).result(items())
+    await stream.__anext__()
+    # Python 3.10 does this when a loop that ends cancels the clean-up of a dropped generator.
+    with pytest.raises(asyncio.CancelledError):
+        await stream.athrow(asyncio.CancelledError())
+    assert seen == [GeneratorExit]
+    assert one(exporter).attributes["instructor.stream.closed_early"] is True
+
+
 @pytest.mark.parametrize("read", [False, True])
 def test_async_stream_made_outside_an_event_loop(traces, read):  # noqa: F811
     exporter, provider, _ = traces
