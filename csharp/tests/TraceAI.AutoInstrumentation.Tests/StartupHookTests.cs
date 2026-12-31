@@ -130,6 +130,29 @@ public class StartupHookTests
         Assert.Equal("wire",span.Attributes["traceai.capture.layer"]); Assert.Equal("hello back",span.Attributes["output.value"]);
     }
     [Theory]
+    [InlineData("net8.0")]
+    [InlineData("net10.0")]
+    public async Task ApplicationWithDiagnosticSource11IsTracedOnNet10AndLeftAloneOnNet8(string framework)
+    {
+        await using var server=new MockServer(Encoding.UTF8.GetBytes(JsonResponse),"application/json");
+        var result=await RunApp(server.Url+"v1/chat/completions","json",new Dictionary<string,string?> {
+            ["FI_API_KEY"]="test-key",["FI_SECRET_KEY"]="test-secret",["FI_BASE_URL"]=server.Url },framework,app:"TraceAI.AutoInstrumentation.DiagnosticSource11App");
+        Assert.True(result.ExitCode==0,result.Error);
+        using var document=System.Text.Json.JsonDocument.Parse(result.Output); var root=document.RootElement;
+        Assert.Equal(JsonResponse,Encoding.UTF8.GetString(Convert.FromBase64String(root.GetProperty("body").GetString()!)));
+        Assert.StartsWith("11.",root.GetProperty("diagnosticSourceVersion").GetString());
+        var spans=server.Exports.SelectMany(Otlp.Spans);
+        if(framework=="net10.0")
+        {
+            Assert.Equal("",result.Error);
+            Assert.Equal("wire",Assert.Single(spans).Attributes["traceai.capture.layer"]);
+            return;
+        }
+        Assert.Empty(spans);
+        var line=Assert.Single(result.Error.Split('\n',StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("[traceAI auto] Tracing is off",line); Assert.Contains("DiagnosticSource 11",line); Assert.Contains(".NET 8",line);
+    }
+    [Theory]
     [InlineData("net8.0", 302)]
     [InlineData("net10.0", 302)]
     [InlineData("net8.0", 307)]
@@ -200,9 +223,9 @@ public class StartupHookTests
         }
     }
     internal sealed record ChildResult(int ExitCode,string Output,string Error);
-    internal static async Task<ChildResult> RunApp(string url,string mode,Dictionary<string,string?> environment,string framework="net10.0",bool stock=false)
+    internal static async Task<ChildResult> RunApp(string url,string mode,Dictionary<string,string?> environment,string framework="net10.0",bool stock=false,string? app=null)
     {
-        using var process=StartApp(url,mode,environment,framework,stock);
+        using var process=StartApp(url,mode,environment,framework,stock,app);
         var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
         try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
         catch { process.Kill(true); throw; }
@@ -213,14 +236,14 @@ public class StartupHookTests
     /// and .NET 10 applications.</summary>
     internal static string HookPath()=>
         Path.Combine(WireFixtureTests.Repo,"csharp","src","TraceAI.AutoInstrumentation","bin",Configuration,"net8.0","TraceAI.AutoInstrumentation.dll");
-    internal static Process StartApp(string url,string mode,Dictionary<string,string?> environment,string framework="net10.0",bool stock=false)
+    internal static Process StartApp(string url,string mode,Dictionary<string,string?> environment,string framework="net10.0",bool stock=false,string? project=null)
     {
         var csharp=Path.Combine(WireFixtureTests.Repo,"csharp");
         var configuration=Configuration;
         var host=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(csharp,".dotnet","dotnet");
         var start=new ProcessStartInfo(host) { RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,WorkingDirectory=csharp };
         var app=Path.Combine(csharp,"tests","TraceAI.AutoInstrumentation.TestApp");
-        start.ArgumentList.Add(stock?Path.Combine(app,"Stock","bin",configuration,framework,"TraceAI.AutoInstrumentation.StockApp.dll"):
+        start.ArgumentList.Add(project!=null?Path.Combine(csharp,"tests",project,"bin",configuration,framework,project+".dll"):stock?Path.Combine(app,"Stock","bin",configuration,framework,"TraceAI.AutoInstrumentation.StockApp.dll"):
             Path.Combine(app,"bin",configuration,framework,"TraceAI.AutoInstrumentation.TestApp.dll"));
         start.ArgumentList.Add(url); start.ArgumentList.Add(mode);
         foreach(var key in start.Environment.Keys.Where(k=>k.StartsWith("FI_")||k.StartsWith("OTEL_")||k=="DOTNET_STARTUP_HOOKS").ToArray()) start.Environment.Remove(key);

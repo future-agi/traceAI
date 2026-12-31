@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <!-- The stock application with DiagnosticSource 11, which OpenTelemetry 1.21 and later bring. -->
+  <ItemGroup>
+    <Compile Include="../TraceAI.AutoInstrumentation.TestApp/Stock/Program.cs" Link="Program.cs" />
+    <PackageReference Include="System.Diagnostics.DiagnosticSource" Version="11.0.0" />
+  </ItemGroup>
+</Project>
