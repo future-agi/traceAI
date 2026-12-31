@@ -168,7 +168,8 @@ func collectorEndpoint(c Config) (*url.URL, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return nil, fmt.Errorf("invalid FI_BASE_URL")
 	}
-	if err := keyTransport(c.BaseURL, u); err != nil {
+	written, u := futureAGIOverTLS(c.BaseURL, u)
+	if err := keyTransport(written, u); err != nil {
 		return nil, err
 	}
 	if err := ambientHeaderKeys(c); err != nil {
