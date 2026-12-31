@@ -59,7 +59,9 @@ Set `enableTrace: true` on the command to also get child spans built from the st
 events: model invocations (LLM spans with model, prompt, output and token usage), action
 group calls (TOOL spans `execute_tool <name>`) and knowledge base lookups (RETRIEVER spans
 with the retrieved documents). Prompts, answers, tool arguments and document text follow the
-same hide settings as the other Bedrock spans. With `@traceai/auto`, this needs no code.
+same hide settings as the other Bedrock spans. A failed step has its reason in the span
+status; `hideErrorDetails`, which each of these settings turns on, leaves it out. With
+`@traceai/auto`, this needs no code.
 
 ## Compatibility and privacy
 
