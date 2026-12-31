@@ -3,7 +3,7 @@ import inspect
 import sys
 import traceback
 import weakref
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from enum import Enum
 from functools import wraps
 from threading import get_ident
@@ -62,7 +62,7 @@ from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.util.types import AttributeValue
 from pydantic import BaseModel
-from traceai_litellm._recorded import is_recorded, recorded_request
+from traceai_litellm._recorded import continues_request, recorded_request
 from traceai_litellm._responses import ResponseEvents, as_dict, response_messages
 from traceai_litellm.package import _instruments
 from traceai_litellm.version import __version__
@@ -927,23 +927,26 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     def _call(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return original(*args, **kwargs)
         request = self._request(name, args, kwargs)
+        own_provider = _observe(_has_own_provider, request)
+        # The caller is the code that calls LiteLLM: below it are this method and its wrapper.
+        if continues_request(sys._getframe(2), own_provider):
+            return original(*args, **kwargs)
         span = self._tracer.start_span(
             name, attributes=dict(get_attributes_from_context())
         )
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            own_provider = _observe(_has_own_provider, request)
-            with _provider_context(span, get_ident(), own_provider):
+            with _provider_context(span, get_ident(), own_provider) as provider_request:
                 result = original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__next__"):
                 stream = StreamingIteratorWrapper(result, span, config=self._config)
                 stream._self_state.credentials = _credentials(kwargs)
-                stream._self_state.own_provider = own_provider
+                stream._self_state.own_provider = provider_request["own_provider"]
                 return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
@@ -956,23 +959,25 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _acall(self, name, annotate, args, kwargs):
         original = self.original_litellm_funcs[name]
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or is_recorded():
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return await original(*args, **kwargs)
         request = self._request(name, args, kwargs)
+        own_provider = _observe(_has_own_provider, request)
+        if continues_request(sys._getframe(2), own_provider):
+            return await original(*args, **kwargs)
         span = self._tracer.start_span(
             name, attributes=dict(get_attributes_from_context())
         )
         _observe(annotate, span, request, self._config)
         _observe(_set_provider, span, request)
         try:
-            own_provider = _observe(_has_own_provider, request)
-            with _provider_context(span, own_provider=own_provider):
+            with _provider_context(span, own_provider=own_provider) as provider_request:
                 result = await original(*args, **kwargs)
             _observe(_set_provider, span, None, result)
             if request.get("stream") and hasattr(result, "__anext__"):
                 stream = AsyncStreamingIteratorWrapper(result, span, config=self._config)
                 stream._self_state.credentials = _credentials(kwargs)
-                stream._self_state.own_provider = own_provider
+                stream._self_state.own_provider = provider_request["own_provider"]
                 return stream
             span.set_status(_observe(_response_status, result) or trace_api.StatusCode.OK)
             _observe(_finalize_span, span, result, self._config)
@@ -1063,8 +1068,8 @@ def _provider_context(span, thread=None, own_provider=False):
     # The caller is the function with this context: below it are _provider_context and contextlib.
     with trace_api.use_span(
         span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-    ), nullcontext() if own_provider else recorded_request(sys._getframe(2), thread):
-        yield
+    ), recorded_request(sys._getframe(2), thread, own_provider) as request:
+        yield request
 
 
 def _has_own_provider(request):
@@ -1174,7 +1179,7 @@ class _StreamState:
         self.processed_chunks = []
         self.content_by_choice = {}
         self.finish_reasons_by_choice = {}
-        # An own provider class of the application makes requests of its own.
+        # Whether an own provider class of the application answers.
         self.own_provider = False
         self.tools_by_choice = {}
         self.functions_by_choice = {}

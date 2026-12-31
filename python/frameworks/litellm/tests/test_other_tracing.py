@@ -9,6 +9,7 @@ import httpx
 import litellm
 import pytest
 from litellm.integrations.custom_logger import CustomLogger
+from litellm.llms.custom_llm import CustomLLMError
 from openai import APIError, AsyncOpenAI, OpenAI
 from openai.resources.chat.completions import AsyncCompletions, Completions
 from opentelemetry import context, trace
@@ -297,6 +298,97 @@ def test_model_requests_of_an_own_provider_class_are_recorded(provider_requests,
         assert "".join(chunk.choices[0].delta.content or "" for chunk in result) == "ok"
     assert models_of(exporter) == ["openai/behind", "own/front"]
     assert integration.recorded == 1
+
+
+class Answering(litellm.CustomLLM):
+    """An own provider class that asks a second model for each answer, and can fail first."""
+
+    def __init__(self, client, failures):
+        super().__init__()
+        self.client = client
+        self.failures = failures
+        self.asked = 0
+
+    def completion(self, *args, **kwargs):
+        self.asked += 1
+        litellm.completion(model="openai/judge", messages=MESSAGES, client=self.client)
+        if self.failures:
+            self.failures -= 1
+            raise CustomLLMError(status_code=500, message="not now")
+        return response()
+
+    async def acompletion(self, *args, **kwargs):
+        return self.completion()
+
+    def streaming(self, *args, **kwargs):
+        self.completion()
+        yield {"text": "hello", "is_finished": True, "finish_reason": "stop", "index": 0,
+               "tool_use": None, "usage": None}
+
+    async def astreaming(self, *args, **kwargs):
+        for part in self.streaming():
+            yield part
+
+
+async def ask(name, asynchronous, **request):
+    result = getattr(litellm, f"a{name}" if asynchronous else name)(**request)
+    result = await result if asynchronous else result
+    if request.get("stream"):
+        return [part async for part in result] if asynchronous else list(result)
+    return result
+
+
+@pytest.mark.skipif(not hasattr(litellm, "responses"), reason="LiteLLM without the Responses API")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_a_response_of_an_own_provider_class_has_one_span(
+    provider_requests, monkeypatch, asynchronous, streaming
+):
+    exporter, _, client = provider_requests
+    own = Answering(client, failures=0)
+    monkeypatch.setattr(litellm, "custom_provider_map", [{"provider": "own", "custom_handler": own}])
+    await ask("responses", asynchronous, model="own/front", input="hi", stream=streaming)
+    assert own.asked == 1
+    # The request that the class makes itself has its span too.
+    assert models_of(exporter) == ["openai/judge", "own/front"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("failures, options, requests", [
+    (0, {"fallbacks": ["own/second"]}, 1),
+    (1, {"fallbacks": ["own/second"]}, 2),
+    (1, {"num_retries": 1}, 2),
+    (1, {"fallbacks": ["openai/m"]}, 1),
+], ids=["no failure", "fallback", "retry", "fallback to another provider"])
+@pytest.mark.asyncio
+async def test_retries_and_fallbacks_of_an_own_provider_class_have_one_span(
+    provider_requests, monkeypatch, asynchronous, failures, options, requests
+):
+    exporter, integration, client = provider_requests
+    own = Answering(client, failures)
+    monkeypatch.setattr(litellm, "custom_provider_map", [{"provider": "own", "custom_handler": own}])
+    if asynchronous and "fallbacks" in options and not hasattr(litellm, "responses"):
+        pytest.skip("LiteLLM without fallbacks of async calls")
+    if options == {"fallbacks": ["openai/m"]}:
+        if asynchronous or not hasattr(litellm, "responses"):
+            pytest.skip("the client of this test is synchronous, and older LiteLLM does not take it here")
+        options = {"fallbacks": [{"model": "openai/m", "client": client}]}
+    await ask("completion", asynchronous, model="own/front", messages=MESSAGES, **options)
+    assert own.asked == requests
+    assert models_of(exporter) == ["openai/judge"] * requests + ["own/front"]
+    assert integration.recorded == 0
+
+
+def test_an_own_provider_class_as_a_fallback_keeps_its_requests(provider_requests, monkeypatch):
+    exporter, integration, client = provider_requests
+    own = Answering(client, failures=0)
+    monkeypatch.setattr(litellm, "custom_provider_map", [{"provider": "own", "custom_handler": own}])
+    litellm.completion(model="openai/fails", messages=MESSAGES, client=client, num_retries=0,
+                       fallbacks=["own/second"])
+    assert own.asked == 1
+    assert models_of(exporter) == ["openai/fails", "openai/judge"]
+    assert integration.recorded == 0
 
 
 def test_nested_litellm_call_has_one_span(instrument):  # noqa: F811
