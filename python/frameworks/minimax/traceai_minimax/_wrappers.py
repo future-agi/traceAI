@@ -17,7 +17,16 @@ from traceai_minimax._response_attributes_extractor import (
     _ChatCompletionResponseAttributesExtractor,
     _StreamingChatCompletionResponseExtractor,
 )
-from traceai_minimax._utils import _finish_tracing, _to_dict, is_minimax_client, shared_openai_is_active
+from traceai_minimax._stream import _AsyncStream, _Stream, _StreamState
+from traceai_minimax._utils import (
+    _finish_tracing,
+    _is_raw_response,
+    _readable_attributes,
+    _reusable_messages,
+    _to_dict,
+    is_minimax_client,
+    shared_openai_is_active,
+)
 from traceai_minimax._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -41,7 +50,7 @@ class _WithTracer(ABC):
     ) -> Iterator[_WithSpan]:
         try:
             span = self._tracer.start_span(
-                name=span_name, attributes=dict(extra_attributes)
+                name=span_name, attributes=_readable_attributes(extra_attributes)
             )
         except Exception:
             span = INVALID_SPAN
@@ -53,18 +62,19 @@ class _WithTracer(ABC):
         ) as span:
             yield _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
 
 
 class _ChatCompletionWrapper(_WithTracer):
     """Wrapper for MiniMax chat completions (via OpenAI client)."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, config: Any = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._config = config
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config)
 
     def __call__(
         self,
@@ -88,6 +98,7 @@ class _ChatCompletionWrapper(_WithTracer):
         if not is_minimax_client(client) and not is_minimax_client(instance):
             return wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         is_streaming = request_parameters.get("stream", False)
 
@@ -101,7 +112,7 @@ class _ChatCompletionWrapper(_WithTracer):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -110,8 +121,14 @@ class _ChatCompletionWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if _is_raw_response(response):
+                # It holds the client's request options, and only the application may read its body.
+                span.finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+                return response
+
             if is_streaming:
-                return self._handle_streaming_response(span, response, request_parameters)
+                extractor = _StreamingChatCompletionResponseExtractor(self._config)
+                return _Stream(response, _StreamState(span, extractor, request_parameters))
 
             try:
                 response_dict = _to_dict(response)
@@ -128,52 +145,15 @@ class _ChatCompletionWrapper(_WithTracer):
                 span.finish_tracing()
             return response
 
-    def _handle_streaming_response(
-        self, span: _WithSpan, response: Any, request_parameters: Dict[str, Any]
-    ):
-        """Handle streaming response."""
-        stream_extractor = _StreamingChatCompletionResponseExtractor()
-
-        def streaming_wrapper():
-            try:
-                for chunk in response:
-                    chunk_dict = _to_dict(chunk)
-                    stream_extractor.process_chunk(chunk_dict)
-                    yield chunk
-
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
-            else:
-                try:
-                    _finish_tracing(
-                        status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                        with_span=span,
-                        attributes=stream_extractor.get_attributes(),
-                        extra_attributes=stream_extractor.get_extra_attributes(request_parameters),
-                    )
-                except Exception:
-                    logger.exception("Failed to finalize streaming response")
-                    span.finish_tracing()
-            finally:
-                if span._span.is_recording():
-                    span.finish_tracing()
-
-        return streaming_wrapper()
-
 
 class _AsyncChatCompletionWrapper(_WithTracer):
     """Async wrapper for MiniMax chat completions."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, config: Any = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._request_extractor = _ChatCompletionRequestAttributesExtractor()
-        self._response_extractor = _ChatCompletionResponseAttributesExtractor()
+        self._config = config
+        self._request_extractor = _ChatCompletionRequestAttributesExtractor(config)
+        self._response_extractor = _ChatCompletionResponseAttributesExtractor(config)
 
     async def __call__(
         self,
@@ -195,6 +175,7 @@ class _AsyncChatCompletionWrapper(_WithTracer):
         if not is_minimax_client(client) and not is_minimax_client(instance):
             return await wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         is_streaming = request_parameters.get("stream", False)
 
@@ -208,7 +189,7 @@ class _AsyncChatCompletionWrapper(_WithTracer):
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -217,8 +198,14 @@ class _AsyncChatCompletionWrapper(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
 
+            if _is_raw_response(response):
+                # It holds the client's request options, and only the application may read its body.
+                span.finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+                return response
+
             if is_streaming:
-                return self._handle_async_streaming_response(span, response, request_parameters)
+                extractor = _StreamingChatCompletionResponseExtractor(self._config)
+                return _AsyncStream(response, _StreamState(span, extractor, request_parameters))
 
             try:
                 response_dict = _to_dict(response)
@@ -234,41 +221,3 @@ class _AsyncChatCompletionWrapper(_WithTracer):
                 logger.exception("Failed to finalize response")
                 span.finish_tracing()
             return response
-
-    def _handle_async_streaming_response(
-        self, span: _WithSpan, response: Any, request_parameters: Dict[str, Any]
-    ):
-        """Handle async streaming response."""
-        stream_extractor = _StreamingChatCompletionResponseExtractor()
-
-        async def async_streaming_wrapper():
-            try:
-                async for chunk in response:
-                    chunk_dict = _to_dict(chunk)
-                    stream_extractor.process_chunk(chunk_dict)
-                    yield chunk
-
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
-            else:
-                try:
-                    _finish_tracing(
-                        status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                        with_span=span,
-                        attributes=stream_extractor.get_attributes(),
-                        extra_attributes=stream_extractor.get_extra_attributes(request_parameters),
-                    )
-                except Exception:
-                    logger.exception("Failed to finalize async streaming response")
-                    span.finish_tracing()
-            finally:
-                if span._span.is_recording():
-                    span.finish_tracing()
-
-        return async_streaming_wrapper()
