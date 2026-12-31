@@ -6,6 +6,7 @@ import signal
 import sys
 
 import pytest
+import wrapt
 from opentelemetry import trace as trace_api
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import Resource
@@ -2138,6 +2139,95 @@ def test_credentials_behind_personal_data_in_an_address_are_replaced(fresh_state
         sent = span.attributes["input.value"]
         sent = {"attribute": lambda: sent, "json": lambda: json.loads(sent)["log"], "list": lambda: sent[0]}[place]()
     assert sent == expected
+
+
+class _TracerProxy(wrapt.ObjectProxy):
+    """An application's own wrapper around a tracer."""
+
+
+class _StartingProxy(_TracerProxy):
+    def start_span(self, *args, **kwargs):
+        return self.__wrapped__.start_span(*args, **kwargs)
+
+
+class _ProcessorProxy(_TracerProxy):
+    _self_other = None
+
+    @property
+    def span_processor(self):
+        return self._self_other.span_processor
+
+
+class _HoldingProxy(_TracerProxy):
+    _self_other = None
+
+    @property
+    def _tracer(self):
+        return self._self_other
+
+
+class _AskingProxy(_TracerProxy):
+    _self_other = None
+
+    def __getattr__(self, name):
+        return self._self_other if name == "_tracer" else getattr(self.__wrapped__, name)
+
+
+class _CircleProxy(_TracerProxy):
+    """Leads to the proxy it is given afterwards."""
+
+    _self_next = None
+    __wrapped__ = property(lambda self: self._self_next, lambda self, value: None)
+
+
+@pytest.mark.parametrize("proxies", [
+    pytest.param([_StartingProxy], id="own-start-span"),
+    pytest.param([_TracerProxy, _StartingProxy, _TracerProxy], id="own-start-span-between-others"),
+    pytest.param([_TracerProxy] * 64, id="many"),
+])
+def test_the_agent_replaces_keys_behind_an_applications_proxies(fresh_state, proxies):
+    import time
+
+    from fi_instrumentation import FITracer, TraceConfig
+
+    own_provider, own_exporter = _application_provider()
+    exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=exporter, batch=False)
+    text = f"push with {_GITHUB_KEY} now"
+    tracer = own_provider.get_tracer(AI_SCOPE)
+    for proxy in proxies:
+        tracer = proxy(tracer)
+    started = time.monotonic()
+    with FITracer(tracer, config=TraceConfig()).start_as_current_span("call") as span:
+        span.set_attribute("input.value", text)
+    assert time.monotonic() - started < 1
+    # The tracer left the key to the agent, so the application's own exporter receives the text as recorded.
+    assert [s.attributes["input.value"] for s in own_exporter.get_finished_spans()] == [text]
+    assert [s.attributes["input.value"] for s in exporter.get_finished_spans()] == ["push with <API_KEY> now"]
+
+
+@pytest.mark.parametrize("proxy_class", [_ProcessorProxy, _HoldingProxy, _AskingProxy])
+def test_a_proxy_that_answers_for_another_tracer_is_asked(fresh_state, proxy_class):
+    from fi_instrumentation.instrumentation._tracers import _agent_replaces_keys
+
+    with_agent = _manager.init(span_exporter=InMemorySpanExporter(), batch=False).get_tracer(AI_SCOPE)
+    without_agent = TracerProvider().get_tracer(AI_SCOPE)
+    for wrapped, other, expected in ((with_agent, without_agent, False), (without_agent, with_agent, True)):
+        proxy = proxy_class(wrapped)
+        proxy._self_other = other
+        assert _agent_replaces_keys(wrapped) is not expected
+        assert _agent_replaces_keys(proxy) is expected
+        assert _agent_replaces_keys(_TracerProxy(proxy)) is expected
+
+
+@pytest.mark.parametrize("length", [1, 2])
+def test_proxies_that_lead_back_to_one_another_are_left(length):
+    from fi_instrumentation.instrumentation._tracers import _agent_replaces_keys
+
+    proxies = [_CircleProxy(object()) for _ in range(length)]
+    for index, proxy in enumerate(proxies):
+        proxy._self_next = proxies[(index + 1) % length]
+    assert _agent_replaces_keys(proxies[0]) is False
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
