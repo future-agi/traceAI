@@ -153,6 +153,28 @@ class LegacyStreamTest {
         }
     }
 
+    @Test void streamChatCompletionReturnsAListOfTheWholeAnswer() throws Exception {
+        var exporter = InMemorySpanExporter.create();
+        try (var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            var raw = new TracingHttpClientTest.FakeResponse("text/event-stream",
+                CHUNK + CHUNK.replace("\"finish_reason\":null", "\"finish_reason\":\"stop\"") + "data: [DONE]\n\n");
+            var client = new OpenAIClientImpl(ClientOptions.builder()
+                .httpClient(new TracingHttpClientTest.FakeTransport(raw)).apiKey("offline-not-a-key").maxRetries(0).build());
+            var params = ChatCompletionCreateParams.builder().model("model").messages(List.of()).build();
+            var chunks = new TracedOpenAIClient(client, new FITracer(provider.get("test"))).streamChatCompletion(params);
+            // The span and the response are complete before the application reads anything.
+            assertThat(raw.closes.get()).isEqualTo(1);
+            assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+            var span = exporter.getFinishedSpanItems().get(0);
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(io.opentelemetry.api.trace.StatusCode.OK);
+            assertThat(TracingHttpClientTest.attr(span, "output.value")).isEqualTo("hellohello");
+            assertThat(chunks).isInstanceOf(List.class).hasSize(2);
+            assertThat(chunks).hasSize(2);
+            assertThat(TracedOpenAIClient.class.getMethod("streamChatCompletion", ChatCompletionCreateParams.class)
+                .isAnnotationPresent(Deprecated.class)).isFalse();
+        }
+    }
+
     @Test
     void returningTheStreamMustNotConsumeOrCloseIt() throws Exception {
         var exporter = InMemorySpanExporter.create();
@@ -194,11 +216,11 @@ class LegacyStreamTest {
                     com.openai.models.ChatCompletionUserMessageParam.builder()
                         .content(com.openai.models.ChatCompletionUserMessageParam.Content.ofTextContent("legacy-question")).build()))
                 .build();
-            var chunks = new TracedOpenAIClient(client, tracer).streamChatCompletion(params);
+            var chunks = new TracedOpenAIClient(client, tracer).streamChatCompletionResponse(params);
             assertThat(reads.get()).isZero();
             assertThat(closes.get()).isZero();
             assertThat(exporter.getFinishedSpanItems()).isEmpty();
-            assertThat(chunks).hasSize(1);
+            assertThat(chunks.stream()).hasSize(1);
             assertThat(closes.get()).isEqualTo(1);
             assertThat(exporter.getFinishedSpanItems()).hasSize(1);
             assertThat(TracingHttpClientTest.attr(exporter.getFinishedSpanItems().get(0), "gen_ai.input.messages"))

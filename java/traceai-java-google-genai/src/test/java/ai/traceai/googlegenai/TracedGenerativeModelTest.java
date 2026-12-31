@@ -340,11 +340,45 @@ class TracedGenerativeModelTest {
         status = 400;
         body = "{\"error\":{\"code\":400,\"message\":\"sensitive-error\",\"status\":\"INVALID_ARGUMENT\"}}";
         configure(TraceConfig.builder().hideErrorDetails(true).build());
-        assertThatThrownBy(() -> model.generateContent("question"))
+        assertThatThrownBy(() -> model.generateContent("question", null))
             .isInstanceOf(com.google.genai.errors.ApiException.class);
         assertThat(span().getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
         assertThat(span().getAttributes().toString()).doesNotContain("sensitive-error");
         assertThat(span().getEvents().toString()).doesNotContain("sensitive-error");
+    }
+
+    @Test
+    void methodsWithoutAConfigNameTheOperationAndKeepTheSdkErrorAsCause() {
+        status = 400;
+        body = "{\"error\":{\"code\":400,\"message\":\"bad request\",\"status\":\"INVALID_ARGUMENT\"}}";
+        Map<String, org.assertj.core.api.ThrowableAssert.ThrowingCallable> calls = Map.of(
+            "Google GenAI generate content failed", () -> model.generateContent("question"),
+            "Google GenAI count tokens failed", () -> model.countTokens("question"),
+            "Google GenAI chat message failed", () -> model.startChat().sendMessage("question"));
+        calls.forEach((message, call) -> assertFailure(message, call));
+        assertFailure("Google GenAI generate content failed", () -> model.generateContent(
+            List.of(com.google.genai.types.Content.fromParts(com.google.genai.types.Part.fromText("question")))));
+    }
+
+    private void assertFailure(String message, org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        exporter.reset();
+        assertThatThrownBy(call).isExactlyInstanceOf(RuntimeException.class).hasMessage(message)
+            .hasCauseInstanceOf(com.google.genai.errors.ApiException.class);
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("error.type"))).startsWith("com.google.genai.errors.");
+    }
+
+    @Test
+    void creatingTheWrapperChecksNothing() {
+        var empty = new TracedGenerativeModel(null, null, null);
+        assertThat(empty.unwrap()).isNull();
+        assertThat(empty.getModelName()).isNull();
+    }
+
+    @Test
+    void countTokensHasItsOwnProviderName() {
+        body = "{\"totalTokens\":7}";
+        assertThat(model.countTokens("question").totalTokens()).contains(7);
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("gen_ai.provider.name"))).isEqualTo("google-genai");
     }
 
     @Test

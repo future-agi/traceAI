@@ -73,12 +73,66 @@ class TracedPineconeIndexTest {
     }
 
     @Test
-    void queryRethrowsTheOriginalSdkException() {
-        RuntimeException failure = new IllegalArgumentException("synthetic failure");
+    @SuppressWarnings("deprecation")
+    void convenienceMethodsNameTheOperationAndKeepTheSdkErrorAsCause() {
+        RuntimeException failure = Status.UNAVAILABLE.withDescription("synthetic").asRuntimeException();
         when(index.query(anyInt(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                 .thenThrow(failure);
-        assertThat(catchThrowable(() -> traced.query(List.of(1.0f), 3))).isSameAs(failure);
+        when(index.fetch(any(), any())).thenThrow(failure);
+        when(index.upsert(anyList(), any())).thenThrow(failure);
+        when(index.deleteByIds(any(), any())).thenThrow(failure);
+        assertWrapped("Pinecone query failed", failure, () -> traced.query(List.of(1.0f), 3));
+        assertWrapped("Pinecone query failed", failure, () -> traced.query(List.of(1.0f), 3, "ns", Map.of()));
+        assertWrapped("Pinecone upsert failed", failure, () -> traced.upsert(List.of(), null));
+        assertWrapped("Pinecone delete failed", failure, () -> traced.deleteByIds(List.of("id"), null));
+        assertWrapped("Pinecone fetch failed", failure, () -> traced.fetch(List.of("id"), null));
+        assertThat(exporter.getFinishedSpanItems()).hasSize(5).allSatisfy(span -> {
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
+                    .isEqualTo("io.grpc.StatusRuntimeException");
+            assertThat(span.getEvents()).hasSize(1);
+        });
+    }
+
+    private static void assertWrapped(String message, Throwable cause, ThrowingCallable call) {
+        Throwable thrown = catchThrowable(call);
+        assertThat(thrown).isExactlyInstanceOf(RuntimeException.class).hasMessage(message);
+        assertThat(thrown.getCause()).isSameAs(cause);
+    }
+
+    enum Tier { GOLD }
+
+    @Test
+    void enumsDatesAndUuidsAreSentAsText() {
+        var day = java.time.LocalDate.of(2026, 1, 1);
+        var owner = new java.util.UUID(1, 2);
+        Map<String, Object> filter = new LinkedHashMap<>();
+        filter.put("tier", Tier.GOLD);
+        filter.put("day", day);
+        filter.put("owner", Map.of("$eq", owner));
+        filter.put("any", Map.of("$in", List.of(Tier.GOLD, day)));
+        filter.put("set", Map.of("$in", java.util.Set.of(Tier.GOLD)));
+        traced.query(List.of(1.0f), 3, null, filter);
+        ArgumentCaptor<Struct> captured = ArgumentCaptor.forClass(Struct.class);
+        verify(index).query(eq(3), any(), isNull(), isNull(), isNull(), isNull(), captured.capture(),
+                eq(true), eq(true));
+        var fields = captured.getValue().getFieldsMap();
+        assertThat(fields.get("tier").getStringValue()).isEqualTo("GOLD");
+        assertThat(fields.get("day").getStringValue()).isEqualTo("2026-01-01");
+        assertThat(fields.get("owner").getStructValue().getFieldsOrThrow("$eq").getStringValue()).isEqualTo(owner.toString());
+        assertThat(fields.get("any").getStructValue().getFieldsOrThrow("$in").getListValue().getValuesList())
+                .extracting(Value::getStringValue).containsExactly("GOLD", "2026-01-01");
+        assertThat(fields.get("set").getStructValue().getFieldsOrThrow("$in").getListValue().getValuesList())
+                .extracting(Value::getStringValue).containsExactly("GOLD");
+    }
+
+    @Test
+    void failedUpsertRecordsTheVectorDimensions() {
+        when(index.upsert(anyList(), any())).thenThrow(new IllegalStateException("synthetic"));
+        catchThrowable(() -> traced.upsert(List.of(new VectorWithUnsignedIndices("id", List.of(1.0f, 2.0f))), null));
         assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+        assertThat(exporter.getFinishedSpanItems().get(0).getAttributes()
+                .get(AttributeKey.longKey("embedding.dimensions"))).isEqualTo(2);
     }
 
     @ParameterizedTest
@@ -132,17 +186,16 @@ class TracedPineconeIndexTest {
     }
 
     @Test
-    void unsupportedFilterValuesAreRejectedRatherThanStringified() {
-        for (Object value : List.of(new Object(), Double.NaN, Double.POSITIVE_INFINITY, Map.of(1, "bad-key"))) {
+    void filtersThatNoServerAcceptsAreRejected() {
+        for (Object value : List.of(Double.NaN, Double.POSITIVE_INFINITY, Map.of(1, "bad-key"))) {
             assertThat(catchThrowable(() -> traced.query(List.of(1.0f), 3, null, Map.of("bad", value))))
-                    .isInstanceOf(IllegalArgumentException.class);
+                    .hasMessage("Pinecone query failed").hasCauseInstanceOf(IllegalArgumentException.class);
         }
         verifyNoInteractions(index);
-        assertThat(exporter.getFinishedSpanItems()).hasSize(4).allSatisfy(span -> {
+        assertThat(exporter.getFinishedSpanItems()).hasSize(3).allSatisfy(span -> {
             assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
             assertThat(span.getEvents()).hasSize(1);
             assertThat(span.hasEnded()).isTrue();
-            assertThat(span.getAttributes().get(AttributeKey.stringKey("pinecone.filter"))).isNull();
         });
     }
 
@@ -184,8 +237,7 @@ class TracedPineconeIndexTest {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void allOperationsPreserveSdkExceptionIdentityAndEndExactlyOneSpan() {
+    void nativeOperationsPreserveSdkExceptionIdentityAndEndExactlyOneSpan() {
         RuntimeException failure = Status.UNAVAILABLE.withDescription("synthetic").asRuntimeException();
         when(index.query(anyInt(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                 .thenThrow(failure);
@@ -193,13 +245,10 @@ class TracedPineconeIndexTest {
         when(index.upsert(anyList(), any())).thenThrow(failure);
         when(index.deleteByIds(any(), any())).thenThrow(failure);
         List<ThrowingCallable> operations = List.of(
-                () -> traced.query(List.of(1.0f), 3),
-                () -> traced.query(List.of(1.0f), 3, "ns", Map.of()),
+                () -> traced.query(List.of(1.0f), 3, "ns", Map.of(), true, true),
+                () -> traced.query(3, List.of(1.0f), null, null, null, null, null, true, true),
                 () -> traced.fetchResponse(List.of("id"), null),
-                () -> traced.fetch(List.of("id"), null),
-                () -> traced.upsert(List.of(), null),
                 () -> traced.upsertResponse(List.of(), null),
-                () -> traced.deleteByIds(List.of("id"), null),
                 () -> traced.deleteByIdsResponse(List.of("id"), null));
         operations.forEach(operation -> assertThat(catchThrowable(operation)).isSameAs(failure));
         assertThat(exporter.getFinishedSpanItems()).hasSize(operations.size()).allSatisfy(span -> {
@@ -210,10 +259,16 @@ class TracedPineconeIndexTest {
     }
 
     @Test
-    void filtersAreNotExportedAsTraceAttributes() {
-        traced.query(List.of(1.0f), 3, null, Map.of("email", "sensitive-filter@example.invalid"));
-        assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+    void theFilterIsRecordedUnlessInputsAreHidden() {
+        traced.query(List.of(1.0f), 3, null, Map.of("color", Map.of("$in", List.of("red"))));
+        new TracedPineconeIndex(index, new FITracer(provider.get("pinecone-test"),
+                TraceConfig.builder().hideInputs(true).build()), "index")
+                .query(List.of(1.0f), 3, null, Map.of("color", "private-color"));
+        assertThat(exporter.getFinishedSpanItems()).hasSize(2);
         assertThat(exporter.getFinishedSpanItems().get(0).getAttributes()
+                .get(AttributeKey.stringKey("pinecone.filter"))).isEqualTo("{\"color\":{\"$in\":[\"red\"]}}");
+        assertThat(exporter.getFinishedSpanItems().get(1).getAttributes()
                 .get(AttributeKey.stringKey("pinecone.filter"))).isNull();
+        assertThat(exporter.getFinishedSpanItems().get(1).getAttributes().toString()).doesNotContain("private-color");
     }
 }
