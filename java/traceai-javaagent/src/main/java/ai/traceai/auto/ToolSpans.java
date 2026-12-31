@@ -1,7 +1,5 @@
 package ai.traceai.auto;
 
-import io.opentelemetry.api.common.AttributeKey;
-import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -18,6 +16,7 @@ import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static net.bytebuddy.matcher.ElementMatchers.*;
 
 /**
@@ -32,7 +31,8 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
  * <p>The span's parent is the application's active span, as for every agent span. It carries the operation, tool name, call
  * id (LangChain4j, which passes it), description (Spring AI, which exposes it), arguments as {@code input.value} and the result as
  * {@code output.value}. Content is withheld by the same hide switches as the rest of the agent, and a failure is recorded
- * with the exception rethrown unchanged to the application.
+ * by its type and message with the exception rethrown unchanged to the application. The texts go through the credential pair rule.
+ * LangChain4j's executor returns the message of a tool's exception as the tool's result; that result follows the error switch.
  *
  * <p>No second span: a call to another overload of the same callee, with the same tool and arguments, directly inside a
  * traced call (for example {@code call(String)} delegating to {@code call(String, ToolContext)}) is part of that one execution
@@ -47,8 +47,10 @@ public final class ToolSpans {
     private static final String EXECUTOR = "dev.langchain4j.service.tool.ToolExecutor", REQUEST = "dev.langchain4j.agent.tool.ToolExecutionRequest";
     private static final String CALLBACK = "org.springframework.ai.tool.ToolCallback";
     private static final String LIBRARY_PREFIX = "ai.traceai.", AGENT_PREFIX = "ai.traceai.auto.";
-    /** One traced call on this thread: the callee object, the method entered, and the tool and arguments. */
-    private record Frame(Object callee, String method, int arity, String integration, String name, String input, boolean delegate) {
+    private static final String DEFAULT_EXECUTOR = "dev.langchain4j.service.tool.DefaultToolExecutor";
+    /** One traced call on this thread: the callee object, the method entered, the tool and arguments, and whether the tool failed although
+     *  the call returns (LangChain4j makes the message of the tool's exception the result). */
+    private record Frame(Object callee, String method, int arity, String integration, String name, String input, boolean delegate, AtomicBoolean failed) {
         // Frames are compared by identity: the callee's own equals() is application code and must never run here.
         @Override public boolean equals(Object other) { return this == other; }
         @Override public int hashCode() { return System.identityHashCode(this); }
@@ -91,7 +93,9 @@ public final class ToolSpans {
                 });
             if (langchain4j) builder = builder.type(hasSuperType(named(EXECUTOR)).and(not(isInterface())).and(notLibraryType()))
                 .transform((b, type, loader, module, domain) -> b.visit(Advice.to(LangChain4jAdvice.class)
-                    .on(namedOneOf("execute", "executeWithContext").and(takesArguments(2)).and(takesArgument(0, named(REQUEST))))));
+                    .on(namedOneOf("execute", "executeWithContext").and(takesArguments(2)).and(takesArgument(0, named(REQUEST)))))
+                    // The library's own executor invokes the tool method here, before it makes a message of the tool's exception.
+                    .visit(Advice.to(LangChain4jInvokeAdvice.class).on(isDeclaredBy(named(DEFAULT_EXECUTOR)).and(named("execute")).and(takesArguments(Object[].class)))));
             if (springAi) builder = builder.type(hasSuperType(named(CALLBACK)).and(not(isInterface())).and(notLibraryType()))
                 .transform((b, type, loader, module, domain) -> b.visit(Advice.to(SpringAiAdvice.class)
                     .on(named("call").and(takesArguments(1).or(takesArguments(2))).and(takesArgument(0, String.class)))));
@@ -145,7 +149,7 @@ public final class ToolSpans {
             // Entered directly from a traced call of this callee (not from a delegation's body), as another overload with the same tool and arguments.
             boolean delegation = outer != null && !outer.delegate() && outer.callee() == callee && outer.integration().equals(integration) && outer.name().equals(name)
                 && Objects.equals(outer.input(), input) && !(outer.method().equals(method) && outer.arity() == arguments.length);
-            Frame frame = new Frame(callee, method, arguments.length, integration, name, input, delegation);
+            Frame frame = new Frame(callee, method, arguments.length, integration, name, input, delegation, new AtomicBoolean());
             if (delegation) {
                 // Kept on the stack until it returns, so a call made from the delegated overload's body is judged against it (and is a
                 // new, traced call), not mistaken for another delegation of the outer call.
@@ -159,13 +163,27 @@ public final class ToolSpans {
         } catch (Throwable ignored) { return null; }
     }
 
+    /** Called reflectively when the tool method that LangChain4j's executor invoked has thrown: the call it runs in is that of a failed tool. */
+    public static void toolFailed(Object executor) {
+        try {
+            Frame frame = ACTIVE.get().peek();
+            if (frame != null && frame.callee() == executor) frame.failed().set(true);
+            else if (frame == null) ACTIVE.remove();
+        } catch (Throwable ignored) { }
+    }
+
     /** Called reflectively when the advised call returns or throws, on the thread that entered it. */
     public static void exit(Object token, Object returned, Throwable error) {
         if (!(token instanceof Token tool)) return;
+        AtomicBoolean failed = tool.frame().failed();
         try {
+            // LangChain4j versions with executeWithContext say it in their result.
+            if (returned != null && !(returned instanceof String) && Boolean.TRUE.equals(invoke(returned, "isError"))) failed.set(true);
             // By identity, inside the guard: nothing here may throw into the application or run its equals().
             Deque<Frame> active = ACTIVE.get();
             for (Iterator<Frame> it = active.iterator(); it.hasNext();) if (it.next() == tool.frame()) { it.remove(); break; }
+            // The overload that delegated to this one returns what this one made of the failure.
+            if (tool.delegation() && failed.get() && active.peek() != null && active.peek().callee() == tool.frame().callee()) active.peek().failed().set(true);
             if (active.isEmpty()) ACTIVE.remove();
         } catch (Throwable ignored) { }
         if (tool.delegation()) return;
@@ -179,42 +197,36 @@ public final class ToolSpans {
             Resource resource = tool.context().resource() == null ? state.resource : TraceAIAuto.withRouting(tool.context().resource(), state.resource);
             int limit = Math.min(state.provider().getSpanLimits().getMaxNumberOfAttributes(),
                 tool.context().attributeLimit() == null ? Integer.MAX_VALUE : tool.context().attributeLimit());
-            Span span = state.tracer().spanBuilder("execute_tool " + tool.name()).setSpanKind(SpanKind.INTERNAL).setParent(tool.context().parent())
+            // Every text of this span goes through the credential pair rule before the span holds it, as for an annotated method.
+            String name = CredentialPairs.cleanCaptured("gen_ai.tool.name", tool.name(), config);
+            Span span = state.tracer().spanBuilder("execute_tool " + name).setSpanKind(SpanKind.INTERNAL).setParent(tool.context().parent())
                 .setStartTimestamp(tool.context().startEpochNanos(), TimeUnit.NANOSECONDS).startSpan();
             try {
-                tool.context().attributes().forEach(span::setAttribute);
+                tool.context().attributes().forEach((key, value) -> span.setAttribute(key, CredentialPairs.cleanCaptured(key, value, config)));
                 span.setAttribute("fi.span.kind", "TOOL"); span.setAttribute("gen_ai.span.kind", "tool");
-                span.setAttribute("gen_ai.operation.name", "execute_tool"); span.setAttribute("gen_ai.tool.name", tool.name());
-                if (tool.callId() != null) span.setAttribute("gen_ai.tool.call.id", tool.callId());
+                span.setAttribute("gen_ai.operation.name", "execute_tool"); span.setAttribute("gen_ai.tool.name", name);
+                if (tool.callId() != null) span.setAttribute("gen_ai.tool.call.id", CredentialPairs.cleanCaptured("gen_ai.tool.call.id", tool.callId(), config));
                 String description = content(config, "gen_ai.tool.description", tool.description());
                 if (description != null) span.setAttribute("gen_ai.tool.description", description);
                 String input = content(config, "input.value", tool.input());
                 if (input != null) span.setAttribute("input.value", input);
                 if (error == null) {
-                    String output = content(config, "output.value", result(returned));
+                    // The result of a failed tool is the error's own text: withheld like it.
+                    String output = failed.get() && TraceAIAuto.hidesErrorText(config) ? null : content(config, "output.value", result(returned));
                     if (output != null) span.setAttribute("output.value", output);
                     span.setStatus(StatusCode.OK);
-                } else {
-                    span.setAttribute("error.type", error.getClass().getName());
-                    if (TraceAIAuto.hidesErrorText(config)) {
-                        span.setStatus(StatusCode.ERROR);
-                        span.addEvent("exception", Attributes.of(AttributeKey.stringKey("exception.type"), error.getClass().getName()));
-                    } else {
-                        span.setStatus(StatusCode.ERROR, String.valueOf(error.getMessage()));
-                        span.recordException(error);
-                        if (error.getMessage() != null) span.setAttribute("error.message", error.getMessage());
-                    }
-                }
+                } else AnnotationTracing.fail(span, config, AnnotationTracing.chars(config.maxBodyBytes), error);
             } finally { WireResourceProcessor.end(span, endEpochNanos, resource, limit); }
         } catch (Throwable ignored) {
         } finally { if (finalizing) state.endFinalizing(); }
     }
 
-    /** Content goes through the shared key table first, then the agent's own switches, so hidden text never reaches the span. */
+    /** Content goes through the shared key table first, then the agent's own switches, so hidden text never reaches the span; what is kept
+     *  goes through the credential pair rule. */
     private static String content(AutoConfig config, String key, String value) {
         if (value == null) return null;
         String masked = config.masking.maskAttribute(key, value);
-        return masked == null || TraceAIAuto.hidden(key, value, null, config) ? null : masked;
+        return masked == null || TraceAIAuto.hidden(key, value, null, config) ? null : CredentialPairs.cleanCaptured(key, masked, config);
     }
     private static String result(Object returned) {
         if (returned == null) return null;
@@ -254,6 +266,13 @@ public final class ToolSpans {
         public static void exit(@Advice.Enter Object token, @Advice.Return(typing = net.bytebuddy.implementation.bytecode.assign.Assigner.Typing.DYNAMIC) Object returned,
                                 @Advice.Thrown Throwable error) throws Exception {
             if (token != null) ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.ToolSpans").getMethod("exit", Object.class, Object.class, Throwable.class).invoke(null, token, returned, error);
+        }
+    }
+    public static class LangChain4jInvokeAdvice {
+        @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
+        public static void exit(@Advice.This Object executor, @Advice.Thrown Throwable error) throws Exception {
+            if (error instanceof java.lang.reflect.InvocationTargetException)
+                ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.ToolSpans").getMethod("toolFailed", Object.class).invoke(null, executor);
         }
     }
     public static class SpringAiAdvice {

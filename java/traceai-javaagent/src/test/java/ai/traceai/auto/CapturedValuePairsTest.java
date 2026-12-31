@@ -6,8 +6,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The credential pair rule always runs on what an annotated method takes, returns and throws: the value is clean before the span holds
- * it, and it stays as it is on the export.
+ * The credential pair rule always runs on what an annotated method takes, returns and throws, and on the texts of tool spans: the
+ * value is clean before the span holds it, and it stays as it is on the export.
  */
 class CapturedValuePairsTest {
     private static final String R = "<redacted>";
@@ -59,6 +59,12 @@ class CapturedValuePairsTest {
         Method method = CapturedValuePairsTest.class.getDeclaredMethod("login", String.class, String.class, int.class);
         assertEquals("{\"user\":\"ann\",\"passcode\":\"" + R + "\",\"pin\":\"" + R + "\"}",
             captured("input.value", AnnotationTracing.inputValues(method, new Object[] {"ann", "hunter2", 4711})));
+    }
+
+    /** The context API's session id is the same on a tool span as on every other span; a missing text stays missing. */
+    @Test void sessionIdsAndMissingTexts() {
+        assertEquals("session-42", CredentialPairs.cleanCaptured("session.id", "session-42", CONFIG));
+        assertNull(CredentialPairs.cleanCaptured("input.value", null, CONFIG));
     }
 
     /** The rule runs on the capturing thread for the captured value alone. */
