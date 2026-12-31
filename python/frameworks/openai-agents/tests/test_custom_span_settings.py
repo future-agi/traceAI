@@ -9,7 +9,8 @@ from fi_instrumentation import TraceConfig
 from traceai_openai_agents import OpenAIAgentsInstrumentor
 
 SETTINGS = [
-    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_outputs", "hide_output_messages", "hide_output_text",
+    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images",
+    "hide_outputs", "hide_output_messages", "hide_output_text",
 ]
 
 

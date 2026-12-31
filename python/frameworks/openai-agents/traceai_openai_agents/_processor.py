@@ -18,6 +18,7 @@ from agents.tracing.span_data import (
     SpanData,
 )
 from fi_instrumentation import safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from fi_instrumentation.fi_types import (
     FiLLMProviderValues,
     FiLLMSystemValues,
@@ -63,6 +64,11 @@ from opentelemetry.util.types import AttributeValue
 from typing_extensions import assert_never
 
 logger = logging.getLogger(__name__)
+
+_CONTENT_SETTINGS = (
+    "hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images",
+    "hide_outputs", "hide_output_messages", "hide_output_text",
+)
 
 
 class FiTracingProcessor(TracingProcessor):
@@ -352,12 +358,8 @@ class FiTracingProcessor(TracingProcessor):
 
     def _custom_data(self, value_key: str, mime_type_key: str, data: CustomSpanData) -> dict[str, AttributeValue]:
         """The data of a custom span. It can hold input and output, so each of the settings that hide one covers it."""
-        value: Optional[AttributeValue] = safe_json_dumps(data.data)
-        if self._trace_config is not None:
-            for key in (INPUT_VALUE, OUTPUT_VALUE):
-                if value is not None:
-                    value = self._trace_config.mask(key, value)
-        return {} if value is None else {value_key: value, mime_type_key: JSON}
+        hidden = any(getattr(self._trace_config, setting, False) is True for setting in _CONTENT_SETTINGS)
+        return {value_key: REDACTED_VALUE if hidden else safe_json_dumps(data.data), mime_type_key: JSON}
 
     def _propagate_model_io(
         self,
