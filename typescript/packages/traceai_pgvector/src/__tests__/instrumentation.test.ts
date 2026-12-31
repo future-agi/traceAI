@@ -301,6 +301,28 @@ for (const [version, pg] of versions) {
       expect(exporter.getFinishedSpans()).toHaveLength(1);
     });
 
+    test("records its own span next to another instrumentation of pg, and leaves that one in place", async () => {
+      instrumentation.disable();
+      const original = pg.Client.prototype.query;
+      const other = jest.fn(function (this: any, ...args: any[]) { return original.apply(this, args); });
+      Object.assign(other, { __wrapped: true, __original: original, __unwrap: () => {} }); // As OpenTelemetry marks its wrappers.
+      pg.Client.prototype.query = other;
+      try {
+        instrumentation.enable();
+        const { client, submitted } = controlledClient(pg);
+        const pending = client.query(sql);
+        submitted[0].callback(null, result);
+        await pending;
+        expect(other).toHaveBeenCalledTimes(1);
+        expect(exporter.getFinishedSpans()).toHaveLength(1);
+        instrumentation.disable();
+        expect(pg.Client.prototype.query).toBe(other);
+      } finally {
+        instrumentation.disable();
+        pg.Client.prototype.query = original;
+      }
+    });
+
     test("in-flight callbacks still complete after disable", () => {
       const { client, submitted } = controlledClient(pg);
       const callback = jest.fn();

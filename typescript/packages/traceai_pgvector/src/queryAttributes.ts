@@ -33,6 +33,34 @@ function stripSqlLiteralsAndComments(text: string): string {
   });
 }
 
+/**
+ * The table a statement reads or writes first. Undefined when that is not certain from the text: a function such as
+ * `extract(... from ...)`, a subquery, a table function, a name of the query's own WITH, or nothing at all.
+ * Texts and comments are blank here and a quoted name is only its number, so nothing in them can be taken for SQL.
+ */
+function tableName(text: string): string | undefined {
+  const quoted: string[] = [];
+  const code = text.replace(SQL_NON_CODE, match => (match.startsWith('"') ? `"${quoted.push(match.slice(1, -1).replace(/""/g, '"')) - 1}"` : stripSqlLiteralsAndComments(match)));
+  // Text that is not blank for sure: an open or escaped quote, a comment in a comment.
+  if (/['"\\]|\/\*|\*\/|\$\w*\$/.test(code.replace(/'(?:\[\])?'|"\d+"/g, ""))) return undefined;
+  if (!/^[\s(]*(?:explain\b[^;]*?\b)?(?:select|with|insert|update|delete|merge)\b/i.test(code)) return undefined;
+  // FROM is also a part of these functions and of a comparison, UPDATE of a row lock.
+  const sql = code.replace(/\b(?:extract|substring|trim|overlay)\s*\((?:[^()]|\([^()]*\))*\)|\bdistinct\s+from\b|\bfor\s+(?:no\s+key\s+)?update\b/gi, " ");
+  if (/\b(?:extract|substring|trim|overlay)\s*\(/i.test(sql)) return undefined;
+  const name = String.raw`(?:"\d+"|[a-z_\x80-\uffff][\w$\x80-\uffff]*)`;
+  const read = (part: string) => (part.startsWith('"') ? quoted[Number(part.slice(1, -1))] : part);
+  const match = new RegExp(String.raw`\b(from|into|update)\s+(?:only\s+)?(${name}(?:\s*\.\s*${name})*)(?=\s*(\()?)`, "i").exec(sql);
+  if (!match) return undefined;
+  const [, keyword, path, call] = match;
+  if (call && !/^into$/i.test(keyword)) return undefined; // A function; INSERT INTO docs(id) names its columns.
+  const parts = path.match(new RegExp(name, "gi"))!, part = parts[parts.length - 1], table = read(part);
+  if (/\bwith\b/i.test(sql)) {
+    const own = sql.matchAll(new RegExp(String.raw`(?:\bwith\s+(?:recursive\s+)?|,\s*)(${name})\s*(?:\([^()]*\)\s*)?as\b`, "gi"));
+    for (const [, other] of own) if (read(other).toLowerCase() === table.toLowerCase()) return undefined;
+  }
+  return /^(?:lateral|select|values|unnest|set|where)$/i.test(part) ? undefined : table;
+}
+
 function classifySql(text: unknown): { sql: string; isVector: boolean; operator?: string } {
   if (typeof text !== "string" || !text) {
     return { sql: "", isVector: false };
@@ -63,6 +91,8 @@ export function queryAttributes(text: string, values: unknown): { name: string; 
     "db.operation.name": operation,
     [SemanticConventions.FI_SPAN_KIND]: "VECTOR_DB",
   };
+  const table = tableName(text);
+  if (table) attributes["db.collection.name"] = table;
   if (operator) {
     attributes["db.operation.type"] = "vector_search";
     attributes["db.vector.distance_metric"] = metrics[operator];

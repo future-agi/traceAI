@@ -2,7 +2,6 @@ import {
   InstrumentationBase,
   InstrumentationConfig,
   InstrumentationNodeModuleDefinition,
-  isWrapped,
 } from "@opentelemetry/instrumentation";
 import { context, trace, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { FITracer, generateTraceConfig, TraceConfigOptions } from "@traceai/fi-core";
@@ -97,11 +96,7 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
   private patch(moduleExports: any) {
     const prototype = (moduleExports.Client ?? moduleExports.default?.Client)?.prototype as QueryPrototype | undefined;
     if (!prototype || typeof prototype.query !== "function" || owners.has(prototype)) return moduleExports;
-    // Do not stack with a separately enabled OTel pg instrumentor.
-    if (isWrapped(prototype.query)) {
-      this._diag.warn("pg.Client.query is already instrumented; use only one pg instrumentation.");
-      return moduleExports;
-    }
+    // Another pg instrumentation may be active too: each records its own span.
     const original = prototype.query;
     const instrumentation = this;
     const wrapper: QueryFunction = function (...args) {

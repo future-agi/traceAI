@@ -42,7 +42,46 @@ describe("vector query metadata", () => {
     const { attributes } = queryAttributes("SELECT id FROM docs WHERE id = ANY($1) ORDER BY embedding <-> $2 LIMIT $3", [[1, 2, 3, 4], "[0.1,0.2]", "5"]);
     expect(attributes["db.vector.query.dimensions"]).toBe(2);
     expect(attributes["db.vector.query.top_k"]).toBe(5);
-    expect(attributes["db.collection.name"]).toBeUndefined();
+    expect(attributes["db.collection.name"]).toBe("docs");
+  });
+
+  test.each([
+    ["SELECT id FROM docs ORDER BY embedding <=> $1 LIMIT 5", "docs"],
+    ["select * from Docs d join other o on true", "Docs"],
+    ["INSERT INTO docs(id, e) VALUES ($1, $2::vector)", "docs"],
+    ["INSERT INTO docs SELECT * FROM staging", "docs"],
+    ["UPDATE docs SET e = $1", "docs"],
+    ["DELETE FROM ONLY docs WHERE id = $1", "docs"],
+    ["SELECT * FROM sales.docs", "docs"],
+    ['SELECT * FROM "Sales" . "My ""docs"""', 'My "docs"'],
+    ["SELECT extract(epoch from created_at), a IS DISTINCT FROM b FROM docs", "docs"],
+    ["SELECT 'private from literal', $$from literal$$ /* from comment */ FROM docs -- from comment", "docs"],
+    ["WITH near AS (SELECT * FROM docs ORDER BY e <=> $1) SELECT * FROM near", "docs"],
+    ['WITH "Near" AS (SELECT * FROM docs) SELECT * FROM "Near"', "docs"],
+    ["EXPLAIN ANALYZE SELECT * FROM docs", "docs"],
+    ['SELECT "date from start", "last update time", "trim(" FROM docs', "docs"],
+    ['SELECT * FROM "select"', "select"],
+  ])("names the table: %s", (sql, table) => {
+    expect(queryAttributes(sql, []).attributes["db.collection.name"]).toBe(table);
+  });
+
+  test.each([
+    "SELECT 1", "", "SELECT * FROM (SELECT 1) x", "SELECT * FROM unnest($1)", "SELECT * FROM search_docs ($1)",
+    "WITH near AS (SELECT 1) SELECT * FROM near", 'WITH "near" AS (SELECT 1) SELECT * FROM near', 'SELECT "date from start"', "WITH RECURSIVE a(x) AS (SELECT 1), b AS (SELECT 2) SELECT * FROM b",
+    "SELECT * FROM (SELECT 1) x FOR UPDATE SKIP LOCKED", "SELECT substring(lower(trim(a)) from place)",
+    "REVOKE ALL ON docs FROM private_role", "COPY docs FROM STDIN", "SET role from_private",
+    // Not certain what is a literal or a comment here.
+    "SELECT 'open from private", String.raw`SELECT 'a\', 'from private', 'b'`, "SELECT 1 /* /* a */ from private */", 'SELECT "open from private',
+  ])("leaves an uncertain table name out: %s", sql => {
+    expect(queryAttributes(sql, []).attributes["db.collection.name"]).toBeUndefined();
+  });
+
+  test("reads a long statement in a short time", () => {
+    for (const part of ["from ", 'from "', "with a as (", "extract(", "a.b.", "'a' ", "from a . "]) {
+      const start = performance.now();
+      queryAttributes(`SELECT ${part.repeat(200_000 / part.length)}`, []);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    }
   });
 
   test("omits ambiguous limits and nonnumeric vector contents", () => {
