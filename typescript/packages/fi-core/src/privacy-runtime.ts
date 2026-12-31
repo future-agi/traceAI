@@ -536,7 +536,7 @@ function knownSecretRanges(value: string, secrets: readonly string[], depth: num
 const wholeSecret = (value: string, secrets: readonly string[]) => longEnoughSecret(value) && value !== replacement && value !== "__REDACTED__" && secrets.includes(value);
 function credentialText(value: string, secrets: readonly string[]): string {
   value = knownSecretText(value, secrets);
-  for (const shape of activeShapes())value = typeof shape === "function" ? shape(value) : value.replace(shape, replacement);
+  for (const shape of activeShapes()) value =typeof shape === "function" ? shape(value) : value.replace(shape, replacement);
   return value;
 }
 const isRunCode = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
@@ -731,17 +731,30 @@ function spanUnion(output: string, edits: readonly Edit[], spans: readonly Span[
  * each data URI is omitted before any known secret or value shape is read, so a secret or shape never consumes a name, a delimiter
  * or a userinfo '@' that the catalog and the pair rule need. A private key that a known secret overlaps is left to the known-secret
  * pass, as the reference reads it only as a value shape after it. A bare image or audio token is omitted last (see mediaTokens).
- * Returns the text and the spans the catalog wrote in it (see spanUnion), by position. */
-function catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true, shaped = false): [string, Span[]] {
+ * Returns the text and the spans the catalog wrote in it (see spanUnion), by position.
+ * `scope` is not "all" only while the text rule is off: in the "prose" between two owners a value shape that a URL's end would cut is hidden
+ * whole (crossingShapes); in a text whose `owners` are given, which are read later, only the tokens between them are rewritten that a known
+ * secret reaches. */
+function catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true, scope: "all" | "prose" | readonly TextOwner[] = "all"): [string, Span[]] {
   // A private key runs across URL-like tokens and lines, and a token read on its own (a leading '/' or '?') may be rewritten
   // into a form that no longer holds the key's header: read it once over the whole prose first.
   if (!secretIn(value, secrets)) value = privateKeyText(value);
-  let end = 0, result = "";
-  const spans: Span[] = [], edits: Edit[] = [];
+  let end = 0, result = "", h = 0, o = 0;
+  const owners = typeof scope === "string" ? undefined : scope;
+  const spans: Span[] = [], edits: Edit[] = [], beside: OccurrenceRun[] = [], held =owners ? joinRanges(occurrenceRuns(value, secrets, [])) : [];
   // Each data URI is cut where its continuation lines stop being base64; the rest is read as text.
   for (const [start, stop, data] of scanText(textScan(value), value, 2)) {
+    if (owners) {
+      while (h < held.length && held[h].end <= start) h++;
+      while (o < owners.length && owners[o].end <= start) o++;
+      if (h >= held.length) break;
+      if (held[h].start >= stop || o < owners.length && owners[o].start <= start) continue;
+    }
     const original = value.slice(start, stop);
     result += value.slice(end, start);
+    // A shape that ends where a word goes on is read as if the text ended before the token written right after it ("AKIA...https://").
+    if (scope === "prose" && start > end && isRunCode(value.charCodeAt(start - 1)))
+      for (const shape of activeShapes()) if (typeof shape !== "function") for (const match of value.slice(end, start).matchAll(shape)) if (end + match.index! + match[0].length === start) beside.push({ start: end + match.index!, end: start, cut: false, force: true });
     if (!data) {
       const closing = start > 0 && value[start - 1] === "'" && original.endsWith("'") ? "'" : "";
       const [rewritten, written, changed] = framedUrl(closing ? original.slice(0, -1) : original, incomplete);
@@ -764,7 +777,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
   // The occurrences are read only where a registered secret occurs; the shapes and the pair rule then read the catalog's text with
   // none replaced, and what they hide where an occurrence overlaps their context joins the union.
   const output = result + value.slice(end);
-  let crossing = shaped ? crossingShapes(value, edits) : [];
+  let crossing = scope === "prose" ? [...byStart(crossingShapes(value, edits), beside)] : [];
   // What the shapes read in the catalog's text is hidden too where one of these takes a part of it.
   if (crossing.length) crossing = [...byStart(crossing, plainRuns(output, spans, edits, crossing, false, false))];
   if (!secretIn(value, secrets)) return crossing.length ? spanUnion(output, edits, spans, crossing, value.length) : [output, spans];
@@ -811,14 +824,16 @@ function mediaTokens(value: string): string {
   return end === 0 ? value : result + value.slice(end);
 }
 function text(value: string, secrets: readonly string[], framed: boolean, incomplete = false, pairs = false, bare = true): string {
-  return typeof value === "string" && secretIn(value, secrets) ? onlyAdds(value, undefined, () => orderedText(value, secrets, framed, incomplete, pairs, bare)) : orderedText(value, secrets, framed, incomplete, pairs, bare);
+  const read = (known: readonly string[]) => orderedText(value, known, framed, incomplete, pairs, bare);
+  if (typeof value !== "string" || !secretIn(value, secrets)) return read(secrets);
+  return textRule.on ? onlyAdds(value, undefined, () => read(secrets)) : withRulesRead(value, read(secrets), () => read([]));
 }
 function orderedText(value: string, secrets: readonly string[], framed: boolean, incomplete = false, pairs = false, bare = true): string {
   // This function only receives prose, names or URL-owned values. The order is the reference's: the URL and data URI catalog,
   // then known secrets (one at a time, longest first), then value shapes once over the assembled text, then the pair rule.
   if (framed && isURLValue(value)) return wholeUrlText(value, secrets, incomplete);
   // Known values, then shapes, once over the assembled text: a run beside a URL token is read whole. The catalog's spans move with them.
-  let [result, owned] = credentialRuns(...catalogText(value, incomplete, secrets, pairs, !textRule.on), secrets);
+  let [result, owned] = credentialRuns(...catalogText(value, incomplete, secrets, pairs, textRule.on ? "all" : "prose"), secrets);
   // The pair rule runs after known secrets and value shapes, and before any media is omitted.
   if (pairs) result = credentialPairs(result, [], undefined, owned);
   // Bare media is read in the prose between the tokens, never in reconstructed URL syntax.
@@ -1958,7 +1973,7 @@ function credentialRuns(value: string, spans: Span[], secrets: readonly string[]
     }
     [value, spans] = replaceRuns(value, runs, spans);
   }
-  for (const shape of activeShapes()){
+  for (const shape of activeShapes()) {
     const runs: [number, number][] = typeof shape === "function" ? jwtRuns(value)
       : [...value.matchAll(shape as RegExp)].map(match => [match.index!, match.index! + match[0].length] as [number, number]);
     [value, spans] = replaceRuns(value, runs.filter(([start, end]) => end > start), spans);
@@ -2182,7 +2197,7 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   };
   let text = output, moved = spans as Span[];
   const layers: (readonly [number, number])[][] = [], outs: number[][] = [];
-  for (const shape of activeShapes()){
+  for (const shape of activeShapes()) {
     const runs = (typeof shape === "function" ? jwtRuns(text)
       : [...text.matchAll(shape as RegExp)].map(match => [match.index!, match.index! + match[0].length] as [number, number])).filter(([start, end]) => end > start);
     const at: number[] = [];
@@ -2258,7 +2273,8 @@ function plainRuns(output: string, spans: readonly Span[], edits: readonly Edit[
   return result.sort((a, b) => a.start - b.start);
 }
 function forcedRuns(value: string, output: string, spans: readonly Span[], edits: readonly Edit[], found: readonly OccurrenceRun[], pairs: boolean, whole: boolean): OccurrenceRun[] {
-  if (!forcing) return [];
+  // While the text rule is off, the read with no known secret is joined with this one instead (withRulesRead).
+  if (!forcing || !textRule.on) return [];
   const forced = plainRuns(output, spans, edits, found, pairs, whole);
   forcedCount += forced.length;
   return forced;
@@ -2282,7 +2298,9 @@ function mapKey(name: string, secrets: readonly string[], incomplete = false): s
     if (media !== undefined) return media;
     // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.
     const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);
-    return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);
+    if (!union) return text(name, secrets, true, incomplete, true);
+    const clean = union.close(text(union.text, secrets, true, incomplete, true));
+    return textRule.on ? clean : withRulesRead(name, clean, () => text(name, [], true, incomplete, true));
   });
 }
 function mapKeyOrdered(name: string, secrets: readonly string[], incomplete = false): string {
@@ -3742,7 +3760,7 @@ function referenceRedactions(value: string, known: readonly SourceRange[], empty
   let current = value;
   const stage = (runs: SourceRange[]) => { stages.push(stageRuns(runs)); current = replaceEdits(current, runs); };
   stage(known.map(range => ({ ...range })));
-  for (const shape of activeShapes()){
+  for (const shape of activeShapes()) {
     const runs: SourceRange[] = (typeof shape === "function" ? jwtRuns(current) : [...current.matchAll(shape as RegExp)].map(match => [match.index!, match.index! + match[0].length] as [number, number]))
       .filter(([start, end]) => end > start).map(([start, end]) => ({ start, end }));
     if (runs.length) stage(runs);
@@ -3945,15 +3963,18 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
   // A whole JSON document read on its own is parsed by the reference, which reads each of its strings (leaves and keys) as a text of its
   // own. Decided once, on the text as given, before any edit.
   const document = !nested && !unionReading && typeof value === "string" && wholeContainer(value);
+  const given = value, left = { nodes: budget.nodes, text: budget.text, seen: budget.seen };
   if (union) value = union.text;
   const outer = unionReading;
   unionReading = outer || !document;
   let out: string;
   try {
-    out = typeof value !== "string" || !secretIn(value, secrets) ? embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested)
+    out = typeof value !== "string" || !secretIn(value, secrets) || !textRule.on ? embeddedText(value, secrets, depth, budget, framed, incomplete, incompleteURLs, payloadRole, nested)
       : onlyAdds(value, budget, read => embeddedText(value, secrets, depth, read!, framed, incomplete, incompleteURLs, payloadRole, nested));
   } finally { unionReading = outer; }
-  return union ? union.close(out) : out;
+  if (union) out = union.close(out);
+  if (textRule.on || typeof given !== "string" || !union && !secretIn(given, secrets)) return out;
+  return withRulesRead(given, out, () => scrubEmbeddedText(given, [], depth, left, framed, incomplete, incompleteURLs, payloadRole, nested));
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
 let forcing = true, forcedCount = 0, deciding = false;
@@ -4294,7 +4315,17 @@ function onlyAdds(original: string, budget: PrivacyBudget | undefined, read: (bu
     return replacement;
   } finally { deciding = false; forcing = true; }
 }
-function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
+/** While the text rule is off: the read of a text that holds a known secret, joined with its read with no known secret, so a secret that
+ * takes out part of a name, a separator or a key never leaves the rest of what they hide. The read with the secrets is kept where it
+ * shows nothing that the other hides (quotes and blanks aside); else both are joined by position; else the text is the placeholder. */
+function withRulesRead(original: string, known: string, read: () => string): string {
+  if (known === replacement) return known;
+  const rules = read();
+  if (rules === original) return known;
+  const bare = (text: string) => text.replace(QUOTING, "");
+  return hidesAtLeast(bare(known), bare(rules)) && windowsWithin(known, rules) ? known : positionalUnion(original, known, rules) ?? replacement;
+}
+function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget,framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   if (depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
   if (wholeSecret(value, secrets)) return replacement;
   // A whole data URI or URL owns its delimiters, including brackets and quotes.
@@ -4305,9 +4336,14 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
   let catalogued = false;
   // The spans the catalog wrote in the text, by position, while the text is the catalog's output as edited below.
   let owned: Span[] | undefined;
-  // While the text rule is off, only a text that holds a known secret is read so first: its owners and the prose between them are read one by
-  // one below, each by the catalog and the value shapes.
-  if (!nested && (textRule.on || secretIn(value, secrets)) && !wholeContainer(value)) { [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }
+  if (textRule.on) {
+    if (!nested && !wholeContainer(value)) { [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }
+  } else if (secretIn(value, secrets) && !wholeContainer(value)) {
+    // While the text rule is off, the owners and the prose between them are read one by one below, each by the catalog and the value shapes.
+    // Only the tokens of that prose that a known secret reaches are read here first.
+    [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets, true, scanned(budget, () => textOwners(value, depth, budget)));
+    catalogued = !nested;
+  }
   // A union placeholder that holds a forced span is one the scrub wrote: the scan is not charged for it (see knownSecretRanges).
   const ranges = scanned(budget, () => knownSecretRanges(value, secrets, depth, budget, owned?.filter(span => span.forced) ?? []));
   // A text that opens with a bracket and is not one JSON document: when a known secret takes out part of a credential name, so that a
