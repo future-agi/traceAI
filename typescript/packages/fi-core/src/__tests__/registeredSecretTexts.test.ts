@@ -79,6 +79,13 @@ describe("one text at a time", () => {
     expect(exportAttribute(text, secrets)).toBe(exported);
   });
 
+  test("a long run of backslashes is read in linear time", () => {
+    const run = "\\".repeat(200_000), started = performance.now();
+    const out = exportAttribute(`Loaded ${run} with ${OWN}.\npassword: swordfish77\nregion: eu-west-1`, [OWN]) as string;
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(out).toBe(`Loaded ${run} with ${R}.\npassword: "${R}"\nregion: eu-west-1`);
+  });
+
   // Two secrets of which the end of one begins the other, as JSON writes them: nothing of the two stays, and the words around them do.
   const [A, B, C] = ["Zq7Kestrel", "77blueXw", "9Lr4Harbor"];
   const hex = (text: string) => `"${[...text].map(c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")}"`;
