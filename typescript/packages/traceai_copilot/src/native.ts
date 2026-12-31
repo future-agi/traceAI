@@ -3,6 +3,7 @@ import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { SemanticConventions as SC } from "@traceai/fi-semantic-conventions";
 import {
+  environmentSecrets,
   redact,
   TRANSPORT_CONTRACT,
   type ResolvedConfig,
@@ -102,7 +103,7 @@ export function cleanText(
     config.credentials?.secretKey,
   ])
     if (secret) text = text.split(secret).join("[REDACTED]");
-  return redact(text).slice(0, CONTENT_LIMIT);
+  return redact(text, environmentSecrets()).slice(0, CONTENT_LIMIT);
 }
 function label(value: unknown, config: ResolvedConfig): string | undefined {
   if (

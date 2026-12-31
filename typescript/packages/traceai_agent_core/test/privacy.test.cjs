@@ -1,6 +1,15 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { redact, redactStructured } = require("../dist/src/privacy.js");
+const { environmentSecrets, redact, redactStructured } = require("../dist/src/privacy.js");
+
+test("environment credentials are found by name, longest first, without the working directory", () => {
+  const env = {
+    SAMPLE_TOKEN: "value-0123", SAMPLE_API_KEY: "a-longer-value-0123", SAMPLE_PASSWORD: "short", SAME_SECRET: "value-0123", EMPTY_TOKEN: "",
+    PWD: "/work/sample-project", OLDPWD: "/work/sample-project", HOME: "/home/sample", PUBLIC_KEY: "public-value",
+  };
+  assert.deepEqual(environmentSecrets(env), ["a-longer-value-0123", "value-0123"]);
+  assert.equal(redact("a-longer-value-0123, value-0123 in /work/sample-project", environmentSecrets(env)), "[REDACTED], [REDACTED] in /work/sample-project");
+});
 
 test("shared redaction protects normalized sensitive-key aliases, nested objects and encoded JSON", () => {
   const keys = [

@@ -55,6 +55,21 @@ for (const flag of ['FI_HIDE_OUTPUTS', 'FI_HIDE_OUTPUT_TEXT', 'FI_HIDE_OUTPUT_ME
   });
 }
 
+test('a credential of the environment is hidden in a tool result, the working directory is not', async t => {
+  const home = await fs.mkdtemp(join(tmpdir(), 'fi-openclaw-environment-'));
+  process.env.SAMPLE_SERVICE_TOKEN = 'sample-value-0123';
+  process.env.OLDPWD = '/work/sample-project';
+  t.after(async () => {
+    delete process.env.SAMPLE_SERVICE_TOKEN;
+    delete process.env.OLDPWD;
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const config = await resolveConfig({ agent: 'openclaw', home, env: {} });
+  const tool = normalizeSpan(span('openclaw.tool.execution', {
+    'openclaw.content.tool_output': 'got sample-value-0123 in /work/sample-project' }), config);
+  assert.equal(tool.attributes['output.value'], 'got [REDACTED] in /work/sample-project');
+});
+
 test('default capture retains mixed history without modifying the source', async t => {
   const home = await fs.mkdtemp(join(tmpdir(), 'fi-openclaw-history-default-'));
   t.after(() => fs.rm(home, { recursive: true, force: true }));

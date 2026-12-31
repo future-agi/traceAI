@@ -3,7 +3,7 @@ import type { ReadableSpan, SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ProjectType } from '@traceai/fi-core';
 import { SemanticConventions as SC } from '@traceai/fi-semantic-conventions';
-import { BoundedSpanProcessor, collectionEnabled, redact, type ResolvedConfig } from '@traceai/agent-core';
+import { BoundedSpanProcessor, collectionEnabled, environmentSecrets, redact, type ResolvedConfig } from '@traceai/agent-core';
 
 const spanNames = new Set([
   'openclaw.harness.run', 'openclaw.run', 'openclaw.context.assembled',
@@ -33,7 +33,7 @@ const numeric = new Set([
 function text(value: string, config: ResolvedConfig): string {
   // The core bounds oversized input and inspects complete structured/encoded
   // values. Truncating first could hide a credential's key or closing delimiter.
-  let clean = redact(value);
+  let clean = redact(value, environmentSecrets());
   for (const secret of [config.credentials?.apiKey, config.credentials?.secretKey]) {
     if (secret) clean = clean.split(secret).join('[REDACTED]');
   }

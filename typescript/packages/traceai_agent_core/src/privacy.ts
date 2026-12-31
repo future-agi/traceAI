@@ -43,6 +43,15 @@ export function redact(
 ): string {
   return redactCredentialFlags(redactStructured(text, 0, secrets, contextKey) as string);
 }
+/** Values of the environment that have a credential name, longest first, for `redact` in plugins
+ * whose spans do not pass the tracer of this package. The working directory is not one. */
+export function environmentSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
+  const values = Object.entries(env)
+    .filter(([name]) => !/^(?:old)?pwd$/i.test(name) && isSensitiveKey(name))
+    .map(([, value]) => value ?? "")
+    .filter((value) => value.length >= 8);
+  return [...new Set(values)].sort((a, b) => b.length - a.length);
+}
 /** Callers supply longest-first credentials. Keep inserted markers out of later
  * matches. This runs on complete text and again on decoded JSON leaves, before
  * assignments/PII can change a credential that overlaps their syntax. */
