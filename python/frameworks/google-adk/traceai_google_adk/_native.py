@@ -1,5 +1,6 @@
 """Enrich ADK-owned spans without replacing its execution or stream lifecycle."""
 
+import copy
 import inspect
 import json
 import os
@@ -49,6 +50,8 @@ _CAPTURE_CONTENT_ENV = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
 _ADK_CAPTURE_CONTENT_ENV = "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS"
 _ADK_IGNORE_RUN_CONFIG_ENV = "ADK_TELEMETRY_IGNORE_RUN_CONFIG"
 _SPAN_CONTENT_MODES = frozenset({"SPAN_ONLY", "SPAN_AND_EVENT"})
+# "true" and "1" are the older spelling of EVENT_ONLY.
+_EVENT_CONTENT_VALUES = frozenset({"EVENT_ONLY", "TRUE", "1"})
 _FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 _TRUTHY_ENV_VALUES = frozenset({"1", "true"})
 _CONTENT = {
@@ -84,7 +87,12 @@ def _kind(name: str) -> str:
 
 
 class _Attributes:
-    def __init__(self, config: TraceConfig) -> None:
+    def __init__(
+        self, config: TraceConfig, *, opt_outs_hide_errors: bool = False
+    ) -> None:
+        # Whether an ADK or OpenTelemetry opt-out also keeps error texts off. A
+        # config that the application gave decides about them itself.
+        self.opt_outs_hide_errors = opt_outs_hide_errors
         # Aggregated native JSON cannot safely implement per-part masking.
         # Fine-grained hiding therefore conservatively hides that direction.
         self.hide_input = any(
@@ -214,6 +222,51 @@ class _Attributes:
         return result
 
 
+def _adk_schema_is_semconv_aligned() -> bool:
+    """Whether ADK writes its current span schema, without content by default. ADK
+    2.4 to 2.12 can select it too, but still write the content of the legacy one."""
+    version = sys.modules.get("google.adk.version")
+    parts = str(getattr(version, "__version__", "")).split(".")[:2]
+    if [int(part) for part in parts if part.isdigit()] < [2, 13]:
+        return False
+    module = sys.modules.get("google.adk.telemetry._schema_version")
+    resolve = getattr(module, "resolve_schema_version", None)
+    if not callable(resolve):
+        return False
+    aligned = getattr(module, "SCHEMA_VERSION_SEMCONV_ALIGNED", 2)
+    return bool(resolve() >= aligned)
+
+
+def _value_for_events_only() -> str | None:
+    """The value that switches content on, but for ADK's log events only. None where
+    it reaches the spans too, or where ADK's own setting keeps it off anyway."""
+    value = os.environ.get(_CAPTURE_CONTENT_ENV, "").strip()
+    if value.upper() not in _EVENT_CONTENT_VALUES:
+        return None
+    adk_setting = os.environ.get(_ADK_CAPTURE_CONTENT_ENV, "").strip().lower()
+    if adk_setting in _FALSY_ENV_VALUES or not _adk_schema_is_semconv_aligned():
+        return None
+    return value
+
+
+def _is_unknown_content_value() -> bool:
+    """Whether the variable holds none of the values that ADK and OpenTelemetry
+    know, as after a typing error. Such a value is read as "no content"."""
+    value = os.environ.get(_CAPTURE_CONTENT_ENV, "").strip()
+    known = _SPAN_CONTENT_MODES | _EVENT_CONTENT_VALUES | {"", "NO_CONTENT"}
+    return value.upper() not in known and value.lower() not in _FALSY_ENV_VALUES
+
+
+def _without_error_details(config: Any) -> Any:
+    """The same settings as with hidden content: error texts stay out, unless
+    hide_error_details or FI_HIDE_ERROR_DETAILS says otherwise."""
+    if getattr(config, "_hide_error_details", None) is not None:
+        return config
+    hidden = copy.copy(config)
+    object.__setattr__(hidden, "_hide_error_details", True)
+    return hidden
+
+
 def _is_span_content_opted_out(telemetry_config: Any = None) -> bool:
     """Return True when the user explicitly opted out of ADK span content."""
     ignore_env = os.environ.get(_ADK_IGNORE_RUN_CONFIG_ENV, "").strip().lower()
@@ -229,7 +282,12 @@ def _is_span_content_opted_out(telemetry_config: Any = None) -> bool:
 
     if _CAPTURE_CONTENT_ENV in os.environ:
         raw_mode = os.environ[_CAPTURE_CONTENT_ENV].strip().upper()
-        return raw_mode not in _SPAN_CONTENT_MODES
+        if raw_mode not in _EVENT_CONTENT_VALUES:
+            return raw_mode not in _SPAN_CONTENT_MODES
+        # These switch content on for ADK's log events. ADK's current span schema
+        # then has none; its legacy spans follow only ADK's own setting.
+        if _adk_schema_is_semconv_aligned():
+            return True
 
     raw_adk_setting = os.environ.get(_ADK_CAPTURE_CONTENT_ENV)
     if (
@@ -545,11 +603,26 @@ class _NativeSpan(wrapt.ObjectProxy):
         self._self_session_from_context = session_from_context
         self._self_user_from_context = user_from_context
         self._self_telemetry_config = telemetry_config
-        self._self_suppress_content = suppress_content
+        self._self_suppress_content = False
+        self._self_config = getattr(span, "_self_config", None)
         self._self_inference_scope = inference_scope
         self._self_recorded_keys: set[str] = (
             set(recorded_keys) if recorded_keys is not None else set()
         )
+        self._suppress_content(suppress_content)
+
+    def _suppress_content(self, opted_out: bool) -> None:
+        """An ADK or OpenTelemetry opt-out keeps the content off this span and,
+        without a config of the application, the texts of errors, which can quote it."""
+        if opted_out == self._self_suppress_content:
+            return
+        self._self_suppress_content = opted_out
+        if self._self_mapper.opt_outs_hide_errors and self._self_config is not None:
+            self.__wrapped__._self_config = (
+                _without_error_details(self._self_config)
+                if opted_out
+                else self._self_config
+            )
 
     def _demote_model_container(self) -> None:
         # Legacy ADK may nest generate_content under call_llm. Keep its native
@@ -716,7 +789,7 @@ def wrap_trace_tool_call(
             telemetry_config = target_span._self_telemetry_config
         opted_out = _is_span_content_opted_out(telemetry_config)
         if isinstance(target_span, _NativeSpan):
-            target_span._self_suppress_content = opted_out
+            target_span._suppress_content(opted_out)
 
         result = original(*call_args, **call_kwargs)
 
@@ -852,7 +925,7 @@ def wrap_maybe_log_completion_details(
             telemetry_config = span._self_telemetry_config
         opted_out = _is_span_content_opted_out(telemetry_config)
         if isinstance(span, _NativeSpan):
-            span._self_suppress_content = opted_out
+            span._suppress_content(opted_out)
 
         result = original(*call_args, **call_kwargs)
 
@@ -926,9 +999,17 @@ def wrap_maybe_log_completion_details(
 
 
 class NativeTracer(FITracer):
-    def __init__(self, tracer: trace.Tracer, config: TraceConfig) -> None:
+    def __init__(
+        self,
+        tracer: trace.Tracer,
+        config: TraceConfig,
+        *,
+        opt_outs_hide_errors: bool = False,
+    ) -> None:
         super().__init__(tracer, config=config)
-        self._self_mapper = _Attributes(config)
+        self._self_mapper = _Attributes(
+            config, opt_outs_hide_errors=opt_outs_hide_errors
+        )
 
     def start_span(
         self,

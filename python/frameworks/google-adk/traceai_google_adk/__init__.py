@@ -1,5 +1,6 @@
 """Google ADK's native OpenTelemetry spans, enriched for Future AGI."""
 
+import logging
 import sys
 from types import ModuleType
 from typing import Any, Collection
@@ -9,11 +10,16 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type:
 
 from fi_instrumentation import TraceConfig
 from traceai_google_adk._native import (
+    _CAPTURE_CONTENT_ENV,
     NativeTracer,
+    _is_unknown_content_value,
+    _value_for_events_only,
     wrap_maybe_log_completion_details,
     wrap_trace_tool_call,
 )
 from traceai_google_adk.version import __version__
+
+logger = logging.getLogger(__name__)
 
 
 def _bindings(target: Any) -> list[tuple[ModuleType, str]]:
@@ -30,6 +36,23 @@ def _bindings(target: Any) -> list[tuple[ModuleType, str]]:
         for key, value in tuple(vars(module).items())
         if value is target
     ]
+
+
+def _records_content(config: TraceConfig, provider: Any) -> bool:
+    """Whether the settings here and those given to register() let content through."""
+    given = getattr(provider, "trace_config", None)
+    return not any(
+        getattr(settings, "hide_inputs", False)
+        and getattr(settings, "hide_outputs", False)
+        for settings in (config, given)
+    )
+
+
+def _enabled_by_agent() -> bool:
+    """Whether init(), auto_instrument() or fi-instrument is making this call."""
+    manager = sys.modules.get("fi_instrumentation.auto._manager")
+    state = getattr(manager, "_state", None)
+    return "google_adk" in getattr(state, "enabling", ())
 
 
 class GoogleADKInstrumentor(BaseInstrumentor):
@@ -70,13 +93,36 @@ class GoogleADKInstrumentor(BaseInstrumentor):
         if agent_tracer is not None and all(agent_tracer is not t for t in sources):
             sources.append(agent_tracer)
         provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
+        # init() and fi-instrument write no warning of their own at a healthy start.
+        level = logging.INFO if _enabled_by_agent() else logging.WARNING
+        value = _value_for_events_only()
+        if value is not None and _records_content(config, provider):
+            logger.log(
+                level,
+                "%s=%s covers the log events of Google ADK only, so the spans have no "
+                "prompts, answers or tool data. SPAN_AND_EVENT, or no value, records "
+                "them on the spans.",
+                _CAPTURE_CONTENT_ENV,
+                value,
+            )
+        elif _is_unknown_content_value() and _records_content(config, provider):
+            logger.log(
+                level,
+                "The value of %s is not known. It is read as NO_CONTENT, so the spans "
+                "have no prompts, answers or tool data.",
+                _CAPTURE_CONTENT_ENV,
+            )
         plans: list[tuple[Any, Any, list[tuple[ModuleType, str]]]] = []
         for original in sources:
             if not isinstance(original, trace.Tracer):
                 raise RuntimeError(
                     "Google ADK does not expose its native OpenTelemetry tracer"
                 )
-            adapter = NativeTracer(provider.get_tracer(__name__, __version__), config)
+            adapter = NativeTracer(
+                provider.get_tracer(__name__, __version__),
+                config,
+                opt_outs_hide_errors=kwargs.get("config") is None,
+            )
             bindings = _bindings(original)
             if not bindings:
                 raise RuntimeError("Google ADK native tracer bindings were not found")

@@ -16,6 +16,7 @@ from google.adk.events import Event
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_response import LlmResponse
 from google.adk.runners import InMemoryRunner, Runner
+from google.adk.version import __version__ as adk_version
 from google.genai import types
 from opentelemetry import context
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
@@ -730,7 +731,8 @@ def test_adapter_payload_capture_does_not_leak_to_external_spans(monkeypatch):
         {CAPTURE_ENV: ""},
         {CAPTURE_ENV: "   "},
         {CAPTURE_ENV: "NO_CONTENT"},
-        {CAPTURE_ENV: "EVENT_ONLY"},
+        {CAPTURE_ENV: "false"},
+        {CAPTURE_ENV: "EVENT_ONLY", ADK_CAPTURE_ENV: "false"},
     ],
 )
 async def test_explicit_opt_outs_keep_content_off(monkeypatch, env_overrides):
@@ -776,6 +778,150 @@ async def test_explicit_opt_outs_keep_content_off(monkeypatch, env_overrides):
         if instrumentor.is_instrumented_by_opentelemetry:
             instrumentor.uninstrument()
         provider.shutdown()
+
+
+def _aligned_schema() -> bool:
+    if tuple(map(int, adk_version.split(".")[:2])) < (2, 13):
+        return False  # the content is there whatever schema is selected
+    return sys.modules["google.adk.telemetry._schema_version"].resolve_schema_version() >= 2
+
+
+async def _spans_with(monkeypatch, env, *, expect_errors=False, config=None, **run):
+    """The spans of one run with only ``env`` of the capture and hide settings set."""
+    for env_var in (CAPTURE_ENV, ADK_CAPTURE_ENV, *HIDE_ENV_VARS):
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.delenv("FI_HIDE_ERROR_DETAILS", raising=False)
+    for env_key, env_value in env.items():
+        monkeypatch.setenv(env_key, env_value)
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = GoogleADKInstrumentor()
+    try:
+        instrumentor.instrument(tracer_provider=provider, config=config)
+        await run_agent(workflow=True, **run)
+        spans = exporter.get_finished_spans()
+        assert spans
+        failed = [s for s in spans if s.status.status_code == StatusCode.ERROR]
+        assert bool(failed) is expect_errors
+        assert all(s.attributes.get("error.type") for s in failed)
+        return spans
+    finally:
+        if instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.uninstrument()
+        provider.shutdown()
+
+
+def _content_places(spans) -> list:
+    """Which attributes of which spans hold content, once for each span."""
+    return sorted(
+        (span.name, key)
+        for span in spans
+        for key, value in span.attributes.items()
+        if SECRET in str(value)
+    )
+
+
+def _error_texts(spans) -> str:
+    return str([(s.status.description, [dict(e.attributes) for e in s.events]) for s in spans])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["true", "1", " TRUE ", "EVENT_ONLY", "event_only"])
+@pytest.mark.parametrize("config", [None, TraceConfig()])
+async def test_content_for_events_leaves_what_adk_puts_into_spans(
+    monkeypatch, value, config
+):
+    env = {CAPTURE_ENV: value}
+    spans = await _spans_with(monkeypatch, env, config=config, parallel=True)
+    if _aligned_schema():
+        # ADK's current schema has the content on its log events only.
+        assert SECRET not in _serialized_spans(spans)
+        return
+    unset = await _spans_with(monkeypatch, {}, config=config, parallel=True)
+    recorded = _content_places(spans)
+    assert recorded == _content_places(unset)
+    for name, key in (
+        ("call_llm", "input.value"),
+        ("call_llm", "output.value"),
+        ("execute_tool compute", "input.value"),
+        ("execute_tool compute", "output.value"),
+    ):
+        assert (name, key) in recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["model", "tool"])
+@pytest.mark.parametrize(
+    "env",
+    [
+        {ADK_CAPTURE_ENV: "false"},
+        {CAPTURE_ENV: ""},
+        {CAPTURE_ENV: "false"},
+        {CAPTURE_ENV: "NO_CONTENT"},
+        {CAPTURE_ENV: "true", ADK_CAPTURE_ENV: "false"},
+    ],
+)
+async def test_opt_outs_keep_error_texts_off(monkeypatch, env, error):
+    spans = await _spans_with(monkeypatch, env, error=error, expect_errors=True)
+    assert SECRET not in _serialized_spans(spans)
+    events = [e for s in spans for e in s.events if e.name == "exception"]
+    assert events
+    assert all(e.attributes.get("exception.type") for e in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["model", "tool"])
+@pytest.mark.parametrize(
+    "config,recorded",
+    [
+        (TraceConfig(), True),
+        (TraceConfig(hide_error_details=True), False),
+        (TraceConfig(hide_outputs=True), False),
+    ],
+)
+async def test_a_given_config_decides_about_error_texts(
+    monkeypatch, config, recorded, error
+):
+    env = {CAPTURE_ENV: "NO_CONTENT"}
+    spans = await _spans_with(
+        monkeypatch, env, config=config, error=error, expect_errors=True
+    )
+    assert _content_places(spans) == []
+    assert (SECRET in _error_texts(spans)) is recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["model", "tool"])
+@pytest.mark.parametrize("mode", ["NO_CONTENT", "EVENT_ONLY"])
+async def test_run_config_opt_out_keeps_error_texts_off(monkeypatch, error, mode):
+    context_module = pytest.importorskip("google.adk.telemetry.context")
+    run_config_module = pytest.importorskip("google.adk.agents.run_config")
+    run_config = run_config_module.RunConfig(
+        telemetry=context_module.TelemetryConfig(
+            capture_message_content=context_module.ContentCapturingMode[mode]
+        )
+    )
+    spans = await _spans_with(
+        monkeypatch, {}, error=error, expect_errors=True, run_config=run_config
+    )
+    assert SECRET not in _serialized_spans(spans)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["model", "tool"])
+@pytest.mark.parametrize(
+    "env,recorded",
+    [
+        ({}, True),
+        ({CAPTURE_ENV: "SPAN_ONLY"}, True),
+        ({CAPTURE_ENV: "NO_CONTENT", "FI_HIDE_ERROR_DETAILS": "false"}, True),
+        ({"FI_HIDE_ERROR_DETAILS": "true"}, False),
+    ],
+)
+async def test_error_texts_follow_the_settings(monkeypatch, env, recorded, error):
+    spans = await _spans_with(monkeypatch, env, error=error, expect_errors=True)
+    assert (SECRET in _error_texts(spans)) is recorded
 
 
 @pytest.mark.asyncio
