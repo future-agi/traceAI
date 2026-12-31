@@ -130,12 +130,17 @@ final class EscapedSpellings {
     }
     boolean hasEscape(int start, int end) { return sourceAt[end] - sourceAt[start] > end - start; }
 
+    /** What {@link #escapedOccurrences} found: the steps of one text ask more than once, always for the same snapshot. */
+    private Spans occurrences;
     /** Each escaped occurrence of a registered secret: a view match that holds no barrier and whose source holds at least one escape
-     *  (any other match is a raw occurrence), as its source span. Overlapping matches are all reported. */
-    void escapedOccurrences(KnownSecrets.Snapshot secrets, KnownSecrets.Hit hit) {
+     *  (any other match is a raw occurrence), as its source span, overlapping matches too. */
+    private Spans escapedOccurrences(KnownSecrets.Snapshot secrets) {
+        if (occurrences != null) return occurrences;
+        Spans spans = new Spans();
         secrets.escapedMatches(text, barriers, (start, end) -> {
-            if (sourceAt[start] >= 0 && sourceAt[end] >= 0 && hasEscape(start, end)) hit.accept(sourceAt[start], sourceAt[end]);
+            if (sourceAt[start] >= 0 && sourceAt[end] >= 0 && hasEscape(start, end)) spans.add(sourceAt[start], sourceAt[end], false);
         });
+        return occurrences = spans;
     }
 
     // ---- Joined edits and the overlap union (the shared reference's Reference.joined_edits and Reference.close_overlaps) ----
@@ -183,11 +188,20 @@ final class EscapedSpellings {
         long[] data = new long[16];
         int size;
         void add(int start, int end, boolean raw) {
+            // The third and later ones of overlapping spans in a row only lengthen the run: two of them tell that it holds more than one.
+            if (size > 1 && start >= start(size - 1) && start < end(size - 1) && raw == ((data[size - 1] & 1) == 1)
+                && start(size - 1) >= start(size - 2) && start(size - 1) < end(size - 2)) {
+                if (end > end(size - 1)) data[size - 1] = (long)start(size - 1) << 32 | (long)end << 1 | (raw ? 1 : 0);
+                return;
+            }
             if (size == data.length) data = Arrays.copyOf(data, size * 2);
             data[size++] = (long)start << 32 | (long)end << 1 | (raw ? 1 : 0);
         }
-        /** The maximal runs of overlapping spans: {start, end, count, raw (1 when the run holds a raw span)}, sorted. Runs that only
-         *  touch stay apart. */
+        void add(Spans other) { for (int i = 0; i < other.size; i++) add(other.start(i), other.end(i), (other.data[i] & 1) == 1); }
+        private int start(int i) { return (int)(data[i] >>> 32); }
+        private int end(int i) { return (int)((data[i] & 0xFFFFFFFFL) >>> 1); }
+        /** The maximal runs of overlapping spans: {start, end, count (more than two may count as two), raw (1 when the run holds a raw
+         *  span)}, sorted. Runs that only touch stay apart. */
         List<int[]> runs() {
             long[] spans = Arrays.copyOf(data, size);
             Arrays.sort(spans);
@@ -211,7 +225,7 @@ final class EscapedSpellings {
     static List<int[]> occurrenceRuns(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view) {
         Spans spans = new Spans();
         secrets.everyRawMatch(text, (start, end) -> spans.add(start, end, true));
-        if (view != null) view.escapedOccurrences(secrets, (start, end) -> spans.add(start, end, false));
+        if (view != null) spans.add(view.escapedOccurrences(secrets));
         List<int[]> runs = new ArrayList<>();
         for (int[] run : spans.runs()) if (run[3] == 1) runs.add(new int[] {run[0], run[1], run[2]});
         return runs;
@@ -222,7 +236,7 @@ final class EscapedSpellings {
     static List<int[]> heldSpans(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view, List<int[]> others) {
         Spans spans = new Spans();
         if (secrets != null) secrets.everyRawMatch(text, (start, end) -> spans.add(start, end, true));
-        if (secrets != null && view != null) view.escapedOccurrences(secrets, (start, end) -> spans.add(start, end, false));
+        if (secrets != null && view != null) spans.add(view.escapedOccurrences(secrets));
         for (int[] other : others) spans.add(other[0], other[1], true);
         return spans.runs();
     }
@@ -236,9 +250,7 @@ final class EscapedSpellings {
      *  apart), and each merged group that holds an escaped run and a raw replacement or URL edit is one edit. The caller charges the
      *  text budget and checks the scan budget first. */
     static List<Edit> joined(KnownSecrets.Snapshot secrets, String text, EscapedSpellings view) {
-        Spans escapedSpans = new Spans();
-        view.escapedOccurrences(secrets, (start, end) -> escapedSpans.add(start, end, false));
-        List<int[]> escaped = escapedSpans.runs();
+        List<int[]> escaped = view.escapedOccurrences(secrets).runs();
         if (escaped.isEmpty()) return List.of();
         List<int[]> raw = new ArrayList<>(secrets.rawRuns(text));
         PrivacyCatalog.INSTANCE.urlTokens(text, (start, end, tokenEnd) -> {

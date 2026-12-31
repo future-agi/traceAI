@@ -393,7 +393,9 @@ final class WirePrivacy {
         value = CATALOG.text(value, framed, written, held(value, structured || key, true));
         if (steps != null) steps.add(EscapedSpellings.catalogStep(before, written, value));
         before = value;
-        List<int[]> rawSpans = readable(before) ? secrets.rawRuns(before) : List.of();
+        // The same text was read for the overlap union above: without a run there, no secret occurs in it.
+        boolean known = readable(before);
+        List<int[]> rawSpans = known && !(runs.isEmpty() && before.equals(source)) ? secrets.rawRuns(before) : List.of();
         List<EscapedSpellings.Edit> prePairs = List.of();
         List<EscapedSpellings.Edit> preSweep = List.of();
         if (!structured && !rawSpans.isEmpty() && CredentialPairs.active()) {
@@ -406,7 +408,7 @@ final class WirePrivacy {
         }
         if (steps == null && (!prePairs.isEmpty() || !preSweep.isEmpty())) steps = new ArrayList<>();
         int pairStepStart = steps == null ? 0 : steps.size();
-        value = secrets.scrub(value);
+        value = known ? EscapedSpellings.apply(value, EscapedSpellings.placeholders(rawSpans)) : secrets.scrub(value);
         if (steps != null) steps.add(new EscapedSpellings.Step(before, EscapedSpellings.placeholders(rawSpans), value));
         value = steps == null ? CATALOG.scrubValueShapes(value) : CATALOG.scrubValueShapes(value, steps);
         if (!structured && CredentialPairs.active()) {
