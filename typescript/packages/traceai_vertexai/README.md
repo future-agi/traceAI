@@ -60,7 +60,7 @@ The adapter covers the stable and preview `GenerativeModel` and `ChatSession` AP
 
 Streaming spans finish when the SDK's existing `response` promise settles. You can consume `result.stream`, await `result.response`, or do both; the adapter does not consume your iterator or replace either object. Breaking out of iteration does not cancel the SDK's independent aggregation. Configure the SDK's request timeout when you need to limit request duration.
 
-`input.value` holds the request of the call as JSON, with media, file addresses and the resource names of retrieval tools replaced or left out, and `output.value` holds the text of the first candidate. Both are complete up to the text limit of `fi-core`. When request and answer are both very long, the limit covers them together: with 500,000 characters each everything arrives, with 700,000 characters each the span arrives without any attribute, so also without model and token counts. The message lists `gen_ai.input.messages` and `gen_ai.output.messages` hold every turn, tool and candidate, and are bounded. Raw response bodies, media bytes, file URIs, and provider error messages or stacks are not exported. This covers the SDK's own names (`fileData`). A part written as `file_data` keeps its address in `input.value`. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
+`input.value` holds the request of the call as JSON, with media, file addresses and the resource names of retrieval tools replaced or left out, and `output.value` holds the text of the first candidate. Both are complete up to the text limit of `fi-core`. When request and answer are both very long, the limit covers them together: with 400,000 characters of plain text each everything arrives, with 500,000 or more each the span can arrive without any attribute, so also without model and token counts. Text with many quotes, line breaks or other escaped characters, such as code or JSON, reaches the limit earlier, at about 200,000 characters each. The message lists `gen_ai.input.messages` and `gen_ai.output.messages` hold every turn, tool and candidate. `raw.input` holds the request of `generateContent` and `generateContentStream`, and `raw.output` holds the whole response, both without media and file addresses. A message list or raw value of more than about 120,000 characters (less with many escaped characters, about 25,000 for JSON text) would cost the whole span its attributes. The list is then bounded, with `vertexai.capture.truncated` as the mark, and the raw value is left out. Media bytes and file URIs are not exported. This covers the SDK's own names (`fileData`). A part written as `file_data` keeps its address in `input.value`. Text, function arguments and function results may still contain sensitive information. To disable content capture, construct the instrumentation with:
 
 ```javascript
 const instrumentation = new VertexAIInstrumentation({
@@ -68,14 +68,16 @@ const instrumentation = new VertexAIInstrumentation({
 });
 ```
 
-The shared FI controls also support input/output message hiding, text hiding, PII redaction, and the corresponding `FI_HIDE_*` environment variables. Content is kept in these four attributes only, so granular text controls also apply to function data.
+The shared FI controls also support input/output message hiding, text hiding, PII redaction, and the corresponding `FI_HIDE_*` environment variables. Any of the hide settings for inputs or outputs also leaves `raw.input` and `raw.output` out and hides the reason of a failed call.
 
-Calling `disable()` restores this instance's automatic and manual hooks. Requests already in progress still complete their spans. Do not register an additional instrumentor for the same SDK methods.
+A failed call is recorded with its reason: the message in the span status, and an `exception` event with the type, message and stack of the error. The login and the query of an `http` or `https` address in these texts are left out; the rest is the text of Google's answer, which can quote the prompt or the address of a file. `traceConfig: { hideErrorDetails: true }` keeps only the type of the error.
+
+Calling `disable()` restores this instance's automatic and manual hooks, and `enable()` sets them again, also for a module that was passed to `manuallyInstrument()`. Requests already in progress still complete their spans. Do not register an additional instrumentor for the same SDK methods.
 
 ## Troubleshooting
 
 - **No spans:** pass the provider returned by `register()` to `setTracerProvider()` and pass the actual SDK module to `manuallyInstrument()` before making requests.
-- **Authentication or model errors:** check your Google credentials, project, regional model availability and SDK response. Provider errors retain their original behavior in your application; spans record failure without copying provider error text.
+- **Authentication or model errors:** check your Google credentials, project, regional model availability and SDK response. Provider errors retain their original behavior in your application, and the span of the failed call has the reason.
 - **Missing stream spans at shutdown:** await the SDK's `result.response` before shutting down the tracer provider.
 
 ## License

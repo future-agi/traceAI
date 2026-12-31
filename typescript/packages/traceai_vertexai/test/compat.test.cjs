@@ -29,6 +29,7 @@ function instrument(config = {}) {
   return instrumentation;
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const recorded = (spans = exporter.getFinishedSpans()) => JSON.stringify(spans.map(({ attributes, status, events }) => ({ attributes, status, events })));
 beforeEach(() => {
   exporter.reset(); requests = []; reply = response(); failure = false; streamBody = undefined;
   global.fetch = async (url, options) => {
@@ -157,9 +158,126 @@ test('manual instrumentation disables and re-enables without duplicate spans', a
   await m.generateContent('two');
   assert.equal(exporter.getFinishedSpans().length, 1);
   instrumentation.enable();
-  instrumentation.manuallyInstrument(sdk);
   await m.generateContent('three');
   assert.equal(exporter.getFinishedSpans().length, 2);
+  instrumentation.manuallyInstrument(sdk);
+  await m.generateContent('four');
+  assert.equal(exporter.getFinishedSpans().length, 3);
+  // Passed while disabled: recorded from the next enable() on.
+  instrumentation.disable();
+  instrumentation = new VertexAIInstrumentation();
+  instrumentation.setTracerProvider(provider);
+  instrumentation.disable();
+  instrumentation.manuallyInstrument(sdk);
+  await m.generateContent('five');
+  assert.equal(exporter.getFinishedSpans().length, 3);
+  instrumentation.enable();
+  await m.generateContent('six');
+  assert.equal(exporter.getFinishedSpans().length, 4);
+});
+
+test('the spans have the names of the earlier versions', async () => {
+  instrument();
+  const m = model();
+  await m.generateContent('q');
+  await (await m.generateContentStream('q')).response; await settle();
+  await m.startChat().sendMessage('q');
+  await (await m.startChat().sendMessageStream('q')).response; await settle();
+  await m.countTokens('q');
+  const spans = exporter.getFinishedSpans();
+  assert.deepEqual(spans.map(span => span.name), ['Vertex AI Generate Content', 'Vertex AI Generate Content Stream',
+    'Vertex AI Chat Send Message', 'Vertex AI Chat Send Message Stream', 'Vertex AI Count Tokens']);
+  assert.deepEqual(spans.map(span => span.attributes['vertexai.operation']), [undefined, undefined, undefined, undefined, 'count_tokens']);
+});
+
+test('text-only messages hold their text, finish reasons are a JSON text', async () => {
+  instrument({});
+  await model().generateContent({ systemInstruction: { parts: [{ text: 'be brief' }] }, contents: [{ role: 'user', parts: [{ text: 'question' }] }] });
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.deepEqual(JSON.parse(attributes[S.LLM_INPUT_MESSAGES]), [{ role: 'system', content: 'be brief' }, { role: 'user', content: 'question' }]);
+  assert.deepEqual(JSON.parse(attributes[S.LLM_OUTPUT_MESSAGES]), [{ role: 'model', content: 'hello' }]);
+  assert.equal(attributes[S.GEN_AI_RESPONSE_FINISH_REASONS], '["STOP"]');
+});
+
+test('the raw request and response are recorded without media and file addresses', async () => {
+  instrument();
+  const request = { contents: [{ role: 'user', parts: [{ text: 'question' }, { inlineData: { mimeType: 'image/png', data: 'MEDIA_SENTINEL' } }, { fileData: { mimeType: 'image/png', fileUri: 'gs://URI_SENTINEL' } }] }],
+    tools: [{ retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }], generationConfig: { topK: 4 } };
+  reply.candidates[0].safetyRatings = [{ category: 'HARM', probability: 'LOW' }];
+  reply.candidates[0].content.parts.push({ inlineData: { mimeType: 'image/png', data: 'MEDIA_SENTINEL' } });
+  await model().generateContent(request);
+  await (await model().generateContentStream(request)).response; await settle();
+  await model().startChat().sendMessage('question');
+  await model().countTokens('question');
+  const [whole, stream, chat, count] = exporter.getFinishedSpans().map(({ attributes }) => attributes);
+  for (const attributes of [whole, stream]) {
+    const raw = JSON.parse(attributes[S.RAW_INPUT]);
+    assert.equal(raw.contents[0].parts[0].text, 'question');
+    assert.deepEqual(raw.generationConfig, { topK: 4 });
+    assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
+  }
+  const { usageMetadata, candidates } = JSON.parse(whole[S.RAW_OUTPUT]);
+  assert.equal(usageMetadata.totalTokenCount, 3);
+  assert.deepEqual(candidates[0].safetyRatings, reply.candidates[0].safetyRatings);
+  assert.equal(JSON.parse(stream[S.RAW_OUTPUT]).length, 1);
+  assert.equal(JSON.parse(stream[S.RAW_OUTPUT])[0].usageMetadata.totalTokenCount, 3);
+  assert.equal(chat[S.RAW_INPUT], undefined);
+  assert.match(chat[S.RAW_OUTPUT], /hello/);
+  assert.deepEqual([count[S.RAW_INPUT], count[S.RAW_OUTPUT]], [undefined, undefined]);
+});
+
+for (const flag of ['hideInputs', 'hideInputMessages', 'hideInputText', 'hideOutputs', 'hideOutputMessages', 'hideOutputText']) {
+  test(`${flag} leaves the raw values and the reason of a failure out`, async () => {
+    instrument({ traceConfig: { [flag]: true } });
+    await model().generateContent('question');
+    failure = true;
+    await assert.rejects(model().generateContent('question'));
+    const [ok, failed] = exporter.getFinishedSpans();
+    assert.deepEqual([ok.attributes[S.RAW_INPUT], ok.attributes[S.RAW_OUTPUT], failed.attributes[S.RAW_INPUT]], [undefined, undefined, undefined]);
+    assert.equal(failed.status.code, 2);
+    assert.doesNotMatch(recorded([failed]), /secret-provider-error/);
+    assert.equal(failed.events[0].attributes['exception.type'], 'ClientError');
+  });
+}
+
+for (const streaming of [false, true]) {
+  test(`a failed ${streaming ? 'stream' : 'call'} has the reason of its failure`, async () => {
+    instrument(); failure = true;
+    const call = () => model()[streaming ? 'generateContentStream' : 'generateContent']('question').then(result => result.response);
+    const error = await call().then(() => assert.fail('no error'), reason => reason);
+    await settle();
+    const [span] = exporter.getFinishedSpans();
+    assert.match(span.status.message, /secret-provider-error/);
+    assert.equal(span.status.message, error.message);
+    assert.equal(span.events.length, 1);
+    assert.deepEqual([span.events[0].name, span.events[0].attributes['exception.type'], span.events[0].attributes['exception.message']], ['exception', error.name, error.message]);
+    assert.ok(span.attributes['error.type']);
+  });
+}
+
+test('hideErrorDetails keeps only the type of the error, false keeps the reason next to hidden content', async () => {
+  failure = true;
+  for (const [traceConfig, shown] of [[{ hideErrorDetails: true }, false], [{ hideInputs: true, hideErrorDetails: false }, true]]) {
+    exporter.reset(); instrument({ traceConfig });
+    await assert.rejects(model().generateContent('question'));
+    assert.equal(/secret-provider-error/.test(recorded()), shown);
+    assert.ok(exporter.getFinishedSpans()[0].attributes['error.type']);
+    instrumentation.disable();
+  }
+});
+
+test('an error that quotes an address keeps the address without its login and query', async () => {
+  instrument();
+  const failing = message => { global.fetch = async () => new Response(JSON.stringify({ error: { message } }), { status: 400 }); };
+  for (const address of ['https://name:LOGIN_SENTINEL@files.test/a/b.pdf?X-Goog-Signature=QUERY_SENTINEL&x=1#QUERY_SENTINEL',
+    'https://files.test/a/b.pdf?sig=QUERY_SENTINEL%2Fx', 'http://files.test?token=QUERY_SENTINEL']) {
+    exporter.reset(); failing(`Cannot fetch content from ${address}, "why".`);
+    const error = await model().generateContent('question').then(() => assert.fail('no error'), reason => reason);
+    assert.ok(error.message.includes('QUERY_SENTINEL')); // The application's own error is unchanged.
+    assert.match(exporter.getFinishedSpans()[0].status.message, /Cannot fetch content from https?:\/\/files\.test[^ ]*\?<redacted>/);
+    assert.match(exporter.getFinishedSpans()[0].status.message, /why/);
+    assert.doesNotMatch(recorded(), /SENTINEL/);
+  }
 });
 
 test('suppressed calls are not traced', async () => {
@@ -168,15 +286,11 @@ test('suppressed calls are not traced', async () => {
   assert.equal(exporter.getFinishedSpans().length, 0);
 });
 
-test('all candidates and tool calls are captured; provider error messages stay out of spans', async () => {
+test('all candidates and tool calls are captured', async () => {
   instrument();
   reply.candidates.push({ index: 1, content: { role: 'model', parts: [{ functionCall: { name: 'weather', args: { city: 'Paris' } } }] }, finishReason: 'STOP' });
   await model().generateContent('question');
   assert.match(exporter.getFinishedSpans()[0].attributes[S.LLM_OUTPUT_MESSAGES], /weather/);
-  failure = true;
-  await assert.rejects(model().generateContent('question'));
-  assert.equal(exporter.getFinishedSpans()[1].status.code, 2);
-  assert.doesNotMatch(JSON.stringify(exporter.getFinishedSpans().map(({ attributes, status, events }) => ({ attributes, status, events }))), /secret-provider-error/);
 });
 
 for (const preview of [false, true]) {
@@ -330,7 +444,7 @@ for (const preview of [false, true]) {
     assert.equal(spans.length, 1);
     const attrs = spans[0].attributes;
     assert.equal(attrs[S.GEN_AI_OPERATION_NAME], 'count_tokens');
-    assert.deepEqual(JSON.parse(attrs[S.LLM_INPUT_MESSAGES]), [{ role: 'user', content: [{ type: 'text', text: 'COUNTED_REQUEST' }] }]);
+    assert.deepEqual(JSON.parse(attrs[S.LLM_INPUT_MESSAGES]), [{ role: 'user', content: 'COUNTED_REQUEST' }]);
     assert.equal(attrs['gen_ai.request.temperature'], undefined);
     assert.equal(attrs['gen_ai.request.max_tokens'], undefined);
     assert.equal(attrs['vertexai.total_tokens'], 0);
@@ -392,7 +506,7 @@ test('stream aggregate preserves repeated parts and final usage without double c
   assert.equal(chunks.length, 2);
   assert.equal(exporter.getFinishedSpans().length, 1);
   const span = exporter.getFinishedSpans()[0];
-  assert.equal(JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES])[0].content.map(part => part.text).join(''), 'samesame');
+  assert.equal(JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES])[0].content, 'samesame');
   assert.equal(span.attributes[S.LLM_TOKEN_COUNT_PROMPT], aggregate.usageMetadata.promptTokenCount);
 });
 
@@ -460,19 +574,47 @@ test('function-result chat messages retain the SDK role', async () => {
   assert.equal(messages.at(-1).role, requests[0].body.contents.at(-1).role);
 });
 
-test('bounded history keeps the latest request when tools add a prefix message', async () => {
+for (const size of [7, 4000]) {
+  test(`a history of 40 messages of ${size} characters keeps the latest request when tools add a prefix message`, async () => {
+    instrument();
+    const contents = Array.from({ length: 39 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: 'h'.repeat(size) }] }));
+    contents.push({ role: 'user', parts: [{ text: 'LATEST_REQUEST' }] });
+    await model().generateContent({ contents, tools: [{ functionDeclarations: [{ name: 'weather' }] }] });
+    const { attributes } = exporter.getFinishedSpans()[0];
+    const messages = JSON.parse(attributes[S.LLM_INPUT_MESSAGES]);
+    assert.equal(messages.at(-1).content, 'LATEST_REQUEST');
+    assert.equal(messages.length === 41, size === 7);
+    assert.equal(attributes['vertexai.capture.truncated'], size === 7 ? undefined : true);
+  });
+}
+
+test('messages of up to 120,000 characters are whole, with fewer escaped characters', async () => {
   instrument();
-  const contents = Array.from({ length: 39 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: 'history' }] }));
-  contents.push({ role: 'user', parts: [{ text: 'LATEST_REQUEST' }] });
-  await model().generateContent({ contents, tools: [{ functionDeclarations: [{ name: 'weather' }] }] });
-  assert.match(exporter.getFinishedSpans()[0].attributes[S.LLM_INPUT_MESSAGES], /LATEST_REQUEST/);
+  const prose = 'word '.repeat(24_000), code = '"'.repeat(12_000);
+  for (const text of [prose, code]) {
+    reply = response(text);
+    await model().generateContent(text);
+  }
+  const [whole, bounded] = exporter.getFinishedSpans().map(({ attributes }) => attributes);
+  assert.equal(JSON.parse(whole[S.LLM_INPUT_MESSAGES])[0].content, prose);
+  assert.equal(JSON.parse(whole[S.LLM_OUTPUT_MESSAGES])[0].content, prose);
+  assert.equal(whole['vertexai.capture.truncated'], undefined);
+  assert.equal(JSON.parse(whole[S.RAW_INPUT]), prose);
+  assert.ok(whole[S.RAW_OUTPUT].includes(prose));
+  assert.equal(bounded['vertexai.capture.truncated'], true);
+  assert.deepEqual([bounded[S.RAW_INPUT], bounded[S.RAW_OUTPUT]], [undefined, undefined]);
+  assert.equal(JSON.parse(bounded[S.INPUT_VALUE]), code);
+  assert.equal(bounded[S.OUTPUT_VALUE], code);
 });
 
 test('list truncation is marked independently from the text budget', async () => {
   instrument();
   reply.candidates[0].content.parts = Array.from({ length: 40 }, () => ({ text: 'x' }));
   await model().generateContent('question');
-  assert.equal(exporter.getFinishedSpans()[0].attributes['vertexai.capture.truncated'], true);
+  assert.equal(JSON.parse(exporter.getFinishedSpans()[0].attributes[S.LLM_OUTPUT_MESSAGES])[0].content, 'x'.repeat(40));
+  reply.candidates[0].content.parts.push({ text: 'x'.repeat(125_000) });
+  await model().generateContent('question');
+  assert.equal(exporter.getFinishedSpans()[1].attributes['vertexai.capture.truncated'], true);
 });
 
 test('bounded capture marks truncation while leaving the SDK response intact', async () => {
@@ -495,23 +637,23 @@ for (const preview of [false, true]) {
       assert.deepEqual(request, ['ARRAY_STRING_SENTINEL', { text: 'part-object' }]);
       assert.equal(requests[0].body.contents.at(-1).parts[0].text, request[0]);
       const messages = JSON.parse(exporter.getFinishedSpans()[0].attributes[S.LLM_INPUT_MESSAGES]);
-      assert.deepEqual(messages.at(-1).content, request.map(part => ({ type: 'text', text: typeof part === 'string' ? part : part.text })));
+      assert.equal(messages.at(-1).content, 'ARRAY_STRING_SENTINELpart-object');
     });
 
     test(`${preview ? 'preview' : 'stable'} ${method} budgets the current turn before recent history`, async () => {
       instrument();
-      const history = Array.from({ length: 10 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: `history-${i} ${'h'.repeat(4000)}` }] }));
+      const history = Array.from({ length: 10 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: `history-${i} ${'h'.repeat(14000)}` }] }));
       const result = await model(preview).startChat({ history })[method]('CURRENT_QUESTION_SENTINEL');
       await result.response; await settle();
       assert.equal(requests[0].body.contents.at(-1).parts[0].text, 'CURRENT_QUESTION_SENTINEL');
       const span = exporter.getFinishedSpans()[0];
       const messages = JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES]);
-      assert.deepEqual(messages.at(-1), { role: 'user', content: [{ type: 'text', text: 'CURRENT_QUESTION_SENTINEL' }] });
+      assert.deepEqual(messages.at(-1), { role: 'user', content: 'CURRENT_QUESTION_SENTINEL' });
       assert.match(JSON.stringify(messages.at(-2)), /history-9/);
       assert.equal(span.attributes['vertexai.capture.truncated'], true);
       assert.ok(span.attributes[S.LLM_INPUT_MESSAGES].length < 26000);
-      assert.ok(messages.every(message => typeof message.role === 'string' && Array.isArray(message.content)));
-      const indices = messages.slice(0, -1).map(message => Number(message.content[0].text.match(/history-(\d+)/)[1]));
+      assert.ok(messages.every(message => typeof message.role === 'string' && typeof message.content === 'string'));
+      const indices = messages.slice(0, -1).map(message => Number(message.content.match(/history-(\d+)/)[1]));
       assert.deepEqual(indices, [...indices].sort((a, b) => a - b));
     });
   }
@@ -540,21 +682,17 @@ for (const preview of [false, true]) {
 for (const method of ['generateContent', 'generateContentStream']) {
   test(`${method} preserves output message and part structure when the budget runs out`, async () => {
     instrument();
-    reply.candidates = Array.from({ length: 8 }, (_, index) => ({ index, content: { role: 'model', parts: [{ text: 'r'.repeat(4000) }] }, finishReason: 'STOP' }));
+    reply.candidates = Array.from({ length: 8 }, (_, index) => ({ index, content: { role: 'model', parts: [{ text: 'r'.repeat(16000) }] }, finishReason: 'STOP' }));
     const result = await model()[method]('question');
     const aggregate = await result.response; await settle();
     assert.equal(aggregate.candidates.length, 8);
-    assert.equal(aggregate.candidates[7].content.parts[0].text.length, 4000);
+    assert.equal(aggregate.candidates[7].content.parts[0].text.length, 16000);
     const span = exporter.getFinishedSpans()[0];
     const messages = JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES]);
     assert.ok(messages.length > 0);
     for (const message of messages) {
       assert.equal(message.role, 'model');
-      assert.ok(Array.isArray(message.content));
-      for (const part of message.content) {
-        assert.equal(part.type, 'text');
-        assert.equal(typeof part.text, 'string');
-      }
+      assert.match(message.content, /^r+$/);
     }
     assert.equal(span.attributes['vertexai.capture.truncated'], true);
     assert.ok(span.attributes[S.LLM_OUTPUT_MESSAGES].length < 26000);
@@ -564,22 +702,22 @@ for (const method of ['generateContent', 'generateContentStream']) {
 test('large instructions and tool declarations cannot spend the current request budget', async () => {
   instrument();
   await model().generateContent({
-    systemInstruction: { parts: Array.from({ length: 10 }, () => ({ text: 's'.repeat(4000) })) },
-    tools: [{ functionDeclarations: Array.from({ length: 10 }, (_, i) => ({ name: `tool_${i}`, description: 'd'.repeat(4000) })) }],
+    systemInstruction: { parts: Array.from({ length: 10 }, () => ({ text: 's'.repeat(7000) })) },
+    tools: [{ functionDeclarations: Array.from({ length: 10 }, (_, i) => ({ name: `tool_${i}`, description: 'd'.repeat(7000) })) }],
     contents: [{ role: 'user', parts: [{ text: 'CURRENT_QUESTION_SENTINEL' }] }],
   });
   const span = exporter.getFinishedSpans()[0];
   const messages = JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES]);
-  assert.deepEqual(messages.at(-1), { role: 'user', content: [{ type: 'text', text: 'CURRENT_QUESTION_SENTINEL' }] });
-  assert.ok(messages.every(message => typeof message.role === 'string' && Array.isArray(message.content)));
+  assert.deepEqual(messages.at(-1), { role: 'user', content: 'CURRENT_QUESTION_SENTINEL' });
+  assert.ok(messages.every(message => typeof message.role === 'string' && message.content.length > 0));
   assert.equal(span.attributes['vertexai.capture.truncated'], true);
 });
 
 test('budget exhaustion within a message preserves part envelopes and does not modify responses', async () => {
   instrument();
   reply.candidates[0].content.parts = Array.from({ length: 20 }, (_, i) => i % 2
-    ? { functionCall: { name: `tool_${i}`, args: { payload: 'a'.repeat(4000) } } }
-    : { text: 't'.repeat(4000) });
+    ? { functionCall: { name: `tool_${i}`, args: { payload: 'a'.repeat(7000) } } }
+    : { text: 't'.repeat(7000) });
   const result = await model().generateContent('question');
   const span = exporter.getFinishedSpans()[0];
   const messages = JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES]);
@@ -624,6 +762,6 @@ test('concurrent streaming calls keep their own FI session and user context', as
     const span = spans.find(span => span.attributes['session.id'] === `session-${id}`);
     assert.ok(span);
     assert.equal(span.attributes['user.id'], `user-${id}`);
-    assert.equal(JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES])[0].content[0].text, id);
+    assert.equal(JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES])[0].content, id);
   }
 });
