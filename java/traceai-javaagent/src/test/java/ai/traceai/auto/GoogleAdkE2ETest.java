@@ -57,7 +57,7 @@ class GoogleAdkE2ETest {
                 return;
             }
             String part = request.contains("functionResponse")
-                ?"{\"text\":\"" + ANSWER + "\"}"
+                ? "{\"text\":\"" + ANSWER + "\"}"
                 : "{\"functionCall\":{\"name\":\"weather\",\"args\":{\"city\":\"Kyoto\"},\"id\":\"call-1\"}}";
             byte[] body = ("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[" + part + "]},\"finishReason\":\"STOP\"}],"
                 + "\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":7,\"totalTokenCount\":18}}").getBytes(StandardCharsets.UTF_8);
@@ -519,6 +519,48 @@ class GoogleAdkE2ETest {
             assertEquals(inputs, String.valueOf(attrs.get("gen_ai.input.messages.0.message.content")).contains("Be brief"), llm.toString());
             assertEquals(prompt, attributes(only("invocation")).get("input.value"));
             assertEquals(inputs, spans.toString().contains(PROMPT));
+        }
+    }
+
+    /** Twenty users at once and four one after the other, whose calls all fail with one exception object: each span has its own user's question. */
+    @Test void callsThatFailWithOneSharedExceptionKeepTheirOwnQuestionUserAndSession() throws Exception {
+        appClass = "ai.traceai.googleadk.AdkSharedErrorApp";
+        int users = 20, calls = users + 4;
+        for (String callback : List.of("none", "passes", "answers", "throws", "wraps")) {
+            spans.clear();
+            String log = run("plain", PROMPT, Map.of(), callback, String.valueOf(users));
+            assertEquals(calls, named("call_llm").size(), callback + ": " + log);
+            Map<Object, Map<String, Object>> agents = new HashMap<>();
+            for (Map<String, Object> agent : named("invoke_agent")) agents.put(agent.get("spanId"), attributes(agent));
+            Set<Object> seenUsers = new HashSet<>(), seenSessions = new HashSet<>();
+            for (Map<String, Object> call : named("call_llm")) {
+                Map<String, Object> attrs = attributes(call), agent = agents.get(call.get("parentSpanId"));
+                String user = String.valueOf(attrs.get("user.id")), question = PROMPT + "-" + user;
+                seenUsers.add(user); seenSessions.add(attrs.get("session.id"));
+                // The agent span is the call's own by its parent, and ADK itself reports its user and its session.
+                assertEquals(user, agent.get("user.id"), callback + ": " + call);
+                assertEquals(attrs.get("session.id"), agent.get("session.id"), callback + ": " + call);
+                assertEquals(question, attrs.get("input.value"), callback + ": " + call);
+                assertEquals(question, attrs.get("gen_ai.input.messages.1.message.content"), callback + ": " + call);
+                boolean answered = callback.equals("answers") && Integer.parseInt(user.substring("user-".length())) % 2 == 1;
+                if (!answered) assertEquals(question, agent.get("input.value"), callback + ": " + call);
+                assertEquals(log.contains("ANSWERED=" + user + "\n"), answered, log);
+                assertEquals(answered ? null : "401", attrs.get("http.response.status_code") == null ? null : String.valueOf(attrs.get("http.response.status_code")), callback + ": " + call);
+                assertEquals(answered ? 1 : 2, ((Number) ((Map<?, ?>) call.get("status")).get("code")).intValue(), callback + ": " + call);
+                assertEquals(answered ? "SORRY-" + user.substring("user-".length()) : null, attrs.get("output.value"), callback + ": " + call);
+            }
+            assertEquals(calls, seenUsers.size(), callback); assertEquals(calls, seenSessions.size(), callback);
+        }
+    }
+
+    /** With the skip option on, a refused call through TracedLlm is the wrapper's to record, also when the application's callback wraps the error. */
+    @Test void aRefusedCallThroughTheWrapperIsNotRecordedTwice() throws Exception {
+        appClass = "ai.traceai.googleadk.AdkSharedErrorApp";
+        for (String callback : List.of("none", "throws", "wraps")) {
+            spans.clear();
+            run("wrapped", PROMPT, Map.of("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "true"), callback, "2");
+            assertEquals(List.of(), named("call_llm"), callback);
+            assertEquals(6, named("invoke_agent").size(), callback + ": " + spans);
         }
     }
 
