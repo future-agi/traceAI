@@ -19,6 +19,8 @@ const ASCII_DIGIT_QUICK_CHECK = /[0-9]/;
 const DECIMAL = String.raw`\p{Nd}`;
 const DECIMAL_QUICK_CHECK = new RegExp(DECIMAL, "u");
 const SECRET_REPLACEMENTS = new Set(["<API_KEY>", "Bearer <API_KEY>", "<PRIVATE_KEY>", "<JWT>"]);
+/** What the key patterns and the credential catalog write where a key stood. */
+export const KEY_MARK = /(?:Bearer )?<API_KEY>|"?<redacted>"?/g;
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -581,6 +583,52 @@ export function redactPiiInString(text: string): string {
     result = result.replace(regex, replacement);
   }
   return result;
+}
+
+/**
+ * The part of {@link redactPiiInValue} that can run before the credential catalog reads a text: every
+ * pattern except the keys, whose text stays whole. {@link redactKeysInString} writes the key markers
+ * after the catalog, so a marker never stands where the catalog looks for an address or a known secret.
+ */
+export function redactPersonalInValue<T>(value: T): T {
+  return mapStrings(value, redactPersonalInString);
+}
+
+/** Every string of `value`, the names of plain objects included, read by `read`; an object met again inside itself is kept as it is. */
+export function mapStrings<T>(value: T, read: (text: string) => string, seen = new Set<object>()): T {
+  if (typeof value === "string") return read(value) as T;
+  const list = Array.isArray(value);
+  if ((!list && !isPlainObject(value)) || seen.has(value as object)) return value;
+  seen.add(value as object);
+  try {
+    if (list) return value.map((item) => mapStrings(item, read, seen)) as T;
+    return Object.fromEntries(Object.entries(value as object).map(([k, v]) => [read(k), mapStrings(v, read, seen)])) as T;
+  } finally {
+    seen.delete(value as object);
+  }
+}
+
+function redactPersonalInString(text: string): string {
+  if (!SECRET_QUICK_CHECK.test(text)) return redactPiiInString(text);
+  const clean = text.includes("@") ? redactEmailAddresses(text) : text;
+  const keys = SECRET_PATTERNS
+    .flatMap(({ regex }) => [...clean.matchAll(regex)].map((match) => [match.index!, match.index! + match[0].length]))
+    .sort((a, b) => a[0] - b[0]);
+  let result = "";
+  let position = 0;
+  for (const [start, end] of keys) {
+    if (start > position) result += redactPiiInString(clean.slice(position, start));
+    if (end > position) {
+      result += clean.slice(Math.max(start, position), end);
+      position = end;
+    }
+  }
+  return result + redactPiiInString(clean.slice(position));
+}
+
+/** The key markers of a text that the credential catalog has read. */
+export function redactKeysInString(config: { piiRedaction?: boolean; secretRedaction?: boolean }, text: string): string {
+  return config.piiRedaction || (config.secretRedaction ?? true) ? redactSecretsInString(text) : text;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

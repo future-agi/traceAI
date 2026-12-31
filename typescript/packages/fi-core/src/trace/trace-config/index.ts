@@ -45,10 +45,9 @@ export {
 export { FITracer } from "./FITracer";
 export { activeFIContext, runInFIContext } from "./activeContext";
 export { type FISpan } from "./FISpan";
+export { redactSecretsInString, redactSecretsInValue } from "./piiRedaction";
 export {
-  redactPiiInString,
-  redactPiiInValue,
-  redactSecretsInString,
-  redactSecretsInValue,
-} from "./piiRedaction";
-export { maskAttributes } from "./maskingRules";
+  maskAttributesInOrder as maskAttributes,
+  redactPiiInOrder as redactPiiInString,
+  redactPiiInValueInOrder as redactPiiInValue,
+} from "./maskingRules";

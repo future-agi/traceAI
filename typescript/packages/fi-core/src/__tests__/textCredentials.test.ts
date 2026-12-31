@@ -172,6 +172,9 @@ describe("registered secrets inside texts", () => {
     ["a abcdefgh12345678 b", ["abcdefgh1234", "gh12345678"], `a ${R} b`],
     ["cfg api_key=SEC\\\"RET99xyz next", ["ey=SEC\"RET99xyz"], `cfg api_k${R} next`],
     [`{"n": 31415926, "note": "x"} end`, ["31415926"], `{"n": ${Q}, "note": "x"} end`],
+    // The numbers beside a repeated name keep their digits, and a placeholder of the text stays one placeholder.
+    [`401 {"n":"3141\\u0035926","n":7,"safe":10000000000000001} retry`, ["31415926"], `401 {"n":7,"safe":10000000000000001} retry`],
+    [`prefix ${R} suffix`, [`prefix ${R.slice(0, 5)}`, `${R.slice(3)} suffix`], `prefix ${R} suffix`],
   ])("%j with %j", (text, secrets, exported) => {
     expect(exportAttribute(text, secrets)).toBe(exported);
     expect(exportText(text, secrets)).toBe(exported);
