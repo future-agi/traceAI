@@ -15,9 +15,13 @@ _SAFE_KEYS = {"inputtokens", "outputtokens", "totaltokens", "tokencount", "token
 
 # The rules for free text follow `redact` of the TypeScript package @traceai/agent-core. Every scan is
 # one forward pass, because it runs inside the host's hooks on tool output of up to `_MAX_CONTENT`.
+# A private key from its BEGIN line to its END line or, without one, to the end of the text.
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+    r"(?:-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----|\Z)")
 _ESCAPED_CHAR = re.compile(r"\\u([a-f0-9]{4})", re.I)
 _ASSIGNMENT = re.compile(
-    r"""(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)"""
+    r"""(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z_]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)"""
     r"""(?:\\*["'])?\s*[:=]\s*)(\\*["'])?""", re.I)
 _MARKER = re.compile(r"\[REDACTED(?:_[A-Z]+)*\](?=\Z|[\s,;])")
 _AUTH_VALUE = re.compile(r"""(?:Basic|Bearer|Digest|Token)\s+[^\s,;"']+""", re.I)
@@ -252,6 +256,8 @@ def _apply_rules(text: str, secrets: tuple, depth: int) -> str:
 def _redact_text(text: str, secrets: tuple, depth: int) -> str:
     """The rules on the text without the known credentials, so that no rule cuts one in two. A credential
     can also be a word that a rule looks for, so nothing is shown that the rules hide in the whole text."""
+    # First: behind a name, the rule for names would take the BEGIN line. A bracket would read as a structure there.
+    text = _PRIVATE_KEY.sub("<redacted>", text)
     without = _replace_exact(text, secrets)
     if without == text:
         return _apply_rules(text, secrets, depth)
