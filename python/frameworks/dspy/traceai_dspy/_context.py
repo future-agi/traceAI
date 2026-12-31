@@ -1,6 +1,7 @@
 """Keep callback context changes inside a DSPy operation's lexical scope."""
 
 from collections.abc import Iterator
+from functools import partial
 from inspect import iscoroutinefunction, isfunction
 from typing import Any
 
@@ -55,6 +56,8 @@ def callback_methods(cls: type) -> Iterator[tuple[str, type]]:
     BaseLM.__call__, and optimizer compile methods). Match its decorator rather
     than adding tracing to methods that don't participate in that lifecycle.
     """
+    from traceai_dspy._redecorated import OneCallbackGuard, decorated_once
+
     decorator_files = {with_callbacks.__code__.co_filename}
     # DSPy 3.x's compile deduplication wrapper holds with_callbacks in a
     # closure, rather than exposing it through the __wrapped__ chain.
@@ -70,6 +73,8 @@ def callback_methods(cls: type) -> Iterator[tuple[str, type]]:
                 wrapper = (
                     _AsyncContextGuard if iscoroutinefunction(method) else _ContextGuard
                 )
+                if (once := decorated_once(method)) is not method:
+                    wrapper = partial(OneCallbackGuard, method=once)
                 yield name, wrapper
                 break
             candidate = candidate.__wrapped__
