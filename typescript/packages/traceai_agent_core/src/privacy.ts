@@ -43,14 +43,49 @@ export function redact(
 ): string {
   return redactCredentialFlags(redactStructured(text, 0, secrets, contextKey) as string);
 }
-/** Values of the environment that have a credential name, longest first, for `redact` in plugins
- * whose spans do not pass the tracer of this package. The working directory is not one. */
-export function environmentSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
-  const values = Object.entries(env)
-    .filter(([name]) => !/^(?:old)?pwd$/i.test(name) && isSensitiveKey(name))
-    .map(([, value]) => value ?? "")
-    .filter((value) => value.length >= 8);
-  return [...new Set(values)].sort((a, b) => b.length - a.length);
+const variableNames = new Map<string, boolean>();
+function isCredentialVariable(name: string): boolean {
+  let credential = variableNames.get(name);
+  if (credential === undefined) {
+    credential =
+      !/^(?:old)?pwd$|public_?key$/i.test(name) &&
+      (isSensitiveKey(name) || /_(?:key|pass|pwd|auth|signature)$/i.test(name));
+    variableNames.set(name, credential);
+  }
+  return credential;
+}
+let known: { values: string; spellings: string[] } = { values: "", spellings: [] };
+/** The values as they stand in plain text and inside up to three layers of JSON, longest first. */
+function spellings(values: readonly string[]): readonly string[] {
+  const joined = values.join("\0");
+  if (joined !== known.values) {
+    const all = new Set<string>();
+    for (let value of values)
+      for (let layer = 0; layer < 4; layer++) {
+        all.add(value);
+        value = JSON.stringify(value).slice(1, -1);
+      }
+    known = { values: joined, spellings: [...all].sort((a, b) => b.length - a.length) };
+  }
+  return known.spellings;
+}
+const HIDDEN_VALUE = "xHIDDENVALUEx";
+/** `redact` for plugins whose spans do not pass the tracer of this package. It also hides the given
+ * credentials and the values of environment variables with a credential name. A plain word stands in
+ * for them while the rules run: after `NAME=[REDACTED]` they could not tell where the value ends. */
+export function redactEnvironment(
+  text: string,
+  credentials: readonly (string | undefined)[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const values = credentials.filter((value): value is string => !!value);
+  for (const [name, value] of Object.entries(env))
+    // A number can stand in JSON without quotes, where a word would break it.
+    if (value && value.length >= 8 && !/^\d+$/.test(value) && isCredentialVariable(name))
+      values.push(value);
+  for (const value of spellings(values))
+    if (text.includes(value)) text = text.split(value).join(HIDDEN_VALUE);
+  return redact(text).split(HIDDEN_VALUE).join("[REDACTED]");
 }
 /** Callers supply longest-first credentials. Keep inserted markers out of later
  * matches. This runs on complete text and again on decoded JSON leaves, before
