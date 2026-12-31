@@ -77,12 +77,25 @@ _CONTENT = {
     "gcp.vertex.agent.tool_call_args": _INPUT,
     "gcp.vertex.agent.tool_response": _OUTPUT,
     "gcp.vertex.agent.data": _INPUT,
+    # The model writes the queries from the user's question, and the addresses are the results.
+    "adk.experimental.grounding.web_search_queries": _BOTH,
+    "adk.experimental.grounding.source_uris": _BOTH,
+    # Its auto-tracing plugin records each function of a run, also those that take the whole session.
+    "adk.fn.arg": _BOTH,
+    "adk.fn.return": _BOTH,
     # Pydantic AI
     "pydantic_ai.all_messages": _BOTH,
     "pydantic_ai.instructions": _INPUT,
     "pydantic_ai.variable_instructions": _INPUT,
     "pydantic_ai.output.retry.cause": _BOTH,
     "pydantic_ai.tool.retry.cause": _BOTH,
+    "pydantic_ai.tool.deferral.metadata": _OUTPUT,
+    "pydantic_ai.decision.questions": _INPUT,
+    "pydantic_ai.decision.state": _INPUT,
+    "pydantic_ai.decision.answers": _OUTPUT,
+    # Strands Agents
+    "gen_ai.tool.json_schema": _INPUT,
+    "gen_ai.decision.answers": _OUTPUT,
     # Anthropic SDK: the tool result that is sent to the model
     "anthropic.tool_result.content": _BOTH,
     # Haystack
@@ -226,7 +239,11 @@ _CONTENT_OF_SCOPE = {
         "tool_arguments": _INPUT,
         "tool_response": _OUTPUT,
         "model_request_parameters": _INPUT,
+        # Its embedder, image generator and transcriber: the text, the prompt and what a person said.
+        "inputs": _INPUT, "prompt": _INPUT, "transcript": _INPUT, "transcription_settings": _INPUT,
     },
+    # The text of the memory events, when they are recorded as attributes of the span.
+    "strands.telemetry": {"content": _BOTH},
     "logfire": {"request_data": _INPUT, "response_data": _OUTPUT},
     "openinference.instrumentation.openai_agents": {
         "input.audio.transcript": _INPUT, "input.audio.url": _INPUT,
@@ -260,7 +277,7 @@ _CONTENT_OF_SCOPE = {
 # Pipecat writes the settings of a service with a prefix: ``settings.prompt``, ``session.instructions``.
 _SERVICE_SETTING = re.compile(r"\A(?:settings|session)\.")
 # Text of an error under a name of its own. It goes with the error details, as in the package.
-_ERROR_TEXTS = frozenset({"pydantic_ai.retry.reason", "pydantic_ai.validation.error"})
+_ERROR_TEXTS = frozenset({"pydantic_ai.retry.reason", "pydantic_ai.validation.error", "adk.fn.exc_repr"})
 _LONGEST_NAME = max(map(len, _CONTENT))
 # ``smolagents.managed_agents.0.description``
 _MANAGED_AGENT = re.compile(
@@ -282,6 +299,8 @@ _MESSAGE_EVENTS = {
     "gen_ai.content.prompt": _INPUT,
     "gen_ai.content.completion": _OUTPUT,
 }
+# What the memory of Strands Agents is asked, given and finds. On its spans only: the names are general.
+_MEMORY_EVENTS = {"memory.query": _INPUT, "memory.content": _INPUT, "memory.results": _OUTPUT}
 _MESSAGE_METADATA = frozenset({
     "gen_ai.system", "gen_ai.provider.name", "gen_ai.operation.name", "event.name",
     "role", "id", "index", "finish_reason",
@@ -498,7 +517,9 @@ class ContentSettings:
             and _content_side(scope, key) & _INPUT and _IMAGE_NAME.search(key)
         ):
             shown = None
-        elif self.config.hide_embedding_vectors and writer != _OWN and key == SpanAttributes.EMBEDDING_EMBEDDINGS:
+        elif self.config.hide_embedding_vectors and writer != _OWN and (
+            key == SpanAttributes.EMBEDDING_EMBEDDINGS or (key == "embeddings" and scope.startswith("pydantic-ai"))
+        ):
             shown = REDACTED_VALUE  # The provider's whole answer; the shared names cover its parts.
         elif (
             self.config.hide_outputs and writer == _WEAKER and scope.startswith("traceai_openai")
@@ -520,7 +541,12 @@ class ContentSettings:
 
     def event(self, scope: str, event: Event, writer: int = _FOREIGN) -> Event:
         attributes = event.attributes or {}
-        if writer != _OWN and _MESSAGE_EVENTS.get(event.name, 0) & self._hidden:
+        side = _MESSAGE_EVENTS.get(event.name, 0)
+        if scope.startswith("strands.telemetry"):
+            side = side or _MEMORY_EVENTS.get(event.name, 0)
+            # An event says whose text its ``content`` is; the rule for the attribute of a span is not for it.
+            scope = ""
+        if writer != _OWN and side & self._hidden:
             attributes = {k: v for k, v in attributes.items() if k in _MESSAGE_METADATA}
         return _with_attributes(event, self.attributes(scope, attributes, writer))
 

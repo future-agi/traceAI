@@ -57,7 +57,13 @@ LIBRARIES = {
         ["gcp.vertex.agent.llm_request", "gcp.vertex.agent.tool_call_args", "gcp.vertex.agent.data"],
         ["gcp.vertex.agent.llm_response", "gcp.vertex.agent.tool_response"],
     ),
-    "pydantic ai": ("pydantic-ai", ["tool_arguments"], ["final_result", "tool_response"]),
+    "pydantic ai": (
+        "pydantic-ai",
+        ["tool_arguments", "inputs", "prompt", "transcript", "transcription_settings",
+         "pydantic_ai.decision.questions", "pydantic_ai.decision.state"],
+        ["final_result", "tool_response", "pydantic_ai.tool.deferral.metadata", "pydantic_ai.decision.answers"],
+    ),
+    "strands": ("strands.telemetry.tracer", ["gen_ai.tool.json_schema"], ["gen_ai.decision.answers"]),
     "livekit": ("livekit-agents", ["lk.pii.chat_ctx", "lk.user_input"], ["lk.pii.response.text"]),
     "haystack": ("haystack", ["haystack.component.input", "haystack.agent.tools"], ["haystack.component.output"]),
     "openinference pipecat": (
@@ -179,6 +185,11 @@ def test_the_environment_and_both_processors(collector, monkeypatch, batch):
     ("pydantic-ai", "events"),
     ("pydantic-ai", "all_messages_events"),
     ("pydantic-ai", "pydantic_ai.all_messages"),
+    ("gcp.vertex.agent", "adk.experimental.grounding.web_search_queries"),
+    ("openinference.instrumentation.google_adk", "adk.experimental.grounding.source_uris"),
+    ("google.adk.plugins.auto_tracing_plugin", "adk.fn.arg.event"),
+    ("google.adk.plugins.auto_tracing_plugin", "adk.fn.return"),
+    ("strands.telemetry.tracer", "content"),
 ])
 @pytest.mark.parametrize("setting", ["hide_inputs", "hide_outputs"])
 def test_a_conversation_is_hidden_with_either_side(collector, scope, key, setting):
@@ -208,6 +219,44 @@ def test_message_events_keep_only_what_they_are_about(collector, name, side):
     message, details = span.events
     assert {a.key for a in message.attributes} == {"gen_ai.system", "index"}
     assert side not in str(details)
+
+
+@pytest.mark.parametrize("setting, hidden", [
+    *((setting, {"memory.query", "memory.content", "gen_ai.user.message"}) for setting in INPUT_SETTINGS),
+    *((setting, {"memory.results"}) for setting in OUTPUT_SETTINGS),
+])
+def test_the_memory_events_of_strands_follow_their_side(collector, setting, hidden):
+    provider = started(TraceConfig(**{setting: True}))
+    events = ["memory.query", "memory.content", "memory.results", "gen_ai.user.message"]
+    for scope in ("strands.telemetry.tracer", "my.service"):
+        span = provider.get_tracer(scope).start_span("memory.search", attributes={"memory.store.count": 1})
+        for name in events:
+            span.add_event(name, {"content": INPUT})
+        span.end()
+    provider.shutdown()
+    strands, own = arrived(collector.bodies)
+    assert {e.name for e in strands.events if not e.attributes} == hidden
+    assert [e.name for e in strands.events] == events and names(strands) == {"memory.store.count"}
+    # An event of the application may have the same name.
+    assert {e.name for e in own.events if not e.attributes} == hidden & {"gen_ai.user.message"}
+
+
+def test_a_general_name_stays_on_spans_of_the_application(collector):
+    provider = started(TraceConfig(hide_inputs=True, hide_outputs=True, hide_embedding_vectors=True))
+    general = dict.fromkeys(["inputs", "prompt", "transcript", "embeddings", "content"], "mine")
+    provider.get_tracer("my.service").start_span("job", attributes=general).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span) == general
+
+
+def test_the_error_of_a_traced_function_goes_with_the_error_details(collector):
+    provider = started(TraceConfig(hide_error_details=True))
+    provider.get_tracer("google.adk.plugins.auto_tracing_plugin").start_span(
+        "lookup", attributes={"adk.fn.exc_type": "ValueError", "adk.fn.exc_repr": INPUT}).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span) == {"adk.fn.exc_type": "ValueError"}
 
 
 @pytest.mark.parametrize("settings, shown", [
@@ -368,6 +417,15 @@ def test_a_whole_embedding_answer_goes_with_the_vectors(collector):
     provider.shutdown()
     for span in map(by_name, arrived(collector.bodies)):
         assert span == {"embedding.embeddings": "__REDACTED__", "embedding.model_name": "m"}
+
+
+def test_the_vectors_of_pydantic_ai_go_with_the_vectors(collector):
+    provider = started(TraceConfig(hide_embedding_vectors=True))
+    provider.get_tracer("pydantic-ai").start_span(
+        "embeddings m", attributes={"inputs": '["a"]', "embeddings": "[[0.125, 0.25]]"}).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span) == {"inputs": '["a"]', "embeddings": "__REDACTED__"}
 
 
 PHONE = "+1 415-555-0132"
