@@ -75,9 +75,12 @@ test('the status keeps the reason when some spans were dropped and the others ar
   const { tracer, spans, config } = await fixture(t);
   const turn = tracer.startTurn({ sessionId: 'count', turnId: 'count' });
   for (let i = 0; i < 300; i++) turn.child({ id: 'tool' + i, kind: 'tool', name: 'read' }).end();
+  // The loss is on disk before the first request, so that a later write could clear it.
+  const read = () => core.readJson(core.deliveryStatePath(config));
+  while ((await read())?.dropped !== 44) await new Promise(resolve => setTimeout(resolve, 5));
   await tracer.shutdown();
   assert.equal(spans().length, 256);
-  const status = await core.readJson(core.deliveryStatePath(config));
+  const status = await read();
   assert.equal(status.exported, 256);
   assert.equal(status.dropped, 45);
   assert.equal(status.lastError, 'QUEUE_LIMIT');
