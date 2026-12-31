@@ -33,20 +33,28 @@ versions and runs the full suite on Python 3.11, 3.12 and 3.13.
 ## Usage
 
 ```python
+import asyncio
+
 from fi_instrumentation import register
 from fi_instrumentation.fi_types import ProjectType
+from langchain_openai import ChatOpenAI  # pip install langchain-openai
 from mcp_use import MCPAgent, MCPClient
 from traceai_mcp_use import FutureAGICallback
 
 trace_provider = register(project_type=ProjectType.OBSERVE, project_name="mcp-use-agent")
 
-client = MCPClient.from_dict({"mcpServers": {"calculator": {"command": "python", "args": ["server.py"]}}})
-agent = MCPAgent(
-    llm=llm,  # any LangChain chat model
-    client=client,
-    callbacks=[FutureAGICallback(tracer_provider=trace_provider)],
-)
-result = await agent.run("What is 2 + 3?")
+async def main():
+    # server.py is your MCP server; any LangChain chat model works as llm.
+    client = MCPClient.from_dict({"mcpServers": {"calculator": {"command": "python", "args": ["server.py"]}}})
+    agent = MCPAgent(
+        llm=ChatOpenAI(model="gpt-4o-mini"),
+        client=client,
+        callbacks=[FutureAGICallback(tracer_provider=trace_provider)],
+    )
+    print(await agent.run("What is 2 + 3?"))
+    await client.close_all_sessions()
+
+asyncio.run(main())
 ```
 
 Pass the provider `register()` returns: `register()` does not set the

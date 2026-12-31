@@ -174,7 +174,7 @@ class CityInfo(BaseModel):
     country: str
     population: int
 
-agent = Agent('openai:gpt-4o', result_type=CityInfo)
+agent = Agent('openai:gpt-4o', output_type=CityInfo)
 result = agent.run_sync('Tell me about Paris')
 
 city = result.output
@@ -215,7 +215,7 @@ class RAGResponse(BaseModel):
     sources: List[str] = Field(description="Source documents used")
     confidence: float = Field(description="Confidence score 0-1")
 
-agent = Agent('openai:gpt-4o', result_type=RAGResponse)
+agent = Agent('openai:gpt-4o', output_type=RAGResponse)
 
 @agent.tool
 def search_documents(ctx: RunContext, query: str) -> str:
@@ -408,9 +408,8 @@ from fi_instrumentation import register
 from fi_instrumentation.fi_types import ProjectType
 from traceai_pydantic_ai import PydanticAIInstrumentor
 
-# Register with FutureAGI
+# Register with FutureAGI. The keys come from FI_API_KEY and FI_SECRET_KEY in the environment.
 trace_provider = register(
-    api_key="your-api-key",
     project_type=ProjectType.OBSERVE,
     project_name="my-pydantic-ai-app",
 )
@@ -450,7 +449,7 @@ The `examples/` directory contains ready-to-run scripts:
 
 ## Requirements
 
-- Python >= 3.9
+- Python >= 3.10
 - pydantic-ai >= 0.0.1, or pydantic-ai-slim >= 0.0.6a1 on its own
 - opentelemetry-api >= 1.0.0
 - opentelemetry-sdk >= 1.0.0

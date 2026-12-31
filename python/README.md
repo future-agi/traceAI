@@ -27,11 +27,18 @@ environment (`python -m pip install agent-learning-kit==0.3.7`). It provides
 `fi.alk.evals` and depends on the **base** tracing distribution. Normal HTTP
 or gRPC tracing does not require the standalone `ai-evaluation` wheel.
 
-The `[evaluation]` extra of `fi-instrumentation-otel==1.5.0` still declares
-both `ai-evaluation` and the platform SDK `futureagi`. Keep existing pinned
-environments separate; do not add that extra to your kit environment, and do
-not install the kit over `futureagi==0.7.0`. Those two wheels overwrite some
-of the same `fi/` files, even when their dependencies resolve successfully.
+The `[evaluation]` extra installs the platform SDK `futureagi`. From
+`fi-instrumentation-otel` 1.5.3 on, it does not install `ai-evaluation`. If your
+code imports `fi.evals`, install that package yourself. Both wheels write some of
+the same `fi/` files, so run these two commands in this order:
+
+```bash
+pip install ai-evaluation
+pip install --force-reinstall --no-deps futureagi
+```
+
+Do not add the extra to your Agent Learning Kit environment, and do not install
+the kit over `futureagi==0.7.0`.
 
 ## Quickstart
 
@@ -224,6 +231,7 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-ag2` | [ag2](frameworks/ag2/) |
 | `traceAI-ag2-classic` | [ag2-classic](frameworks/ag2-classic/) |
 | `traceAI-agent-framework` | [agent-framework](frameworks/agent-framework/) |
+| `traceAI-agentscope` | [agentscope](frameworks/agentscope/) |
 | `traceAI-agentspec` | [agentspec](frameworks/agentspec/) |
 | `traceai-agno` | [agno](frameworks/agno/) |
 | `traceAI-anthropic` | [anthropic](frameworks/anthropic/) |
@@ -246,8 +254,10 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-google-genai` | [google-genai](frameworks/google-genai/) |
 | `traceAI-google-generativeai` | [google-generativeai](frameworks/google-generativeai/) |
 | `traceAI-google-genai-live` | [google-genai-live](frameworks/google-genai-live/) |
+| `traceAI-grafi` | [grafi](frameworks/grafi/) |
 | `traceAI-groq` | [groq](frameworks/groq/) |
 | `traceAI-guardrails` | [guardrails](frameworks/guardrails/) |
+| `traceai-harbor` | [harbor](frameworks/harbor/) |
 | `traceAI-haystack` | [haystack](frameworks/haystack/) |
 | `traceAI-hermes-agent` | [hermes-agent](frameworks/hermes-agent/) |
 | `traceAI-huggingface` | [huggingface](frameworks/huggingface/) |
@@ -269,6 +279,8 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-openai` | [openai](frameworks/openai/) |
 | `traceAI-openai-agents` | [openai-agents](frameworks/openai-agents/) |
 | `traceAI-openai-realtime` | [openai-realtime](frameworks/openai-realtime/) |
+| `traceAI-openrouter` | [openrouter](frameworks/openrouter/) |
+| `traceAI-openwebui` | [openwebui](frameworks/openwebui/) |
 | `traceAI-parallel` | [parallel](frameworks/parallel/) |
 | `traceAI-pgvector` | [pgvector](frameworks/pgvector/) |
 | `traceAI-pinecone` | [pinecone](frameworks/pinecone/) |
@@ -285,7 +297,9 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-smolagents` | [smolagents](frameworks/smolagents/) |
 | `traceai-strands` | [strands](frameworks/strands/) |
 | `traceAI-tavily` | [tavily](frameworks/tavily/) |
+| `traceAI-temporal` | [temporal](frameworks/temporal/) |
 | `traceAI-together` | [together](frameworks/together/) |
+| `traceAI-transformers` | [transformers](frameworks/transformers/) |
 | `traceAI-typesafe` | [typesafe](frameworks/typesafe/) |
 | `traceAI-vertexai` | [vertexai](frameworks/vertexai/) |
 | `traceAI-vllm` | [vllm](frameworks/vllm/) |

@@ -43,7 +43,7 @@ Open **Observe → my-ai-app** in Future AGI to see the call with its model, inp
 | Start | When to use it |
 | --- | --- |
 | `fi-instrument python app.py` | Works in any install. Anything after `fi-instrument` is run as given: `fi-instrument uvicorn main:app`, `fi-instrument celery -A tasks worker`. |
-| `FI_AUTO_INSTRUMENT=true python app.py` | Keep your exact start command. Every Python process with the variable set is traced, including child processes. Needs the installed wheel (a normal `pip install`); editable or source installs use `fi-instrument`. |
+| `FI_AUTO_INSTRUMENT=true python app.py` | Keep your exact start command. Every Python process that starts with the variable set is traced, including child processes started as a new Python (see [Limits](#limits) for `multiprocessing`). Needs the installed wheel (a normal `pip install`); editable or source installs use `fi-instrument`. |
 | `FI_AUTO_INSTRUMENT=true opentelemetry-instrument python app.py` | You already start through OpenTelemetry. The `futureagi` entry point starts the agent only when `FI_AUTO_INSTRUMENT` is `true`; Future AGI keys or a `futureagi.toml` alone never start it. The agent adds its Future AGI route to the provider OpenTelemetry configured. Turn it off with `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=futureagi`. |
 | `fi_instrumentation.init()` | One line in code, at startup. It takes the same settings as arguments. |
 
@@ -291,7 +291,8 @@ auto.shutdown()   # stop the agent; it cannot be restarted in the same process
 - Each traceAI package keeps its own supported library versions and Python versions.
 - The agent loads at interpreter start, which adds the cost of importing the core package and OpenTelemetry to each traced process.
 - `FI_AUTO_INSTRUMENT` needs the installed wheel; with `pip install -e` or `poetry install`, use `fi-instrument`.
-- When the agent creates the provider, its resource carries the Future AGI project settings but no `service.name`, and `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` are not read into it. On a provider your app configured, your resource is kept as is.
+- Children that `multiprocessing` starts with `fork` or `forkserver` (`Process`, `Pool`, `ProcessPoolExecutor`) end without sending the spans of their last five seconds; a short child sends none. Use the start method `spawn`, or call `auto.flush()` at the end of the work in the child. `fork` is the default on Linux up to Python 3.13, `forkserver` from 3.14 on.
+- When the agent creates the provider, its resource carries the Future AGI project settings and what `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` hold. On a provider your app configured, your resource is kept as is.
 - An application provider without Future AGI keys is not enough to start the agent: it needs the keys, a `span_exporter=` or a `tracer_provider=` passed to `init()`.
 - With `transport=Transport.GRPC`, spans go to `FI_GRPC_URL`; `FI_BASE_URL` and `base_url` apply to HTTP export only. If they name a host other than `api.futureagi.com`, set `FI_GRPC_URL` as well: without it nothing is sent over gRPC, and a warning says so.
 - Integrations whose package converts spans in its own exporter wrapper, such as `strands`, are manual.

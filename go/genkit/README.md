@@ -3,10 +3,10 @@
 Genkit Go 1.14.0 emits native OpenTelemetry GenAI spans. This module wraps a standard OpenTelemetry trace exporter to apply Future AGI privacy switches to those spans before they leave the process. It does not instrument models, add spans, or configure an endpoint. Requires Go 1.25 or later.
 
 ```sh
-go get github.com/firebase/genkit/go@v1.14.0 github.com/future-agi/traceAI/go/genkit@v0.1.0
+go get github.com/firebase/genkit/go@v1.14.0 github.com/future-agi/traceAI/go/genkit@latest
 ```
 
-Use a released module version. Set the switches before constructing the tracer provider:
+Until the first tag `go/genkit/v0.1.0` exists, use `@dev` instead of `@latest`. Set the switches before constructing the tracer provider:
 
 ```sh
 export FI_HIDE_INPUTS=true

@@ -29,10 +29,12 @@ automatically. A local address can host many providers, so set the provider
 explicitly for each local or self-hosted client:
 
 ```python
+from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from openai import OpenAI
 from traceai_openai import OpenAIInstrumentor, set_client_provider
 
-# Use the trace provider configured in the quickstart below.
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="openai_app")
 OpenAIInstrumentor().instrument(tracer_provider=trace_provider)
 
 client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")

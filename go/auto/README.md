@@ -10,7 +10,7 @@ import and a rebuild. Dedicated library middleware remains opt-in.
 1. Add the released module; use `@dev` to follow unreleased work:
 
    ```sh
-   go get github.com/future-agi/traceAI/go/auto@v0.1.0
+   go get github.com/future-agi/traceAI/go/auto@latest
    ```
 
 2. Import it once, anywhere in your program, and flush before `main` returns:

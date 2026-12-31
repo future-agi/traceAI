@@ -8,8 +8,6 @@ Trace LangChainGo chains, tools, retrievers and model calls to Future AGI. This 
 go get github.com/future-agi/traceAI/go/langchaingo@latest
 ```
 
-Until the first `go/langchaingo/v0.1.0` tag is released, use `@dev` instead of `@latest`.
-
 ## Configure tracing
 
 Set `FI_API_KEY`, `FI_SECRET_KEY`, `FI_PROJECT_NAME` and the credential for your chosen model provider. The [example](example/main.go) configures an OpenTelemetry OTLP/HTTP exporter that sends to `{FI_BASE_URL}/tracer/v1/traces` (`FI_BASE_URL` is optional, defaults to `https://api.futureagi.com`, and may end with a slash), with headers `X-Api-Key` and `X-Secret-Key`, no compression, and the `project_name` and `project_type=observe` resource attributes. Set `FI_BASE_URL` to send to a self-hosted or local Future AGI instead.

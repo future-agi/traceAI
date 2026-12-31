@@ -385,9 +385,8 @@ from fi_instrumentation import register
 from fi_instrumentation.fi_types import ProjectType
 from traceai_autogen import AutogenInstrumentor
 
-# Register with FutureAGI
+# Register with FutureAGI. The keys come from FI_API_KEY and FI_SECRET_KEY in the environment.
 trace_provider = register(
-    api_key="your-api-key",
     project_type=ProjectType.OBSERVE,
     project_name="my-autogen-app",
 )

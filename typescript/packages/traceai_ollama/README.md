@@ -554,35 +554,9 @@ ollama pull nomic-embed-text
 OLLAMA_HOST=http://localhost:11434 pnpm test -- --testPathPattern=e2e
 ```
 
-## Integration with TraceAI Platform
+## Send traces to Future AGI
 
-```typescript
-import { OllamaInstrumentation } from "@traceai/ollama";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import { Resource } from "@opentelemetry/resources";
-
-const provider = new NodeTracerProvider({
-  resource: new Resource({
-    "service.name": "my-ollama-app",
-    "deployment.environment": "production",
-  }),
-});
-
-const exporter = new OTLPTraceExporter({
-  url: "https://api.traceai.com/v1/traces",
-  headers: {
-    Authorization: `Bearer ${process.env.TRACEAI_API_KEY}`,
-  },
-});
-
-provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
-provider.register();
-
-const instrumentation = new OllamaInstrumentation();
-instrumentation.manuallyInstrument(require("ollama"));
-```
+Use `register()` from `@traceai/fi-core`, as in [With TraceAI Core](#with-traceai-core). It reads `FI_API_KEY` and `FI_SECRET_KEY` from the environment.
 
 ## Privacy & Local-First
 

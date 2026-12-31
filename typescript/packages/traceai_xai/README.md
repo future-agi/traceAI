@@ -5,7 +5,7 @@ OpenTelemetry instrumentation for xAI (Grok) - AI models from xAI.
 ## Installation
 
 ```bash
-npm install @traceai/xai openai
+npm install @traceai/xai openai @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
 ```
 
 The `openai` package is an optional peer dependency (minimum 4.0.0). The
@@ -36,8 +36,9 @@ import { XAIInstrumentation } from "@traceai/xai";
 import OpenAI from "openai";
 
 // Set up the tracer provider
-const provider = new NodeTracerProvider();
-provider.addSpanProcessor(new SimpleSpanProcessor(new ConsoleSpanExporter()));
+const provider = new NodeTracerProvider({
+  spanProcessors: [new SimpleSpanProcessor(new ConsoleSpanExporter())],
+});
 provider.register();
 
 // Create and enable the instrumentation

@@ -18,9 +18,9 @@ Set up your environment variables to authenticate with FutureAGI
 ```python
 import os
 
-os.environ["FI_API_KEY"] = FI_API_KEY
-os.environ["FI_SECRET_KEY"] = FI_SECRET_KEY
-os.environ["ANTHROPIC_API_KEY"] = ANTHROPIC_API_KEY
+os.environ["FI_API_KEY"] = "your-future-agi-api-key"
+os.environ["FI_SECRET_KEY"] = "your-future-agi-secret-key"
+os.environ["ANTHROPIC_API_KEY"] = "your-anthropic-api-key"
 ```
 
 ## Quickstart
@@ -51,6 +51,8 @@ AnthropicInstrumentor().instrument(tracer_provider=trace_provider)
 Anthropic SDK 1.14.0 and later can trace Messages calls themselves. To send those spans to Future AGI without this instrumentor, pass the provider to the client:
 
 ```python
+import anthropic
+
 client = anthropic.Anthropic(open_telemetry={"tracer_provider": trace_provider})
 ```
 
@@ -62,6 +64,8 @@ When `AnthropicInstrumentor` is installed and the SDK's spans would reach the sa
 Set up your Anthropic client with built-in observability.
 
 ```python
+import anthropic
+
 client = anthropic.Anthropic()
 
 response = client.messages.create(

@@ -5,8 +5,7 @@ Trace Pipecat **JavaScript client** connection events and operations with OpenTe
 ## Install
 
 ```sh
-npm install @traceai/fi-instrumentation-pipecat @pipecat-ai/client-js@^1.16.0
-npm install @opentelemetry/api@^1.9.0 @opentelemetry/sdk-trace-web@1.30.1 @opentelemetry/sdk-trace-base@1.30.1 @opentelemetry/resources@1.30.1 @opentelemetry/exporter-trace-otlp-http@0.57.2
+npm install @traceai/fi-instrumentation-pipecat @pipecat-ai/client-js@^1.16.0 @opentelemetry/api@^1.9.0 @opentelemetry/sdk-trace-web@1.30.1 @opentelemetry/sdk-trace-base@1.30.1 @opentelemetry/resources@1.30.1 @opentelemetry/exporter-trace-otlp-http@0.57.2
 ```
 
 Supported clients are `PipecatClient` 1.16.x and later 1.x releases, and legacy `RTVIClient` 0.3.x. The npm package named `@pipecat-ai/client-js` has no published 0.2.0 version. Neither client exports a server `Pipeline` or `FrameProcessor`.

@@ -43,9 +43,10 @@ from fi_instrumentation.fi_types import ProjectType
 trace_provider = register(
     project_type=ProjectType.OBSERVE,
     project_name="langchain_app",
-    session_name="chat-bot"
 )
 ```
+
+To group the traces of one conversation, run the calls inside `with using_session("chat-1"):` (`from fi_instrumentation import using_session`).
 
 ### Configure LangChain Instrumentation
 Instrument the LangChain client to enable telemetry collection:

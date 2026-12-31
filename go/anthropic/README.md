@@ -22,9 +22,7 @@ client := anthropic.NewClient(option.WithMiddleware(traceaianthropic.Middleware(
 
 ## Install
 
-**Release availability:** the command below is for tagged releases. Until the first
-`go/anthropic/v0.1.0` tag exists, use `@dev` instead of `@latest`. See the
-[Go SDK index](../README.md) for all modules and the release scheme.
+See the [Go SDK index](../README.md) for all modules.
 
 ```bash
 go get github.com/future-agi/traceAI/go/anthropic@latest

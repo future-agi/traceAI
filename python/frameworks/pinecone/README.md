@@ -246,7 +246,7 @@ python basic_rag.py
 - [Pinecone Documentation](https://docs.pinecone.io/)
 - [TraceAI Documentation](https://docs.futureagi.com/)
 - [OpenTelemetry Database Conventions](https://opentelemetry.io/docs/specs/semconv/database/)
-- [Vector DB Guide](../../docs/VECTOR_DB_GUIDE.md)
+- [Vector DB Guide](../../../docs/VECTOR_DB_GUIDE.md)
 
 ## License
 

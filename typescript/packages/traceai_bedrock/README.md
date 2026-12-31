@@ -7,7 +7,7 @@ OpenTelemetry instrumentation for AWS Bedrock. Part of traceAI, Future AGI's Ope
 ## Install
 
 ```sh
-npm install @traceai/bedrock @traceai/fi-core @opentelemetry/instrumentation @opentelemetry/api@^1.9.0 @opentelemetry/context-async-hooks@^2.0.1
+npm install @traceai/bedrock @traceai/fi-core @opentelemetry/api@^1.9.0 @opentelemetry/instrumentation@^0.202.0 @opentelemetry/context-async-hooks@^2.0.1
 npm install @aws-sdk/client-bedrock-runtime@"^3.0.0"
 # Bedrock Agents (optional)
 npm install @aws-sdk/client-bedrock-agent-runtime@"^3.0.0"

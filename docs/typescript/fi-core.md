@@ -140,7 +140,7 @@ const evalTag = new EvalTag({
     value: EvalSpanKind.LLM,
     eval_name: EvalName.TOXICITY,
     custom_eval_name: "my_toxicity_check",
-    mapping: { output: "raw.output" },
+    mapping: { input: "raw.output" }, // The text to check
     model: ModelChoices.TURING_SMALL,
     config: {},  // Optional evaluator config
 });
@@ -318,13 +318,15 @@ const provider = register({
 });
 
 // 2. Register instrumentations
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider: provider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
 
-// 3. Use your frameworks
+// 3. Use your frameworks. An ESM import runs first, so pass the module to the instrumentation.
 import OpenAI from "openai";
+instrumentation.manuallyInstrument(OpenAI);
 const openai = new OpenAI();
 ```
 

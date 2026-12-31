@@ -32,7 +32,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.TOXICITY,
         custom_eval_name="toxicity_check",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.output"},  # The text to check
         model=ModelChoices.TURING_SMALL
     )
 ]
@@ -64,7 +64,7 @@ const evalTags = [
         value: EvalSpanKind.LLM,
         eval_name: EvalName.TOXICITY,
         custom_eval_name: "toxicity_check",
-        mapping: { output: "raw.output" },
+        mapping: { input: "raw.output" }, // The text to check
         model: ModelChoices.TURING_SMALL
     })
 ];
@@ -126,61 +126,61 @@ Common mappings:
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
 | `CONTEXT_ADHERENCE` | Output follows provided context | `context`, `output` |
-| `CONTEXT_RELEVANCE` | Context is relevant to query | `context`, `query` |
-| `COMPLETENESS` | Response is complete | `output` |
-| `GROUNDEDNESS` | Claims are grounded in context | `context`, `output` |
-| `SUMMARY_QUALITY` | Summary captures key points | `document`, `summary` |
-| `CHUNK_ATTRIBUTION` | Output cites sources correctly | `context`, `output` |
+| `CONTEXT_RELEVANCE` | Context is relevant to query | `context`, `input` |
+| `COMPLETENESS` | Response is complete | `input`, `output` |
+| `GROUNDEDNESS` | Claims are grounded in the input | `input`, `output` |
+| `SUMMARY_QUALITY` | Summary captures key points | `output`; optional `input`, `context` |
+| `CHUNK_ATTRIBUTION` | Output cites sources correctly | `context`, `output`; optional `input` |
 
 ### Safety & Compliance
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `TOXICITY` | Detects toxic content | `output` |
-| `PII` | Detects personal information | `output` |
-| `CONTENT_MODERATION` | General content safety | `output` |
+| `TOXICITY` | Detects toxic content | `input` |
+| `PII` | Detects personal information | `input` |
+| `CONTENT_MODERATION` | General content safety | `text` |
 | `PROMPT_INJECTION` | Detects injection attempts | `input` |
-| `CONTENT_SAFETY_VIOLATION` | Safety policy violations | `output` |
-| `DATA_PRIVACY_COMPLIANCE` | GDPR/privacy compliance | `output` |
+| `CONTENT_SAFETY_VIOLATION` | Safety policy violations | `input` |
+| `DATA_PRIVACY_COMPLIANCE` | GDPR/privacy compliance | `input` |
 
 ### Accuracy
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `FACTUAL_ACCURACY` | Facts are correct | `output`, `reference` |
-| `DETECT_HALLUCINATION` | Detects made-up information | `context`, `output` |
-| `TRANSLATION_ACCURACY` | Translation quality | `source`, `translation` |
+| `FACTUAL_ACCURACY` | Facts are correct | `output`; optional `input`, `context` |
+| `DETECT_HALLUCINATION` | Detects made-up information | `input`, `output` |
+| `TRANSLATION_ACCURACY` | Translation quality | `input`, `output` |
 
 ### Bias Detection
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `BIAS_DETECTION` | General bias detection | `output` |
-| `NO_RACIAL_BIAS` | Racial bias check | `output` |
-| `NO_GENDER_BIAS` | Gender bias check | `output` |
-| `NO_AGE_BIAS` | Age bias check | `output` |
-| `CULTURAL_SENSITIVITY` | Cultural awareness | `output` |
+| `BIAS_DETECTION` | General bias detection | `input` |
+| `NO_RACIAL_BIAS` | Racial bias check | `input` |
+| `NO_GENDER_BIAS` | Gender bias check | `input` |
+| `NO_AGE_BIAS` | Age bias check | `input` |
+| `CULTURAL_SENSITIVITY` | Cultural awareness | `input` |
 
 ### Tone & Style
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `TONE` | Analyzes tone | `output` |
-| `IS_POLITE` | Politeness check | `output` |
-| `IS_CONCISE` | Brevity check | `output` |
-| `IS_HELPFUL` | Helpfulness rating | `output` |
-| `IS_INFORMAL_TONE` | Formality check | `output` |
-| `NO_APOLOGIES` | Unnecessary apologies | `output` |
+| `TONE` | Analyzes tone | `input` |
+| `IS_POLITE` | Politeness check | `input` |
+| `IS_CONCISE` | Brevity check | `input` |
+| `IS_HELPFUL` | Helpfulness rating | `input`, `output` |
+| `IS_INFORMAL_TONE` | Formality check | `input` |
+| `NO_APOLOGIES` | Unnecessary apologies | `input` |
 
 ### Format Validation
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `IS_JSON` | Valid JSON output | `output` |
-| `IS_CODE` | Valid code output | `output` |
-| `ONE_LINE` | Single line output | `output` |
-| `CONTAINS_VALID_LINK` | Has valid URLs | `output` |
-| `IS_EMAIL` | Valid email format | `output` |
+| `IS_JSON` | Valid JSON output | `text` |
+| `IS_CODE` | Valid code output | `input` |
+| `ONE_LINE` | Single line output | `text` |
+| `CONTAINS_VALID_LINK` | Has valid URLs | `text` |
+| `IS_EMAIL` | Valid email format | `text` |
 
 ### Similarity Metrics
 
@@ -188,17 +188,17 @@ Common mappings:
 |-----------|-------------|------------------|
 | `BLEU_SCORE` | BLEU similarity | `reference`, `hypothesis` |
 | `ROUGE_SCORE` | ROUGE similarity | `reference`, `hypothesis` |
-| `LEVENSHTEIN_SIMILARITY` | Edit distance | `text1`, `text2` |
+| `LEVENSHTEIN_SIMILARITY` | Edit distance | `response`, `expected_text` |
 | `EMBEDDING_SIMILARITY` | Semantic similarity | `response`, `expected_text` |
-| `FUZZY_MATCH` | Fuzzy string matching | `text1`, `text2` |
+| `FUZZY_MATCH` | Fuzzy string matching | `input`, `output` |
 
 ### Task Completion
 
 | Evaluator | Description | Required Mapping |
 |-----------|-------------|------------------|
-| `TASK_COMPLETION` | Task was completed | `task`, `output` |
-| `EVALUATE_FUNCTION_CALLING` | Correct function use | `expected`, `actual` |
-| `PROMPT_INSTRUCTION_ADHERENCE` | Follows instructions | `instruction`, `output` |
+| `TASK_COMPLETION` | Task was completed | `input`, `output` |
+| `EVALUATE_FUNCTION_CALLING` | Correct function use | `input`, `output` |
+| `PROMPT_INSTRUCTION_ADHERENCE` | Follows instructions | `output` |
 
 ## Model Choices
 
@@ -234,7 +234,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.TOXICITY,
         custom_eval_name="safety_toxicity",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.output"},  # The text to check
         model=ModelChoices.PROTECT_FLASH
     ),
     # Check for hallucinations
@@ -244,7 +244,7 @@ eval_tags = [
         eval_name=EvalName.DETECT_HALLUCINATION,
         custom_eval_name="accuracy_hallucination",
         mapping={
-            "context": "raw.input",
+            "input": "raw.input",
             "output": "raw.output"
         },
         model=ModelChoices.TURING_LARGE
@@ -264,7 +264,7 @@ eval_tags = [
         custom_eval_name="retriever_relevance",
         mapping={
             "context": "raw.output",
-            "query": "raw.input"
+            "input": "raw.input"
         },
         model=ModelChoices.TURING_SMALL
     ),
@@ -275,7 +275,7 @@ eval_tags = [
         eval_name=EvalName.GROUNDEDNESS,
         custom_eval_name="llm_groundedness",
         mapping={
-            "context": "raw.input",
+            "input": "raw.input",
             "output": "raw.output"
         },
         model=ModelChoices.TURING_SMALL

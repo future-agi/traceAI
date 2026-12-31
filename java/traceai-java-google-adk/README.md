@@ -19,7 +19,7 @@ LlmAgent agent = LlmAgent.builder()
 
 ## Together with the javaagent
 
-The `traceai-javaagent` records ADK's own model and tool calls with no code. Used together, each call made through `TracedLlm` or `TracedTool` is recorded twice by default: the wrapper's span and the agent's span.
+The `traceai-javaagent` records ADK's own model and tool calls with no code. Used together, each call made through `TracedLlm` or `TracedTool` is recorded twice by default: the wrapper's span and the agent's span. Its tokens then count twice too. Use only one of the two, or this setting:
 
 Set `FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS=true` in the environment of the application (or `google_adk_skip_wrapped_calls = true` in `futureagi.toml`, or as an agent option) to have the agent record no span for a call made through the wrappers. Then the wrapper's span is the only span of the call, the agent's other spans keep their parents (spans started while a skipped tool runs, such as a sub-agent's or a lazily subscribed tool's HTTP call, are parented to the nearest span the agent records), and the agent and invocation spans keep their session, input and output.
 
