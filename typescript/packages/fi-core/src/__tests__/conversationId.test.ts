@@ -63,14 +63,16 @@ describe.each(starts)("%s", (_name, start) => {
     expect(span.attributes.label).toBe("plain");
   });
 
-  test("with PII redaction both keys keep the same correlation value", async () => {
-    // Both are correlation keys exempt from PII-only redaction (keyCarriesFreeText).
-    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: "person@example.com" }), { [CONVERSATION]: "person@example.com" }, { piiRedaction: true });
-    expect(span.attributes[SESSION]).toBe("person@example.com");
-    expect(span.attributes[CONVERSATION]).toBe("person@example.com");
+  test.each([
+    ["person@example.com", "<EMAIL_ADDRESS>"],
+    ["conversation-7f3a", "conversation-7f3a"],
+  ])("with PII redaction both keys carry the same redacted value: %s", async (id, expected) => {
+    const span = await record(start, setSession(ROOT_CONTEXT, { sessionId: id }), { [CONVERSATION]: id }, { piiRedaction: true });
+    expect(span.attributes[SESSION]).toBe(expected);
+    expect(span.attributes[CONVERSATION]).toBe(expected);
     const exported = privacyFilter({ piiRedaction: true }).span(span);
-    expect(exported.attributes[SESSION]).toBe("person@example.com");
-    expect(exported.attributes[CONVERSATION]).toBe(exported.attributes[SESSION]);
+    expect(exported.attributes[SESSION]).toBe(expected);
+    expect(exported.attributes[CONVERSATION]).toBe(expected);
   });
 
   test("a session set later on the span does not add a conversation id", async () => {
@@ -104,9 +106,9 @@ function cloned(native: ReadableSpan, attributes: Attributes): any {
 
 describe("a span not made by an FI tracer", () => {
   test.each([
-    ["plain", "conversation-plain-correlation", { piiRedaction: false }],
-    ["PII redaction", "person@example.com", { piiRedaction: true }],
-  ] as const)("exports an equal conversation id as its session.id (%s)", async (_label, id, options) => {
+    ["plain", "conversation-plain-correlation", "conversation-plain-correlation", { piiRedaction: false }],
+    ["PII redaction", "person@example.com", "<EMAIL_ADDRESS>", { piiRedaction: true }],
+  ] as const)("exports an equal conversation id as its session.id (%s)", async (_label, id, expected, options) => {
     const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: id }), { [CONVERSATION]: id }, options);
     const fi = privacyFilter(options).span(native);
     const other = cloned(native, { [SESSION]: id, [CONVERSATION]: id, "control.label": "public-control" });
@@ -119,7 +121,7 @@ describe("a span not made by an FI tracer", () => {
     }
     // The FI span itself keeps both keys as grouping keys.
     expect(fi.attributes[CONVERSATION]).toBe(fi.attributes[SESSION]);
-    expect(fi.attributes[SESSION]).toBe(id);
+    expect(fi.attributes[SESSION]).toBe(expected);
   });
 
   test("withheld content gives both keys the same marker", async () => {

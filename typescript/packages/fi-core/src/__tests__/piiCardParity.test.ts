@@ -22,14 +22,16 @@ it.each(cases)("the content scan alone gives the fixture output: $name", ({ key,
   expect(redactPiiInString(input)).toBe(expected);
 });
 
-// The correlation identifier keys are exempt from the PII scan of mask(), as in
-// Python; their values come back as they are.
+// Session, user and conversation identifiers are scanned like every other key.
+// Python leaves these keys out of the scan; its tests pin that.
 it.each([
-  ["session.id", "4111111111111111"],
-  ["user.id", "jane@example.com"],
-  ["gen_ai.conversation.id", "call 212-555-0199"],
-])("leaves correlation ID values out of the PII scan: %s", (key, value) => {
-  expect(mask({ config: generateTraceConfig({ piiRedaction: true }), key, value })).toBe(value);
+  ["session.id", "4111111111111111", "<CREDIT_CARD>"],
+  ["user.id", "jane@example.com", "<EMAIL_ADDRESS>"],
+  ["user.id.alias", "jane@example.com", "<EMAIL_ADDRESS>"],
+  ["conversation.id", "conversation-7f3a", "conversation-7f3a"],
+  ["gen_ai.conversation.id", "call 212-555-0199", "call <PHONE_NUMBER>"],
+])("scans identifier values for PII: %s", (key, value, expected) => {
+  expect(mask({ config: generateTraceConfig({ piiRedaction: true }), key, value })).toBe(expected);
 });
 
 // A metadata field named like an identifier is free-form metadata and is scanned.
