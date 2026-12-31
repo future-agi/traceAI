@@ -17,7 +17,6 @@ import {
 } from "../trace/trace-config/imageCap";
 import { mask } from "../trace/trace-config/maskingRules";
 import {
-  keyCarriesFreeText,
   redactPiiInString,
   redactSecretsInString,
   redactSecretsInValue,
@@ -136,7 +135,7 @@ describe("default-on secret redaction and oversized values", () => {
     }
   });
 
-  it("matches shared cross-SDK secret redaction vectors and key exemptions", () => {
+  it("matches shared cross-SDK secret redaction vectors and scans every key", () => {
     const fixture = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
       vectors: Array<{ name: string; parts: string[]; expected_redacted: string }>;
       exempt_correlation_keys: string[];
@@ -151,17 +150,11 @@ describe("default-on secret redaction and oversized values", () => {
 
     const cfgPii = generateTraceConfig({ piiRedaction: true, secretRedaction: true });
     const openrouter = fixture.vectors[0].parts.join("");
-    for (const key of fixture.exempt_correlation_keys) {
-      expect(keyCarriesFreeText(key)).toBe(false);
-      expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
-        "alice@example.com",
-      );
+    // The exemption list applies to Python only: here PII redaction reads identifiers too.
+    for (const key of [...fixture.exempt_correlation_keys, ...fixture.non_exempt_keys]) {
       expect(String(mask({ config: cfgPii, key, value: `sess-${openrouter}` }))).not.toContain(
         openrouter,
       );
-    }
-    for (const key of fixture.non_exempt_keys) {
-      expect(keyCarriesFreeText(key)).toBe(true);
       expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
         "<EMAIL_ADDRESS>",
       );
@@ -262,7 +255,6 @@ describe("TraceConfig backwards compatibility (optional secretRedaction)", () =>
     const out = redactValue(
       legacyConfig,
       "Bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
-      "custom.note",
     );
     expect(String(out)).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
   });

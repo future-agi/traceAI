@@ -2,7 +2,7 @@ import { Attributes, AttributeValue } from "@opentelemetry/api";
 import { REDACTED_VALUE } from "./constants";
 import { SemanticConventions, SemanticAttributePrefixes, RetrievalAttributePostfixes } from "@traceai/fi-semantic-conventions";
 import { MaskingRule, MaskingRuleArgs, TraceConfig } from "./types";
-import { keyCarriesFreeText, redactPiiInValue, redactSecretsInValue } from "./piiRedaction";
+import { redactPiiInValue, redactSecretsInValue } from "./piiRedaction";
 import { isErrorDetailAttribute } from "./errorDetails";
 import { redactMessages } from "./messageRedaction";
 import { capBase64Images } from "./imageCap";
@@ -274,25 +274,18 @@ export function mask({
     return value;
   }
   // Applied to retained text even when a content rule matched
-  return redactValue(config, value, key);
+  return redactValue(config, value);
 }
 
 /**
  * The value-level redaction every exported value gets, whatever its key: the base64 image cap
  * (`base64ImageMaxLength`, see {@link capBase64Images}), then PII redaction when `piiRedaction`
- * is on (exempting correlation identifier keys to match Python) or credential redaction when
- * `secretRedaction` is on (applies to all keys).
+ * is on or credential redaction when `secretRedaction` is on. PII redaction covers session, user
+ * and conversation identifiers too: an email address or phone number is often used as one.
  */
-export function redactValue(
-  config: TraceConfig,
-  value: AttributeValue,
-  attributeKey?: string,
-): AttributeValue {
+export function redactValue(config: TraceConfig, value: AttributeValue): AttributeValue {
   const capped = capBase64Images(value, config.base64ImageMaxLength);
-  if (
-    config.piiRedaction &&
-    (attributeKey === undefined || keyCarriesFreeText(attributeKey))
-  ) {
+  if (config.piiRedaction) {
     return redactPiiInValue(capped);
   }
   if (config.secretRedaction ?? true) {
