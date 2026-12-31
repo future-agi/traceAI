@@ -202,6 +202,7 @@ internal static partial class CredentialRule
         if(word==start||word>=end||!Blank(text[word]))
         {
             int stop=quoted?end:WordEnd(scan,text,start,end);
+            scan.Charge(32*Math.Max(0,stop-start));
             string bare=stop>start?text[start..stop]:"";
             if(bare.Length==0||Placeholder(bare,Plain)||Reference(bare,text,start,end,"authorization")||FilePlace(bare)) return [];
             bool hide=quoted&&!bare.Contains(' ')||tight||curl&&stop>=end||Token(bare)
@@ -209,22 +210,26 @@ internal static partial class CredentialRule
             return hide?[new(start,stop,Mark)]:[];
         }
         string scheme=Lower(text[start..word]);
-        int from=AllBlanks(text,word),to=WordEnd(scan,text,from,end); string value=to>from?text[from..to]:"";
+        int from=AllBlanks(text,word),to=WordEnd(scan,text,from,end); scan.Charge(32*Math.Max(0,to-start));
+        string value=to>from?text[from..to]:"";
         if(value.Length==0||value[0] is '<' or '[' or '{' or '('||value.StartsWith("${",StringComparison.Ordinal)||Placeholder(value,Plain)||Reference(value,text,from,Math.Max(from,end),"")) return [];
         bool alone=AllBlanks(text,to)>=end||to<text.Length&&text[to] is ',' or ';';
         List<SourceEdit> credential=[new(start,to,Mark)],whole=[new(start,end,Mark)];
         if(scheme is "bearer" or "basic") return alone||quoted||Mixed(value)?credential:[];
         bool known=Schemes.Contains(scheme);
-        if((known||header)&&ParameterStart.IsMatch(value)&&ParameterValue.Match(text,from,end-from).Success)
+        bool parameters=(known||header)&&ParameterStart.IsMatch(value);
+        if(parameters) scan.Charge(end-from);
+        if(parameters&&ParameterValue.Match(text,from,end-from).Success)
             return known&&scheme!="token"||!alone||Mixed(value[(value.IndexOf('=')+1)..].Trim('"','\''))?whole:[];
         if(known) return Mixed(value)&&!Standard.IsMatch(value)||header&&alone&&value.Length>2&&value.IndexOf(':',1,value.Length-2)>=0||(quoted||curl)&&alone&&value[^1] is not ('.' or '?')?credential:[];
         return header&&alone&&(value.Length>=8&&Mixed(value)&&!Standard.IsMatch(value)||Uuid.IsMatch(value))?whole:[];
     }
     private static bool CookieChar(char c)=>Alnum(c)||"!#$%&'*+.^_`|~-".Contains(c);
     /// <summary>A cookie header is hidden when one of its parts holds a credential; Path=/ and theme=dark hold none.</summary>
-    private static List<SourceEdit> Cookie(string text,int start,int end)
+    private static List<SourceEdit> Cookie(Scan scan,string text,int start,int end)
     {
-        if(end<=start) return [];
+        if(end<=start||scan.NoCookie(text,start,end)) return [];
+        scan.Charge(8*(end-start));
         string value=text[start..end],trimmed=TrimBlank(value);
         List<SourceEdit> whole=[new(start,end,Mark)];
         int name=0; while(name<trimmed.Length&&CookieChar(trimmed[name])) name++;
@@ -234,15 +239,17 @@ internal static partial class CredentialRule
         for(int equals=value.IndexOf('=');equals>=0;equals=floor<value.Length?value.IndexOf('=',floor):-1)
         {
             int first=equals; while(first>floor&&CookieChar(value[first-1])) first--;
-            int stop=equals+1; while(stop<value.Length&&value[stop]!=';'&&!Space(value[stop])) stop++;
             floor=equals+1;
-            if(first==equals||stop==equals+1) continue;
+            if(first==equals) continue;
+            int stop=equals+1; while(stop<value.Length&&value[stop]!=';'&&!Space(value[stop])) stop++;
+            if(stop==equals+1) continue;
             floor=stop;
             string part=value[first..equals],held=value[(equals+1)..stop].Trim('"','\'',','),low=Lower(part);
             if(low is "samesite" or "path" or "domain" or "max-age" or "expires" or "version"||held==Mark||Placeholder(held,Plain)) continue;
             if(Token(held)&&!DateLike(held)||Weak(held,true)||held.Length>3&&low is "sid" or "ssid" or "jsessionid" or "phpsessid" or "connect.sid") return whole;
             if(held.Length>3&&KindOf(part) is { Class: not NameClass.None } kind&&(kind.Last is "session" or "token" or "sid" or "auth"||Mixed(held))) return whole;
         }
+        scan.RememberNoCookie(text,start,end,start+value.AsSpan().TrimEnd(" \t").LastIndexOf(' '));
         return [];
     }
 
@@ -257,7 +264,7 @@ internal static partial class CredentialRule
         {
             var match=page.NextDefault(next,line);
             if(!match.Success) break;
-            page.Scan.Charge(match.Index-at);
+            page.Scan.Charge(match.Index-at+8*match.Length+128);
             for(;at<match.Index;at++) level+=text[at] is '(' or '[' or '{'?1:text[at] is ')' or ']' or '}'?-1:0;
             if(level==0||match.ValueSpan[0] is not (' ' or '?')) Add(match.Groups[2]);
             next=match.Index+match.Length;
@@ -277,6 +284,7 @@ internal static partial class CredentialRule
     {
         string text=page.Text; int end=MemberEnd(page.Scan,text,start);
         if(text[end-1] is not (')' or ']' or '}')) return [];
+        page.Scan.Charge(16*(end-start));
         string value=text[start..end];
         if(Schema.IsMatch(value)||value[0]=='('&&!StringGroup.IsMatch(value)) return [];                          // a JSON schema, an expression
         var strings=BracketString.Matches(value).Where(static m=>!m.Groups[3].Success).Select(static m=>m.Groups[2].Value).ToArray();
@@ -495,16 +503,17 @@ internal static partial class CredentialRule
                 int stop=WordEnd(scan,text,v,end);
                 if(url!=null&&v<end) { int cut=text.AsSpan(v,end-v).IndexOfAny('&','#',';'); if(cut>=0) stop=Math.Min(stop,v+cut); }
                 if(stop<=v) return null;
+                scan.Charge(8*(stop-v));
                 string held=text[v..stop];
-                return held.TrimEnd('=').Contains('=')||Weak(held,true)?Cookie(text,v,stop):null;
+                return held.TrimEnd('=').Contains('=')||Weak(held,true)?Cookie(scan,text,v,stop):null;
             }
             if(v<end)
             {
                 int close=outer=='\0'?-1:CloseOf(scan,text,outer.ToString(),v,end);
-                return Cookie(text,v,close>=0?close:end);
+                return Cookie(scan,text,v,close>=0?close:end);
             }
             int below=end; while(below<text.Length&&Space(text[below])) below++;
-            return below<text.Length?Cookie(text,below,page.LineEnd(below)):null;
+            return below<text.Length?Cookie(scan,text,below,page.LineEnd(below)):null;
         }
         var bare=Bare(page,start,nameEnd,kind,word,colon?':':equal?'=':arrow?'>':'\0',v,end,tight,url,outer,quote,dash,bracket);
         return bare.Count>0||url!=null||kind.Class!=NameClass.Clear?bare:Statement(page,v,page.LineEnd(v),kind);
@@ -516,11 +525,11 @@ internal static partial class CredentialRule
         if(end<0) end=WordEnd(scan,text,start,page.LineEnd(v));
         if(end<=start) return null;
         string value=text[start..end]; int after=end+quote.Length;
-        scan.Charge(value.Length);
+        scan.Charge(8*value.Length);
         if(value==Mark) { done=end; return null; }
         if(value.StartsWith(Mark,StringComparison.Ordinal)&&Alnum(value[Mark.Length])) return [new(start,end,Mark)];
         if(kind.Class==NameClass.Authorization) return Authorization(scan,text,start,end,true,false,true);
-        if(kind.Class==NameClass.Cookie) return Cookie(text,start,end);
+        if(kind.Class==NameClass.Cookie) return Cookie(scan,text,start,end);
         if(!InQuotes(value,kind)) return kind.Class is NameClass.Clear or NameClass.Pin?Statement(page,v,page.LineEnd(end),kind):null;
         List<SourceEdit> hit;
         if(kind.Class==NameClass.Clear&&page.Is(end,quote)&&(Alnum(page.At(after))||page.At(after) is '"' or '\'' or '\\'))
@@ -719,10 +728,11 @@ internal static partial class CredentialRule
         }
         else end=WordEnd(scan,text,start,line);
         if(end<=start||page.At(start) is '-' or '\\') return;
+        scan.Charge(8*(end-start));
         string value=text[start..end];
         if(value==Mark) return;
         bool hide;
-        if(kind.Class==NameClass.Cookie) { found.AddRange(Cookie(text,start,end)); return; }
+        if(kind.Class==NameClass.Cookie) { found.AddRange(Cookie(scan,text,start,end)); return; }
         if(kind.Class==NameClass.Pin) hide=PinValue(value,kind)||AmbiguousValue(value,kind);
         else if(kind.Class==NameClass.Ambiguous) hide=AmbiguousValue(value,kind);
         else if(quote.Length>0) hide=InQuotes(value,kind);
@@ -809,7 +819,7 @@ internal static partial class CredentialRule
             var kind=scan.KindOf(name); string value=text[start..end];
             if(kind.Class switch {
                 NameClass.Authorization=>Authorization(scan,value,0,value.Length,true,false,true).Count>0,
-                NameClass.Cookie=>Cookie(value,0,value.Length).Count>0,
+                NameClass.Cookie=>Cookie(scan,value,0,value.Length).Count>0,
                 NameClass.None or NameClass.Ambiguous=>false,
                 _=>value!=Mark&&InQuotes(value,kind) }) edits.Add(new(start,end,Mark));
         }
@@ -853,7 +863,6 @@ internal static partial class CredentialRule
     }
     private static readonly Regex
         YamlValue=Rx(@"\A(?:name|key):[ \t]*[""']?([A-Za-z_][A-Za-z0-9_.-]{1,127})[""']?[ \t]*\r?\n[ \t]*value:[ \t]*[""']?([^""'\r\n]+)"),
-        FormData=Rx(@"\Gname=""([^""\r\n]{2,128})""(?:;[^\r\n]*)?\r?\n(?:[A-Za-z-]+:[^\r\n]*\r?\n)*\r?\n([^\r\n]+)(?=\r?\n--)"),
         EntryName=Rx(@"\A<[A-Za-z][A-Za-z0-9_:-]*[ \t][^<>]*?(?:name|key)=([""'])([^""'<>\r\n]{2,128})\1"),
         UserTag=Rx(@"<(?:user|username|login)>[^<>]+</[a-z]+>[ \t\r\n]*$",true),
         Netrc=Rx(@"(?:^|\n)[ \t]*(?:machine[ \t]+[^ \t\r\n]+|default)[ \t\r\n]+login[ \t]+[^ \t\r\n]+[ \t\r\n]+(?:account[ \t]+[^ \t\r\n]+[ \t\r\n]+)?password[ \t]+([^ \t\r\n]+)"),
@@ -865,15 +874,40 @@ internal static partial class CredentialRule
     private static readonly string[] OtherLanguages=["passwort","kennwort","mot de passe","contrase\u00f1a","contrasena","senha","wachtwoord","has\u0142o","heslo","\u043f\u0430\u0440\u043e\u043b\u044c","\u5bc6\u7801","\u30d1\u30b9\u30ef\u30fc\u30c9"],
         SpokenNames=["password","passwd","passphrase","api key","access token","secret key"];
 
+    /// <summary>A field of a form body, its name at at: name="x"; more, header lines, an empty line, the value and a line that begins
+    /// with "--".</summary>
+    private static bool FormField(Page page,int at,out int nameEnd,out int start,out int end)
+    {
+        string text=page.Text; start=end=0;
+        nameEnd=at; while(nameEnd<text.Length&&nameEnd-at<=128&&text[nameEnd]!='"'&&!LineBreak(text[nameEnd])) nameEnd++;
+        if(nameEnd-at is < 2 or > 128||page.At(nameEnd)!='"') return false;
+        int Break(int k)=>page.At(k)=='\n'?1:page.Is(k,"\r\n")?2:0;
+        int line=nameEnd+1; if(page.At(line)==';') line=page.LineEnd(line);
+        while(Break(line) is var one&&one>0)
+        {
+            int next=line+one,colon=next;
+            if(Break(next) is var two&&two>0)
+            {
+                start=next+two; end=start; while(end<text.Length&&!LineBreak(text[end])) end++;
+                return end>start&&Break(end) is var last&&last>0&&page.Is(end+last,"--");
+            }
+            while(Letter(page.At(colon))||page.At(colon)=='-') colon++;
+            if(colon==next||page.At(colon)!=':') return false;
+            line=colon; while(line<text.Length&&!LineBreak(text[line])) line++;
+            page.Scan.Charge(2*(line-next));
+        }
+        return false;
+    }
     private static void OtherForms(Page page,List<SourceEdit> found)
     {
         string text=page.Text; var scan=page.Scan;
         void Pair(string name,int start,int end)
         {
             if(end<=start) return;
+            scan.Charge(8*(end-start));
             var kind=scan.KindOf(name);
             if(kind.Class==NameClass.Authorization) found.AddRange(Authorization(scan,text,start,end,true,false,true));
-            else if(kind.Class==NameClass.Cookie) found.AddRange(Cookie(text,start,end));
+            else if(kind.Class==NameClass.Cookie) found.AddRange(Cookie(scan,text,start,end));
             else if(kind.Class!=NameClass.None&&!(end-start==Mark.Length&&page.Is(start,Mark))&&InQuotes(text[start..end],kind)) found.Add(new(start,end,Mark));
         }
         void Value(Group group) { if(group.Success&&group.Value!=Mark&&InQuotes(group.Value,Password)) found.Add(new(group.Index,group.Index+group.Length,Mark)); }
@@ -910,7 +944,7 @@ internal static partial class CredentialRule
             foreach(var (name,start,end) in NamesAndValues(text)) Pair(name,start,end);
             foreach(var (name,start,end) in TwoItems(text)) if(scan.KindOf(name).Class!=NameClass.None&&text[start..end] is var item&&(item.Contains(' ')||Mixed(item))) Pair(name,start,end);
             for(int at=text.IndexOf("name=\"",StringComparison.Ordinal);at>=0;at=text.IndexOf("name=\"",at+1,StringComparison.Ordinal))
-                if(FormData.Match(text,at) is { Success: true } form) Pair(form.Groups[1].Value,form.Groups[2].Index,form.Groups[2].Index+form.Groups[2].Length);
+                if(FormField(page,at+6,out int nameEnd,out int start,out int end)) Pair(text[(at+6)..nameEnd],start,end);
         }
         if(text.Contains("value:",StringComparison.Ordinal))
             foreach(string word in NameOrKey)
@@ -934,6 +968,7 @@ internal static partial class CredentialRule
                 if(start<0||start>0&&WordChar(text[start-1])||string.Compare(text,start,word,0,word.Length,StringComparison.OrdinalIgnoreCase)!=0) continue;
                 int from=AllBlanks(text,at+1),to=from; while(to<text.Length&&text[to] is >= '!' and <= '~') to++;
                 if(to-from<6) break;
+                scan.Charge(8*(to-from));
                 string value=text[from..to];
                 if(Mixed(value)&&Closed(text,to)&&!Standard.IsMatch(value)&&!Reference(value)) found.Add(new(from,to,Mark));
                 break;
@@ -1000,6 +1035,7 @@ internal static partial class CredentialRule
                 while(page.At(start)==' ') start++;
                 if(page.At(start) is '"' or '\'' or '`') start++;
                 int end=start; while(end<text.Length&&text[end] is not (' ' or '\t' or '\r' or '\n' or '"' or '\'' or '`')) end++;
+                page.Scan.Charge(8*(end-start));
                 string value=text[start..end].TrimEnd(Punctuation); end=start+value.Length;
                 if(value.Length>0&&Mixed(value)&&Closed(text,end)&&!Placeholder(value,Plain)&&!Standard.IsMatch(value)&&!NumberWithUnit.IsMatch(value)) found.Add(new(start,end,Mark));
             }

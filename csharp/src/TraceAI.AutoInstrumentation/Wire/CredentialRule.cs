@@ -168,6 +168,10 @@ internal static partial class CredentialRule
         private string wordText=""; private int wordStart,wordEnd,wordLimit=-1;
         internal int KnownWordEnd(string text,int at,int limit)=>limit==wordLimit&&at>=wordStart&&at<=wordEnd&&ReferenceEquals(text,wordText)?wordEnd:-1;
         internal void RememberWord(string text,int start,int end,int limit) { wordText=text; wordStart=start; wordEnd=end; wordLimit=limit; }
+        // The last cookie header without a credential, and its last blank. One that starts after a blank inside it has the same parts.
+        private string cookieText=""; private int cookieStart,cookieEnd=-1,cookieBlank;
+        internal bool NoCookie(string text,int at,int end)=>end==cookieEnd&&at>cookieStart&&at<cookieBlank&&Blank(text[at-1])&&ReferenceEquals(text,cookieText);
+        internal void RememberNoCookie(string text,int start,int end,int blank) { cookieText=text; cookieStart=start; cookieEnd=end; cookieBlank=blank; }
         internal Kind KindOf(string name)
         {
             if(name.Length<2) return NoName;
@@ -320,11 +324,13 @@ internal static partial class CredentialRule
         for(int k=0;k<16;k++) if(at+k>=text.Length||!(Alnum(text[at+k])||text[at+k] is '+' or '/')) return false;
         return true;
     }
-    /// <summary>Key material follows the header line of a private key: 16 base64 characters, after any "Name: value" lines.</summary>
-    private static bool KeyBody(string text,int at)
+    /// <summary>Key material follows the header line of a private key: 16 base64 characters, after any "Name: value" lines. work is what
+    /// all headers of one text may read; when it is used up a header counts as a key.</summary>
+    private static bool KeyBody(string text,int at,ref long work)
     {
-        for(int lines=0;lines<64;lines++)
+        for(int lines=0,from=at;lines<64;lines++,work-=at-from,from=at)
         {
+            if(work<0) return true;
             int gap=at; while(gap<text.Length&&KeyGap(text[gap])) gap++;
             int start=gap; while(start>at&&text[start-1] is 'n' or 'r') start--;
             if(Base64Line(text,start)) return true;
@@ -345,10 +351,10 @@ internal static partial class CredentialRule
         return text.Length;
     }
     /// <summary>Every other private key, only when key material follows the header line: hidden to the next END line.</summary>
-    private static int OtherKeyAt(string text,int at)
+    private static int OtherKeyAt(string text,int at,ref long work)
     {
         int body=OtherHeader(text,at,"-----BEGIN ");
-        if(body<0||!KeyBody(text,body)) return -1;
+        if(body<0||!KeyBody(text,body,ref work)) return -1;
         int close=text.IndexOf("-----END ",body,StringComparison.Ordinal);
         if(close<0) return text.Length;
         return OtherHeader(text,close,"-----END ") is var stop&&stop>0?stop:close;
@@ -381,11 +387,11 @@ internal static partial class CredentialRule
             }
             while(i<text.Length&&WordChar(text[i])) i++;
         }
-        int published=0,other=0;
+        int published=0,other=0; long work=16L*text.Length+4_000_000;
         for(int at=text.IndexOf("-----BEGIN ",StringComparison.Ordinal);at>=0&&published<text.Length;at=text.IndexOf("-----BEGIN ",at+1,StringComparison.Ordinal))
         {
             if(at>=published&&PublishedKeyAt(text,at) is var end&&end>0) found.Add((at,published=end));
-            if(at>=other&&OtherKeyAt(text,at) is var stop&&stop>0) found.Add((at,other=stop));
+            if(at>=other&&OtherKeyAt(text,at,ref work) is var stop&&stop>0) found.Add((at,other=stop));
         }
         return found;
     }
@@ -401,7 +407,7 @@ internal static partial class CredentialRule
     private static bool WholeShape(string word)
     {
         if(word.Length<8) return false;
-        if(word.StartsWith("-----BEGIN ",StringComparison.Ordinal)) return PublishedKeyAt(word,0)==word.Length||OtherKeyAt(word,0)==word.Length;
+        if(word.StartsWith("-----BEGIN ",StringComparison.Ordinal)) { long work=word.Length; return PublishedKeyAt(word,0)==word.Length||OtherKeyAt(word,0,ref work)==word.Length; }
         if(word.StartsWith("eyJ",StringComparison.Ordinal)) return KeyRun(word,3) is var first&&first>=11&&JwtEnd(word,first)==word.Length;
         return WordChar(word[0])&&ShapeAt(word,0)==word.Length;
     }

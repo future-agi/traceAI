@@ -404,7 +404,8 @@ internal static partial class CredentialRule
     /// <summary>The user information of an address: scheme://user:password@. It runs to the last '@' before the path.</summary>
     private static void UserInformation(Page page,List<SourceEdit> found)
     {
-        string text=page.Text; int wordEnd=-1,wordAt=-1;
+        string text=page.Text; int wordEnd=-1,wordAt=-1,covered=0;
+        void Hide(int start,int end) { found.Add(new(start,end,Mark)); covered=end; }
         for(int slashes=text.IndexOf("://",StringComparison.Ordinal);slashes>=0;slashes=text.IndexOf("://",slashes+3,StringComparison.Ordinal))
         {
             int first=slashes; bool letter=false;
@@ -432,11 +433,13 @@ internal static partial class CredentialRule
                 if(wordAt<stop) continue;
                 at=wordAt;
             }
+            if(at<=covered) continue;                                                                          // inside the last one
+            page.Scan.Charge(8*(at-start));
             int colon=text.IndexOf(':',start,at-start); string info=text[start..at];
             if(info.Length==0||info==Mark||info.EndsWith(":"+Mark,StringComparison.Ordinal)) continue;
             if(colon<0)
             {
-                if(Token(info)||WholeUuid.IsMatch(info)) found.Add(new(start,at,Mark));
+                if(Token(info)||WholeUuid.IsMatch(info)) Hide(start,at);
                 continue;
             }
             if(Http(text,slashes+1)<0)
@@ -447,7 +450,7 @@ internal static partial class CredentialRule
                 string low=Lower(password);
                 if(password.Length>0&&(Placeholder(password,Fixed)||Placeholder(user,Nothing)&&Nouns.Contains(low)||NounOrPassword.Contains(low)&&NounOrUser.Contains(Lower(user)))) continue;
             }
-            found.Add(new(start,at,Mark));
+            Hide(start,at);
         }
     }
 

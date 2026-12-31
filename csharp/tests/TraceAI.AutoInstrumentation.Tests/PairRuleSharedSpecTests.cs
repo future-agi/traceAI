@@ -226,6 +226,44 @@ public class PairRuleSharedSpecTests : InitIsolation
         Assert.DoesNotContain("TAILV", actual[..^Math.Min(actual.Length, 8)], StringComparison.Ordinal);
     }
 
+    // Values that open again and again inside one long line: read, or withheld whole when the work is over its limit.
+    [Theory]
+    [InlineData("", "Cookie:http://")]
+    [InlineData("", "Cookie:value=")]
+    [InlineData("Cookie: a=b;pin", "}=")]
+    [InlineData("", "password=@==x://x://")]
+    [InlineData("", "Authorization:{")]
+    [InlineData("", " or \"password\": ")]
+    [InlineData("", "\"password\":{")]
+    [InlineData("", "key: A_PASSWORD=eyJabcdefgh.\"password\": or \"")]
+    [InlineData("", ";name=\"password\"")]
+    [InlineData("", "-----BEGIN PGP PRIVATE KEY BLOCK-----Authorization: Digest Cookie: a=b;{")]
+    public void ALongLineOfOpenValuesEndsInBoundedTime(string prefix, string unit)
+    {
+        string input = Repeat(prefix, unit, 640_000) + ")";
+        var watch = Stopwatch.StartNew();
+        Export(input);
+        watch.Stop();
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{unit} took {watch.Elapsed.TotalSeconds:F1}s");
+    }
+
+    // Many header blocks in one line, their line breaks escaped: every ordinary word stays, and a credential on the next line is hidden.
+    [Fact]
+    public void ManyCookieHeadersInOneLineStay()
+    {
+        string log = Repeat("log: ", "GET /a HTTP/1.1 \\n Cookie: theme=dark; lang=en \\n Host: x.example \\n ", 400_000) + ".";
+        Assert.Equal(log, Export(log));
+        Assert.Equal(log + "\napi_key=" + R, Export(log + "\napi_key=q7Xk2LmP9vRt4WzB8nYc"));
+    }
+
+    [Theory]
+    [InlineData("name=\"password\"\r\n\r\nhunter2\r\n--b", "name=\"password\"\r\n\r\n" + R + "\r\n--b")]
+    [InlineData("name=\"password\"; x=y\nContent-Type: text/plain\nA: b\n\nhunter2\n--b", "name=\"password\"; x=y\nContent-Type: text/plain\nA: b\n\n" + R + "\n--b")]
+    [InlineData("name=\"password\"\n\nhunter2\nmore", "name=\"password\"\n\nhunter2\nmore")]
+    [InlineData("name=\"password\"\nno header\n\nhunter2\n--b", "name=\"password\"\nno header\n\nhunter2\n--b")]
+    [InlineData("name=\"password\"\n\n\nhunter2\n--b", "name=\"password\"\n\n\nhunter2\n--b")]
+    public void AFieldOfAFormBodyIsRead(string text, string expected) => Assert.Equal(expected, Export("Content-Disposition: form-data; " + text)["Content-Disposition: form-data; ".Length..]);
+
     // User information, value shapes and magic bytes read as the reference reads them: whitespace includes U+001C-U+001F, the i
     // flag folds dotless i and long s, and padding already in a base64 prefix is accepted.
     [Theory]
