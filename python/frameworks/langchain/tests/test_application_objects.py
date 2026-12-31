@@ -19,7 +19,7 @@ from langchain_core.tools import BaseTool, tool
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, HttpUrl, SecretStr
+from pydantic import BaseModel, Field, HttpUrl, SecretStr
 
 from traceai_langchain import LangChainInstrumentor
 
@@ -401,6 +401,57 @@ def test_a_text_or_number_class_that_shows_its_value_stays_a_value(exported):
     step().invoke({"document": Document(page_content="text", metadata=values), "holder": Holder(item=values)})
     recorded = json.loads(exported("step")["input.value"])
     assert recorded["document"]["metadata"] == recorded["holder"]["item"] == {"score": 0.87, "text": str(text), "empty": ""}
+
+
+@dataclasses.dataclass(frozen=True)
+class Pair:
+    code: str = "synthetic-value"
+
+
+KEYS = [
+    ((None, ("api_key", "synthetic-value")), "<tuple>"), (frozenset({"synthetic-value"}), "<frozenset>"), (Pair(), "<Pair>"),
+    (datetime(2026, 1, 2, 3), "2026-01-02 03:00:00"), (Color.RED, "Color.RED"), (b"ab", "b'ab'"),
+]
+
+
+@pytest.mark.parametrize("key,name", KEYS)
+def test_a_key_that_is_not_text(exported, key, name):
+    value = {"store": {key: {"n": 1}, "last": 2}}
+    step(lambda value: value).invoke({**value, "document": Document(page_content="text", metadata=value), "model": Holder(item=value)})
+    recorded = {"store": {name: {"n": 1}, "last": 2}}
+    attributes = exported("step")
+    for attribute in ("input.value", "output.value"):
+        found = json.loads(attributes[attribute])
+        assert found["store"] == recorded["store"]
+        assert found["document"]["metadata"] == found["model"]["item"] == recorded
+    assert "synthetic-value" not in str(dict(attributes))
+
+
+def test_keys_with_the_same_name_keep_their_entries(exported):
+    step().invoke({"store": {("a", 1): 1, ("b",): 2, "b": 3}})
+    assert json.loads(exported("step")["input.value"]) == {"store": {"<tuple>": 1, "<tuple> 2": 2, "b": 3}}
+
+
+class LibraryModel(BaseModel):
+    """As the base class of SQLModel, which has its own ``__repr_args__``. The application wrote no text."""
+
+    def __repr_args__(self):
+        return [(name, value) for name, value in self.__dict__.items() if not name.startswith("_sa_")]
+
+
+LibraryModel.__module__ = "sqlmodel.main"
+
+
+@pytest.mark.parametrize("base", ["library-model", "sqlmodel"])
+def test_a_sqlmodel_object_is_json(exported, base):
+    base = LibraryModel if base == "library-model" else pytest.importorskip("sqlmodel").SQLModel
+
+    class Hero(base):
+        name: str = "Ann"
+        code: str = Field(default="synthetic-value", exclude=True)
+
+    step().invoke({"hero": Hero(), "holder": Holder(item=[Hero()])})
+    assert json.loads(exported("step")["input.value"]) == {"hero": {"name": "Ann"}, "holder": {"item": [{"name": "Ann"}]}}
 
 
 def test_the_types_of_pydantic_fields_in_a_model(exported):
