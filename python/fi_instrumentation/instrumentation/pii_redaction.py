@@ -622,7 +622,10 @@ def check_texts_with_keys_first(check: Callable[[str], str]) -> None:
 
 def _checked(text: str) -> str:
     check = _check_first
-    return text if check is None or not _SECRET_QUICK_CHECK.search(text) else check(text)
+    # A configured provider key can have no known shape: then only its value tells that the text holds a key.
+    if check is None or not (_SECRET_QUICK_CHECK.search(text) or replace_configured_keys(text) != text):
+        return text
+    return check(text)
 
 
 def redact_secrets_in_string(text: str) -> str:

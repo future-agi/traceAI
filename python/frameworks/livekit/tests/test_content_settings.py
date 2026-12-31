@@ -221,6 +221,36 @@ def test_automatic_instrumentation_keeps_text_and_measurements(monkeypatch):
     assert attributes["input.value"] != "__REDACTED__"
 
 
+def test_automatic_instrumentation_hides_a_known_secret_with_a_provider_key_in_it(monkeypatch):
+    manager = pytest.importorskip("fi_instrumentation.auto._manager")
+    _registry = pytest.importorskip("fi_instrumentation.auto._registry")
+    keys = pytest.importorskip("fi_instrumentation.instrumentation._configured_keys")
+    import traceai_livekit
+    from fi_instrumentation.instrumentation import pii_redaction
+
+    key = "q7Wx9" + "Lm2Vb4Nc6Rt8Yz1"
+    monkeypatch.setattr(keys, "_keys", ())
+    monkeypatch.setattr(keys, "_pattern", None)
+    monkeypatch.setenv("MISTRAL_API_KEY", key)
+    monkeypatch.setenv("SHOP_SECRET", f"{key}:wJalrXUtnFEMI")
+    keys.remember_configured_keys()
+    # What init() does.
+    monkeypatch.setattr(pii_redaction, "_check_first", manager._check_text)
+    manager._privacy.seed_known_secrets(None, None)
+    config, exporter = TraceConfig(), InMemorySpanExporter()
+    route = manager._ResourceOverlayProcessor(SimpleSpanProcessor(exporter), config=config)
+    route.scopes += ("livekit-agents",)
+    provider = TracerProvider()
+    provider.add_span_processor(route)
+    monkeypatch.setitem(manager._state.overlays, provider, route)
+    monkeypatch.setattr(traceai_livekit, "flush_on_job_shutdown", lambda provider: None)
+    _registry._exporter_mapping(traceai_livekit, provider, config)
+    provider.get_tracer("livekit-agents").start_span(
+        "llm_request", attributes={"gen_ai.request.model": "m", "input.value": f"my login is {key}:wJalrXUtnFEMI"}).end()
+    (span,) = exporter.get_finished_spans()
+    assert "wJalrXUtnFEMI" not in str(dict(span.attributes))
+
+
 def test_a_measurement_that_is_not_json_is_redacted_as_text():
     settings = _Exporter(config=TraceConfig(pii_redaction=True))._content_policy
     cut = '{"label": "' + PHONE

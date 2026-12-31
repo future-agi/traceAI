@@ -433,6 +433,29 @@ def test_a_configured_provider_key_keeps_the_marker_of_zero_code_start(fresh_sta
     assert span.attributes["input.value"] == "is <redacted> my key?"
 
 
+@pytest.mark.parametrize("by", ["FITracer", "library"])
+def test_a_known_secret_with_a_configured_key_in_it_goes_as_a_whole(fresh_state, monkeypatch, by):
+    """register() remembers the provider keys, and then the agent starts."""
+    from fi_instrumentation import FITracer, TraceConfig
+    from fi_instrumentation.instrumentation import _configured_keys
+
+    monkeypatch.setattr(_configured_keys, "_keys", ())
+    monkeypatch.setattr(_configured_keys, "_pattern", None)
+    key = "q7Wx9" + "Lm2Vb4Nc6Rt8Yz1"
+    monkeypatch.setenv("MISTRAL_API_KEY", key)
+    monkeypatch.setenv("SHOP_SECRET", f"{key}:wJalrXUtnFEMI")
+    monkeypatch.setenv("FI_PII_REDACTION", "true")
+    _configured_keys.remember_configured_keys()
+    exporter = InMemorySpanExporter()
+    tracer = _manager.init(span_exporter=exporter, batch=False).get_tracer(AI_SCOPE)
+    if by == "FITracer":
+        tracer = FITracer(tracer, config=TraceConfig())
+    text = f"my login is {key}:wJalrXUtnFEMI"
+    tracer.start_span("call", attributes={"gen_ai.span.kind": "LLM", "input.value": text}).end()
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["input.value"] == "my login is <redacted>"
+
+
 def test_no_wire_layer_is_loaded(fresh_state):
     _manager.init(span_exporter=InMemorySpanExporter(), batch=False)
     import fakeailib
