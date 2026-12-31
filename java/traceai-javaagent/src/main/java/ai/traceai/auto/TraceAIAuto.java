@@ -61,23 +61,32 @@ public final class TraceAIAuto {
         private final java.lang.ref.ReferenceQueue<Object> dropped = new java.lang.ref.ReferenceQueue<>();
         /** How long a close waits for the callbacks of futures that are complete; the application's own callbacks may run before the agent's. */
         private static final long SETTLE_MILLIS = 500;
+        /** How long no span of a future may end before a close goes on while futures are open: a shutdown hook of the application may complete them one by one. */
+        private static final long QUIET_MILLIS = 10;
+        private int settledSpans;
         synchronized Object awaitSettled(java.util.concurrent.CompletableFuture<?> future) {
             for (Object gone; (gone = dropped.poll()) != null; ) unsettled.remove(gone);
             var waiting = new java.lang.ref.WeakReference<Object>(future, dropped);
             unsettled.add(waiting);
             return waiting;
         }
-        synchronized void settled(Object waiting) { unsettled.remove(waiting); notifyAll(); }
+        synchronized void settled(Object waiting) { if (unsettled.remove(waiting)) settledSpans++; notifyAll(); }
         /** A future wakes the thread that waits for it before it runs its callbacks, so a program can end between the two.
          *  isDone may be the application's code: it runs outside the monitor, and nothing it throws stops the close. */
         private void settle() {
-            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SETTLE_MILLIS);
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SETTLE_MILLIS), quietAt = 0;
+            int seen = -1;
             try {
                 while (System.nanoTime() < end) {
                     List<java.lang.ref.Reference<?>> waiting;
                     synchronized (this) { waiting = List.copyOf(unsettled); }
-                    if (waiting.stream().noneMatch(RuntimeState::done)) return;
-                    synchronized (this) { this.wait(10); }
+                    if (waiting.isEmpty()) return;
+                    boolean open = waiting.stream().noneMatch(RuntimeState::done);
+                    synchronized (this) {
+                        if (settledSpans != seen) { seen = settledSpans; quietAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(QUIET_MILLIS); }
+                        else if (open && System.nanoTime() >= quietAt) return;
+                        this.wait(QUIET_MILLIS);
+                    }
                 }
             } catch (Throwable ignored) { }
         }
