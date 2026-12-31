@@ -623,15 +623,23 @@ def bind_settings(resource: Any, config: TraceConfig, given: bool) -> None:
         setattr(resource, _SETTINGS, _Bound(ContentSettings(config), given))
 
 
+def _carry(name: str, source: Any, target: Any) -> None:
+    value = getattr(source, name, None)
+    # The SDK has one empty resource for everybody.
+    shared = target is None or target is Resource.get_empty()
+    if value is not None and not shared and getattr(target, name, None) is not value:
+        object.__setattr__(target, name, value)
+
+
 def carry_settings(source: ReadableSpan, copied: ReadableSpan) -> None:
     """Keep what this module notes on a span for a copy with another resource or context."""
-    for name, original, target in ((_SETTINGS, source.resource, copied.resource),
-                                   (_WRITTEN_WITH_SETTINGS, source.context, copied.context)):
-        value = getattr(original, name, None)
-        # The SDK has one empty resource for everybody.
-        shared = target is None or target is Resource.get_empty()
-        if value is not None and not shared and getattr(target, name, None) is not value:
-            object.__setattr__(target, name, value)
+    _carry(_SETTINGS, source.resource, copied.resource)
+    _carry(_WRITTEN_WITH_SETTINGS, source.context, copied.context)
+
+
+def carry_bound_settings(source: Any, target: Any) -> None:
+    """Keep the settings of a provider when another resource takes the place of its own."""
+    _carry(_SETTINGS, source, target)
 
 
 def written_with_settings(span: Span, config: TraceConfig) -> None:

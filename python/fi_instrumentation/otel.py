@@ -106,13 +106,20 @@ except ImportError:
     _GRPC_INSTALLED = False
 
 try:
-    from fi_instrumentation.instrumentation._export_settings import apply_settings, bind_settings
+    from fi_instrumentation.instrumentation._export_settings import (
+        apply_settings,
+        bind_settings,
+        carry_bound_settings,
+    )
 except ImportError:
     # An older fi_instrumentation.instrumentation beside this module, as above.
     def apply_settings(spans: Any) -> Any:
         return spans
 
     def bind_settings(resource: Any, config: Any, given: bool) -> None:
+        return None
+
+    def carry_bound_settings(source: Any, target: Any) -> None:
         return None
 
 logger = logging.getLogger(__name__)
@@ -533,6 +540,34 @@ class TracerProvider(_TracerProvider):
             self._active_span_processor._span_processors = tuple()
             self._default_processor = False
         return super().add_span_processor(*args, **kwargs)
+
+    def _handle_fork(self) -> None:
+        """Read what belongs to the process again, in the child of a fork. OpenTelemetry 1.44 and newer call this.
+
+        They read it in a thread pool. The lock of all thread pools can still be taken at this moment, and the child
+        would wait for ever. So the detectors run here, one after the other. Nothing may load the thread pools for
+        this earlier either: gevent and eventlet have to patch the program first.
+        """
+        from opentelemetry.sdk.resources import _build_resource_detectors
+
+        self._tracers_lock = threading.Lock()
+        resource = Resource.get_empty()
+        for detector in _build_resource_detectors():
+            if not detector.is_process_dependent():
+                continue
+            try:
+                resource = resource.merge(detector.detect())
+            except Exception:
+                logger.warning("Resource detector %s failed after a fork", type(detector).__name__, exc_info=True)
+        self._update_resource(resource)
+
+    def _update_resource(self, resource: Resource) -> None:
+        """OpenTelemetry puts a new resource in the place of the old one. The settings of register() are kept on it."""
+        before = self._resource
+        try:
+            super()._update_resource(resource)
+        finally:
+            carry_bound_settings(before, self._resource)
 
     def _tracing_details(self) -> str:
         project = self.resource.attributes.get(PROJECT_NAME)
