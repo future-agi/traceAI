@@ -5,24 +5,38 @@ very long integer. The copy keeps everything else as it is. It is made without r
 """
 
 import math
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from pathlib import PurePath
 from typing import Any, Callable, Dict, List
+from uuid import UUID
 
 _CIRCULAR = "<circular>"
 _CUT = "..."
 # Containers that are in the value several times are written each time, up to this many entries. Objects that all refer
 # to each other have more ways through them than can be written.
-_MAX_REPEATED_ENTRIES = 500_000
+_MAX_REPEATED_ENTRIES = 50_000
 # json.dumps() writes a key of these types itself.
 _KEY_TYPES = (str, int, float)
+# Keys that are one plain value. Their text is the value.
+_PLAIN_TYPES = (bytes, date, time, timedelta, Decimal, PurePath, UUID)
 _LEAVE = object()
 
 
 def writable(value: Any, text: Callable[[Any], str], max_depth: int, *, sort_keys: bool = False, allow_nan: bool = True) -> Any:
-    """The copy. ``text`` writes an object, also one that is a key. Deeper than ``max_depth`` it says ``...``."""
+    """The copy. ``text`` writes a plain value that is a key. Deeper than ``max_depth`` it says ``...``.
+
+    Of any other key, such as a tuple or an object, only the type is written: the values in it have no names, so the
+    rules for credentials cannot see what they are.
+    """
 
     def name_of(key: Any) -> Any:
-        if key is not None and not issubclass(type(key), _KEY_TYPES):
-            return text(key)
+        kind = type(key)
+        if key is not None and not issubclass(kind, _KEY_TYPES):
+            if issubclass(kind, Enum) and type(key._name_) is str:
+                return f"{kind.__name__}.{key._name_}"
+            return text(key) if issubclass(kind, _PLAIN_TYPES) else f"<{kind.__name__}>"
         is_infinite = issubclass(type(key), float) and not allow_nan and not math.isfinite(key)
         if type(key) is str or not (sort_keys or is_infinite or _is_long(key)):
             return key
@@ -75,9 +89,9 @@ def writable(value: Any, text: Callable[[Any], str], max_depth: int, *, sort_key
             if is_dict:
                 index, part = name_of(part[0]), part[1]
                 name = index
-                while index in copy:  # two objects can have the same text, and both entries stay
+                while index in copy:  # two keys can have the same name, and both entries stay
                     numbers[name] = numbers.get(name, 1) + 1
-                    index = f"{name} ({numbers[name]})"
+                    index = f"{name} {numbers[name]}"
             if issubclass(type(part), (dict, list, tuple)):
                 copy[index] = None  # keeps the order
                 pending.append((part, copy, index, depth + 1))

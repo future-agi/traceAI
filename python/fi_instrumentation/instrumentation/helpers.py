@@ -21,6 +21,7 @@ def safe_json_dumps(obj: Any, **kwargs: Any) -> str:
     be safely encoded without a `TypeError` and that non-ASCII Unicode
     characters are not escaped. An object that JSON cannot hold is written as text,
     an SDK's model with ``<redacted>`` for the fields that can hold a credential.
-    A key that is not text is written as text too, a value inside itself as ``<circular>``.
+    A key that is a tuple or an object is written as its type, such as ``<tuple>``, a value inside itself as
+    ``<circular>``.
     """
     return as_json(obj, **kwargs)

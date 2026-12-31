@@ -5,13 +5,17 @@ import random
 import sys
 import time
 from collections import OrderedDict, namedtuple
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from datetime import time as time_of_day
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, Flag
+from pathlib import PurePosixPath
+from uuid import UUID
 
 import pytest
 from fi_instrumentation import safe_json_dumps
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class Color(Enum):
@@ -29,9 +33,18 @@ class Key:
         return self.text
 
 
-class CardNumber(str):
-    def __repr__(self):
-        return "CardNumber('***')"
+class Access(Flag):
+    READ = 1
+
+
+class Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    api_key: str = "synthetic-value"
+
+
+@dataclass(frozen=True)
+class FrozenPair:
+    api_key: str = "synthetic-value"
 
 
 class Unreadable(dict):
@@ -57,8 +70,11 @@ def read(value, **options):
 
 
 @pytest.mark.parametrize("key,name", [
-    (("a", 1), "('a', 1)"), (b"ab", "b'ab'"), (date(2026, 1, 2), "2026-01-02"), (Color.RED, "Color.RED"), (Decimal("1.5"), "1.5"),
-    (frozenset({1}), "frozenset({1})"), (Key(), "a key"), (Key(None), "<Key>"), ((CardNumber("4242"), 1), "(CardNumber('***'), 1)"),
+    (b"ab", "b'ab'"), (date(2026, 1, 2), "2026-01-02"), (time_of_day(8, 30), "08:30:00"), (timedelta(hours=1), "1:00:00"),
+    (datetime(2026, 1, 2, 3), "2026-01-02 03:00:00"), (Decimal("1.5"), "1.5"), (PurePosixPath("a/b"), "a/b"),
+    (UUID(int=1), "00000000-0000-0000-0000-000000000001"), (Color.RED, "Color.RED"), (("a", 1), "<tuple>"), (Point(1, 2), "<Point>"),
+    (frozenset({1}), "<frozenset>"), (Key(), "<Key>"), (Key(None), "<Key>"), (Frozen(), "<Frozen>"), (FrozenPair(), "<FrozenPair>"),
+    (Access.READ, "Access.READ"), (Color, "<EnumType>" if sys.version_info >= (3, 11) else "<EnumMeta>"),
 ])
 def test_a_key_that_is_not_text(key, name):
     assert read({key: 1, "b": [2]}) == {name: 1, "b": [2]}
@@ -67,15 +83,40 @@ def test_a_key_that_is_not_text(key, name):
     assert list(read(nested)) == ["first", "list", "3", "null", "last"]
 
 
-def test_keys_with_the_same_text_keep_their_entries():
-    assert read({Key("k"): 1, "k": 2, Key("k"): 3}) == {"k": 1, "k (2)": 2, "k (3)": 3}
+@pytest.mark.parametrize("key", [
+    (None, "openai/gpt-4", (("api_base", "http://localhost"), ("api_key", "synthetic-value"))),
+    (("options", frozenset({("token", "synthetic-value")})),), ("synthetic-value",), frozenset({"synthetic-value"}),
+    Frozen(api_key="synthetic-value"), FrozenPair("synthetic-value"), Point("api_key", "synthetic-value"), Key("synthetic-value"),
+])
+def test_what_is_in_a_key_is_not_written(key):
+    written = safe_json_dumps({"lm": {"model": "m", "store": {key: {"n": 1}, ("a", 1): "client"}}})
+    assert "synthetic-value" not in written
+    store = json.loads(written)["lm"]["store"]
+    assert list(store.values()) == [{"n": 1}, "client"] and all(name.startswith("<") for name in store)
+
+
+def test_keys_with_the_same_name_keep_their_entries():
+    assert read({("a", 1): 1, ("b",): 2, Key("k"): 3, (): 4}) == {"<tuple>": 1, "<tuple> 2": 2, "<Key>": 3, "<tuple> 3": 4}
+    assert read({Decimal("1.5"): 1, "1.5": 2, "1.5 2": 3}) == {"1.5": 1, "1.5 2": 2, "1.5 2 2": 3}
     assert len(read({Key(None): number for number in range(5_000)})) == 5_000
 
 
 def test_an_object_is_asked_for_its_text_once():
     key, item = Key(), Key("an item")
-    assert read({"item": item, key: 1}) == {"item": "an item", "a key": 1}
-    assert (key.asked, item.asked) == (1, 1)
+    assert read({"item": item, key: 1}) == {"item": "an item", "<Key>": 1}
+    assert (key.asked, item.asked) == (0, 1)
+
+
+def test_an_object_whose_class_raises():
+    class Meta(type):
+        def __getattr__(cls, name):
+            raise RuntimeError("synthetic")
+
+    class Closed(metaclass=Meta):
+        def __str__(self):
+            return "closed"
+
+    assert read({"a": 1, "item": Closed()}) == {"a": 1, "item": "closed"}
 
 
 def test_an_object_that_has_no_text():
@@ -111,7 +152,7 @@ def test_a_value_that_is_nested_deeply(kind):
     for _ in range(300):
         value = {("a", 1): value}
     for _ in range(300):
-        value = json.loads(safe_json_dumps(value))["('a', 1)"]
+        value = json.loads(safe_json_dumps(value))["<tuple>"]
     assert value == 7
 
 
@@ -129,21 +170,21 @@ def test_with_little_room_on_the_stack():
 def test_numbers():
     long = 10 ** 5_000
     recorded = read({"long": long, long: 1, "short": 10 ** 30, ("a", 1): 2})
-    assert (recorded["short"], recorded["('a', 1)"]) == (10 ** 30, 2) and int(recorded["long"], 0) == long
+    assert (recorded["short"], recorded["<tuple>"]) == (10 ** 30, 2) and int(recorded["long"], 0) == long
     assert safe_json_dumps([float("nan"), float("inf")]) == "[NaN, Infinity]"
     assert read([float("nan"), 1.5], allow_nan=False) == [None, 1.5]
 
 
 def test_options_of_the_caller():
     value = {("b", 1): 1, "a": 2, None: 3, 4: 5, True: 6}
-    assert list(read(value, sort_keys=True)) == ["('b', 1)", "4", "a", "null", "true"]
+    assert list(read(value, sort_keys=True)) == ["4", "<tuple>", "a", "null", "true"]
     assert "\n" in safe_json_dumps(value, indent=2)
     assert read({"a": 1}, cls=Encoder) == {"a": 1}
 
 
 def test_a_model_next_to_such_a_key():
     recorded = read({"lm": {("a", 1): 1, "options": Settings()}, "city": Settings()})
-    assert recorded["lm"].pop("('a', 1)") == 1
+    assert recorded["lm"].pop("<tuple>") == 1
     assert recorded == read({"lm": {"options": Settings()}, "city": Settings()})
     assert "<redacted>" in recorded["lm"]["options"] and "synthetic-value" not in recorded["lm"]["options"]
 

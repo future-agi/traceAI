@@ -189,7 +189,10 @@ def _as_text(value: Any, names: int, connection: int) -> str:
 
 
 def _is_model(value: Any) -> bool:
-    return hasattr(type(value), "model_fields") and hasattr(type(value), "model_copy")
+    try:
+        return hasattr(type(value), "model_fields") and hasattr(type(value), "model_copy")
+    except Exception:  # noqa: BLE001 - a class can raise when it is asked for an attribute
+        return False
 
 
 def _spelled(name: Any) -> str:
