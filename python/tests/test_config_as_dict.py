@@ -91,3 +91,15 @@ def test_the_error_setting_has_its_public_name():
     assert as_trace_config({"hide_error_details": True}) == TraceConfig(hide_error_details=True)
     config = TraceConfig()
     assert as_trace_config(config) is config
+
+
+def test_settings_of_an_own_class_need_a_mask_and_have_to_be_an_object():
+    class Settings:
+        def mask(self, key, value):
+            return value
+
+    own = Settings()
+    assert as_trace_config(own) is own
+    for wrong in (Settings, TraceConfig, object()):
+        with pytest.raises(ValueError, match="config must be a TraceConfig or a dict of its settings"):
+            as_trace_config(wrong)

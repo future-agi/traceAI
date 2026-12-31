@@ -424,6 +424,29 @@ def test_a_whole_message_list_of_traceai_goes_when_its_text_is_not_hidden_yet(co
     assert INPUT not in str(arrived(collector.bodies))
 
 
+@pytest.mark.parametrize("kind", ["own", "wrapper"])
+def test_settings_of_an_own_class_given_to_register_hide_content(collector, kind):
+    settings = TraceConfig(hide_inputs=True)
+
+    class Own:
+        hide_inputs = True
+        hide_error_details = False
+
+        def mask(self, key, value):
+            return settings.mask(key, value)
+
+    class Wrapper:
+        def __getattr__(self, name):
+            return getattr(settings, name)
+
+    provider = started(Own() if kind == "own" else Wrapper())
+    provider.get_tracer("haystack").start_span("run", attributes={
+        "haystack.component.input": "umbrella", "input.value": "umbrella", "haystack.component.output": "coat"}).end()
+    provider.shutdown()
+    (sent,) = arrived(collector.bodies)
+    assert "umbrella" not in str(sent) and "coat" in str(sent)
+
+
 def test_a_whole_embedding_answer_goes_with_the_vectors(collector):
     provider = started(TraceConfig(hide_embedding_vectors=True))
     for tracer in (FITracer(provider.get_tracer("traceai_openai"), TraceConfig()), provider.get_tracer("other")):

@@ -619,7 +619,7 @@ def bind_settings(resource: Any, config: TraceConfig, given: bool) -> None:
     Integrations exchange or wrap the provider's exporter, but every span of the provider keeps
     this resource, so any Future AGI exporter finds the settings from the span.
     """
-    if isinstance(config, TraceConfig):
+    if isinstance(config, TraceConfig) or callable(getattr(config, "mask", None)):
         setattr(resource, _SETTINGS, _Bound(ContentSettings(config), given))
 
 
