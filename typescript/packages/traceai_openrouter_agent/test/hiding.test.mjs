@@ -94,6 +94,8 @@ const SENTENCE = 'The museum opens at nine and the guide waits at the door. ';
 const CHINESE = '博物馆上午九点开门，下午五点关门。';
 const PROSE =`Start of the text. ${SENTENCE.repeat(600)}`;
 const ROWS = JSON.stringify({ title: 'Items', password: 'DicPw3H8j2k', rows: Array.from({ length: 900 }, (_, id) => ({ id, name: `Item ${id}`, city: 'Paris' })) });
+/** Short values without white space. The length of the first one moves the place of the cut. */
+const addresses = (scheme, first) => ['x'.repeat(first), ...Array.from({ length: 700 }, (_, id) => `${scheme}://app:MadeUp${1000 + id}Zk7Lm9Qr5t@db${id}.example.com/x`)];
 
 for (const [name, text, check] of [
   ['a text', PROSE, value => { assert.ok(value.startsWith('Start of the text. The museum')); assert.ok(value.endsWith(' (cut: too long)')); }],
@@ -107,7 +109,18 @@ for (const [name, text, check] of [
   // The credential begins before the limit and ends after it.
   ['a text with a credential on the limit', `${SENTENCE.repeat(700).slice(0, 31_985)} EnvPayQ7w3e9r5t1y ${PROSE}`, value => { assert.ok(value.startsWith(SENTENCE)); assert.ok(!value.includes('EnvPay')); }],
   ['a text without spaces and with a credential on the limit', `${CHINESE.repeat(2_000).slice(0, 31_985)}，EnvPayQ7w3e9r5t1y，${CHINESE.repeat(700)}`, value => { assert.ok(value.startsWith(CHINESE)); assert.ok(value.length > 31_000); assert.ok(!value.includes('EnvPay')); }],
-  // The cut never goes through an emoji.
+  // The rules make this text shorter, so its end is not the place of the last cut.
+  ['a text without spaces and with an address at the end of what is read', `${`api_key=${'Zq7Lm9Kd'.repeat(75)}\n`.repeat(9)}Notes: ${CHINESE.repeat(3_000).slice(0, 30_497)}redis://:RedPw7,xKd9;wBn2@cache:6379/0，${CHINESE.repeat(700)}`, value => {
+    assert.ok(value.startsWith('api_key=<redacted>'));
+    assert.ok(value.length > 30_000);
+    assert.ok(!value.includes('RedPw'));
+  }],
+  ['a list of addresses', JSON.stringify(addresses('postgresql', 30)), value => {
+    assert.ok(JSON.parse(value).length > 400);
+    assert.ok(!value.includes('MadeUp'));
+  }],
+  // The cut never leaves half a character.
+  ['a text of emoji', `a${'😀'.repeat(20_000)}`, value => { assert.ok(value.startsWith('a😀')); assert.ok(value.isWellFormed()); assert.ok(value.length > 31_000); }],
   ['a list of texts without spaces that end with an emoji', JSON.stringify(Array(15).fill(`${'博'.repeat(2_998)}😀`)), value => {
     const items = JSON.parse(value);
     assert.equal(items[0], `${'博'.repeat(2_998)}😀`);
@@ -129,6 +142,24 @@ for (const [name, text, check] of [
   const values = [root.attributes['input.value'], root.attributes['output.value'], works.attributes['output.value'], fails.attributes['error.message'], fails.status.message];
   for (const value of values) { check(value); assert.ok(value.length < 33_000); }
   for (const span of [works, fails]) assert.match(span.attributes['input.value'], /cut: too long/);
+});
+
+for (const scheme of ['postgresql', 'mysql', 'mongodb', 'redis', 'jdbc:mysql']) test(`a long list of ${scheme} addresses holds whole addresses only`, async t => {
+  const exporter = new InMemorySpanExporter();
+  const provider = buildTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  t.after(() => provider.shutdown());
+  // The cut meets another part of an address each time.
+  for (let first = 1; first < 70; first += 4) {
+    const session = createTraceSession(provider, { captureContent: true });
+    await session.hooks.PostToolUse[0].handler({ toolName: 'list', toolInput: {}, toolOutput: addresses(scheme, first), durationMs: 1 }, { sessionId: 'conversation-1' });
+    session.close();
+    const [, ...items] = JSON.parse(exporter.getFinishedSpans().find(span => span.name === 'execute_tool list').attributes['output.value']);
+    const kept = items.filter(item => item !== '... (cut: too long)');
+    assert.ok(kept.length > 400);
+    for (const [id, item] of kept.entries()) assert.equal(item, `${scheme}://<redacted>@db${id}.example.com/x`);
+    assert.ok(items.length - kept.length <= 2);
+    exporter.reset();
+  }
 });
 
 test('FI_PII_REDACTION replaces personal data', async t => {

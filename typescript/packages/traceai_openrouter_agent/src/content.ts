@@ -62,8 +62,13 @@ function startOfText(text: string, room: Room): string {
     room.values = inner.values;
     return text.slice(0, json.from) + kept + (json.to < text.length ? CUT : "");
   }
+  const near = WINDOW - LIMIT;
   let at = lastPlace(text, limit, /\s/);
-  if (at < 0) at = lastPlace(text, limit, /[,;"'<>(){}[\]|、。，；！？]/);
+  // A value inside JSON of which little fits is left out as a whole. It is the last one, as a value that is cut.
+  if (at < 0 && limit < near) { room.values = 0; return CUT; }
+  // An address can hold separators, so the cut is made in front of its "://".
+  if (at < 0) at = text.lastIndexOf("://", limit);
+  if (at < limit - near) at = lastPlace(text, limit, /[,;"'<>(){}[\]|、。，；！？]/);
   if (at < 0) at = limit;
   // Half an emoji is no text.
   if (/[\uD800-\uDBFF]/.test(text[at - 1] ?? "")) at--;
