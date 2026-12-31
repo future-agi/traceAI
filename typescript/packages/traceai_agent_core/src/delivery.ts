@@ -152,7 +152,11 @@ export class BoundedSpanProcessor implements SpanProcessor {
   ): void {
     this.delta.exported += exported;
     this.delta.dropped += dropped;
-    this.delta.error = error ?? this.delta.error;
+    // Spans that arrive during shutdown do not hide why others of this process were dropped.
+    this.delta.error =
+      error ??
+      this.delta.error ??
+      (this.closing && this.state.dropped ? this.state.lastError : undefined);
     this.delta.acceptedAt = acceptedAt ?? this.delta.acceptedAt;
     if (this.metadataRunning) return;
     this.metadataRunning = true;

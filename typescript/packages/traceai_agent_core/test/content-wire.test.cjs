@@ -30,7 +30,7 @@ async function fixture(t) {
     await fs.rm(home, { recursive: true, force: true });
   });
   const spans = (at = 0) => bodies.slice(at).flatMap(b => b.resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans)));
-  return { bodies, tracer, spans };
+  return { bodies, tracer, spans, config };
 }
 
 test('all five OTLP content surfaces retain readable JSON within 20,000 characters', async t => {
@@ -69,6 +69,18 @@ test('a long turn with full three-byte content is delivered whole, in requests o
   assert.equal(spans().length, 61);
   assert.ok(bodies.length > 1);
   for (const body of bodies) assert.ok(Buffer.byteLength(JSON.stringify(body)) <= 4 * 1024 * 1024);
+});
+
+test('the status keeps the reason when some spans were dropped and the others arrived', async t => {
+  const { tracer, spans, config } = await fixture(t);
+  const turn = tracer.startTurn({ sessionId: 'count', turnId: 'count' });
+  for (let i = 0; i < 300; i++) turn.child({ id: 'tool' + i, kind: 'tool', name: 'read' }).end();
+  await tracer.shutdown();
+  assert.equal(spans().length, 256);
+  const status = await core.readJson(core.deliveryStatePath(config));
+  assert.equal(status.exported, 256);
+  assert.equal(status.dropped, 45);
+  assert.equal(status.lastError, 'QUEUE_LIMIT');
 });
 
 test('a span with full three-byte input, output and ten events is delivered', async t => {
