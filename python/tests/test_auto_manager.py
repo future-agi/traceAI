@@ -2572,7 +2572,7 @@ def test_a_credential_shaped_session_id_is_still_redacted(fresh_state):
         with using_session(session):
             fakeailib.complete("ping")
     first, again, other = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
-    assert re.fullmatch("<(?:redacted|API_KEY):[0-9a-f]{12}>", first)
+    assert re.fullmatch("<API_KEY:[0-9a-f]{12}>", first)
     # The key is hidden, and two sessions stay two sessions.
     assert first == again != other
 
@@ -2601,7 +2601,7 @@ def test_a_span_of_the_application_has_the_session_marker_of_the_model_call_in_i
             with span:
                 fakeailib.complete("ping")
         model_call, agent = (span.attributes["session.id"] for span in fi_exporter.get_finished_spans())
-        assert re.fullmatch("<(?:redacted|API_KEY):[0-9a-f]{12}>", agent)
+        assert re.fullmatch("<API_KEY:[0-9a-f]{12}>", agent)
         assert model_call == agent
         markers.append(agent)
     assert markers[0] != markers[1]
