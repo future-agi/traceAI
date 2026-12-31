@@ -12,7 +12,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from functools import wraps
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import wrapt
 from opentelemetry import context as context_api
@@ -25,14 +25,10 @@ from opentelemetry.sdk.trace.sampling import (
 )
 from opentelemetry.trace import Link, Status
 
+from fi_instrumentation.instrumentation import pii_redaction
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
-from fi_instrumentation.instrumentation.pii_redaction import (
-    check_texts_with_keys_first,
-    redact_secrets_in_value,
-    replace_keys_in_string,
-)
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -593,11 +589,11 @@ def _masked(attributes: Mapping[str, Any], config: Any) -> Dict[str, Any]:
 def _replace_keys(copy: ReadableSpan) -> None:
     """Replace every key that the secret redaction knows in the checked copy of a span, which only the agent holds."""
     def replaced(attributes: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-        return {key: redact_secrets_in_value(value, None, replace_keys_in_string)
+        return {key: pii_redaction.redact_secrets_in_value(value, None, pii_redaction.replace_keys_in_string)
                 for key, value in (attributes or {}).items()}
 
     if copy.status.description is not None:
-        copy._status = Status(copy.status.status_code, replace_keys_in_string(copy.status.description))
+        copy._status = Status(copy.status.status_code, pii_redaction.replace_keys_in_string(copy.status.description))
     copy._attributes = replaced(copy.attributes)
     copy._events = [Event(event.name, replaced(event.attributes), timestamp=event.timestamp) for event in copy.events]
     copy._links = [Link(link.context, replaced(link.attributes)) for link in copy.links]
@@ -626,16 +622,6 @@ def _without_request_details(attributes: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _scope_name(span: ReadableSpan) -> str:
     return (getattr(getattr(span, "instrumentation_scope", None), "name", None) or "").lower()
-
-
-def _retrieved_texts(span: ReadableSpan) -> FrozenSet[str]:
-    """The attributes in which DSPy tracing records what an application's own retriever returned. They are read with the
-    text rule of the catalog on; ``dspy.Retrieve`` itself and every other library are read as the rest of the span."""
-    attributes = span.attributes or {}
-    if (_scope_name(span) != "traceai_dspy" or span.name == "Retrieve.forward"
-            or attributes.get("gen_ai.span.kind") != "RETRIEVER" or "output.value" not in attributes):
-        return frozenset()
-    return frozenset(key for key in attributes if key == "output.value" or key.startswith("retrieval.documents"))
 
 
 def _value_limits(provider: Any) -> Tuple[Optional[int], Optional[int]]:
@@ -902,7 +888,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
         value = attributes.get(_privacy.SESSION_ID)
         exempt = value if type(value) is str and (
             _scope_name(span).startswith(self.scopes) or value == session) else None
-        return _privacy.sanitize_span(copy, session_id=exempt, cut=cut, pairs_in=_retrieved_texts(copy))
+        return _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
 
     def on_end(self, span: ReadableSpan) -> None:
         session = self._ended_session(span)
@@ -1071,7 +1057,7 @@ def _check_text(text: str) -> str:
 
 def _add_route(provider: Any, route: _ResourceOverlayProcessor) -> None:
     """Note the route of a provider. The tracers of that provider then leave the replacement of keys to it."""
-    check_texts_with_keys_first(_check_text)
+    pii_redaction.check_texts_with_keys_first(_check_text)
     _state.overlays[provider] = route
     active = getattr(provider, "_active_span_processor", None)
     if active is not None:

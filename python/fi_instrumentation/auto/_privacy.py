@@ -3700,6 +3700,16 @@ def _attribute(value: Any) -> Any:
     return _DROP
 
 
+def _retrieved_texts(span: ReadableSpan) -> FrozenSet[str]:
+    """The attributes in which DSPy tracing records what an application's own retriever returned. They are read with the
+    text rule on; ``dspy.Retrieve`` itself and every other library are read as the rest of the span."""
+    attributes = span.attributes or {}
+    if (getattr(span.instrumentation_scope, "name", None) != "traceai_dspy" or span.name == "Retrieve.forward"
+            or attributes.get("gen_ai.span.kind") != "RETRIEVER" or "output.value" not in attributes):
+        return frozenset()
+    return frozenset(key for key in attributes if key == "output.value" or key.startswith("retrieval.documents"))
+
+
 class _Walker:
     """The sanitizer for one span: the catalog and a snapshot of the known secrets."""
 
@@ -3903,10 +3913,10 @@ class _Walker:
         finally:
             _reading.pairs = False
 
-    def span(self, span: ReadableSpan, session_id: Optional[str] = None, cut: Optional[CutKeys] = None,
-             pairs_in: FrozenSet[str] = frozenset()) -> ReadableSpan:
+    def span(self, span: ReadableSpan, session_id: Optional[str] = None, cut: Optional[CutKeys] = None) -> ReadableSpan:
         cut = cut or CutKeys()
         raw = span.attributes
+        pairs_in = _retrieved_texts(span)
         if pairs_in:
             raw = {key: value for key, value in raw.items() if key not in pairs_in}
         attributes = self.attributes(raw, session_id, cut.span)
@@ -3956,16 +3966,16 @@ def _unchecked(span: ReadableSpan, walker: Optional[_Walker]) -> Optional[Readab
         return None
 
 
-def sanitize_span(span: ReadableSpan, session_id: Optional[str] = None, cut: Optional[CutKeys] = None,
-                  pairs_in: FrozenSet[str] = frozenset()) -> Optional[ReadableSpan]:
+def sanitize_span(span: ReadableSpan, session_id: Optional[str] = None,
+                  cut: Optional[CutKeys] = None) -> Optional[ReadableSpan]:
     """The copy of ``span`` that Future AGI receives, with the catalog applied.
 
     ``span`` is already the agent's detached copy, after the TraceConfig hide settings; it is not
     changed. ``session_id`` is the session.id value that keeps its value although its name is
     credential-like; it is still checked for media, URLs, known secrets and credential shapes.
-    ``cut`` holds the keys whose value the provider's value length limit may have cut, ``pairs_in``
-    the keys whose value is read with the text rule on. When the span cannot be checked, the copy
-    keeps only its identity and timing; None when even that cannot be built.
+    ``cut`` holds the keys whose value the provider's value length limit may have cut. When the span
+    cannot be checked, the copy keeps only its identity and timing; None when even that cannot be
+    built.
     """
     try:
         walker = _Walker(_catalog(), _KNOWN.snapshot())
@@ -3975,7 +3985,7 @@ def sanitize_span(span: ReadableSpan, session_id: Optional[str] = None, cut: Opt
         _warn(_load_error)
         return _unchecked(span, None)
     try:
-        return walker.span(span, session_id, cut, pairs_in)
+        return walker.span(span, session_id, cut)
     except Exception:
         _warn()
         return _unchecked(span, walker)
