@@ -18,15 +18,12 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 from ._attachments import capture_tool_results, tool_result_ids
 from ._attributes import ClaudeAgentAttributes, ClaudeAgentSpanKind
 from ._hooks import (
+    NO_MESSAGE,
     ToolDeferrals,
-    _active_tool_spans,
+    ToolScope,
     create_pre_tool_use_hook,
     create_subagent_start_hook,
     create_post_tool_use_hook,
-    set_parent_span,
-    clear_parent_span,
-    set_mcp_servers,
-    clear_active_tool_spans,
     end_deferred_tool,
     end_deferred_tool_spans,
     safe_json_serialize,
@@ -177,17 +174,15 @@ def inject_tracing_hooks(
     options: Any,
     tracer: trace_api.Tracer,
     config: TraceConfig | None = None,
-    deferrals: Optional[ToolDeferrals] = None,
 ) -> None:
     """Inject OpenTelemetry tracing hooks into ClaudeAgentOptions.
+
+    The hooks hold nothing of one client: an options object can serve several.
 
     Args:
         options: ClaudeAgentOptions instance
         tracer: OpenTelemetry tracer
         config: TraceConfig passed on to the PostToolUse hook
-        deferrals: the client's deferral tables when tool-result media capture is on: while
-            its receive_response() conversation is live, a completed tool span stays
-            recording until its result is captured (it keeps the hook's end time)
     """
     if not hasattr(options, "hooks"):
         return
@@ -217,11 +212,7 @@ def inject_tracing_hooks(
             pre_list.insert(0, HookMatcher(matcher=None, hooks=[pre_hook]))
 
         if not _has_tracing_hook(post_list):
-            post_hook = (
-                create_post_tool_use_hook(tracer, config=config, deferrals=deferrals)
-                if deferrals is not None
-                else create_post_tool_use_hook(tracer, config=config)
-            )
+            post_hook = create_post_tool_use_hook(tracer, config=config)
             setattr(post_hook, _TRACEAI_HOOK_MARKER, True)
             post_list.insert(0, HookMatcher(matcher=None, hooks=[post_hook]))
 
@@ -267,16 +258,12 @@ def wrap_claude_sdk_client(
             options = kwargs.get("options") or (args[0] if args else None)
             # This client's deferred tool ends (tool-result media capture only).
             deferrals = ToolDeferrals() if attachments is not None else None
+            tools = ToolScope(deferrals)
             if options:
-                if deferrals is not None:
-                    inject_tracing_hooks(options, tracer, config=config, deferrals=deferrals)
-                else:
-                    inject_tracing_hooks(options, tracer, config=config)
+                inject_tracing_hooks(options, tracer, config=config)
 
                 # Store MCP server configs for tool attribution
-                mcp_servers = getattr(options, "mcp_servers", None)
-                if mcp_servers:
-                    set_mcp_servers(mcp_servers)
+                tools.mcp_servers = _mcp_servers_of(options)
 
             super().__init__(*args, **kwargs)
 
@@ -286,13 +273,16 @@ def wrap_claude_sdk_client(
             self._prompt_is_text = True
             self._start_time: Optional[float] = None
             self._options = options
+            self._tool_scope = tools
             self._tool_deferrals = deferrals
             self._run_usage = RunUsage(options)
 
         async def connect(self, *args: Any, **kwargs: Any) -> Any:
             """Note where a resumed session starts from, right before Claude Code reads it."""
             _record(self._run_usage.start_process)
-            return await super().connect(*args, **kwargs)
+            # The SDK starts the task here that calls this client's hooks.
+            with self._tool_scope.entered():
+                return await super().connect(*args, **kwargs)
 
         async def query(self, *args: Any, **kwargs: Any) -> Any:
             """Capture prompt and timestamp when query starts."""
@@ -304,7 +294,7 @@ def wrap_claude_sdk_client(
 
         async def receive_response(self) -> AsyncGenerator[Any, None]:
             """Intercept message stream and trace conversation."""
-            messages = super().receive_response()
+            messages = super().receive_response().__aiter__()
 
             # Build span attributes from options
             span_attributes = self._build_span_attributes()
@@ -316,7 +306,8 @@ def wrap_claude_sdk_client(
                 kind=SpanKind.CLIENT,
                 attributes=span_attributes,
             ) as conversation_span:
-                set_parent_span(conversation_span)
+                tools = self._tool_scope
+                tools.parent = conversation_span
                 deferrals = getattr(self, "_tool_deferrals", None)
                 if deferrals is not None:
                     deferrals.live += 1
@@ -360,7 +351,7 @@ def wrap_claude_sdk_client(
                                     attachments,
                                     msg,
                                     conversation_span,
-                                    _active_tool_spans,
+                                    tools.active,
                                     deferrals.ends if deferrals is not None else {},
                                     message_index=message_index,
                                     trace_config=trace_config,
@@ -368,7 +359,7 @@ def wrap_claude_sdk_client(
                                 )
                             finally:
                                 for tool_use_id in tool_result_ids(msg):
-                                    end_deferred_tool(deferrals, tool_use_id)
+                                    end_deferred_tool(tools, tool_use_id)
                         # End current turn, mark next start
                         turn_tracker.end_current_turn()
                         turn_tracker.mark_next_start()
@@ -397,7 +388,7 @@ def wrap_claude_sdk_client(
                                 )
 
                 try:
-                    async for msg in messages:
+                    while (msg := await tools.next_message(messages)) is not NO_MESSAGE:
                         message_index += 1
                         _record(observe, msg)
                         yield msg
@@ -421,12 +412,11 @@ def wrap_claude_sdk_client(
                 finally:
                     turn_tracker.end_current_turn()
                     _record(_mark_usage_not_reported, conversation_span, usage)
-                    clear_parent_span()
                     if deferrals is not None:
                         # Only this conversation's deferred tool spans end here, at their hook's time.
                         deferrals.live -= 1
                         end_deferred_tool_spans(deferrals)
-                    clear_active_tool_spans()
+                    tools.end_conversation(conversation_span)
 
         def _build_span_attributes(self) -> Dict[str, Any]:
             """Build span attributes from options and prompt."""
@@ -449,18 +439,25 @@ def wrap_claude_sdk_client(
         async def __aexit__(self, *args: Any) -> None:
             await super().__aexit__(*args)
 
-    if attachments is not None and hasattr(original_class, "disconnect"):
+    if hasattr(original_class, "disconnect"):
 
         async def disconnect(self: Any, *args: Any, **kwargs: Any) -> Any:
-            """Disconnect; this client's tool spans still waiting for their result end now."""
+            """Disconnect; this client's tool spans that are still open end now."""
             try:
                 return await super(TracedClaudeSDKClient, self).disconnect(*args, **kwargs)
             finally:
-                end_deferred_tool_spans(getattr(self, "_tool_deferrals", None))
+                end_deferred_tool_spans(self._tool_deferrals)
+                self._tool_scope.end_all()
 
         TracedClaudeSDKClient.disconnect = disconnect
 
     return TracedClaudeSDKClient
+
+
+def _mcp_servers_of(options: Any) -> Dict[str, Any]:
+    """The MCP server configurations in the options. They can also be the path of a file."""
+    servers = getattr(options, "mcp_servers", None)
+    return servers if isinstance(servers, dict) else {}
 
 
 def _record(step: Any, *args: Any) -> None:
@@ -621,11 +618,10 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
         prompt_str = str(raw_prompt) if raw_prompt is not None else ""
         options = kwargs.get("options") if "options" in kwargs else (args[1] if len(args) > 1 else None)
 
+        tools = ToolScope()
         if options is not None:
             inject_tracing_hooks(options, tracer)
-            mcp_servers = getattr(options, "mcp_servers", None)
-            if mcp_servers:
-                set_mcp_servers(mcp_servers)
+            tools.mcp_servers = _mcp_servers_of(options)
 
         span_attributes = _build_conversation_span_attributes(
             prompt_str, options, prompt_is_text=isinstance(raw_prompt, str)
@@ -636,7 +632,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             kind=SpanKind.CLIENT,
             attributes=span_attributes,
         ) as conversation_span:
-            set_parent_span(conversation_span)
+            tools.parent = conversation_span
             turn_tracker = TurnTracker(tracer, conversation_span, start_time)
             collected_messages: List[Dict[str, Any]] = []
             run_usage = RunUsage(options).start_run()
@@ -682,7 +678,8 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             try:
                 messages = original_query(*args, **kwargs)
                 source.append(messages)
-                async for msg in messages:
+                messages = messages.__aiter__()
+                while (msg := await tools.next_message(messages)) is not NO_MESSAGE:
                     _record(observe, msg)
                     yield msg
 
@@ -701,8 +698,7 @@ def wrap_claude_query(original_query: Any, tracer: trace_api.Tracer) -> Any:
             finally:
                 turn_tracker.end_current_turn()
                 _record(_mark_usage_not_reported, conversation_span, run_usage)
-                clear_parent_span()
-                clear_active_tool_spans()
+                tools.end_conversation(conversation_span)
 
     async def query(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
         """The traced query. When it is left early, the task that closes it closes the SDK's generator

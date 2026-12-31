@@ -38,6 +38,7 @@ asyncio.run(main())
 - **Assistant Turn Spans**: Individual assistant response turns
 - **Tool Execution Spans**: Every tool call (built-in, MCP, custom)
 - **Subagent Spans**: Task tool and subagent coordination
+- **Conversations at Once**: Each client and each `query()` keeps its own tool spans, with `asyncio.gather`, trio or threads, also when they share one `ClaudeAgentOptions`
 - **Session Tracking**: Resume and fork operations
 
 ### Span Kinds
