@@ -71,7 +71,7 @@ Run `node search.cjs`. In your trace viewer, find the `pgvector vectorSearch` sp
 
 After enabling the instrumentation and registering it with your SDK, call `instrumentation.manuallyInstrument(pg)` with the imported module. This also supports ESM applications whose imports load `pg` before setup. Calling it repeatedly does not add duplicate wrappers. `disable()` restores the query method, and `enable()` restores instrumentation for manually registered modules.
 
-Use **one PostgreSQL query instrumentor**. Do not also enable `@opentelemetry/instrumentation-pg` (including through an auto-instrumentation bundle) for the same driver.
+With `@opentelemetry/instrumentation-pg` for the same driver (also through an auto-instrumentation bundle), each query gets a span from both packages. Enable only one of them if you want one span for a query. Register this package after `@opentelemetry/instrumentation-pg`: in the other order each query has two spans of that package.
 
 ## Configuration
 
@@ -130,6 +130,7 @@ The same rules decide span metadata when `vectorOnly` is off: a `SELECT` or `WIT
 | `db.system` | `postgresql` |
 | `db.operation.name` | `query`, `insert`, `update`, `delete`, or `vectorSearch` |
 | `fi.span.kind` | `VECTOR_DB` on every traced query |
+| `db.collection.name` | The table that the statement reads or writes first, without its schema. Read from the SQL text without its string literals and comments; omitted when the name is not certain |
 | `db.operation.type` | `vector_search` when a distance operator is detected |
 | `db.vector.distance_metric` | `l2`, `inner_product`, `cosine`, `l1`, `hamming`, or `jaccard` |
 | `db.vector.query.dimensions` | Dimensions of a dense numeric vector parameter directly following a distance operator, including `pgvector.toSql()` strings |
@@ -138,7 +139,9 @@ The same rules decide span metadata when `vectorOnly` is off: a `SELECT` or `WIT
 | `db.response.affected_rows` | Numeric `rowCount`, when available |
 | `db.statement` | Opt-in SQL text |
 
-No table name is guessed from arbitrary SQL, and no metrics or logs exporter is installed.
+These attributes are read from the start of the SQL text: up to 1,000,000 characters outside of literals and comments, and up to 200,000 literals, quoted names, comments, and doubled quotes and backslashes in them. In a longer statement, such as one with a million values, an operator or a `LIMIT` after that is not seen. The statement itself always goes to the database unchanged.
+
+No metrics or logs exporter is installed.
 
 ## Troubleshooting
 
@@ -156,7 +159,7 @@ Upgrading from 0.1.x changes the span shape:
 - A statement that is not a `SELECT` or `WITH` query is no longer named `pgvector vectorSearch`. For example, an `INSERT` with a `::vector` cast is now `pgvector insert`, with no `db.operation.type=vector_search`.
 - A `<->` or `<#>` query that is PostGIS, trigram or full-text distance (see [Vector-only mode](#vector-only-mode)) is now `pgvector query`, not `pgvector vectorSearch`.
 - `fi.span.kind=VECTOR_DB` is still set on every traced query.
-- `db.collection.name` is no longer set: no table name is guessed from SQL.
+- `db.collection.name` of `sales.docs` is `docs`; it was the schema, `sales`. A quoted name is complete: `"My docs"` gives `My docs`, it was `My`. For `FROM ONLY docs` the name is `docs`, it was `ONLY`. The name is omitted when it is not certain, for example for a subquery, a function, a name of the query's own `WITH`, or after a plain literal with a backslash directly before a quote. It is also omitted for several statements in one text that start with `BEGIN` or `SET`, for `PREPARE`, `DECLARE … CURSOR`, `CREATE TABLE … AS`, `CREATE VIEW` and `COPY (SELECT …)`, and for a query with `extract(…)` that has brackets inside brackets.
 - `db.vector.distance_metric` now also reports `l1`, `hamming` and `jaccard`. `db.vector.query.top_k` now reads a bound `LIMIT` parameter, and `db.vector.query.dimensions` reads only the parameter right after the distance operator.
 - `Pool.query` no longer produces a second span for the same query.
 - `vectorOnly: true` keeps tracing only pgvector queries. Operators inside string literals and comments no longer count.
