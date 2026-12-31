@@ -315,7 +315,7 @@ More about the settings:
 
 - `hide_error_details` is on by itself with every setting for inputs or outputs except `hide_input_images`, unless you set it to `false`.
 - An attribute that holds both sides, such as a whole conversation, goes with a setting of either side. This is so for `fi.conversation.transcript`, `pydantic_ai.all_messages`, the state of a LangGraph node before and after its run, and AutoGen's `message`.
-- With one side hidden, a text can still be on the other side. An earlier answer is part of the input of the next model call, a graph or a chain can return the messages it was given, and a tool can return what a person typed. Hide both sides to keep a text out of your traces.
+- With one side hidden, a text can still be on the other side. An earlier answer is part of the input of the next model call and of speech synthesis, a graph or a chain can return the messages it was given, and a tool can return what a person typed. Hide both sides to keep a text out of your traces.
 - A copy of a hidden attribute in the JSON of `metadata` is removed from it.
 - `register(trace_config=...)` with an instrumentor that has weaker settings gives the spans of the first column, and hides the names that only that package writes, for example `pydantic_ai.run.prompt`, `autogen.task.result` or `claude_agent.tool.input`. A list of messages in one attribute is then absent with the text settings. A message in parts (`gen_ai.input.messages.0.message.role`) follows the first column on every span. On spans of traceai-crewai and traceai-pydantic-ai the text and message settings hide a little more, as in these packages: tool descriptions of Pydantic AI, and prompts, request parameters, tool arguments and results of CrewAI.
 
@@ -325,7 +325,7 @@ More about the settings:
 - The prompt template in your code: `llm.prompt_template.template` of OpenInference and `gen_ai.prompt.template.name` of traceai-langchain.
 - The filter of a vector search and the metadata of the documents it finds, for example `db.chroma.query.where` and `db.query.result.metadata` of Traceloop's Chroma instrumentation.
 - Error text that a library puts into its output or message (LangChain, AutoGen, Claude Agent SDK) when only `hide_error_details` is on.
-- With the `FI_HIDE_*` variables, a traceAI package hides the names that only it writes itself. `smolagents.additional_args` stays with traceai-smolagents 0.1.8 then; the settings of `register()` hide it.
+- With the `FI_HIDE_*` variables alone, each traceAI package decides about the names that only it writes. Then `smolagents.additional_args` stays with traceai-smolagents 0.1.8, and `tool.description` and `agno.workflow.description` with traceai-agno 0.2.3. The settings of `register()` hide all three.
 
 `pii_redaction` and `secret_redaction` do not cover spans of other libraries sent through `register()`.
 

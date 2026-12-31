@@ -681,7 +681,10 @@ def test_every_content_name_in_the_sources_of_the_packages_is_known():
         scope = source.relative_to(FRAMEWORKS).parts[1]
         for name in literal.findall(source.read_text(encoding="utf-8")):
             key = re.sub(r"\{\w*\}", "0", name)
-            if name not in NO_CONTENT and settings.attributes(scope, {key: INPUT}, _WEAKER).get(key) == INPUT:
+            # The LiveKit package lists names without their ``lk.`` prefix.
+            keys = [key, f"lk.{key}"] if scope == "traceai_livekit" else [key]
+            shown = settings.attributes(scope, dict.fromkeys(keys, INPUT), _WEAKER)
+            if name not in NO_CONTENT and all(shown.get(key) == INPUT for key in keys):
                 left.add(f"{scope}: {name}")
     assert not left
 

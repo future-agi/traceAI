@@ -325,14 +325,19 @@ _COVERED_BY = {
 }
 
 
+@lru_cache(maxsize=256)
+def _names_on_scope(scope: str) -> Dict[str, int]:
+    return {
+        key: side for library, names in _CONTENT_OF_SCOPE.items() if scope.startswith(library)
+        for key, side in names.items()
+    }
+
+
 def _side_on_scope(scope: str, key: str) -> int:
     """The side of a name that means content only on spans of the library that uses it so."""
     if scope.startswith("pipecat"):
         key = _SERVICE_SETTING.sub("", key)
-    for library, names in _CONTENT_OF_SCOPE.items():
-        if key in names and scope.startswith(library):
-            return names[key]
-    return 0
+    return _names_on_scope(scope).get(key, 0)
 
 
 @lru_cache(maxsize=4096)
