@@ -943,10 +943,13 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   };
   // Withheld content already debited ONCE when it was queued. Identity lookup
   // only: a queued host value may be a proxy, so no instanceof/prototype read.
-  const reservedSources = new WeakMap<object, readonly [string | undefined, unknown]>();
-  const paid = (key: string | undefined, value: unknown): object => {
-    const token = {}; reservedSources.set(token, [key, value]); return token;
+  const reservedSources = new WeakMap<object, readonly [string | undefined, unknown, boolean]>();
+  const paid = (key: string | undefined, value: unknown, own = false): object => {
+    const token = {}; reservedSources.set(token, [key, value, own]); return token;
   };
+  // The PII rules leave JSON valid, so discovery reads it value by value. Many values must not use up the allowance of the
+  // span: with PII redaction, JSON in which a rule replaced something has an allowance of its own.
+  const redactedJson = (value: unknown): value is string => tc.piiRedaction === true && typeof value === "string" && /^\s*[\[{]/.test(value) && /<[A-Z][A-Z_]+>/.test(value);
   const reserve = (budget: InspectionBudget, key: string | undefined, value: unknown): object => {
     requireInspection(budget, (key?.length ?? 0) + (typeof value === "string" ? value.length : 0));
     return paid(key, value);
@@ -962,8 +965,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // callback: these characters are never debited a second time. Only
           // nested maps discovery materializes go through the budgeted adapter.
           requireInspection(budget);
-          const [key, item] = reserved, root = {};
-          const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, budget);
+          const [key, item, own] = reserved, root = {};
+          const allowance = own ? { ...inspectionBudget(), remaining: 16 * 1024 * 1024, nodes: 80_000 } : budget;
+          const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, allowance);
           for (const secret of discoverSecrets([key === undefined ? item : root], read)) registerSecret(secret);
           continue;
         }
@@ -1040,6 +1044,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         } else if (metadataParts) {
           requireInspection(scanBudget, key.length);
           sources.push(...metadataParts);
+        } else if (redactedJson(item)) {
+          requireInspection(scanBudget, key.length + item.length);
+          sources.push(paid(admission ? undefined : key, item, true));
         } else {
           // Admission deliberately does not discover original attribute names.
           // Its scalar queue still owns values; export's map callback owns both.

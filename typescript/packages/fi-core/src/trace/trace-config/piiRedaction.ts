@@ -642,11 +642,31 @@ const JSON_ESCAPE = /^\\(?:["\\/bfnrt]|u[\da-fA-F]{4})$/;
 const JSON_HALF = /(\\[^u]|(?:\\u[dD][89abAB][\da-fA-F]{2}|[\uD800-\uDBFF])(?:\\u[dD][c-fC-F][\da-fA-F]{2}|[\uDC00-\uDFFF]))|\\u[dD][89a-fA-F][\da-fA-F]{2}|[\uD800-\uDFFF]/g;
 const NUMBER_CHARACTERS = "0123456789.eE+-";
 
+// The export step reads valid JSON value by value and refuses the span when there are more of them than this, a list or an
+// object with more members, or more levels. JSON inside a text counts too.
+const JSON_VALUES = 16_000, JSON_MEMBERS = 4_000, JSON_LEVELS = 28;
+function isReadable(root: unknown): boolean {
+  let values = 0;
+  const visit = (value: unknown, level: number): boolean => {
+    if (++values > JSON_VALUES || level > JSON_LEVELS) return false;
+    if (typeof value === "string" && /^\s*[\[{]/.test(value)) {
+      let inner: unknown;
+      try { inner = JSON.parse(value); } catch { return true; }
+      return visit(inner, level + 1);
+    }
+    if (value === null || typeof value !== "object") return true;
+    const members = Object.values(value);
+    return members.length <= JSON_MEMBERS && members.every((member) => visit(member, level + 1));
+  };
+  return visit(root, 0);
+}
+
 /**
  * `result` is `text` after the rules, and JSON stays JSON. The rules read JSON like any other text: they put a bare
  * token in place of a number, and take the `n` of a line break `\n` for the first letter of an email address. The number
  * then becomes a string, `"<PHONE_NUMBER>"`, and the rest of the escape a space. Half of an emoji whose other half is
  * gone goes too: UTF-8 cannot write it. What the rules replaced stays replaced. Python writes the same in pii_redaction.py.
+ * JSON that is too large for the export step to read stays as the rules wrote it: that is a text, and the span arrives.
  */
 function keepJson(text: string, result: string): string {
   if (result === text || !/^\s*[\[{]/.test(text) || isJson(result) || !isJson(text)) return result;
@@ -673,7 +693,7 @@ function keepJson(text: string, result: string): string {
   }
   parts.push(result.slice(copiedUntil));
   const clean = parts.join("").replace(JSON_HALF, (_half, whole: string = "") => whole);
-  return isJson(clean) ? clean : result;
+  try { return isReadable(JSON.parse(clean)) ? clean : result; } catch { return result; }
 }
 
 /**

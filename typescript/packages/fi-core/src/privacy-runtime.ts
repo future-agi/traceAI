@@ -4921,7 +4921,8 @@ function providerResponse(value: unknown, secrets: readonly string[], format: Lo
       const list = Array.isArray(node);
       for (const name of Object.keys(node)) {
         const item = own(node, name);
-        if (!list && (labels.has(name) || owner === answer && node === start && name === "choices" && Array.isArray(item))) continue;
+        // A field that its name hides reads "<redacted>" in the next pass, also a null or a number: that is no changed text.
+        if (!list && (labels.has(name) || credentialName(name) || owner === answer && node === start && name === "choices" && Array.isArray(item))) continue;
         const index = list ? indexOf(item) : name;
         const [holder, holderField] = list ? [parent, field] : [node, name];
         const at = `${place}/${index ?? name}`, other = streaming ? `${loose}/${index ?? "*"}` : at;

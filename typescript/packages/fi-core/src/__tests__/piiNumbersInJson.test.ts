@@ -173,6 +173,57 @@ describe("FI_PII_REDACTION=true", () => {
     expect(sentChunks.map((c: any) => [c.choices[0].delta.refusal, c.choices[0].logprobs])).toEqual(pieces.map(() => ["<redacted>", "<redacted>"]));
   });
 
+  it.each<[string, object, object]>([
+    ["token_ids: null", { token_ids: null }, {}],
+    ["a number and a truth value under such a name", { access_token: 5, secret: true }, {}],
+    ["a signature", {}, { signature: "c2lnbmF0dXJl", reasoning: "Look it up." }],
+  ])("the tokens of a harmless answer stay beside a field that its name hides: %s", async (_name, more, message) => {
+    const pieces = cut(CLEAN, 4), all = { content: pieces.map(token) };
+    const whole = answer({ created: 17 }, message);
+    whole.choices[0] = { ...whole.choices[0], ...more, logprobs: all } as any;
+    expect(JSON.parse(await sent(whole)).choices[0].logprobs).toEqual(all);
+    const stream = pieces.map((piece) => chunk({ content: piece, ...message }, { index: 0, ...more, logprobs: { content: [token(piece)] } }));
+    expect(JSON.parse(await sent(stream)).map((c: any) => c.choices[0].logprobs)).toEqual(pieces.map((piece) => ({ content: [token(piece)] })));
+  });
+
+  const list = (length: number, make: (i: number) => unknown) => Array.from({ length }, (_, i) => make(i));
+  const number = (i: number) => Math.sin(i * 1.7) * 0.03;
+  const nested = (levels: number): unknown => levels ? { inner: nested(levels - 1) } : { at: 4155550142 };
+  it.each<[string, object, boolean]>([
+    ["an embedding with 3,072 numbers", { data: [{ embedding: list(3072, number) }] }, true],
+    ["two embeddings with 1,536 numbers", { data: list(2, () => ({ embedding: list(1536, number) })) }, true],
+    ["coordinates", { boxes: list(1500, (i) => [number(i), number(i + 1)]) }, true],
+    ["a table", { rows: list(700, (i) => ({ id: i, phone: 4155550100 + i, name: `Ann ${i}`, at: 1798690616 + i })) }, true],
+    ["a long history with an address after a line break", { messages: list(700, (i) => ({ role: "user", content: i ? `Hello ${i}` : "Write to:\njo@shop.example" })) }, true],
+    ["more numbers than the export step reads", { data: [{ embedding: list(6000, number) }] }, false],
+    ["more values than the export step reads", { rows: list(3500, (i) => [i, 4155550100 + i, i, i, i]) }, false],
+    ["more levels than the export step reads", { deep: nested(30) }, false],
+  ])("a span with large JSON in three attributes keeps its fields: %s", (_name, value, valid) => {
+    const exporter = new InMemorySpanExporter(), text = JSON.stringify(value);
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(exporter))] });
+    const span = new FITracer({ tracer: provider.getTracer("test") }).startSpan("tool", { attributes: { "input.value": "Hello", "gen_ai.request.model": "gpt-4o" } });
+    span.setAttributes({ "output.value": text, "raw.output": text, "gen_ai.output.messages": text, "gen_ai.usage.total_tokens": 15 });
+    span.end();
+    const { attributes } = exporter.getFinishedSpans()[0];
+    expect(attributes).toMatchObject({ "input.value": "Hello", "gen_ai.request.model": "gpt-4o", "gen_ai.usage.total_tokens": 15 });
+    for (const key of ["output.value", "raw.output", "gen_ai.output.messages"]) {
+      const sentText = attributes[key] as string;
+      expect(sentText).toMatch(/<[A-Z_]+>/);
+      expect(sentText).not.toMatch(/415555\d{4}|jo@shop/);
+      if (valid) expect(Object.keys(JSON.parse(sentText))).toEqual(Object.keys(value));
+      else expect(() => JSON.parse(sentText)).toThrow();
+    }
+  });
+
+  it("a password in large JSON is still known to the other attributes", () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(withExportPrivacy(exporter))] });
+    const span = new FITracer({ tracer: provider.getTracer("test") }).startSpan("tool");
+    span.setAttributes({ "output.value": JSON.stringify({ rows: list(3500, (i) => [i, 4155550100 + i]), password: "made-up-winter-07" }), "input.value": "It says made-up-winter-07 there." });
+    span.end();
+    expect(exporter.getFinishedSpans()[0].attributes["input.value"]).toBe("It says <redacted> there.");
+  });
+
   it("a message beside the delta that grows with every chunk is read as a whole", async () => {
     const pieces = cut(PHONES, 4), stream = pieces.map((piece, i) => chunk({ content: piece }, { index: 0, message: { role: "assistant", content: pieces.slice(0, i + 1).join("") } }));
     expect(JSON.parse(await sent(stream)).map((c: any) => [c.choices[0].delta.content, c.choices[0].message.content])).toEqual(pieces.map(() => ["<redacted>", "<redacted>"]));
@@ -292,11 +343,12 @@ describe("redactPiiInValue", () => {
   });
 
   it("a long text takes time in proportion to its length", () => {
-    const text = JSON.stringify([4155550142, "9".repeat(1_000_000), "\\\"<A>".repeat(200_000), ...Array(20_000).fill(4155550142)]);
-    const start = performance.now();
-    const clean = JSON.parse(redactPiiInValue(text));
-    expect(performance.now() - start).toBeLessThan(5_000);
-    expect(clean.at(-1)).toBe(PHONE);
+    const text = (numbers: number) => JSON.stringify([4155550142, "9".repeat(1_000_000), "\\\"<A>".repeat(200_000), ...Array(numbers).fill(4155550142)]);
+    for (const numbers of [3_000, 20_000]) {
+      const long = text(numbers), start = performance.now(), clean = redactPiiInValue(long);
+      expect(performance.now() - start).toBeLessThan(5_000);
+      if (numbers === 3_000) expect(JSON.parse(clean).at(-1)).toBe(PHONE);
+    }
   });
 
   it.each(["[INFO] call 4155550142", "{call} 4155550142", "4155550142", '{"cut": 4155550142, "b', '{"text": "call 415-555-0142"}'])("does not change how %s is written", (text) => {
