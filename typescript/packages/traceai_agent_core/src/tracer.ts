@@ -178,11 +178,11 @@ export function createTurnTracer(options: {
     input?: number;
     events?: { name: string; input?: number; time: TimeInput }[];
   }>();
-  function drainContent(span: Span, emit = false): void {
+  function drainContent(span: Span, emit?: Attributes): void {
     const pending = pendingContent.get(span);
     pendingContent.delete(span);
     const input = contentBuffer.take(pending?.input);
-    if (emit && input !== undefined) span.setAttribute(SC.INPUT_VALUE, sanitize(input));
+    if (emit && input !== undefined) emit[SC.INPUT_VALUE] = sanitize(input);
     for (const event of pending?.events ?? []) {
       const text = contentBuffer.take(event.input);
       if (emit) span.addEvent(event.name,
@@ -237,7 +237,7 @@ export function createTurnTracer(options: {
   let closed = false;
   const canCollect = (): boolean => !closed && collectionEnabled(config);
   function usage(
-    span: Span,
+    attributes: Attributes,
     input: UsageInput | undefined,
     additive: boolean,
   ): void {
@@ -271,45 +271,32 @@ export function createTurnTracer(options: {
       };
       for (const [k, value] of Object.entries(counters))
         if (value !== undefined)
-          span.setAttribute(
-            (additive ? keys : summaryKeys)[k as keyof typeof keys],
-            value,
-          );
-      span.setAttribute(SC.FI_AGENT_USAGE_ADDITIVE, additive);
-      span.setAttribute(
-        SC.FI_USAGE_CONTRIBUTION,
-        additive ? "additive" : "none",
-      );
-      span.setAttribute(SC.FI_AGENT_USAGE_CACHE_IN_INPUT, input.cacheInInput);
-      span.setAttribute(
-        SC.FI_AGENT_USAGE_REASONING_IN_OUTPUT,
-        input.reasoningInOutput,
-      );
+          attributes[(additive ? keys : summaryKeys)[k as keyof typeof keys]] =
+            value;
+      attributes[SC.FI_AGENT_USAGE_ADDITIVE] = additive;
+      attributes[SC.FI_USAGE_CONTRIBUTION] = additive ? "additive" : "none";
+      attributes[SC.FI_AGENT_USAGE_CACHE_IN_INPUT] = input.cacheInInput;
+      attributes[SC.FI_AGENT_USAGE_REASONING_IN_OUTPUT] =
+        input.reasoningInOutput;
       if (
         input.costUsd !== undefined &&
         Number.isFinite(input.costUsd) &&
         input.costUsd >= 0
       ) {
-        span.setAttribute(
-          additive ? SC.GEN_AI_COST_TOTAL : SC.FI_AGENT_SUMMARY_COST_USD,
-          input.costUsd,
-        );
-        span.setAttribute(
-          SC.FI_AGENT_COST_SOURCE,
-          input.costSource ?? "reported",
-        );
+        attributes[
+          additive ? SC.GEN_AI_COST_TOTAL : SC.FI_AGENT_SUMMARY_COST_USD
+        ] = input.costUsd;
+        attributes[SC.FI_AGENT_COST_SOURCE] = input.costSource ?? "reported";
         if (label(input.costEstimator))
-          span.setAttribute(SC.FI_AGENT_COST_ESTIMATOR, input.costEstimator!);
+          attributes[SC.FI_AGENT_COST_ESTIMATOR] = input.costEstimator!;
         if (additive)
-          span.setAttribute(
-            SC.FI_COST_KIND,
+          attributes[SC.FI_COST_KIND] =
             !input.costSource || input.costSource === "reported"
               ? "provider_reported"
-              : "estimated",
-          );
-      } else if (additive) span.setAttribute(SC.FI_COST_KIND, "unknown");
+              : "estimated";
+      } else if (additive) attributes[SC.FI_COST_KIND] = "unknown";
     } catch {
-      span.setAttribute(SC.FI_AGENT_GAP, "UNRESOLVED_USAGE");
+      attributes[SC.FI_AGENT_GAP] = "UNRESOLVED_USAGE";
     }
   }
   function endOutcome(value: EndInput): TurnOutcome {
@@ -323,30 +310,31 @@ export function createTurnTracer(options: {
     additive: boolean,
     measuredTiming = false,
   ): void {
-    drainContent(span, canCollect());
+    // One write per span: each write of a FITracer span runs the privacy checks over
+    // everything on it, so single writes would check the same input and output many times.
+    const attributes: Attributes = {};
+    drainContent(span, canCollect() ? attributes : undefined);
     const outcome = endOutcome(value);
     const out =
       !config.hideOutputs && !(config.hideErrorDetails && outcome === "error")
         ? content(value.output)
         : undefined;
-    if (out !== undefined && canCollect())
-      span.setAttribute(SC.OUTPUT_VALUE, out);
+    if (out !== undefined && canCollect()) attributes[SC.OUTPUT_VALUE] = out;
     if (canCollect()) {
-      usage(span, value.usage, additive);
+      usage(attributes, value.usage, additive);
       if (
         measuredTiming &&
         value.timeToFirstTokenMs !== undefined &&
         Number.isFinite(value.timeToFirstTokenMs) &&
         value.timeToFirstTokenMs >= 0
       )
-        span.setAttribute(
-          SC.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN,
-          value.timeToFirstTokenMs,
-        );
+        attributes[SC.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN] =
+          value.timeToFirstTokenMs;
     }
     if (value.gap && /^[A-Z_]{1,64}$/.test(value.gap))
-      span.setAttribute(SC.FI_AGENT_GAP, value.gap);
-    span.setAttribute(SC.FI_AGENT_OUTCOME, outcome);
+      attributes[SC.FI_AGENT_GAP] = value.gap;
+    attributes[SC.FI_AGENT_OUTCOME] = outcome;
+    span.setAttributes(attributes);
     span.setStatus({
       code:
         outcome === "success"
