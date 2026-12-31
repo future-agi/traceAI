@@ -1153,6 +1153,7 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
     """The provider to trace with, and whether the agent created (and so owns) it."""
     from fi_instrumentation import register
     from fi_instrumentation.fi_types import ProjectType
+    from fi_instrumentation.instrumentation._configured_keys import zero_code_start
     from fi_instrumentation.otel import BatchSpanProcessor, SimpleSpanProcessor
     from fi_instrumentation.otel import TracerProvider as FiTracerProvider
 
@@ -1207,7 +1208,8 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
     kwargs.setdefault("project_version_name",
                       settings.project_version_name if project_type == ProjectType.EXPERIMENT else None)
     kwargs.setdefault("verbose", False)
-    provider = register(**kwargs)
+    with zero_code_start():
+        provider = register(**kwargs)
     active = provider._active_span_processor
     processors = tuple(active._span_processors)
     overlay = _ResourceOverlayProcessor(processors[0], config=settings.trace_config,

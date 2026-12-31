@@ -99,6 +99,10 @@ Error text can quote hidden content: provider error bodies echo prompts, and sta
 
 `hideErrorDetails` (env `FI_HIDE_ERROR_DETAILS`) is tri-state. When you don't set it, it is on if any of `hideInputs`, `hideOutputs`, `hideInputMessages`, `hideOutputMessages`, `hideInputText` or `hideOutputText` is on. Set it to `false` explicitly to keep error details while hiding content.
 
+### Provider keys in recorded text
+
+Python replaces API keys and tokens in span text with `<API_KEY>` when it recognises their format. `register()` also reads the usual key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `MISTRAL_API_KEY` or `HF_TOKEN`, and replaces their exact values in span text, whatever their format. Set the variables before you call `register()`. Only a value that looks like a key is replaced: at least 16 characters with letters and digits, and no URL, file path or placeholder such as `your-api-key-here`. `TraceConfig(secret_redaction=False)` or `FI_SECRET_REDACTION=false` turns both off, unless PII redaction is on.
+
 ## Configuration Precedence
 
 Configuration is applied in this order (later overrides earlier):

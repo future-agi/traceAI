@@ -415,6 +415,22 @@ def test_hide_settings_apply_to_enabled_libraries(fresh_state, monkeypatch):
     assert span.attributes["output.value"] == "pong"
 
 
+def test_a_configured_provider_key_keeps_the_marker_of_zero_code_start(fresh_state, monkeypatch):
+    from fi_instrumentation.instrumentation import _configured_keys
+
+    monkeypatch.setattr(_configured_keys, "_keys", ())
+    monkeypatch.setattr(_configured_keys, "_pattern", None)
+    key = "Zq7" + "mPlainKeyWithoutAShape" + "91x"
+    monkeypatch.setenv("MISTRAL_API_KEY", key)
+    exporter = InMemorySpanExporter()
+    _manager.init(span_exporter=exporter, batch=False)
+    import fakeailib
+
+    fakeailib.complete(f"is {key} my key?")
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["input.value"] == "is <redacted> my key?"
+
+
 def test_no_wire_layer_is_loaded(fresh_state):
     _manager.init(span_exporter=InMemorySpanExporter(), batch=False)
     import fakeailib
