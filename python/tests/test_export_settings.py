@@ -678,8 +678,9 @@ def test_settings_given_to_register_hide_each_name_that_the_package_hides(
 def test_the_key_map_of_every_package_is_compared():
     maps = {source.relative_to(FRAMEWORKS).parts[0] for source in FRAMEWORKS.glob("*/traceai_*/**/*.py")
             if re.search(r"\n +def mask\(", source.read_text(encoding="utf-8"))}
-    # LiveKit's passes every value on. Pipecat has a function in its place.
-    assert maps - {"agno", "livekit"} == {entry[0] for entry in KEY_MAPS} - {"pipecat"}
+    # LiveKit's and those of the vector stores pass every value on. Pipecat has a function in its place.
+    passed_on = {"livekit", "mongodb-vector", "pgvector", "qdrant"}
+    assert maps - {"agno"} - passed_on == {entry[0] for entry in KEY_MAPS} - {"pipecat"}
 
 
 @pytest.mark.parametrize("scope", ["cognee", "agentscope", "mirascope.llm"])
@@ -722,8 +723,9 @@ NO_CONTENT = {
     "langgraph.conditional.result",  # the branch that was taken
     "gen_ai.cost.input", "gen_ai.cost.output", "llm.cost.prompt", "llm.token_count.prompt",
     "gen_ai.usage.input_tokens.text", "gen_ai.usage.output_tokens.text", "gen_ai.usage.output_tokens.reasoning",
-    # The names of spans, modules, events and the places files are taken from.
-    "lancedb.query", "openai.realtime.response", "on_stream_delta.text", "output_tokens.reasoning",
+    # The names of spans, modules, events, the places files are taken from, and the end of a name that is put
+    # together (minimax.tool_calls.N.function.arguments).
+    "function.arguments", "lancedb.query", "openai.realtime.response", "on_stream_delta.text", "output_tokens.reasoning",
     "weaviate.collections.queries.{method}.query", "function.output", "tool.output", "tool_result.input",
     "tool_result.output", "messages.create.input", "responses.create.input", "responses.create.output",
     "responses.stream.output", "chat.completions.create.input", "audio.speech.create.output",
