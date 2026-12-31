@@ -38,6 +38,7 @@ asyncio.run(main())
 - **Assistant Turn Spans**: Individual assistant response turns
 - **Tool Execution Spans**: Every tool call (built-in, MCP, custom)
 - **Subagent Spans**: Task tool and subagent coordination
+- **Conversations at Once**: Each client and each `query()` keeps its own tool spans, with `asyncio.gather`, trio or threads, also when they share one `ClaudeAgentOptions`
 - **Session Tracking**: Resume and fork operations
 
 ### Span Kinds
@@ -65,12 +66,23 @@ The instrumentation captures comprehensive attributes:
 - `claude_agent.tool.use_id` - Unique tool use ID
 - `claude_agent.tool.input` - Tool input parameters
 - `claude_agent.tool.output` - Tool result
-- `claude_agent.tool.source` - "builtin", "mcp", or "custom"
+- `claude_agent.tool.source` - "builtin", "mcp", or "custom". Tools of a server that `mcp_servers` gives as the path of a file or as JSON text are "custom"
 
-**Usage/Cost:**
+**Input, output and model:**
+- `input.value` - User prompt on the conversation (not for a streamed prompt), tool input on a tool
+- `output.value` - Final answer on the conversation, message text on a turn, tool result on a tool
+- `gen_ai.request.model` - Model of a turn
+
+**Usage/Cost** (what this conversation used, on the conversation span only, so that a trace counts it once):
 - `gen_ai.usage.input_tokens` - Input token count
 - `gen_ai.usage.output_tokens` - Output token count
-- `claude_agent.cost.total_usd` - Total cost in USD
+- `gen_ai.usage.cache_read_tokens`, `gen_ai.usage.cache_creation_tokens` - Prompt cache token counts
+- `gen_ai.cost.total` - Cost in USD of this conversation
+- `claude_agent.cost.total_usd` - Cost in USD as the SDK reports it: a running total of the session
+- `claude_agent.usage.baseline_unknown` - `true` when a resumed session's earlier use is not known
+- `claude_agent.usage.unknown` - `true` when the model began to answer and the SDK gave no result with the usage for it: the program left the loop, the run was cancelled, or Claude Code stopped. Counts and cost are missing, or hold only the turns before that. A run that ends before the first answer has no counts and no mark. Two cases have the counts of the earlier model calls only and no mark: a turn that is interrupted after a counted call, with Claude Agent SDK releases up to about 0.2.170, and an answer that breaks off for good after a counted call, with every release
+
+The token counts cover every model call of the conversation: the main loop, subagents, compaction and the side calls of Claude Code. They come from the SDK's `model_usage`, a running total of the session, and are what it grew by in this conversation. For a resumed session the earlier total is read from its transcript (in `CLAUDE_CONFIG_DIR`, by default `~/.claude`), so it does not matter which process ran the session before. When the transcript cannot be read or does not fit the result, when the session comes from a `session_store`, or when two runs of a session overlap, the earlier total is not known: the first result has no counts and `claude_agent.usage.baseline_unknown` is `true`. Two runs also overlap when a program leaves the loop at the result and sends the next message in the same moment, because Claude Code is then still writing the total. Calls that Claude Code finishes after the result of a turn are counted in the next turn; after the last turn they are not counted. Older SDK releases without `model_usage` report the main loop only.
 
 ## Configuration
 

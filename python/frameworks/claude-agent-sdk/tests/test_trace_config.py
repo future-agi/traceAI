@@ -118,9 +118,9 @@ _CLASSES = {
         "claude_agent.prompt", "claude_agent.system_prompt", "claude_agent.tool.input",
         "claude_agent.tool.file_path", "claude_agent.tool.command", "claude_agent.tool.pattern",
         "claude_agent.tool.url", "claude_agent.tool.search_query", "claude_agent.subagent.description",
-        "claude_agent.subagent.prompt",
+        "claude_agent.subagent.prompt", "input.value",
     }),
-    "output": frozenset({"claude_agent.message.content", "claude_agent.tool.output"}),
+    "output": frozenset({"claude_agent.message.content", "claude_agent.tool.output", "output.value"}),
     "mixed": frozenset({"output"}),
     "output_and_error": frozenset({"claude_agent.tool.error_message"}),
     "error": frozenset({"claude_agent.error.message"}),
@@ -150,12 +150,13 @@ _CLASSES = {
         "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
         "gen_ai.usage.cache_read_tokens", "gen_ai.usage.cache_creation_tokens",
         "claude_agent.cost.total_usd", "claude_agent.cost.input_usd", "claude_agent.cost.output_usd",
+        "gen_ai.cost.total", "claude_agent.usage.baseline_unknown", "claude_agent.usage.unknown",
         "claude_agent.duration_ms", "claude_agent.duration_api_ms", "claude_agent.time_to_first_token_ms",
         "claude_agent.error.type", "claude_agent.is_error",
         "claude_agent.hook.type", "claude_agent.hook.matcher", "claude_agent.hook.blocked",
         "claude_agent.hook.modified",
         "tool_name", "tool_use_id", "duration_ms", "is_error",
-        "gen_ai.span.kind",
+        "gen_ai.span.kind", "gen_ai.request.model",
     }),
 }
 _CLASSIFIED = frozenset().union(*_CLASSES.values())
@@ -176,10 +177,14 @@ _NON_SPAN_KEYS = frozenset({
     ("_client_wrapper.py", "PostToolUse"),
     ("_client_wrapper.py", "role"),
     ("_client_wrapper.py", "content"),
-    ("_client_wrapper.py", "input_tokens"),
-    ("_client_wrapper.py", "output_tokens"),
-    ("_client_wrapper.py", "cache_read_input_tokens"),
-    ("_client_wrapper.py", "cache_creation_input_tokens"),
+    ("_usage.py", "input_tokens"),
+    ("_usage.py", "output_tokens"),
+    ("_usage.py", "cache_read_input_tokens"),
+    ("_usage.py", "cache_creation_input_tokens"),
+    ("_usage.py", "<name>"),
+    ("_usage.py", "<COST>"),
+    ("_usage.py", "<session_id>"),
+    ("_usage.py", "<**>"),
     ("_instrumentor.py", "tracer_provider"),
     ("_mcp_tracker.py", "server"),
     ("_mcp_tracker.py", "tool"),
@@ -277,9 +282,10 @@ class _StandInClient:
                 )
         yield UserMessage(content=[ToolResultBlock(tool_use_id="tu-bash", content=_MIXED)])
         yield ResultMessage(
-            usage=SimpleNamespace(
-                input_tokens=12, output_tokens=7, cache_read_input_tokens=0, cache_creation_input_tokens=0
-            ),
+            usage={
+                "input_tokens": 12, "output_tokens": 7,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+            },
             total_cost_usd=0.01,
             duration_ms=40,
             duration_api_ms=30,
