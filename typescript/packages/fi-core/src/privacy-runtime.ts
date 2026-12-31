@@ -2033,10 +2033,15 @@ function pathValueEnd(base: string, start: number, end: number): number {
   return end;
 }
 /** The URL path pair rule: every '=' and %3D in each path segment is read; a credential name's value is replaced to the next
- * pair in the segment or the segment end. The scheme and authority of an absolute URL are not path segments. */
-function pathPairs(base: string, out: Rewrite): void {
+ * pair in the segment or the segment end. The scheme and authority of an absolute URL are not path segments. While the text rule is off,
+ * only the path behind an authority has pairs (`host`: base starts at the host): a file path is ordinary text. */
+function pathPairs(base: string, out: Rewrite, host = false): void {
   let path = 0;
-  if (base.slice(0, 7).toLowerCase() === "http://" || base.slice(0, 8).toLowerCase() === "https://") {
+  if (!textRule.on) {
+    const scheme = host ? 0 : base.search(/https?:\/\//i);
+    path = scheme < 0 ? -1 : base.indexOf("/", host ? 0 : base.indexOf("//", scheme) + 2);
+    if (path < 0) path = base.length;
+  } else if (base.slice(0, 7).toLowerCase() === "http://" || base.slice(0, 8).toLowerCase() === "https://") {
     path = base.indexOf("/", base.indexOf("//") + 2);
     if (path < 0) path = base.length;
   }
@@ -2103,7 +2108,7 @@ function framedUrl(original: string, incomplete = false): [string, Span[], Edit[
     pathPairs(base.slice(0, userinfo.start), out); out.put(replacement, false, userinfo.end - userinfo.start); out.edits[out.edits.length - 1].whole = true;
     out.keep("@"); base = base.slice(userinfo.end + 1);
   }
-  pathPairs(base, out);
+  pathPairs(base, out, !!userinfo);
   out.keep(question);
   const { pairs, hints } = catalogQuery(rawQuery, incomplete);
   pairs.forEach((pair, index) => {
@@ -3950,6 +3955,25 @@ function lessShown(clean: string, secrets: readonly string[], fallback: () => st
   const hidden = shownRuns(fallback(), runs);
   return hidden !== undefined && [...shown].every(([run, count]) => count <= (hidden.get(run) ?? 0));
 }
+/** While the text rule is off: the known secrets a text is read without from the start, by position: one that is written with escapes, so an
+ * assignment cannot end inside it, and those that overlap, as one range. What an owner holds whole is left to the read of that owner,
+ * which keeps the JSON valid, and a placeholder of the text stays as it is. */
+function joinedSecrets(text: string, secrets: readonly string[], depth: number): SourceRange[] {
+  const escaped = text.includes("\\") ? escapedEdits(text, secrets, workBudget()).filter(edit => text.slice(edit.start, edit.end).includes("\\")) : [];
+  const runs = secretIn(text, secrets) ? occurrenceRuns(text, secrets, []) : [], overlapping: SourceRange[] = [];
+  for (let i = 0, j: number; i < runs.length; i = j) {
+    let end = runs[i].end;
+    for (j = i + 1; j < runs.length && runs[j].start < end; j++) end = Math.max(end, runs[j].end);
+    const start = runs[i].start, mark = j > i + 1 ? text.indexOf(replacement, Math.max(0, start - replacement.length + 1)) : -1;
+    if (j > i + 1 && !(mark >= 0 && mark < end)) overlapping.push({ start, end });
+  }
+  if (!escaped.length && !overlapping.length) return [];
+  const owners = textOwners(text, depth, workBudget());
+  return mergeSourceEdits(overlapping, escaped.map(({ start, end }) => ({ start, end }))).filter(range => {
+    const owner = firstEnding(owners, range.start);
+    return !(owner && owner.start <= range.start && range.end <= owner.end);
+  });
+}
 /** S1's additional malformed/embedded JSON policy; recognition still delegates to S6. */
 function scrubEmbeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {
   // A text read on its own takes the joined edits before its passes and the overlap union after them (overlapUnion); the texts its own
@@ -3960,15 +3984,7 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
   const document = !nested && !unionReading && typeof value === "string" && wholeContainer(value);
   const given = value;
   if (union) value = union.text;
-  if (!textRule.on && !document && typeof value === "string") {
-    // While the text rule is off, a known secret written with escapes is taken out before an assignment can end inside it, and known
-    // secrets that overlap are taken out together, also in a text inside a text (which has no overlap union of its own). One written as it
-    // is given is left to the owner that holds it, which keeps the JSON around it valid.
-    const text = value;
-    if (secrets.length && text.includes("\\")) value =replaceEdits(text, escapedEdits(text, secrets, workBudget()).filter(edit => text.slice(edit.start, edit.end).includes("\\")));
-    const hidden = secretIn(value, secrets) ? heldOccurrences(value, secrets) : value;
-    if (hidden !== value && hidden !== knownSecretText(value, secrets)) value = hidden;
-  }
+  if (!textRule.on && !document && typeof value === "string" && secrets.length) value = replaceEdits(value, joinedSecrets(value, secrets, depth));
   const outer = unionReading;
   unionReading = outer || !document;
   let out: string;

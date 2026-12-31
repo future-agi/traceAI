@@ -6,7 +6,7 @@ import { REDACTED_VALUE } from "./trace/trace-config/constants";
 import { stripStackTrace } from "./trace/trace-config/errorDetails";
 import { maskAttributes, redactValue } from "./trace/trace-config/maskingRules";
 import { capBase64Images, OVERSIZED_REDACTED_MARKER } from "./trace/trace-config/imageCap";
-import { redactPiiInString, redactSecretsInString } from "./trace/trace-config/piiRedaction";
+import { redactKeysInString, redactPiiInString } from "./trace/trace-config/piiRedaction";
 import { redactEmbeddingValues, redactRequestMetadata } from "./trace/trace-config/structuredRedaction";
 import type { TraceConfigOptions } from "./trace/trace-config/types";
 import { DROPPED_CONTENT_COUNT, isProjectionMetadata, isSamplingRatio, PROJECTION_METADATA, SAMPLING_RATIO } from "./attribute-projection";
@@ -637,7 +637,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   const explicitErrors = options.hideErrorDetails !== undefined
     || parseSwitch(process.env.FI_HIDE_ERROR_DETAILS ?? "", "FI_HIDE_ERROR_DETAILS") !== undefined;
   const tc = generateTraceConfig({ ...resolved, ...(invocation && !explicitErrors ? { hideErrorDetails: true } : {}) });
-  const tcForPreScrub = tc.piiRedaction ? tc : { ...tc, secretRedaction: false };
   const hideInput = tc.hideInputs || tc.hideInputMessages || tc.hideInputText;
   const hideOutput = tc.hideOutputs || tc.hideOutputMessages || tc.hideOutputText;
   let spanBudget: { remaining: number; nodes: number; unknown: boolean } | undefined;
@@ -658,11 +657,10 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const string = (value: string, attributeKey?: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
       // Names and non-structural scalar surfaces enter the same value policy.
-      const redacted = redactValue(tcForPreScrub, value, attributeKey) as string;
+      // The catalog reads the text before a key marker is written into it.
+      const redacted = redactValue(tc, value, attributeKey, true) as string;
       const scrubbed = redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy);
-      const secretClean = !tc.piiRedaction && (tc.secretRedaction ?? true) && scrubbed !== REDACTED_VALUE
-        ? redactSecretsInString(scrubbed) : scrubbed;
-      return vectorPolicy(secretClean);
+      return vectorPolicy(scrubbed === REDACTED_VALUE ? scrubbed : redactKeysInString(tc, scrubbed, attributeKey));
     };
     if (!admission && withholdContent) {
       const withheld: Attributes = Object.create(null);
@@ -736,7 +734,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
       if (typeof item === "string") {
         if ((budget.remaining -= item.length) < 0) throw new Error("Privacy text budget");
-        const redactedItem = redactValue(tcForPreScrub, item, key) as string;
+        const redactedItem = redactValue(tc, item, key, true) as string;
         if (secrets.includes(redactedItem)) return "<redacted>";
         // Scrub the complete value once, with its original sibling/loss context.
         // Running scrubAttribute over the result used to repeat every JSON, URL,
@@ -751,7 +749,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
         // A shortened mapped URL still needs the conservative query policy.
         if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
-        if (!tc.piiRedaction && (tc.secretRedaction ?? true) && clean !== REDACTED_VALUE) clean = redactSecretsInString(clean);
+        if (clean !== REDACTED_VALUE) clean = redactKeysInString(tc, clean, key);
         return vectorPolicy(clean);
       }
       if (Array.isArray(item) && !types.isProxy(item)) {

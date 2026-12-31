@@ -9,7 +9,7 @@ import { observeBeforeHost } from "./trace/trace-config/agentIdentity";
 import { inFITracerStart, inStandaloneStart, runtimeSpans } from "./runtime-metadata";
 import { runtimeAttributesEnabled } from "./trace/runtimeAttributesEnabled";
 import { getAttributesFromContext } from "./trace/contextAttributes";
-import { maskAttributes } from "./trace/trace-config/maskingRules";
+import { maskAttributesInOrder } from "./trace/trace-config/maskingRules";
 import { generateTraceConfig } from "./trace/trace-config/traceConfig";
 import type { TraceConfig, TraceConfigOptions } from "./trace/trace-config/types";
 
@@ -72,7 +72,7 @@ export class SpanProcessorRegistry implements SpanProcessor {
       if (!inFITracerStart() && parentContext) {
         const contextAttributes = getAttributesFromContext(parentContext);
         if (Object.keys(contextAttributes).length > 0) {
-          const masked = maskAttributes({
+          const masked = maskAttributesInOrder({
             config: this.traceConfig,
             attributes: contextAttributes,
           });
