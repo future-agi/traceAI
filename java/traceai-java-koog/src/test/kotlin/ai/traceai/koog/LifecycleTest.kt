@@ -1,6 +1,7 @@
 package ai.traceai.koog
 
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetryConfig
+import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SpanExporter
@@ -11,6 +12,8 @@ import kotlinx.coroutines.yield
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -98,6 +101,105 @@ class LifecycleTest {
         }
         assertFalse(FutureAgiSpanExporter(throwing, false).export(emptyList()).isSuccess)
         assertFailsWith<IllegalArgumentException> { FutureAgiSpanExporter(pending, false, 0) }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `spans ended on many threads are all exported once`() {
+        val threads = 16
+        val spansPerThread = 100 // 1600 in all, below the queue limit of 2048
+        repeat(5) { round ->
+            val exported = CollectingExporter()
+            val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), exported)
+            val tracer = telemetry.sdk.tracerProvider.getTracer("test")
+            val start = CountDownLatch(1)
+            val pool = Executors.newFixedThreadPool(threads)
+            try {
+                val work = (0 until threads).map { t ->
+                    pool.submit {
+                        start.await()
+                        repeat(spansPerThread) { tracer.startSpan("span-$t-$it").end() }
+                    }
+                }
+                start.countDown()
+                work.forEach { it.get(30, TimeUnit.SECONDS) }
+                runBlocking { telemetry.shutdown() }
+            } finally {
+                pool.shutdownNow()
+            }
+            val names = exported.spans.map { it.name }
+            assertEquals(threads * spansPerThread, names.toSet().size, "round $round: every span arrives")
+            assertEquals(names.toSet().size, names.size, "round $round: no span arrives twice")
+        }
+    }
+
+    /** Answers every batch after [millis], as a slow collector does. */
+    private class SlowExporter(private val millis: Long) : SpanExporter {
+        val delivered = AtomicInteger()
+        val closes = AtomicInteger()
+        override fun export(spans: Collection<SpanData>): CompletableResultCode {
+            val result = CompletableResultCode()
+            thread(isDaemon = true) { Thread.sleep(millis); delivered.addAndGet(spans.size); result.succeed() }
+            return result
+        }
+        override fun flush(): CompletableResultCode = CompletableResultCode.ofSuccess()
+        override fun shutdown(): CompletableResultCode {
+            closes.incrementAndGet()
+            return CompletableResultCode.ofSuccess()
+        }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `shutdown waits for a slow export and closes the exporter once`() {
+        // Longer than the time limits of the SDK's own flush and shutdown together.
+        val exporter = SlowExporter(7_000)
+        val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), exporter)
+        val tracer = telemetry.sdk.tracerProvider.getTracer("test")
+        repeat(20) { tracer.startSpan("span-$it").end() }
+        runBlocking {
+            telemetry.shutdown()
+            telemetry.shutdown()
+        }
+        assertEquals(20, exporter.delivered.get())
+        assertEquals(1, exporter.closes.get())
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `shutdown starts no new batch after its time limit and still closes the exporter`() {
+        val exporter = SlowExporter(3_000)
+        val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), exporter)
+        val tracer = telemetry.sdk.tracerProvider.getTracer("test")
+        repeat(2_000) { tracer.startSpan("span-$it").end() } // four batches, 12 seconds in all
+        val started = System.nanoTime()
+        runBlocking { telemetry.shutdown() }
+        assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 12)
+        assertTrue(exporter.delivered.get() >= 1_024, "delivered ${exporter.delivered.get()}")
+        assertEquals(1, exporter.closes.get())
+    }
+
+    @OptIn(ExperimentalApi::class)
+    @Test
+    fun `an error in one export does not stop the later ones`() {
+        val exported = CollectingExporter()
+        val calls = AtomicInteger()
+        val failingOnce = object : SpanExporter by exported {
+            override fun export(spans: Collection<SpanData>): CompletableResultCode {
+                if (calls.getAndIncrement() == 0) throw StackOverflowError("synthetic")
+                return exported.export(spans)
+            }
+        }
+        val telemetry = FutureAgiTelemetry(FutureAgiTelemetry.Config("http://localhost", "k", "s", "p"), failingOnce)
+        val tracer = telemetry.sdk.tracerProvider.getTracer("test")
+        tracer.startSpan("first").end()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (calls.get() == 0 && System.nanoTime() < deadline) Thread.sleep(50)
+        tracer.startSpan("second").end()
+        while (exported.spans.isEmpty() && System.nanoTime() < deadline) Thread.sleep(50)
+        // Sent by the periodic loop, before any flush or shutdown.
+        assertEquals(listOf("second"), exported.spans.map { it.name })
+        runBlocking { telemetry.shutdown() }
     }
 
     @Test

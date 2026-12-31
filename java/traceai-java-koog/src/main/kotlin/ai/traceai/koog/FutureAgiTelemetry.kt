@@ -6,7 +6,6 @@ import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.kotlin.OpenTelemetry
 import io.opentelemetry.kotlin.createOpenTelemetry
 import io.opentelemetry.kotlin.export.TelemetryCloseable
-import io.opentelemetry.kotlin.tracing.export.batchSpanProcessor
 import io.opentelemetry.kotlin.tracing.export.toOtelKotlinSpanExporter
 import io.opentelemetry.sdk.trace.export.SpanExporter
 import java.net.URI
@@ -100,7 +99,7 @@ class FutureAgiTelemetry(
                     "project_type" to "observe",
                 )
             )
-            export { batchSpanProcessor(spanExporter.toOtelKotlinSpanExporter()) }
+            export { QueuedSpanProcessor(spanExporter.toOtelKotlinSpanExporter()) }
         }
     }
 
