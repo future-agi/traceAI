@@ -208,6 +208,10 @@ const stockMethods = {
   createSocket: httpAgentProto.createSocket, reuseSocket: httpAgentProto.reuseSocket,
   httpConnect: httpAgentProto.createConnection, httpsConnect: httpsAgentProto.createConnection,
   httpName: httpAgentProto.getName, httpsName: httpsAgentProto.getName,
+  // Node 22.24 gives https agents their own addRequest, which tags the options and
+  // then calls the http one. Earlier releases inherit it, so nothing is own here.
+  // This runs at start for everybody, so it must not throw when a library made it an accessor.
+  httpsAddRequest: Object.getOwnPropertyDescriptor(httpsAgentProto, "addRequest")?.value ?? absent,
 };
 function dataMethod(object: object, key: string): unknown {
   let cursor: object | null = object;
@@ -234,7 +238,9 @@ function nativeTransportAuthority(agent: unknown, request: unknown, options: unk
   if (!agent || typeof agent !== "object" || isProxy(agent)) return;
   const proto = Object.getPrototypeOf(agent), secure = proto === httpsAgentProto;
   if (!secure && proto !== httpAgentProto || own(request, "agent") !== agent) return;
-  if (dataMethod(agent, "addRequest") !== addRequest || dataMethod(agent, "createSocket") !== stockMethods.createSocket ||
+  const agentAdd = dataMethod(agent, "addRequest");
+  const stockSecureAdd = secure && agentAdd !== absent && agentAdd === stockMethods.httpsAddRequest;
+  if (agentAdd !== addRequest && !stockSecureAdd || dataMethod(agent, "createSocket") !== stockMethods.createSocket ||
       dataMethod(agent, "reuseSocket") !== stockMethods.reuseSocket ||
       dataMethod(agent, "createConnection") !== (secure ? stockMethods.httpsConnect : stockMethods.httpConnect) ||
       dataMethod(agent, "getName") !== (secure ? stockMethods.httpsName : stockMethods.httpName)) return;

@@ -12,6 +12,16 @@ const { trace, context, propagation } = require('@opentelemetry/api');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
 const { BasicTracerProvider, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace-base');
 const http = require('node:http');
+if (process.env.F4_HTTPS_OWN_ADD_REQUEST === '1') {
+  // The shape of Node 22.24: https agents have an addRequest of their own that calls the http one.
+  require('node:https').Agent.prototype.addRequest = function addRequest(...args) {
+    return Reflect.apply(http.Agent.prototype.addRequest, this, args);
+  };
+}
+if (process.env.F4_HTTPS_ADD_REQUEST_ACCESSOR === '1') {
+  const stock = http.Agent.prototype.addRequest;
+  Object.defineProperty(require('node:https').Agent.prototype, 'addRequest', { configurable: true, get: () => stock });
+}
 const spans = [];
 const exporter = { export(batch, done) { spans.push(...batch); done({ code: 0 }); }, async shutdown() {} };
 const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
