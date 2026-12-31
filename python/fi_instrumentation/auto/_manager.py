@@ -877,7 +877,7 @@ class _ResourceOverlayProcessor(SpanProcessor):
             events = [Event(event.name, _masked(event.attributes or {}, config), timestamp=event.timestamp)
                       for event in events]
             links = [Link(link.context, _masked(link.attributes or {}, config)) for link in links]
-        if self._config is not None and self._config.secret_redaction:
+        if self._config is not None and keys_are_replaced(self._config):
             # Before the catalog, so that a hand-written setup writes the same marker. It stands for the whole id.
             for name in (_privacy.SESSION_ID, *_privacy._IDENTIFIERS):
                 if name in attributes:
