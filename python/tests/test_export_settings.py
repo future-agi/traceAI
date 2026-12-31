@@ -399,6 +399,21 @@ def test_spans_of_traceai_have_what_fitracer_writes(collector, setting, way):
     assert weaker == masked
 
 
+@pytest.mark.parametrize("way", ["register", "automatic"])
+@pytest.mark.parametrize("setting", ["hide_input_text", "hide_input_messages"])
+def test_the_request_parameters_lose_the_prompts_only(collector, setting, way):
+    config = TraceConfig(**{setting: True})
+    provider = started(config) if way == "register" else automatic(config)
+    parameters = {"model": "m", "temperature": 0.31, "messages": [{"role": "user", "content": "umbrella"}]}
+    for own in (config, TraceConfig()):
+        FITracer(provider.get_tracer("traceai_openai"), own).start_span(
+            "chat", attributes={"gen_ai.request.parameters": json.dumps(parameters)}).end()
+    provider.shutdown()
+    spans = [json.loads(by_name(span)["gen_ai.request.parameters"]) for span in arrived(collector.bodies)]
+    assert [(sent["model"], sent["temperature"]) for sent in spans] == [("m", 0.31)] * 2
+    assert "umbrella" not in str(spans)
+
+
 @pytest.mark.parametrize("setting, key", [
     ("hide_input_text", "gen_ai.input.messages"), ("hide_output_text", "gen_ai.output.messages")])
 def test_a_whole_message_list_of_traceai_goes_when_its_text_is_not_hidden_yet(collector, setting, key):

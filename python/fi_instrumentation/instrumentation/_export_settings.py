@@ -23,6 +23,7 @@ from opentelemetry.trace import Span, Status
 
 from fi_instrumentation.fi_types import SpanAttributes
 
+from ._request_parameters import without_prompts
 from .config import REDACTED_VALUE, TraceConfig, error_details_are_hidden
 from .logging import logger
 
@@ -480,6 +481,10 @@ class ContentSettings:
         shown = self._decision(scope, key, writer)
         if shown != _KEPT:
             return shown
+        if key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS and writer != _OWN and (
+            self._on("hide_input_text") or self._on("hide_input_messages")
+        ):
+            value = without_prompts(value, REDACTED_VALUE)
         if (
             writer != _OWN and self._on("hide_input_images") and isinstance(value, str)
             and (key == "input.value" or _content_side(scope, key) & _INPUT) and _has_image(value)
@@ -537,7 +542,10 @@ class ContentSettings:
             shown = _KEPT
         else:
             # The names every traceAI span is masked by. The name alone decides if a value stays.
-            shown = self.config.mask(key, _KEPT)
+            # Of the request parameters the prompts go and the others stay, see _value.
+            probe = "{}" if key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS else _KEPT
+            shown = self.config.mask(key, probe)
+            shown = _KEPT if shown == probe else shown
         if len(self._decisions) >= _MAX_DECISIONS:
             self._decisions.clear()
         self._decisions[(scope, key, writer)] = shown
