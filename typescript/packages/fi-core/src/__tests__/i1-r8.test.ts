@@ -296,14 +296,14 @@ test.each([65536, 131072])("R8 H1 two long exception fields fit one discovery de
   expect(clean["exception.type"]).toBe("Error");
   // PENDING I1xF2-PRECEDENCE: F2 scan bound precedes I1 long-prose retention.
   if (repeats === 65536) {
-    expect(clean["exception.message"]).toBe(`${prose}password=<redacted>`);
+    expect(clean["exception.message"]).toBe(`${prose}password="<redacted>"\nend of message`);
   } else {
     expect(String(clean["exception.message"])).not.toBe("[image-redacted]");
     expect(String(clean["exception.message"])).toContain("... [truncated, ");
   }
   // PENDING I1xF2-PRECEDENCE: F2 scan bound precedes I1 long-prose retention.
   if (repeats === 65536) {
-    expect(clean["exception.stacktrace"]).toBe(`${prose}password=<redacted>`);
+    expect(clean["exception.stacktrace"]).toBe(`${prose}password="<redacted>"\nend of message`);
   } else {
     expect(String(clean["exception.stacktrace"])).not.toBe("[image-redacted]");
     expect(String(clean["exception.stacktrace"])).toContain("... [truncated, ");
@@ -322,7 +322,7 @@ test.each([65536, 131072])("R8 H1 recordException retains long prose and late pa
     expect(event.attributes?.["exception.type"]).toBe("Error");
     // PENDING I1xF2-PRECEDENCE: F2 scan bound precedes I1 long-prose retention.
     if (repeats === 65536) {
-      expect(event.attributes?.["exception.message"]).toBe(`${prose}password=<redacted>`);
+      expect(event.attributes?.["exception.message"]).toBe(`${prose}password="<redacted>"\nend of message`);
     } else {
       expect(String(event.attributes?.["exception.message"])).not.toBe("[image-redacted]");
       expect(String(event.attributes?.["exception.message"])).toContain("... [truncated, ");

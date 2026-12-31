@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Texts that the reference (spec/auto-instrumentation/generate_privacy_fixtures.py) exports at every depth listed here, without a
 // structure budget error. The reference charges one node per value it walks and one depth level per container of a value that is one

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // The URL catalog tests both the written and the once-read name in query, fragment and path pairs, including names after a
 // second '?'. An undecided name can cause its value to be replaced, and a decoded exclusion can suppress a match. The signed

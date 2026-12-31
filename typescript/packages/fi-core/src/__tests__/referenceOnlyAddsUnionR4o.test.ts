@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A registered value only adds redaction. Planted markers only; every host is under .invalid.
 

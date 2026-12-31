@@ -1,5 +1,6 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
 
 // A JSON text held as a JSON string literal (a value that is the JSON encoding of a JSON text, as a value, an attribute or a leaf of
 // a JSON text nested 1 to 30 deep): a known secret that is a number of that text is replaced by a quoted placeholder, so the text the
@@ -36,13 +37,17 @@ describe("a JSON text held as a JSON string literal keeps its numbers' placehold
     // string literal of it). Where the scrubber's depth budget runs out for the JSON text leaf, reading the JSON text the literal
     // holds reaches past the depth limit too: the literal is read on its escaped bytes, with no throw and no run of the secret
     // readable, and it is still a JSON string literal: the JSON text with each spelling of the secret replaced by the bare placeholder.
+    // While the text rule is off, that leaf is the placeholder.
     const depths = Array.from({ length: 30 }, (_, i) => i + 1);
-    test.each(depths.flatMap(depth => [2, 3].map(layers => [depth, layers])))("in a JSON text %i deep, the leaf encoded %i times", (depth, layers) => {
+    afterEach(() => { textRule.on = false; });
+    test.each([true, false].flatMap(on => depths.flatMap(depth => [2, 3].map(layers => [depth, layers, on] as const))))("in a JSON text %i deep, the leaf encoded %i times (text rule on: %s)", (depth, layers, on) => {
+      textRule.on = on;
       const plain = outcome(() => run(nestText(depth, before)));
       const result = outcome(() => run(nestText(depth, encode(before, layers - 1))));
       expect("out" in result).toBe(true);
       const out = (result as { out: string }).out;
       expect(out).not.toContain(secret);
+      if (!on && leafAt(out, depth) === hidden) { expect(depth).toBeGreaterThanOrEqual(28); return; }
       if ("thrown" in plain) { expect(decode(leafAt(out, depth), layers - 1)).toBe(before.split(secret).join(hidden)); return; }
       expect(decode(leafAt(out, depth), layers)).toEqual(expected);
     });

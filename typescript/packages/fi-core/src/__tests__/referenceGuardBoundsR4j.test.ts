@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Two known secrets that overlap, where the longer one is spelled as given only once a JSON string literal of the text is decoded. The
 // reference replaces known secrets on the raw bytes, longest first, so the shorter one is hidden whole. A decoded read is exported only

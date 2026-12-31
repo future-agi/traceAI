@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A header pair such as 'Authorization=' or 'Cookie:' right before a line break has an empty value, and the pair rule writes its
 // placeholder where that value starts. The reference replaces the secrets the caller passed before it reads any pair: a secret that

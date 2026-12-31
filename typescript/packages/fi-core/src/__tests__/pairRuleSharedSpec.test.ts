@@ -2,6 +2,9 @@ import { describe, expect, jest, test } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { emitString, indexPrivacyHints, scrubValue as baseValue, exportText as scrubText, exportValue as scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Run every shared case, preferring only the bundle's TypeScript expectation when present.
 // Both the exact first export and the stability of the actual result are checked.

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // An attribute that is one JSON string (a quoted root, possibly holding further JSON string layers) with two known secrets that overlap,
 // where the longer one is spelled as given only once a JSON string layer is decoded. The reference replaces known secrets on the raw

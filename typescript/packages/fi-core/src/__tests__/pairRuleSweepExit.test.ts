@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, exportAttribute as scrubAttribute, exportText as scrubText, exportValue as scrubValue, scrubValue as captureValue, emitString } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // The escaped-separator sweep runs once on each final exported string, after every other step (finalSweep). The texts are built from a
 // backslash constant and plain text; no escape sequence for u003d is typed anywhere.

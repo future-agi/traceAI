@@ -536,7 +536,7 @@ function knownSecretRanges(value: string, secrets: readonly string[], depth: num
 const wholeSecret = (value: string, secrets: readonly string[]) => longEnoughSecret(value) && value !== replacement && value !== "__REDACTED__" && secrets.includes(value);
 function credentialText(value: string, secrets: readonly string[]): string {
   value = knownSecretText(value, secrets);
-  for (const shape of activeShapes()) value =typeof shape === "function" ? shape(value) : value.replace(shape, replacement);
+  for (const shape of activeShapes()) value = typeof shape === "function" ? shape(value) : value.replace(shape, replacement);
   return value;
 }
 const isRunCode = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
@@ -741,7 +741,7 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
   if (!secretIn(value, secrets)) value = privateKeyText(value);
   let end = 0, result = "", h = 0, o = 0;
   const owners = typeof scope === "string" ? undefined : scope;
-  const spans: Span[] = [], edits: Edit[] = [], beside: OccurrenceRun[] = [], held =owners ? joinRanges(occurrenceRuns(value, secrets, [])) : [];
+  const spans: Span[] = [], edits: Edit[] = [], beside: OccurrenceRun[] = [], held = owners ? joinRanges(occurrenceRuns(value, secrets, [])) : [];
   // Each data URI is cut where its continuation lines stop being base64; the rest is read as text.
   for (const [start, stop, data] of scanText(textScan(value), value, 2)) {
     if (owners) {
@@ -752,9 +752,12 @@ function catalogText(value: string, incomplete: boolean, secrets: readonly strin
     }
     const original = value.slice(start, stop);
     result += value.slice(end, start);
-    // A shape that ends where a word goes on is read as if the text ended before the token written right after it ("AKIA...https://").
-    if (scope === "prose" && start > end && isRunCode(value.charCodeAt(start - 1)))
-      for (const shape of activeShapes()) if (typeof shape !== "function") for (const match of value.slice(end, start).matchAll(shape)) if (end + match.index! + match[0].length === start) beside.push({ start: end + match.index!, end: start, cut: false, force: true });
+    if (scope === "prose" && start > end && isRunCode(value.charCodeAt(start - 1))) {
+      // A shape that must end a word is read as if the text ended before a token written right after it ("AKIA...https://").
+      const gap = value.slice(end, start);
+      for (const shape of activeShapes()) for (const match of typeof shape === "function" ? [] : gap.matchAll(shape))
+        if (match.index! + match[0].length === gap.length) beside.push({ start: end + match.index!, end: start, cut: false, force: true });
+    }
     if (!data) {
       const closing = start > 0 && value[start - 1] === "'" && original.endsWith("'") ? "'" : "";
       const [rewritten, written, changed] = framedUrl(closing ? original.slice(0, -1) : original, incomplete);
@@ -1123,7 +1126,7 @@ function dataUriEnd(text: string, start: number, end: number): number {
   }
   return position;
 }
-/** The matches of a DATA or textScan scanner(global, case-insensitive) left to right, each data URI cut by dataUriEnd. */
+/** The matches of a DATA or textScan scanner (global, case-insensitive) left to right, each data URI cut by dataUriEnd. */
 function* scanText(pattern: RegExp, text: string, dataGroup: number): Generator<[number, number, boolean]> {
   let position = 0;
   while (position <= text.length) {
@@ -2800,7 +2803,8 @@ let scanTally: { nodes: number; last: number } | undefined;
 function charge(budget: PrivacyBudget, depth: number, length = 0): void {
   const left = --budget.nodes;
   if (scanTally) scanTally.last = left;
-  if (scanTally ? ++scanTally.nodes >= catalog.limits.max_nodes || depth > catalog.limits.max_depth : left < 0 || depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
+  // While the text rule is off, a text is scanned with every known secret still in it, so its scans have the limit of workBudget.
+  if (scanTally ? ++scanTally.nodes >= catalog.limits.max_nodes * (textRule.on ? 1 : 4) || depth > catalog.limits.max_depth : left < 0 || depth > catalog.limits.max_depth) throw new Error("Privacy structure budget");
   if ((budget.text -= length) < 0) throw new Error("Privacy text budget");
 }
 /** A scan of a text (its known secrets, its owners, the secrets that cross them) bounds its own work by the node limit and leaves the
@@ -3963,8 +3967,17 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
   // A whole JSON document read on its own is parsed by the reference, which reads each of its strings (leaves and keys) as a text of its
   // own. Decided once, on the text as given, before any edit.
   const document = !nested && !unionReading && typeof value === "string" && wholeContainer(value);
-  const given = value, left = { nodes: budget.nodes, text: budget.text, seen: budget.seen };
+  const given = value;
   if (union) value = union.text;
+  if (!textRule.on && !document && typeof value === "string") {
+    // While the text rule is off, a known secret written with escapes is taken out before an assignment can end inside it, and known
+    // secrets that overlap are taken out together, also in a text inside a text (which has no overlap union of its own). One written as it
+    // is given is left to the owner that holds it, which keeps the JSON around it valid.
+    const text = value;
+    if (union && text.includes("\\")) value = replaceEdits(text, escapedEdits(text, secrets, workBudget()).filter(edit => text.slice(edit.start, edit.end).includes("\\")));
+    const hidden = secretIn(value, secrets) ? heldOccurrences(value, secrets) : value;
+    if (hidden !== value && hidden !== knownSecretText(value, secrets)) value = hidden;
+  }
   const outer = unionReading;
   unionReading = outer || !document;
   let out: string;
@@ -3974,7 +3987,7 @@ function scrubEmbeddedText(value: string, secrets: readonly string[], depth: num
   } finally { unionReading = outer; }
   if (union) out = union.close(out);
   if (textRule.on || typeof given !== "string" || !union && !secretIn(given, secrets)) return out;
-  return withRulesRead(given, out, () => scrubEmbeddedText(given, [], depth, left, framed, incomplete, incompleteURLs, payloadRole, nested));
+  return withRulesRead(given, out, () => scrubEmbeddedText(given, [], depth, workBudget(), framed, incomplete, incompleteURLs, payloadRole, nested));
 }
 /** Whether the catalog joins the forced spans (plainRuns) into its union, and how many it joined while `onlyAdds` reads a text. */
 let forcing = true, forcedCount = 0, deciding = false;
@@ -4317,10 +4330,13 @@ function onlyAdds(original: string, budget: PrivacyBudget | undefined, read: (bu
 }
 /** While the text rule is off: the read of a text that holds a known secret, joined with its read with no known secret, so a secret that
  * takes out part of a name, a separator or a key never leaves the rest of what they hide. The read with the secrets is kept where it
- * shows nothing that the other hides (quotes and blanks aside); else both are joined by position; else the text is the placeholder. */
+ * shows nothing that the other hides (quotes and blanks aside); else both are joined by position; else the text is the placeholder, as it is
+ * where the second read runs out of a budget. */
 function withRulesRead(original: string, known: string, read: () => string): string {
   if (known === replacement) return known;
-  const rules = read();
+  let rules: string;
+  try { rules = read(); }
+  catch (error) { if (error instanceof Error && /^Privacy .*budget$/.test(error.message)) return replacement; throw error; }
   if (rules === original) return known;
   const bare = (text: string) => text.replace(QUOTING, "");
   return hidesAtLeast(bare(known), bare(rules)) && windowsWithin(known, rules) ? known : positionalUnion(original, known, rules) ?? replacement;

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 const none = indexPrivacyHints([]);
 const run = (value: string, secrets: string[]) => scrubValue(value, secrets, "message", 0, false, undefined, none, true);
