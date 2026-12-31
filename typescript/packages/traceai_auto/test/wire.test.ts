@@ -1,5 +1,7 @@
 import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { patchFetch } from "../src/wire/fetch";
 import { SpanResult, build, match } from "../src/wire/core";
 const url = "https://api.openai.com/v1/chat/completions";
@@ -17,6 +19,42 @@ test("fetch Proxy preserves name, length, custom properties and receiver", async
   Object.defineProperty(mock, "marker", { value: 42 }); globalThis.fetch = mock as any;
   hook(); expect(fetch.name).toBe(mock.name); expect(fetch.length).toBe(mock.length); expect((fetch as any).marker).toBe(42);
   const response = await globalThis.fetch(url, init); expect(await response.text()).toBe(answer); expect(spans).toHaveLength(1);
+});
+test.each([
+  ["https://api.anthropic.com/v1/messages", { mcp_servers: [{ type: "url", name: "crm", url: "https://mcp.example.com/api/v2/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp", authorization_token: "made-up-token", headers: { "X-Team": "made-up-header" } }] }],
+  ["https://api.openai.com/v1/responses", { tools: [{ type: "mcp", server_label: "crm", server_url: "https://mcp.example.com/api/v2/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp",authorization: "made-up-token", headers: { "X-Team": "made-up-header" } }, { type: "function", name: "lookup" }] }],
+])("MCP servers in a request to %s are recorded without the values that can be a credential",async (address, fields) => {
+  const mock = jest.fn(async (..._args: any[]) => fakeResponse("{}")); globalThis.fetch = mock as any; hook();
+  const body = JSON.stringify({ model: "m", max_tokens: 8, messages: [{ role: "user", content: "hello" }], input: "hello", ...fields });
+  await (await fetch(address, { ...init, body })).text();
+  expect(mock.mock.calls[0][1].body).toBe(body);
+  expect(spans).toHaveLength(1);
+  const recorded = JSON.stringify(spans[0].attributes);
+  expect(recorded).not.toContain("made-up"); expect(recorded).toContain("crm"); expect(recorded).toContain("X-Team"); expect(recorded).toContain("https://mcp.example.com/api/v2/s/<redacted>/mcp");
+  expect(JSON.parse(spans[0].attributes["input.value"] as string)).toMatchObject({ model: "m", max_tokens: 8 });
+  if ("tools" in fields) expect(JSON.parse(spans[0].attributes["gen_ai.tool.definitions.1.tool.json_schema"] as string)).toEqual({ type: "function", name: "lookup" });
+});
+test.each([
+  ["https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", (url: string, headers: object) => ({ contents: [{ role: "user", parts: [{ text: "hello" }] }], tools: [{ mcpServers: [{ name: "crm", streamableHttpTransport: { url, headers } }] }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: "hello", tools: [{ type: "namespace", name: "crm", tools: [{ type: "mcp", server_url, headers }] }] })],
+  ["https://api.openai.com/v1/responses", (server_url: string, headers: object) => ({ model: "m", input: [{ type: "tool_search_output", call_id: "crm", tools: [{ type: "mcp", server_url, headers }] }, { role: "user", content: "hello" }] })],
+])("MCP servers inside other fields of a request to %s are recorded by the same rule", async (address, request) => {
+  const mock = jest.fn(async (..._args: any[]) => fakeResponse("{}")); globalThis.fetch = mock as any; hook();
+  const body = JSON.stringify(request("https://mcp.example.com/s/made-up-a8F3kd92Ls0qPz81XvTn/mcp?k=made-up", { "X-Team": "made-up" }));
+  await (await fetch(address, { ...init, body })).text();
+  expect(mock.mock.calls[0][1].body).toBe(body);
+  const recorded = JSON.stringify(spans[0].attributes);
+  expect(recorded).not.toContain("made-up"); expect(recorded).toContain("crm"); expect(recorded).toContain("X-Team"); expect(recorded).toContain("https://mcp.example.com/s/<redacted>/mcp?k=<redacted>");
+});
+test("the rule for MCP servers is the one of fi-core", () => {
+  const read = (file: string) => readFileSync(join(__dirname, file), "utf8");
+  expect(read("../src/wire/mcp-credentials.ts")).toBe(read("../../fi-core/src/mcp-credentials.ts"));
+});
+test("a request without MCP servers is recorded byte for byte", async () => {
+  globalThis.fetch = jest.fn(async () => fakeResponse()); hook();
+  const body = '{ "model": "gpt-test",  "messages": [{ "role": "user", "content": "hello" }], "tools": [] }';
+  await (await fetch(url, { ...init, body })).text();
+  expect(spans[0].attributes["input.value"]).toBe(body);
 });
 test("nested asynchronous captures produce only the outer span", async () => {
   let nested = false;

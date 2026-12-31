@@ -1,7 +1,7 @@
 import { SemanticConventions, LLMSystem, LLMProvider, MimeType } from "@traceai/fi-semantic-conventions";
 import { Attributes, AttributeValue } from "@opentelemetry/api";
 import Anthropic from "@anthropic-ai/sdk";
-import { safelyJSONStringify } from "@traceai/fi-core";
+import { safelyJSONStringify, withoutMcpCredentials } from "@traceai/fi-core";
 
 /**
  * Extracts input messages as a JSON blob from Anthropic's MessageParam array and system prompt.
@@ -119,7 +119,7 @@ export function getAnthropicToolsAttributes(
 ): Attributes {
   if (params.tools && Array.isArray(params.tools)) {
     return {
-      [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(params.tools) ?? "[]",
+      [SemanticConventions.LLM_TOOLS]: safelyJSONStringify(withoutMcpCredentials(params).tools) ?? "[]",
     };
   }
   return {};
