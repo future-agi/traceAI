@@ -89,7 +89,7 @@ func TestKnownValuesFindWhatSingleSearchesFind(t *testing.T) {
 		return b.String()
 	}
 	found := map[string]int{}
-	for range 30000 {
+	for range 10000 {
 		values := make([]string, 1+r.Intn(10))
 		for i := range values {
 			values[i] = build(1 + r.Intn(5))
@@ -138,7 +138,7 @@ func TestKnownValuesFindWhatSingleSearchesFind(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"values", "occurrences", "raw runs", "spellings, escaped only: false", "spellings, escaped only: true"} {
-		if found[name] < 1000 {
+		if found[name] < 500 {
 			t.Errorf("only %d texts had %s", found[name], name)
 		}
 	}

@@ -2,7 +2,6 @@ package wire
 
 import (
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -13,8 +12,10 @@ type KnownValues struct {
 	sorted []string // the values in byte order
 	place  []int32  // the place in values of each sorted value
 	within []int32  // the longest other sorted value that each sorted value starts with, or -1
-	width  int      // the bytes of a head: the length of the shortest value, at most 8
-	heads  [1 << 10]uint64
+	// The bytes that each sorted value shares with the lower and the upper bound of the search step that tries it (before).
+	lower, upper []int32
+	width        int // the bytes of a head: the length of the shortest value, at most 8
+	heads        [1 << 10]uint64
 }
 
 // IndexKnownValues indexes registered values; nil gives nil.
@@ -53,7 +54,82 @@ func IndexKnownValues(registered []string) *KnownValues {
 		word, bit := headBit(head)
 		k.heads[word] |= bit
 	}
+	k.lower, k.upper = make([]int32, len(k.values)), make([]int32, len(k.values))
+	k.bounds(-1, len(k.sorted))
 	return k
+}
+
+// bounds fills lower and upper for the steps of a search between the places low and high.
+func (k *KnownValues) bounds(low, high int) {
+	if high-low < 2 {
+		return
+	}
+	try := (low + high) / 2
+	if low >= 0 {
+		k.lower[try] = int32(sharedStart(k.sorted[low], k.sorted[try]))
+	}
+	if high < len(k.sorted) {
+		k.upper[try] = int32(sharedStart(k.sorted[try], k.sorted[high]))
+	}
+	k.bounds(low, try)
+	k.bounds(try, high)
+}
+
+// sharedStart is the number of bytes that a and b have in common at their start.
+func sharedStart(a, b string) int {
+	same, end := 0, min(len(a), len(b))
+	for ; same < end; same += 512 {
+		if next := min(same+512, end); a[same:next] != b[same:next] {
+			end = next
+			break
+		}
+	}
+	if same >= end {
+		return end
+	}
+	for end-same > 8 {
+		if middle := (same + end) / 2; a[same:middle] == b[same:middle] {
+			same = middle
+		} else {
+			end = middle
+		}
+	}
+	for a[same] == b[same] {
+		same++
+	}
+	return same
+}
+
+// before is the place of the last value up to text in byte order, or -1, and the number of bytes the two share. No byte of text
+// is compared again with a value that goes on like a bound of the search: many values with one long beginning cost what one costs.
+func (k *KnownValues) before(text string) (at, shared int) {
+	low, high, atLow, atHigh := -1, len(k.sorted), 0, 0
+	for high-low > 1 {
+		try := (low + high) / 2
+		if atLow >= atHigh {
+			if with := int(k.lower[try]); with > atLow {
+				low = try
+				continue
+			} else if with < atLow {
+				high, atHigh = try, with
+				continue
+			}
+		} else if with := int(k.upper[try]); with > atHigh {
+			high = try
+			continue
+		} else if with < atHigh {
+			low, atLow = try, with
+			continue
+		}
+		value, same := k.sorted[try], max(atLow, atHigh)
+		same += sharedStart(value[same:], text[same:])
+		if same == len(value) || same < len(text) && value[same] < text[same] {
+			low, atLow = try, same
+		} else {
+			high, atHigh = try, same
+		}
+	}
+	return low, atLow
 }
 
 func headBit(head uint64) (word int, bit uint64) {
@@ -70,7 +146,7 @@ func (k *KnownValues) each(text string, visit func(start, at int)) {
 		return
 	}
 	mask := ^uint64(0) >> (64 - 8*k.width)
-	last := -1 // the place found before: a text that repeats a long value is not compared with all of them again
+	last, lastStart, step := -1, 0, 0 // the value found before, and the distance to the place where the same one stood before that
 	var head uint64
 	for i := range len(text) {
 		head = head<<8 | uint64(text[i])
@@ -81,20 +157,34 @@ func (k *KnownValues) each(text string, visit func(start, at int)) {
 		if word, bit := headBit(head & mask); k.heads[word]&bit == 0 {
 			continue
 		}
-		// Every value that rest starts with is the last value up to rest in byte order, or a beginning of that one.
-		rest := text[start:]
 		at := last
-		if at < 0 || !strings.HasPrefix(rest, k.sorted[at]) || at+1 < len(k.sorted) && k.sorted[at+1] <= rest {
-			at = sort.Search(len(k.sorted), func(j int) bool { return k.sorted[j] > rest }) - 1
-			for at >= 0 && !strings.HasPrefix(rest, k.sorted[at]) {
-				at = int(k.within[at])
+		if step == 0 || start != lastStart+step || !k.again(text[start:], last, step) {
+			// Every value that the text starts with here is the last value up to the text in byte order, or a beginning of that
+			// one. So it lies in what the two share, and the search goes on in there until the value found lies in it too.
+			var shared int
+			at, shared = k.before(text[start:])
+			for at >= 0 && len(k.sorted[at]) > shared {
+				at, shared = k.before(text[start : start+shared])
 			}
 		}
 		if at >= 0 {
-			last = at
+			step = start - lastStart
+			if at != last || step > len(k.sorted[at]) {
+				step = 0
+			}
+			last, lastStart = at, start
 			visit(start, at)
 		}
 	}
+}
+
+// again reports that the value at a place is the longest one that text starts with, after it stood step bytes before text and
+// twice that far before. So the value repeats itself after step bytes, and only its last step bytes are left to compare.
+func (k *KnownValues) again(text string, at, step int) bool {
+	value := k.sorted[at]
+	// A longer value that starts with this one would be the next in byte order.
+	longer := at+1 < len(k.sorted) && int(k.within[at+1]) == at
+	return !longer && len(text) >= len(value) && text[len(value)-step:len(value)] == value[len(value)-step:]
 }
 
 // in lists the values that occur in text, in the order of the list.
