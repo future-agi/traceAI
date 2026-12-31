@@ -31,7 +31,7 @@ classifiers = [
 keywords = ["traceai", "strands", "aws", "agents", "observability", "opentelemetry", "tracing", "llm", "ai", "futureagi"]
 
 dependencies = [
-    "fi-instrumentation-otel>=1.2.2",
+    "fi-instrumentation-otel>=1.5.3",
     "opentelemetry-api>=1.30.0",
     "opentelemetry-sdk>=1.30.0",
     "opentelemetry-exporter-otlp-proto-http>=1.30.0",

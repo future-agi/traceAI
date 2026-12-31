@@ -2,10 +2,10 @@
 
 Send Cognee's native OpenTelemetry spans to Future AGI without additional instrumentation. Enable `COGNEE_TRACING_ENABLED=true` before your first Cognee operation and configure once before that operation.
 
-Requires Python 3.10–3.13, Cognee 1.6.5 or later, and `fi-instrumentation-otel>=1.2.2,<2`.
+Requires Python 3.10–3.13, Cognee 1.6.5 to 1.6.18 with its `tracing` extra, and `fi-instrumentation-otel>=1.5.3,<2`. From Cognee 1.6.19 on, the `tracing` extra needs OpenTelemetry 1.46, which `fi-instrumentation-otel` 1.5.3 does not support yet; the command below then installs Cognee 1.6.18.
 
 ```bash
-pip install --upgrade "cognee[tracing]>=1.6.5" traceai-cognee
+pip install --upgrade "cognee[tracing]>=1.6.5" traceai-cognee "fi-instrumentation-otel>=1.5.3"
 export COGNEE_TRACING_ENABLED=true
 export FI_API_KEY="YOUR_FI_API_KEY"
 export FI_SECRET_KEY="YOUR_FI_SECRET_KEY"
