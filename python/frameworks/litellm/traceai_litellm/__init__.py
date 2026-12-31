@@ -386,21 +386,26 @@ def _input_messages(messages, config=None):
     if config.hide_inputs or not isinstance(messages, list):
         return REDACTED_VALUE
     if ChatInput is None or not config.hide_input_images:
-        return safe_json_dumps(_redacted([_recorded_message(message, config) for message in messages], config))
+        return safe_json_dumps(_redacted([_recorded_message(message, config) for message in messages], config, {}))
     if ChatInput([]).masked(config) == []:
         return ChatInput(messages)
     request = ChatInput({"model": "", "messages": messages}).masked(config)
     return REDACTED_VALUE if request is None else safe_json_dumps(request["messages"])
 
 
-def _redacted(value, config):
-    """The messages with the redaction of the core for each text, before JSON escapes it."""
+def _redacted(value, config, seen):
+    """The messages with the redaction of the core for each text, before JSON escapes it.
+
+    The names of fields and the roles repeat in every message: *seen* keeps what was read.
+    """
     if isinstance(value, str):
-        return config.mask(SpanAttributes.INPUT_VALUE, value)
+        if value not in seen:
+            seen[value] = config.mask(SpanAttributes.INPUT_VALUE, value)
+        return seen[value]
     if isinstance(value, list):
-        return [_redacted(item, config) for item in value]
+        return [_redacted(item, config, seen) for item in value]
     if isinstance(value, Mapping):
-        return {_redacted(key, config): _redacted(item, config) for key, item in value.items()}
+        return {_redacted(key, config, seen): _redacted(item, config, seen) for key, item in value.items()}
     return value
 
 
