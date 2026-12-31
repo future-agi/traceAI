@@ -24,6 +24,7 @@ from ._errors import is_error_detail_key
 from ._image_cap import _normalize_image_cap, cap_base64_images
 from ._message_images import without_images
 from .logging import logger
+from ._request_credentials import without_request_credentials
 from .pii_redaction import (
     key_carries_free_text,
     redact_pii_in_value,
@@ -583,6 +584,7 @@ class TraceConfig:
         message, stack trace, generated type and ERROR status description.
         Unknown/custom attribute keys remain scanned for compatibility.
         """
+        value = without_request_credentials(attribute_key, value)
         capped = cap_base64_images(
             value, self.base64_image_max_length, REDACTED_VALUE, image_key=image_key
         )
