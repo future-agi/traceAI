@@ -4,7 +4,7 @@
 
 ### Changed
 - traceai-litellm now requires fi-instrumentation-otel 1.2.2 or later and installs tenacity, which LiteLLM's retry helpers import. Action: Upgrade fi-instrumentation-otel if your environment pins an earlier version. For `litellm.responses`, install `traceAI-litellm[responses]`.
-- `input.value` on completion spans is now an object, `{"model": ..., "messages": [...]}`, instead of a bare list of messages. Images in it are `gen_ai.input.images` references; tool calls and tool results are kept.
+- `input.value` on completion spans stays the list of messages. Images in it are now references such as `{{gen_ai.input.images.0}}`, and tool calls and tool results are kept.
 
 ### Added
 - `litellm.text_completion`, `litellm.atext_completion`, `litellm.responses` and `litellm.aresponses` calls are traced, streaming included.
