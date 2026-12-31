@@ -42,6 +42,9 @@ TEXT_SETTINGS = [
 ]
 # fi-instrumentation-otel 1.1.0 does not hide these fields; 1.2.2 and newer do.
 OLD_CORE = TraceConfig(hide_inputs=True).mask("gen_ai.system_instructions", "x") == "x"
+# A core newer than 1.5.2 hides the system instructions with the input text and input message settings too.
+INPUT_TEXT_HIDES_SYSTEM = TraceConfig(hide_input_text=True).mask("gen_ai.system_instructions", "x") != "x"
+SYSTEM = {"system"} if INPUT_TEXT_HIDES_SYSTEM else set()
 
 
 @pytest.fixture(autouse=True)
@@ -93,12 +96,12 @@ def test_one_setting_leaves_the_other_side(monkeypatch):
 
 def test_the_text_and_message_settings_leave_tools_and_system_instructions(monkeypatch):
     assert all(f"`{setting}`" in PRIVACY for setting in TEXT_SETTINGS)
-    assert exported(monkeypatch, *TEXT_SETTINGS) == TOOL_CONTENT
+    assert exported(monkeypatch, *TEXT_SETTINGS) == TOOL_CONTENT - SYSTEM
 
 
 @pytest.mark.parametrize("setting", TEXT_SETTINGS)
 def test_each_text_and_message_setting_hides_its_side(monkeypatch, setting):
-    hidden = MESSAGES_IN if "INPUT" in setting else MESSAGES_OUT
+    hidden = MESSAGES_IN | SYSTEM if "INPUT" in setting else MESSAGES_OUT
     assert exported(monkeypatch, setting) == CONTENT - hidden - {"error"}
 
 
