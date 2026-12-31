@@ -30,6 +30,25 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+def _reusable_messages(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The same arguments, with a one-time iterable of messages as a list that tracing and the SDK can both read."""
+    messages = arguments.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple, str, Mapping)):
+        return {**arguments, "messages": list(messages)}
+    return arguments
+
+
+def _readable_attributes(attributes: Iterable[Tuple[str, AttributeValue]]) -> Dict[str, AttributeValue]:
+    """The attributes up to the first that cannot be read. Tracing never makes the application's call fail."""
+    result: Dict[str, AttributeValue] = {}
+    try:
+        for key, value in attributes:
+            result[key] = value
+    except Exception as error:
+        logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return result
+
+
 class _WithTracer(ABC):
     """Base class for wrappers that need a tracer."""
 
@@ -84,7 +103,7 @@ class _WithTracer(ABC):
     ) -> Iterator[_WithSpan]:
         try:
             span = self._tracer.start_span(
-                name=span_name, attributes=dict(extra_attributes)
+                name=span_name, attributes=_readable_attributes(extra_attributes)
             )
         except Exception:
             logger.exception("Failed to start span")
@@ -95,11 +114,23 @@ class _WithTracer(ABC):
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
-            yield _WithSpan(
+            with_span = _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
+            try:
+                yield with_span
+            except BaseException as error:
+                # A cancelled call raises CancelledError, which is not an Exception.
+                # A span that has already ended is left as it is.
+                if not with_span.is_finished:
+                    with_span.record_exception(error)
+                    with_span.finish_tracing(status=trace_api.Status(
+                        status_code=trace_api.StatusCode.ERROR,
+                        description=f"{type(error).__name__}: {error}",
+                    ))
+                raise
 
 
 # ============================================================================
@@ -125,6 +156,7 @@ class _ChatCompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         span_name = "together.chat.completions"
         is_streaming = request_parameters.get("stream", False)
@@ -193,6 +225,7 @@ class _AsyncChatCompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
 
+        kwargs = _reusable_messages(kwargs)
         request_parameters = dict(kwargs)
         span_name = "together.chat.completions"
         is_streaming = request_parameters.get("stream", False)
