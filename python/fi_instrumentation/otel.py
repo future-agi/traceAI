@@ -61,6 +61,19 @@ except ImportError:
         traces = (os.getenv("FI_TRACES_URL") or "").strip()
         return traces or get_env_collector_endpoint()
 
+try:
+    from fi_instrumentation.settings import grpc_endpoint_beside, grpc_off_message, other_host
+except ImportError:
+    # An older settings module, as above: it always names an endpoint.
+    def grpc_endpoint_beside(*addresses: Optional[str]) -> Optional[str]:
+        return get_env_grpc_collector_endpoint()
+
+    def other_host(*addresses: Optional[str]) -> Optional[str]:
+        return None
+
+    def grpc_off_message(host: str) -> str:
+        return "gRPC export is off"
+
 from jsonschema import ValidationError
 from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -332,7 +345,7 @@ def register(
 
     tracer_provider = TracerProvider(
         resource=resource, verbose=False, id_generator=UuidIdGenerator(),
-        transport=transport, **provider_kwargs,
+        transport=transport, _fi_temporary_default=True, **provider_kwargs,
     )
     span_processor: SpanProcessor
     if batch:
@@ -443,6 +456,7 @@ class TracerProvider(_TracerProvider):
         **kwargs: Any,
     ):
         self._shutdown_started = False
+        temporary = kwargs.pop("_fi_temporary_default", False)
         if "shutdown_on_exit" not in kwargs:
             kwargs["shutdown_on_exit"] = True
 
@@ -473,7 +487,7 @@ class TracerProvider(_TracerProvider):
                     'Please install the gRPC dependencies with: pip install "fi-instrumentation-otel[grpc]"'
                 )
             endpoint = get_env_grpc_collector_endpoint()
-            exporter: SpanExporter = GRPCSpanExporter(endpoint=endpoint)
+            exporter: SpanExporter = GRPCSpanExporter(endpoint=endpoint, **({"_fi_temporary": True} if temporary else {}))
         else:
             raise ValueError(f"Invalid transport: {transport}")
 
@@ -2050,12 +2064,27 @@ def _grpc_plain_requested(endpoint: str | None, insecure: Any) -> bool:
     return _plain_text_requested((scheme, "", 0), insecure)
 
 
+# The endpoint of an exporter that is off. A package that builds a new exporter from the endpoint of
+# this one passes it on, and the new exporter is off as well. The start banner prints it as it is.
+_GRPC_OFF_ENDPOINT = "none, gRPC export is off (set FI_GRPC_URL)"
+_grpc_off_warned: set[str] = set()
+
+
+def _warn_grpc_off(host: str) -> None:
+    """One warning per host and process: a program can build several exporters."""
+    if host not in _grpc_off_warned:
+        _grpc_off_warned.add(host)
+        logger.warning("%s", grpc_off_message(host))
+
+
 class GRPCSpanExporter(_GRPCSpanExporter):
     """
     OTLP span exporter using gRPC.
     Args:
         endpoint (str, optional): OpenTelemetry Collector receiver endpoint. If omitted or None,
-            `FI_GRPC_URL` is used, defaulting to the Future AGI gRPC endpoint.
+            `FI_GRPC_URL` is used, defaulting to the Future AGI gRPC endpoint. When `FI_GRPC_URL`
+            is not set and `FI_BASE_URL` or `FI_TRACES_URL` names a host other than
+            api.futureagi.com, the exporter logs one warning, opens no connection and exports nothing.
         headers: Headers to send when exporting. For a Future AGI endpoint, the
             `FI_API_KEY` and `FI_SECRET_KEY` environment variables are added when no
             credential header is given.
@@ -2065,7 +2094,14 @@ class GRPCSpanExporter(_GRPCSpanExporter):
             channel this exporter builds reads no proxy (``grpc.enable_http_proxy`` is ``0``).
     """
 
+    # True when no gRPC address is known for the configured host: nothing is sent.
+    _fi_off = False
+
     def __init__(self, *args: Any, allow_insecure_http: bool = False, **kwargs: Any):
+        # The addresses zero-code start resolved, which may come from its config file.
+        addresses = kwargs.pop("_fi_addresses", None)
+        # register() replaces the provider's default exporter at once, so that one has nothing to say.
+        temporary = kwargs.pop("_fi_temporary", False)
         bound_args = _get_class_signature(_GRPCSpanExporter, "grpc").bind_partial(*args, **kwargs)
         timeout = _check_export_timeout(bound_args.arguments.get("timeout"))
         if timeout is not None:
@@ -2075,9 +2111,24 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         if "headers" in bound_args.arguments:
             bound_args.arguments["headers"] = caller_headers
 
-        from_env = bound_args.arguments.get("endpoint") is None
+        endpoint = bound_args.arguments.get("endpoint")
+        from_env = endpoint is None
         if from_env:
-            bound_args.arguments["endpoint"] = get_env_grpc_collector_endpoint()
+            if addresses is None:
+                addresses = (os.getenv("FI_BASE_URL"), os.getenv("FI_TRACES_URL"))
+                endpoint = get_env_grpc_collector_endpoint()
+            else:
+                endpoint = grpc_endpoint_beside(*addresses)
+            if endpoint is None:
+                endpoint = _GRPC_OFF_ENDPOINT
+                if not temporary:
+                    _warn_grpc_off(other_host(*addresses) or "")
+            bound_args.arguments["endpoint"] = endpoint
+        if endpoint == _GRPC_OFF_ENDPOINT:
+            self._fi_off = True
+            self._endpoint = _GRPC_OFF_ENDPOINT
+            self._headers = ()
+            return
 
         # Built once, with the caller's own arguments; the Future AGI headers are set afterwards,
         # and only when the exporter resolved a Future AGI endpoint.
@@ -2123,8 +2174,18 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         if resolved == "fi":
             _pin_grpc_headers(self, _with_fi_auth_headers(caller_headers, add_env_keys=True), caller_headers)
 
+    def export(self, spans: Any) -> SpanExportResult:
+        if self._fi_off:
+            return SpanExportResult.FAILURE
+        return super().export(spans)
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True if self._fi_off else super().force_flush(timeout_millis)
+
     def shutdown(self) -> None:
         """Clean up any resources before shutting down."""
+        if self._fi_off:
+            return
         try:
             if hasattr(self, "_session") and self._session:
                 self._session.close()

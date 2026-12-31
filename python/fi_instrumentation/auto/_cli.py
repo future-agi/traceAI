@@ -162,6 +162,16 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
     return True, f"{endpoint} accepted a test export (HTTP {code})"
 
 
+def _grpc_note(settings: AutoConfig) -> Optional[str]:
+    """Why gRPC export would send nothing with these addresses. The agent's default HTTP export is not affected."""
+    from fi_instrumentation.settings import grpc_endpoint_beside, grpc_off_message, other_host
+
+    addresses = (settings.base_url, settings.collector_base_url)
+    if settings.destination != "futureagi" or grpc_endpoint_beside(*addresses) is not None:
+        return None
+    return grpc_off_message(other_host(*addresses) or "")
+
+
 def _doctor(args: argparse.Namespace) -> int:
     try:
         settings = resolve(config_file=args.config)
@@ -174,6 +184,7 @@ def _doctor(args: argparse.Namespace) -> int:
         print(json.dumps({
             "config": settings.masked(),
             "integrations": [s.as_dict() for s in statuses],
+            "grpc": _grpc_note(settings),
             "collector": None if collector is None else {"ok": collector[0], "detail": collector[1]},
         }, indent=2, default=str))
         return 0 if collector is None or collector[0] else 1
@@ -185,6 +196,9 @@ def _doctor(args: argparse.Namespace) -> int:
     if any(s.status == _manager.MISSING_INSTRUMENTOR for s in statuses):
         print()
         print(NOT_TRACED_HINT)
+    if note := _grpc_note(settings):
+        print()
+        print(f"Note: {note}")
     if collector is not None:
         print()
         print(("Collector: OK, " if collector[0] else "Collector: PROBLEM, ") + collector[1])
@@ -278,6 +292,8 @@ def _validate(args: argparse.Namespace) -> int:
     except ConfigError as error:
         print(f"Invalid: {error}")
         return 1
+    if note := _grpc_note(settings):
+        print(f"Note: {note}")
     if args.offline:
         if settings.export_off:
             print(f"Invalid: {settings.export_off}")
