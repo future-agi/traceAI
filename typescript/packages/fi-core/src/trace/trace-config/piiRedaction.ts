@@ -650,13 +650,19 @@ function keepJson(text: string, result: string): string {
   const parts: string[] = [];
   let copiedUntil = 0;
   let inString = false;
+  let firstHalf = -Infinity;
   for (const { 0: token, index } of result.matchAll(JSON_TOKEN)) {
     let start = index!;
     let end = start + token.length;
     if (token === '"') inString = !inString;
     if (token === '"' || start < copiedUntil) continue;
     if (token.startsWith("\\")) {
-      if (JSON_ESCAPE.test(token)) continue;
+      if (JSON_ESCAPE.test(token)) {
+        if (/^\\ud[89ab]/i.test(token)) firstHalf = start;
+        continue;
+      }
+      // An emoji is two escapes. When the rules took the second one, the first one alone is no character.
+      if (firstHalf === start - 6) start = firstHalf;
       parts.push(result.slice(copiedUntil, start), token.endsWith("<") ? " <" : " ");
     } else {
       if (inString) continue;

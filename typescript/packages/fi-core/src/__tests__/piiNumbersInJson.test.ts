@@ -148,6 +148,15 @@ describe("redactPiiInValue", () => {
       .toEqual(["a <EMAIL_ADDRESS>", "b <CREDIT_CARD>", "C:\\new\\<EMAIL_ADDRESS>"]);
   });
 
+  it("an emoji before an address or a number is whole or away, as an escape and as a character", () => {
+    const text = JSON.stringify({ "📧jo@shop.example": ["📧jo@shop.example", "😀.4111 1111 1111 1111", "😀 4155550142 😀", "电jo@shop.example"], at: 4155550142 });
+    const escaped = text.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+    expect(JSON.parse(redactPiiInValue(text))).toEqual({ "📧<EMAIL_ADDRESS>": ["📧<EMAIL_ADDRESS>", "😀.<CREDIT_CARD>", `😀 ${PHONE} 😀`, "电<EMAIL_ADDRESS>"], at: PHONE });
+    for (const written of [escaped, escaped.replace(/\\u\w{4}/g, (escape) => `\\u${escape.slice(2).toUpperCase()}`)]) {
+      expect(JSON.parse(redactPiiInValue(written))).toEqual({ " <EMAIL_ADDRESS>": [" <EMAIL_ADDRESS>", " <CREDIT_CARD>", `😀 ${PHONE} 😀`, " <EMAIL_ADDRESS>"], at: PHONE });
+    }
+  });
+
   it("a long text takes time in proportion to its length", () => {
     const text = JSON.stringify([4155550142, "9".repeat(1_000_000), "\\\"<A>".repeat(200_000), ...Array(20_000).fill(4155550142)]);
     const start = performance.now();
