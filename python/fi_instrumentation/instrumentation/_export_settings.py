@@ -61,6 +61,7 @@ _CONTENT = {
     "llm.invocation_parameters": _INPUT,
     "input.documents": _INPUT,
     "output.documents": _OUTPUT,
+    "input.images": _INPUT,
     "output.images": _OUTPUT,
     "embedding.text": _INPUT,
     # Traceloop
@@ -91,11 +92,17 @@ _CONTENT = {
     "haystack.component.output": _OUTPUT,
     "haystack.agent.input": _INPUT,
     "haystack.agent.output": _OUTPUT,
+    "haystack.agent.tools": _INPUT,
     "haystack.agent.step.llm.input": _INPUT,
     "haystack.agent.step.llm.output": _OUTPUT,
     "haystack.agent.step.tool.input": _INPUT,
     "haystack.agent.step.tool.output": _OUTPUT,
     "haystack.agent.step.tool.result": _OUTPUT,
+    # Mirascope
+    "mirascope.trace.arg_values": _INPUT,
+    "mirascope.trace.output": _OUTPUT,
+    "mirascope.response.messages": _INPUT,
+    "mirascope.response.content": _OUTPUT,
     # LiveKit before 1.7; later releases put ``lk.pii.`` before every name that holds content
     "lk.user_input": _INPUT,
     "lk.instructions": _INPUT,
@@ -119,6 +126,7 @@ _CONTENT = {
     # settings, so the names matter when the settings were given to register().
     "ag2.human_input.prompt": _BOTH,
     "ag2.human_input.response": _BOTH,
+    "ag2.response.text": _OUTPUT,
     "ag2.code_execution.output": _OUTPUT,
     "ag2.chats.summaries": _OUTPUT,
     "agno.workflow.description": _INPUT,
@@ -158,7 +166,8 @@ _CONTENT = {
     "deepseek.output_reasoning": _OUTPUT,
     "deepseek.tool_calls": _OUTPUT,
     "deepseek.tools": _INPUT,
-    "elevenlabs.user.text": _INPUT,
+    "elevenlabs.user": _INPUT,
+    "elevenlabs.user_id": _INPUT,
     "elevenlabs.agent.text": _OUTPUT,
     "elevenlabs.reasoning": _OUTPUT,
     "elevenlabs.tool.params": _INPUT,
@@ -199,7 +208,6 @@ _CONTENT = {
     "pydantic_ai.tool.args": _INPUT,
     "pydantic_ai.tool.description": _INPUT,
     "pydantic_ai.tool.result": _OUTPUT,
-    "pydantic_ai.retry.reason": _BOTH,
     "smolagents.task": _INPUT,
     "smolagents.additional_args": _INPUT,
     "strands.system_prompt": _INPUT,
@@ -220,17 +228,39 @@ _CONTENT_OF_SCOPE = {
         "model_request_parameters": _INPUT,
     },
     "logfire": {"request_data": _INPUT, "response_data": _OUTPUT},
+    "openinference.instrumentation.openai_agents": {
+        "input.audio.transcript": _INPUT, "input.audio.url": _INPUT,
+        "output.audio.transcript": _OUTPUT, "output.audio.url": _OUTPUT,
+    },
+    "openinference.instrumentation.pipecat": {
+        "message.content": _INPUT, "audio.transcript": _INPUT, "text": _INPUT, "text.chunk": _BOTH,
+        "tools.definitions": _INPUT, "system_instruction": _INPUT,
+    },
     "pipecat": {
         "input": _INPUT, "text": _INPUT, "system": _INPUT, "system_instruction": _INPUT,
-        "instructions": _INPUT, "tools": _INPUT, "tools.definitions": _INPUT, "output": _OUTPUT,
-        "text_output": _OUTPUT, "transcript": _BOTH,
+        "context_system_instruction": _INPUT, "instructions": _INPUT, "prompt": _INPUT,
+        "tools": _INPUT, "tools.definitions": _INPUT, "tool_call.function.arguments": _INPUT,
+        "output": _OUTPUT, "text_output": _OUTPUT, "transcript": _BOTH,
+    },
+    "traceai_claude_agent_sdk": {"output": _BOTH},
+    # These packages hide more under the text and message settings than the shared names say.
+    "traceai_pydantic_ai": {"gen_ai.tool.description": _INPUT},
+    "traceai_crewai": {
+        "gen_ai.prompts": _INPUT, "gen_ai.request.parameters": _INPUT, "gen_ai.tool.call.arguments": _INPUT,
+        "tool_call.function.arguments": _INPUT, "message.function_call_arguments_json": _INPUT,
+        "gen_ai.tool.call.result": _OUTPUT,
     },
     "traceai": {
+        "chunk_preview": _BOTH,
         "agent.description": _INPUT, "agent.instructions": _INPUT, "prompt.variables": _INPUT,
         "crew_inputs": _INPUT, "crew_agents": _INPUT, "crew_tasks": _INPUT,
         "formatted_description": _INPUT, "formatted_expected_output": _INPUT,
     },
 }
+# Pipecat writes the settings of a service with a prefix: ``settings.prompt``, ``session.instructions``.
+_SERVICE_SETTING = re.compile(r"\A(?:settings|session)\.")
+# Text of an error under a name of its own. It goes with the error details, as in the package.
+_ERROR_TEXTS = frozenset({"pydantic_ai.retry.reason", "pydantic_ai.validation.error"})
 _LONGEST_NAME = max(map(len, _CONTENT))
 # ``smolagents.managed_agents.0.description``
 _MANAGED_AGENT = re.compile(
@@ -295,12 +325,22 @@ _COVERED_BY = {
 }
 
 
-@lru_cache(maxsize=4096)
-def _content_side(scope: str, key: str) -> int:
-    """Which side ``key`` is content of on a span of ``scope``; 0 when it is not known as content."""
+def _side_on_scope(scope: str, key: str) -> int:
+    """The side of a name that means content only on spans of the library that uses it so."""
+    if scope.startswith("pipecat"):
+        key = _SERVICE_SETTING.sub("", key)
     for library, names in _CONTENT_OF_SCOPE.items():
         if key in names and scope.startswith(library):
             return names[key]
+    return 0
+
+
+@lru_cache(maxsize=4096)
+def _content_side(scope: str, key: str) -> int:
+    """Which side ``key`` is content of on a span of ``scope``; 0 when it is not known as content."""
+    side = _side_on_scope(scope, key)
+    if side:
+        return side
     if _NUMBERED_PROMPT.match(key):
         return _INPUT
     if key.startswith("lk.pii."):
@@ -402,7 +442,11 @@ class ContentSettings:
         kept = {key: value for key, value in metadata.items()
                 if self._value(scope, key, value, writer) == value
                 and not (heard and key.startswith(_OUTPUT_NAMES))}
-        return text if len(kept) == len(metadata) else json.dumps(kept)
+        settings = kept.get("settings")
+        if isinstance(settings, dict):
+            kept["settings"] = {key: value for key, value in settings.items()
+                                if self._value(scope, f"settings.{key}", value, writer) == value}
+        return text if kept == metadata else json.dumps(kept)
 
     def _value(self, scope: str, key: str, value: Any, writer: int) -> Any:
         shown = self._decision(scope, key, writer)
@@ -424,7 +468,9 @@ class ContentSettings:
         # The whole list in one text cannot be divided.
         if _MESSAGE_PART.match(key):
             return False
-        return writer == _FOREIGN or key in _MESSAGE_LISTS or not _is_masked(key)
+        if writer == _FOREIGN or key in _MESSAGE_LISTS or _side_on_scope(scope, key):
+            return True
+        return not _is_masked(key)
 
     def _decision(self, scope: str, key: str, writer: int) -> Any:
         """``_KEPT``, or what takes the place of every value of ``key``: a marker or nothing."""
@@ -436,10 +482,12 @@ class ContentSettings:
             # The flattened parts of a list go with it.
             whole = (
                 key in _CONTENT or "." not in key or key == "gen_ai.prompt" or key.startswith("lk.")
-                or any(key in names for names in _CONTENT_OF_SCOPE.values())
+                or _side_on_scope(scope, key)
             )
             listed = key.endswith((".messages", ".transcript")) and not key.startswith("lk.")
             shown = REDACTED_VALUE if whole and not listed else None
+        elif self._errors and writer != _OWN and key in _ERROR_TEXTS:
+            shown = None
         elif (
             self.config.hide_input_images and writer != _OWN
             and _content_side(scope, key) & _INPUT and _IMAGE_NAME.search(key)

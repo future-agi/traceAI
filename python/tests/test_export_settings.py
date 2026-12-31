@@ -5,9 +5,12 @@ read what arrived there.
 """
 
 import gzip
+import importlib
 import json
 import re
+import sys
 import time
+import types
 from concurrent import futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,9 +18,9 @@ from threading import Thread
 
 import pytest
 from fi_instrumentation import FITracer, TraceConfig
-from fi_instrumentation.fi_types import ProjectType
+from fi_instrumentation.fi_types import ProjectType, SpanAttributes
 from fi_instrumentation.instrumentation import _export_settings
-from fi_instrumentation.instrumentation._export_settings import _WEAKER, ContentSettings
+from fi_instrumentation.instrumentation._export_settings import _FOREIGN, _WEAKER, ContentSettings
 from fi_instrumentation.otel import HTTPSpanExporter, Transport, register
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
@@ -56,7 +59,20 @@ LIBRARIES = {
     ),
     "pydantic ai": ("pydantic-ai", ["tool_arguments"], ["final_result", "tool_response"]),
     "livekit": ("livekit-agents", ["lk.pii.chat_ctx", "lk.user_input"], ["lk.pii.response.text"]),
-    "haystack": ("haystack", ["haystack.component.input"], ["haystack.component.output"]),
+    "haystack": ("haystack", ["haystack.component.input", "haystack.agent.tools"], ["haystack.component.output"]),
+    "openinference pipecat": (
+        "openinference.instrumentation.pipecat",
+        ["message.content", "audio.transcript", "text", "tools.definitions"],
+        ["output.value"],
+    ),
+    "openinference openai agents": (
+        "openinference.instrumentation.openai_agents",
+        ["input.audio.transcript", "input.audio.url", "input.images.0.image.url"],
+        ["output.audio.transcript", "output.audio.url"],
+    ),
+    "pipecat settings": (
+        "pipecat", ["settings.prompt", "settings.instructions", "session.instructions"], ["output"]),
+    "ag2": ("opentelemetry.instrumentation.ag2", ["gen_ai.input.messages"], ["ag2.response.text"]),
 }
 INPUT_SETTINGS = ["hide_inputs", "hide_input_messages", "hide_input_text"]
 OUTPUT_SETTINGS = ["hide_outputs", "hide_output_messages", "hide_output_text"]
@@ -385,6 +401,30 @@ def test_no_copy_of_hidden_content_stays_in_the_metadata(collector, monkeypatch,
         "lk.job_id": "job-1", "tier": "gold", "lk.llm_metrics": '{"ttft": 0.1}'}
 
 
+@pytest.mark.parametrize("scope, metadata, kept", [
+    ("openinference.instrumentation.pipecat", {"model": "m", "system_instruction": INPUT}, {"model": "m"}),
+    ("pipecat", {"settings": {"model": "m", "prompt": INPUT, "instructions": INPUT}}, {"settings": {"model": "m"}}),
+    ("my.service", {"settings": {"prompt": "short"}}, {"settings": {"prompt": "short"}}),
+])
+def test_the_settings_of_a_voice_service_in_the_metadata(collector, scope, metadata, kept):
+    provider = started(TraceConfig(hide_inputs=True))
+    provider.get_tracer(scope).start_span("tts", attributes={"metadata": json.dumps(metadata)}).end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert json.loads(by_name(span)["metadata"]) == kept
+
+
+@pytest.mark.parametrize("setting", ["hide_inputs", "hide_outputs"])
+def test_the_preview_of_a_streamed_graph_state_goes_with_either_side(collector, setting):
+    provider = started(TraceConfig(**{setting: True}))
+    span = FITracer(provider.get_tracer("traceai_langchain._langgraph._instrumentor"), TraceConfig()).start_span("run")
+    span.add_event("stream_chunk_1", {"chunk_number": 1, "chunk_preview": INPUT})
+    span.end()
+    provider.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert by_name(span.events[0]) == {"chunk_number": 1, "chunk_preview": "__REDACTED__"}
+
+
 def test_metadata_that_a_limit_has_cut_goes_as_a_whole_when_it_has_content(collector):
     provider = started(TraceConfig(hide_inputs=True))
     tracer = provider.get_tracer("livekit-agents")
@@ -507,6 +547,112 @@ def test_settings_given_to_register_hold_for_the_own_names_of_a_package(collecto
     assert set(NONE_HIDDEN) <= names(span)
 
 
+FRAMEWORKS = Path(__file__).parents[1] / "frameworks"
+
+
+@pytest.fixture
+def package_module():
+    """Import one module of a package from its source; the library it traces is not installed here."""
+    before = dict(sys.modules)
+
+    def load(package, module):
+        (folder,) = (path for path in (FRAMEWORKS / package).glob("traceai_*") if path.is_dir())
+        for name in [name for name in sys.modules if name.split(".")[0] == folder.name]:
+            del sys.modules[name]
+        parent = sys.modules[folder.name] = types.ModuleType(folder.name)
+        parent.__path__ = [str(folder)]
+        return importlib.import_module(f"{folder.name}.{module}")
+
+    yield load
+    for name in set(sys.modules) - set(before):
+        if name.startswith("traceai_"):
+            del sys.modules[name]
+    sys.modules.update(before)
+
+
+def pipecat_mask(module, config):
+    hidden = [config.hide_inputs or config.hide_input_messages or config.hide_input_text,
+              config.hide_outputs or config.hide_output_messages or config.hide_output_text]
+    return lambda key, value: None if module._hidden_content_key(key, *hidden, False) else value
+
+
+def elevenlabs_mask(module, config):
+    capture = module.Capture.from_trace_config(config)
+    content = module._INPUT_TEXT + module._INPUT_META + module._OUTPUT_TEXT + module._OUTPUT_META
+    return lambda key, value: value if not key.startswith(content) or capture.allows(
+        module.classify(key, value, parse_llm_usage=lambda _: None)) else None
+
+
+# (package, module, scope of its spans, what the package itself does with a name). Agno's map is
+# that of OpenInference on top of the shared one.
+KEY_MAPS = [
+    ("claude-agent-sdk", "_privacy", "traceai_claude_agent_sdk",
+     lambda module, config: module._ClaudeAgentTraceConfig(config).mask),
+    ("pydantic-ai", "_privacy", "traceai_pydantic_ai", lambda module, config: module._PydanticTraceConfig(config).mask),
+    ("crewai", "_privacy", "traceai_crewai", lambda module, config: module._CrewAITraceConfig(config).mask),
+    ("mistralai", "_privacy", "traceai_mistralai", lambda module, config: module._EmbeddingTraceConfig(config).mask),
+    ("elevenlabs-agents", "privacy", "traceai_elevenlabs_agents", elevenlabs_mask),
+    ("pipecat", "exporters.base_exporter", "pipecat", pipecat_mask),
+]
+
+
+@pytest.mark.parametrize("setting", [*INPUT_SETTINGS, *OUTPUT_SETTINGS, "hide_error_details"])
+@pytest.mark.parametrize("package, module, scope, mask", KEY_MAPS, ids=[entry[0] for entry in KEY_MAPS])
+def test_settings_given_to_register_hide_each_name_that_the_package_hides(
+    package_module, package, module, scope, mask, setting
+):
+    config = TraceConfig(**{setting: True})
+    module = package_module(package, module)
+    own, always = mask(module, config), mask(module, TraceConfig())
+    literals = re.compile(r"""["']([a-z]\w*(?:\.\w+)*)["']""")
+    known = {name for source in FRAMEWORKS.glob(f"{package}/traceai_*/**/*.py")
+             for name in literals.findall(source.read_text(encoding="utf-8"))}
+    known |= {name for name in vars(SpanAttributes).values() if isinstance(name, str)}
+    writer = _FOREIGN if scope == "pipecat" else _WEAKER
+    left = ContentSettings(config).attributes(scope, dict.fromkeys(known, "text"), writer)
+    # The type of a value and the name of a stored prompt are not content.
+    known = {name for name in known if not name.endswith(".mime_type") and not name.startswith("gen_ai.prompt.")}
+    content = {name for name in known if own(name, "text") != always(name, "text")}
+    assert content or setting not in ("hide_inputs", "hide_outputs")
+    assert not {name for name in content if left.get(name) == "text"}
+
+
+def test_the_key_map_of_every_package_is_compared():
+    maps = {source.relative_to(FRAMEWORKS).parts[0] for source in FRAMEWORKS.glob("*/traceai_*/**/*.py")
+            if re.search(r"\n +def mask\(", source.read_text(encoding="utf-8"))}
+    # LiveKit's passes every value on. Pipecat has a function in its place.
+    assert maps - {"agno", "livekit"} == {entry[0] for entry in KEY_MAPS} - {"pipecat"}
+
+
+@pytest.mark.parametrize("scope", ["cognee", "agentscope", "mirascope.llm"])
+@pytest.mark.parametrize("hidden", [True, False])
+def test_settings_given_to_register_hold_for_the_copy_a_package_sends(collector, package_module, scope, hidden):
+    if scope == "mirascope.llm":
+        from fi_instrumentation.mirascope import MirascopeSpanExporter
+
+        project = MirascopeSpanExporter(None, project_name="p", capture_content=True)._copy
+    else:
+        module = package_module(scope, {"cognee": "_exporter", "agentscope": "_projection"}[scope])
+
+        def project(span):
+            return module.project(span, "p", True)
+
+    provider = started(TraceConfig(hide_inputs=hidden, hide_outputs=hidden))
+    span = provider.get_tracer(scope).start_span("run", attributes={
+        "gen_ai.operation.name": "invoke_agent", "cognee.search.query": INPUT, "langfuse.observation.output": OUTPUT,
+        "gen_ai.input.messages": MESSAGES % INPUT, "gen_ai.output.messages": MESSAGES % OUTPUT,
+        "mirascope.trace.arg_values": INPUT, "mirascope.response.content": OUTPUT})
+    span.end()
+    provider.shutdown()
+    collector.bodies.clear()
+    # The package has an exporter of its own, for a copy with another resource.
+    exporter = HTTPSpanExporter()
+    exporter.export([project(span._readable_span())])
+    exporter.shutdown()
+    (span,) = arrived(collector.bodies)
+    assert (INPUT in str(span), OUTPUT in str(span)) == (not hidden, not hidden)
+
+
 CONTENT_WORDS = (
     "content|prompt|system_prompt|args|arguments|params|result|results|output|outputs|input|text|answer|query"
     "|feedback|instructions|description|command|response|transcript|reasoning|reasoning_content|system_message"
@@ -528,12 +674,11 @@ NO_CONTENT = {
 
 
 def test_every_content_name_in_the_sources_of_the_packages_is_known():
-    packages = Path(__file__).parents[1] / "frameworks"
     literal = re.compile(rf"""["']([a-z][a-z0-9_]*(?:\.[a-zA-Z0-9_{{}}]+)*\.(?:{CONTENT_WORDS}))["']""")
     settings = ContentSettings(TraceConfig(hide_inputs=True, hide_outputs=True))
     left = set()
-    for source in packages.glob("*/traceai_*/**/*.py"):
-        scope = source.relative_to(packages).parts[1]
+    for source in FRAMEWORKS.glob("*/traceai_*/**/*.py"):
+        scope = source.relative_to(FRAMEWORKS).parts[1]
         for name in literal.findall(source.read_text(encoding="utf-8")):
             key = re.sub(r"\{\w*\}", "0", name)
             if name not in NO_CONTENT and settings.attributes(scope, {key: INPUT}, _WEAKER).get(key) == INPUT:
