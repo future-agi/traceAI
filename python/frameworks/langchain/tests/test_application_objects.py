@@ -2,10 +2,13 @@
 
 import dataclasses
 import json
+import sys
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime, time
 from enum import Enum
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -16,9 +19,13 @@ from langchain_core.tools import BaseTool, tool
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, HttpUrl, SecretStr
+from pydantic import BaseModel, Field, HttpUrl, SecretStr
 
 from traceai_langchain import LangChainInstrumentor
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+
+from harness.application_values import SHORTENED, Payment, assert_not_recorded  # noqa: E402
 
 
 @dataclasses.dataclass(eq=False)
@@ -279,6 +286,62 @@ def test_a_tool_error_is_found_in_the_output(exported, container):
     assert exported.status("step").description == "it failed"
 
 
+class Lazy:
+    """An object that loads what it stands for when it is asked for anything, also for its class. It cannot load."""
+
+    def _load(self, *args):
+        raise RuntimeError("synthetic")
+
+    __class__ = property(_load)
+    __str__ = __repr__ = __getattr__ = _load
+
+
+class Changing(dict):
+    """A dict that another thread changes while it is read."""
+
+    def items(self):
+        raise RuntimeError("dictionary changed size during iteration")
+
+    values = items
+
+
+@pytest.mark.parametrize("item,text", [
+    pytest.param(Lazy(), "<Lazy>", id="lazy"),
+    pytest.param(Changing(a=1), "<Changing>", id="changing"),
+])
+def test_an_object_that_cannot_be_read_costs_no_other_value(exported, item, text):
+    value = {"question": "hello", "item": item, "list": [item, 1], "last": {"n": 2}}
+    step(lambda given: value).invoke(value)
+    attributes = exported("step")
+    recorded = {"question": "hello", "item": text, "list": [text, 1], "last": {"n": 2}}
+    assert json.loads(attributes["input.value"]) == json.loads(attributes["output.value"]) == recorded
+
+
+@pytest.mark.parametrize("item", [
+    pytest.param(Lazy(), id="lazy"),
+    pytest.param(weakref.proxy(Store()), id="dead-reference"),
+    pytest.param(Changing(a=1), id="changing"),
+])
+def test_a_tool_error_is_found_next_to_an_object_that_cannot_be_read(exported, item):
+    failed = ToolMessage("it failed", tool_call_id="1", status="error")
+    step(lambda value: {"item": item, "messages": [item, failed], "after": 1}).invoke({"question": "hello"})
+    assert exported.status("step").description == "it failed"
+    assert json.loads(exported("step")["output.value"])["after"] == 1
+
+
+@pytest.mark.parametrize("message_id", [["a", 1], {"a": 1}, {1}], ids=["list", "dict", "set"])
+def test_a_failed_tool_call_with_an_id_of_any_kind(exported, message_id):
+    failed = {"type": "tool", "status": "error", "content": "it failed", "name": "f", "id": message_id, "tool_call_id": message_id}
+    step(lambda value: {"messages": [failed]}).invoke({"question": "hello"})
+    assert exported.status("step").description == "it failed"
+
+
+def test_an_earlier_failed_tool_call_with_an_id_of_any_kind(exported):
+    failed = {"type": "tool", "status": "error", "content": "it failed", "id": ["a", 1], "tool_call_id": ["a", 1]}
+    step(lambda value: {**value, "answer": "ok"}).invoke({"messages": [failed]})
+    assert exported.status("step").is_ok
+
+
 class Address(tuple):
     def __repr__(self):
         return "db://user:***@host"
@@ -300,6 +363,95 @@ def test_a_tuple_or_dict_class_with_its_own_text(exported):
     attributes = json.loads(exported("step")["input.value"])
     assert attributes["holder"] == {"item": recorded}
     assert attributes["message"]["additional_kwargs"] == {"values": recorded}
+
+
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_that_shortens_itself(exported, item, inside, value):
+    given = {
+        "payment": Payment(item=item), "nested": Payment(item=[{"number": item}]), "keys": Payment(item={item: 1}),
+        "message": HumanMessage("hello", additional_kwargs={"item": item}),
+        "document": Document(page_content="text", metadata={"item": item}),
+    }
+    step(lambda value: value).invoke(given, config={"metadata": {"payment": Payment(item=item)}})
+    attributes = exported("step")
+    assert_not_recorded(attributes, value)
+    recorded = json.loads(attributes["input.value"])
+    assert recorded == json.loads(attributes["output.value"])
+    assert recorded["payment"] == {"amount": 5, "item": inside}
+    assert recorded["nested"]["item"] == [{"number": inside}]
+    assert recorded["keys"]["item"] == {inside: 1}
+    assert recorded["message"]["additional_kwargs"] == recorded["document"]["metadata"] == {"item": inside}
+
+
+class Score(float):
+    """A number that is written with its class, as the ones of numpy."""
+
+    def __repr__(self):
+        return f"Score({super().__repr__()})"
+
+
+class Markup(str):
+    def __repr__(self):
+        return f"Markup({super().__repr__()})"
+
+
+def test_a_text_or_number_class_that_shows_its_value_stays_a_value(exported):
+    text = Markup("it's\na \"text\"")
+    values = {"score": Score(0.87), "text": text, "empty": Markup("")}
+    step().invoke({"document": Document(page_content="text", metadata=values), "holder": Holder(item=values)})
+    recorded = json.loads(exported("step")["input.value"])
+    assert recorded["document"]["metadata"] == recorded["holder"]["item"] == {"score": 0.87, "text": str(text), "empty": ""}
+
+
+@dataclasses.dataclass(frozen=True)
+class Pair:
+    code: str = "synthetic-value"
+
+
+KEYS = [
+    ((None, ("api_key", "synthetic-value")), "<tuple>"), (frozenset({"synthetic-value"}), "<frozenset>"), (Pair(), "<Pair>"),
+    (datetime(2026, 1, 2, 3), "2026-01-02 03:00:00"), (Color.RED, "Color.RED"), (b"ab", "b'ab'"),
+]
+
+
+@pytest.mark.parametrize("key,name", KEYS)
+def test_a_key_that_is_not_text(exported, key, name):
+    value = {"store": {key: {"n": 1}, "last": 2}}
+    step(lambda value: value).invoke({**value, "document": Document(page_content="text", metadata=value), "model": Holder(item=value)})
+    recorded = {"store": {name: {"n": 1}, "last": 2}}
+    attributes = exported("step")
+    for attribute in ("input.value", "output.value"):
+        found = json.loads(attributes[attribute])
+        assert found["store"] == recorded["store"]
+        assert found["document"]["metadata"] == found["model"]["item"] == recorded
+    assert "synthetic-value" not in str(dict(attributes))
+
+
+def test_keys_with_the_same_name_keep_their_entries(exported):
+    step().invoke({"store": {("a", 1): 1, ("b",): 2, "b": 3}})
+    assert json.loads(exported("step")["input.value"]) == {"store": {"<tuple>": 1, "<tuple> 2": 2, "b": 3}}
+
+
+class LibraryModel(BaseModel):
+    """As the base class of SQLModel, which has its own ``__repr_args__``. The application wrote no text."""
+
+    def __repr_args__(self):
+        return [(name, value) for name, value in self.__dict__.items() if not name.startswith("_sa_")]
+
+
+LibraryModel.__module__ = "sqlmodel.main"
+
+
+@pytest.mark.parametrize("base", ["library-model", "sqlmodel"])
+def test_a_sqlmodel_object_is_json(exported, base):
+    base = LibraryModel if base == "library-model" else pytest.importorskip("sqlmodel").SQLModel
+
+    class Hero(base):
+        name: str = "Ann"
+        code: str = Field(default="synthetic-value", exclude=True)
+
+    step().invoke({"hero": Hero(), "holder": Holder(item=[Hero()])})
+    assert json.loads(exported("step")["input.value"]) == {"hero": {"name": "Ann"}, "holder": {"item": [{"name": "Ann"}]}}
 
 
 def test_the_types_of_pydantic_fields_in_a_model(exported):

@@ -626,8 +626,18 @@ def _hides_output_content(span: Span) -> bool:
     )
 
 
+def _is_a(obj: Any, *kinds: type) -> bool:
+    """``isinstance()`` that does not ask the object for its ``__class__``: a lazy object loads itself for that."""
+    return issubclass(type(obj), kinds)
+
+
 def _is_text(value: Any, text: str) -> bool:
     return isinstance(value, str) and value == text
+
+
+def _message_id(value: Any) -> Any:
+    """An id to compare messages with, also when the application uses a list or a dict."""
+    return value if value is None or _is_a(value, str, int) else _text(value, inside=True)
 
 
 def _stored(obj: Any, name: str) -> Any:
@@ -651,7 +661,7 @@ def _match_error_tool_message(
     obj: Any,
 ) -> Optional[Tuple[Optional[str], Optional[str], Any, Any]]:
     """Return (tool_name, error_text, msg_id, tool_call_id) if obj is an error ToolMessage."""
-    if isinstance(obj, ToolMessage):
+    if _is_a(obj, ToolMessage):
         if getattr(obj, "status", None) == "error":
             name = getattr(obj, "name", None)
             content = getattr(obj, "content", None)
@@ -663,15 +673,15 @@ def _match_error_tool_message(
                 getattr(obj, "tool_call_id", None),
             )
         return None
-    if isinstance(obj, dict):
+    if _is_a(obj, dict):
         if _is_text(obj.get("status"), "error") and _is_text(obj.get("type", obj.get("role")), "tool"):
             name = obj.get("name")
             text = _extract_message_text(obj.get("content"))
             return (
                 name if isinstance(name, str) else None,
                 text,
-                obj.get("id"),
-                obj.get("tool_call_id"),
+                _message_id(obj.get("id")),
+                _message_id(obj.get("tool_call_id")),
             )
         id_parts = obj.get("id")
         kwargs = obj.get("kwargs")
@@ -688,8 +698,8 @@ def _match_error_tool_message(
             return (
                 name if isinstance(name, str) else None,
                 text,
-                kwargs.get("id"),
-                kwargs.get("tool_call_id"),
+                _message_id(kwargs.get("id")),
+                _message_id(kwargs.get("tool_call_id")),
             )
     return None
 
@@ -697,7 +707,7 @@ def _match_error_tool_message(
 def _iter_error_tool_messages(
     value: Any, _depth: int = 0, _seen: Optional[Set[int]] = None
 ) -> Iterator[Tuple[Optional[str], Optional[str], Any, Any]]:
-    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+    if value is None or _is_a(value, int, float, str, bytes):
         return
     if _depth > _MAX_TOOL_ERROR_DEPTH:
         return
@@ -712,21 +722,21 @@ def _iter_error_tool_messages(
         if matched is not None:
             yield matched
             return
-        if isinstance(value, BaseMessage):
+        if _is_a(value, BaseMessage):
             return
-        if isinstance(value, dict):
-            for v in value.values():
+        if _is_a(value, dict):
+            for v in list(value.values()):
                 yield from _iter_error_tool_messages(v, _depth + 1, _seen)
             return
-        if isinstance(value, (list, tuple)):
+        if _is_a(value, list, tuple):
             for item in value:
                 yield from _iter_error_tool_messages(item, _depth + 1, _seen)
             return
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            for f in dataclasses.fields(value):
+        if dataclasses.is_dataclass(type(value)):
+            for f in dataclasses.fields(type(value)):
                 yield from _iter_error_tool_messages(_stored(value, f.name), _depth + 1, _seen)
             return
-        if isinstance(value, PydanticBaseModel):
+        if _is_a(value, PydanticBaseModel):
             fields = getattr(type(value), "model_fields", None)
             if isinstance(fields, Mapping):
                 for name in fields:
@@ -1236,12 +1246,14 @@ def _text(obj: Any, inside: bool = False) -> str:
         return f"<{type(obj).__name__}>"
 
 
-_LIBRARIES = frozenset({"pydantic", "pydantic_core", "langchain", "langchain_core", "langchain_classic", "langgraph"})
+_STANDARD_LIBRARY = frozenset({"builtins", "collections", "datetime", "decimal", "enum", "pathlib", "uuid"})
+_PYDANTIC = frozenset({"pydantic", "pydantic_core", "sqlmodel"})
+_LANGCHAIN = frozenset({"langchain", "langchain_core", "langchain_classic", "langgraph"})
 
 
-def _is_library(module: Any) -> bool:
-    """Whether a class is LangChain's or pydantic's own. ``langchain_tools`` can be a module of the application."""
-    return str(module).partition(".")[0] in _LIBRARIES
+def _package(module: Any) -> str:
+    """The package of a module. ``langchain_tools`` is not LangChain, it can be a module of the application."""
+    return str(module).partition(".")[0]
 
 
 def _has_own_text(model: PydanticBaseModel) -> bool:
@@ -1250,23 +1262,52 @@ def _has_own_text(model: PydanticBaseModel) -> bool:
     A tool, model or retriever of the application is one: LangChain writes it without the fields that have their
     default value.
     """
-    if isinstance(model, Serializable) and not _is_library(type(model).__module__):
+    if isinstance(model, Serializable) and _package(type(model).__module__) not in _PYDANTIC | _LANGCHAIN:
         return True
     for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
         owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
-        if owner is not None and not _is_library(owner.__module__):
+        if owner is not None and _package(owner.__module__) not in _PYDANTIC | _LANGCHAIN:
             return True
     return False
 
 
-def _is_written_by_its_class(container: Any) -> bool:
-    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
-    kind = type(container)
-    if kind in (dict, list, tuple):
-        return False
-    owner = next((cls for cls in kind.__mro__ if "__repr__" in vars(cls)), object)
+def _is_written_by_its_class(value: Any) -> bool:
+    """Whether a text, a number or a container is of a class with its own text, such as the URL of a database."""
+    owner = next((cls for cls in type(value).__mro__ if "__repr__" in vars(cls)), object)
     module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
-    return module not in ("builtins", "collections") and not _is_library(module)
+    return _package(module) not in _STANDARD_LIBRARY | _PYDANTIC | _LANGCHAIN
+
+
+def _hides_its_value(value: Any) -> bool:
+    """Whether a text or number class writes itself without its value, such as ``CardNumber('***')``.
+
+    Other classes with their own text, such as the numbers of numpy, stay the value.
+    """
+    if not _is_a(value, str, int, float, *_VALUE_TYPES) or not _is_written_by_its_class(value):
+        return False
+    base = next((kind for kind in (str, int, float) if _is_a(value, kind)), None)
+    plain = base.__repr__(value).strip("'\"") if base else _text(value)
+    return plain not in _text(value, True)
+
+
+def _key_name(key: Any) -> str:
+    """The name of a key that JSON cannot hold: one plain value as its text, any other key as its type.
+
+    The values in a tuple or an object have no names, so nothing says whether they can be recorded.
+    """
+    kind = type(key)
+    if _is_a(key, Enum) and type(key._name_) is str:
+        return f"{kind.__name__}.{key._name_}"
+    return _text(key) if _is_a(key, bytes, *_VALUE_TYPES) else f"<{kind.__name__}>"
+
+
+def _unused(name: Any, entries: Dict[Any, Any], numbers: Dict[Any, int]) -> Any:
+    """``name``, with a number when it is in ``entries``: two keys can have the same name, and both entries stay."""
+    free = name
+    while free in entries:
+        numbers[name] = numbers.get(name, 1) + 1
+        free = f"{name} {numbers[name]}"
+    return free
 
 
 def _to_jsonable(
@@ -1276,13 +1317,15 @@ def _to_jsonable(
 
     An object of the application is recorded with its text.
     """
-    if obj is None or isinstance(obj, (bool, int, str)):
+    if _inside and (_hides_its_value(obj) or _is_a(obj, dict, list, tuple) and _is_written_by_its_class(obj)):
+        return _text(obj, True)
+    if obj is None or _is_a(obj, int, str):
         return obj
-    if isinstance(obj, (bytes, bytearray, memoryview)):
+    if _is_a(obj, bytes, bytearray, memoryview):
         return f"<bytes len={len(obj)}>"
-    if isinstance(obj, float):
+    if _is_a(obj, float):
         return obj if math.isfinite(obj) else None
-    if isinstance(obj, _VALUE_TYPES):
+    if _is_a(obj, *_VALUE_TYPES):
         return _text(obj)
     if _depth >= _MAX_JSON_DEPTH:
         return _text(obj, _inside)
@@ -1293,9 +1336,9 @@ def _to_jsonable(
         return "<circular>"
     _seen.add(obj_id)
     try:
-        if isinstance(obj, BaseMessage):
+        if _is_a(obj, BaseMessage):
             return _serialize_base_message(obj, _depth, _seen)
-        if isinstance(obj, Document):
+        if _is_a(obj, Document):
             doc: Dict[str, Any] = {
                 "page_content": getattr(obj, "page_content", ""),
                 "metadata": _to_jsonable(getattr(obj, "metadata", {}), _depth + 1, _seen, True),
@@ -1303,22 +1346,25 @@ def _to_jsonable(
             if (doc_id := getattr(obj, "id", None)) is not None:
                 doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen, True)
             return doc
-        if _inside and isinstance(obj, (dict, list, tuple)) and _is_written_by_its_class(obj):
-            return _text(obj, True)
-        if isinstance(obj, dict):
+        if _is_a(obj, dict):
             entries: Dict[Any, Any] = {}
-            for k, v in obj.items():
-                key = k if k is None or isinstance(k, (str, int, float)) else _text(k, not isinstance(k, _VALUE_TYPES))
+            numbers: Dict[Any, int] = {}
+            for k, v in list(obj.items()):
+                if _inside and _hides_its_value(k):
+                    key = _text(k, True)
+                else:
+                    is_json = k is None or _is_a(k, str, int, float)
+                    key = _unused(k if is_json else _key_name(k), entries, numbers)
                 entries[key] = _to_jsonable(v, _depth + 1, _seen, _inside)
             return entries
-        if isinstance(obj, (list, tuple)):
+        if _is_a(obj, list, tuple):
             return [_to_jsonable(item, _depth + 1, _seen, _inside) for item in obj]
         if type(obj).__module__ == "langgraph.types" and type(obj).__name__ in _LANGGRAPH_TYPES:
             return {
                 f.name: _to_jsonable(getattr(obj, f.name, None), _depth + 1, _seen, True)
                 for f in dataclasses.fields(obj)
             }
-        if isinstance(obj, PydanticBaseModel) and not _has_own_text(obj):
+        if _is_a(obj, PydanticBaseModel) and not _has_own_text(obj):
             out: Dict[str, Any] = {}
             for field_name, field_info in type(obj).model_fields.items():
                 if (
@@ -1342,7 +1388,9 @@ def _to_jsonable(
                         pass
             return out
         # The types of pydantic fields, such as a URL or a secret, write their value with str().
-        return _text(obj, _inside and type(obj).__module__.partition(".")[0] not in ("pydantic", "pydantic_core"))
+        return _text(obj, _inside and _package(type(obj).__module__) not in _PYDANTIC)
+    except Exception:  # noqa: BLE001 - for example a dict that another thread changes
+        return f"<{type(obj).__name__}>"
     finally:
         _seen.discard(obj_id)
 
@@ -1369,7 +1417,7 @@ def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
     if not obj:
         return
     assert isinstance(obj, dict), f"expected dict, found {type(obj)}"
-    if len(obj) == 1 and isinstance(value := next(iter(obj.values())), str):
+    if len(obj) == 1 and _is_a(value := next(iter(obj.values())), str):
         yield value
     else:
         obj = dict(_replace_nan(obj))
@@ -1378,8 +1426,8 @@ def _convert_io(obj: Optional[Mapping[str, Any]]) -> Iterator[str]:
 
 
 def _replace_nan(obj: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    for k, v in obj.items():
-        if isinstance(v, float) and not math.isfinite(v):
+    for k, v in list(obj.items()):
+        if _is_a(v, float) and not math.isfinite(v):
             yield k, None
         else:
             yield k, v
