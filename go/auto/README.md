@@ -475,7 +475,7 @@ content/metadata is dropped while span identity, timing and status code survive.
 ### Privacy differences from other traceAI SDKs
 
 The agent embeds a byte-identical copy of the shared privacy catalog (version 4).
-Credential handling inside texts is as in go/auto v0.2.1. Four rules differ. The first three are catalog
+Credential handling inside texts is as in go/auto v0.2.1, except in the two captures named above. Four rules differ. The first three are catalog
 rules that are not ported yet, and in each Go removes more than the other SDKs.
 In the fourth, by design, Go removes less:
 
