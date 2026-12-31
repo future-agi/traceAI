@@ -146,10 +146,7 @@ func scanSpellingView(s string, read func(string) (rune, int, bool)) spellingVie
 
 // secrets is the already-admitted snapshot. Coverage is a union by position,
 // not a list of occurrences to sort. Restart one byte past a hit for overlaps.
-func (v spellingView) secretEdits(secrets []string) []sourceEdit {
-	if len(secrets) == 0 {
-		return nil
-	}
+func (v spellingView) secretEdits(secrets *KnownValues) []sourceEdit {
 	var edits []sourceEdit
 	for _, run := range v.secretRuns(secrets, false) {
 		edits = append(edits, sourceEdit{run[0], run[1], CredentialRedacted})
@@ -159,7 +156,7 @@ func (v spellingView) secretEdits(secrets []string) []sourceEdit {
 
 // secretRuns is the union of the secret matches of the view (secretMatches), as sorted source spans: overlapping matches
 // coalesce into one span, and matches that only touch stay apart.
-func (v spellingView) secretRuns(secrets []string, escaped bool) [][2]int {
+func (v spellingView) secretRuns(secrets *KnownValues, escaped bool) [][2]int {
 	var reach []int
 	v.secretMatches(secrets, escaped, func(first, last int) {
 		if reach == nil {
@@ -183,34 +180,32 @@ func (v spellingView) secretRuns(secrets []string, escaped bool) [][2]int {
 	return runs
 }
 
-// secretMatches visits every match [first, last) of the view (view byte positions) of every secret, at every position: a
+// secretMatches visits the matches [first, last) of the view (view byte positions) of the secrets, at every position: a
 // match never holds a boundary (an invalid escape or a marker) or a byte of an escaped scalar it does not hold whole. With
-// escaped, only a match whose source holds at least one escape (its source is longer than the match) is visited.
-func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(first, last int)) {
+// escaped, only a match whose source holds at least one escape (its source is longer than the match) is visited. Of the
+// matches that start at one position the two longest are visited: the shorter ones lie inside them, so the runs of overlapping
+// matches, and which of them hold more than one match, are those of all matches.
+func (v spellingView) secretMatches(secrets *KnownValues, escaped bool, visit func(first, last int)) {
 	match := func(first, last int) {
-		for _, secret := range secrets {
-			if secret == "" || secret == CredentialRedacted {
-				continue
+		secrets.each(v.text[first:last], func(start, at int) {
+			k := first + start
+			// A process registry entry is a Go string, possibly not UTF-8.
+			// A byte substring of an escaped scalar is not that scalar.
+			if k > 0 && v.source[k] == v.source[k-1] {
+				return
 			}
-			for k := first; last-k >= len(secret); {
-				at := strings.Index(v.text[k:last], secret)
-				if at < 0 {
-					break
-				}
-				k += at
-				end := k + len(secret)
-				// A process registry entry is a Go string, possibly not UTF-8.
-				// A byte substring of an escaped scalar is not that scalar.
-				if k > 0 && v.source[k] == v.source[k-1] || v.source[end] == v.source[end-1] {
-					k++
+			for visited := 0; at >= 0 && visited < 2; at = int(secrets.within[at]) {
+				end := k + len(secrets.sorted[at])
+				if v.source[end] == v.source[end-1] {
 					continue
 				}
-				if !escaped || v.source[end]-v.source[k] > end-k {
-					visit(k, end)
+				if escaped && v.source[end]-v.source[k] == end-k {
+					return // no escape in this match, and so none in a shorter one
 				}
-				k++
+				visit(k, end)
+				visited++
 			}
-		}
+		})
 	}
 	start := 0
 	for _, bound := range v.blocked {
@@ -249,7 +244,7 @@ func spellingURL(token string, words bool, put func(start, end int, text string)
 	}
 }
 
-func (b *privacyBudget) spellingEdits(s string, secrets []string) []sourceEdit {
+func (b *privacyBudget) spellingEdits(s string, secrets *KnownValues) []sourceEdit {
 	if !strings.Contains(s, `\`) {
 		return nil
 	}
@@ -291,7 +286,7 @@ type spellingBudgetExceeded struct{}
 // A native value and a parsed document use the same tree and collision walk.
 // In a document names records the original -> clean keys for ordered JSON
 // emission. Only its logical strings get spelling edits; its sweep comes later.
-func (b *privacyBudget) emitTree(value any, secrets []string, depth int, names map[string]string) (any, bool) {
+func (b *privacyBudget) emitTree(value any, secrets *KnownValues, depth int, names map[string]string) (any, bool) {
 	b.emitNodes--
 	if depth > privacyRules.Limits.Depth || b.emitNodes < 0 {
 		panic(spellingBudgetExceeded{})

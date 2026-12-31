@@ -53,7 +53,7 @@ func parseStructured(text string) (any, *jsonOrder, bool) {
 // the quotes/backslashes that encode those strings. Keep the original document
 // unless a leaf or key changes. In particular, never patch a serialized key:
 // resolve collisions in its object before asking the ordered writer to emit it.
-func (b *privacyBudget) spellingDocument(s string, secrets []string, depth int) string {
+func (b *privacyBudget) spellingDocument(s string, secrets *KnownValues, depth int) string {
 	// These are the only JSON spellings that can put a backslash in a leaf.
 	if !strings.Contains(s, `\\`) && !strings.Contains(s, `\`+"u005c") && !strings.Contains(s, `\`+"u005C") {
 		return s
@@ -74,7 +74,7 @@ func (b *privacyBudget) spellingDocument(s string, secrets []string, depth int) 
 // A parsed map cannot vouch for a duplicate member that it discarded. Before
 // reusing such a document verbatim, inspect the original logical strings too.
 // A hit only requests an ordered re-dump; never patch the duplicate in place.
-func (b *privacyBudget) discardedSpelling(s string, secrets []string, depth int) bool {
+func (b *privacyBudget) discardedSpelling(s string, secrets *KnownValues, depth int) bool {
 	b.chargeSpellings(len(s))
 	for i := 0; i < len(s); {
 		if s[i] != '"' {

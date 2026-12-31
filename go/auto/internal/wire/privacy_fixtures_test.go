@@ -19,7 +19,7 @@ var privacyFixturesJSON []byte
 // functions as the typed OTel view on the walk's final native value.
 func privacyExportWalk(value any, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) any {
 	base := privacyWalk(value, path, secrets, budget, depth, inherited, hints, framed)
-	return budget.emitRoot(base, orderedSecrets(secrets), false)
+	return budget.emitRoot(base, IndexKnownValues(orderedSecrets(secrets)), false)
 }
 
 type privacyFixture struct {
@@ -355,7 +355,7 @@ func TestSpellingReadBounds(t *testing.T) {
 	}
 	budget := newPrivacyBudget()
 	budget.bytes = len(s)
-	if got := budget.emitRoot(s, []string{"NOT-PRESENT"}, false); got != s || budget.bytes != 0 {
+	if got := budget.emitRoot(s, IndexKnownValues([]string{"NOT-PRESENT"}), false); got != s || budget.bytes != 0 {
 		t.Fatal("one mapped pass should fit the exact byte budget")
 	}
 	budget.bytes = len(s) - 1

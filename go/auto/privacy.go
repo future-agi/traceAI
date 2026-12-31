@@ -447,23 +447,23 @@ func (s *spanSanitizer) spend(n, bytes, depth int) {
 	}
 }
 func (s *spanSanitizer) text(key, value string) string {
-	if s.pairs {
-		s.spend(1, len(value), 0)
-		return sanitize(wire.PrivacyPairRuleValue(value, key, nil, s.secrets.replace, nil, s.registered()...), s.config.TraceConfig).(string)
-	}
 	s.spend(1, len(value), 0)
-	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace, s.registered()...)
+	if s.pairs {
+		value = s.registered().PairRuleValue(value, key, nil, s.secrets.replace, nil).(string)
+	} else {
+		value = s.registered().Value(value, key, nil, s.secrets.replace, nil).(string)
+	}
 	return sanitize(value, s.config.TraceConfig).(string)
 }
 
-// registered is the admitted values of the span's one secret snapshot (the
+// registered is the indexed values of the span's one secret snapshot (the
 // same list its masker replaces), for the quoted-piece mapping and for final
 // emission. It never reads the registry again.
-func (s *spanSanitizer) registered() []string {
+func (s *spanSanitizer) registered() *wire.KnownValues {
 	if s.secrets == nil {
 		return nil
 	}
-	return s.secrets.values
+	return s.secrets.known()
 }
 
 // takeText charges final emission's escaped-spelling reads to the span's own
@@ -478,7 +478,9 @@ func (s *spanSanitizer) takeText(size int) bool {
 // emitter is the span's one final emitter. Build it only after every walk and
 // projection of the span has run: nothing spends the budget after emission.
 func (s *spanSanitizer) emitter() spanEmitter {
-	return spanEmitter{emit: wire.PrivacyEmitter{Registered: s.registered(), TakeText: s.takeText, Pairs: s.pairs}}
+	emit := s.registered().Emitter(s.takeText)
+	emit.Pairs = s.pairs
+	return spanEmitter{emit: emit}
 }
 
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
@@ -493,7 +495,7 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 		return s.text("", value), true
 	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
 		s.spend(1, len(value), 0)
-		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk, s.registered()...).(string)
+		value = s.registered().Value(value, "", nil, s.secrets.replace, s.risk).(string)
 		return sanitize(value, s.config.TraceConfig).(string), true
 	}
 	return "", false
@@ -503,12 +505,9 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 // mode when its MIME/type context may be incomplete.
 func (s *spanSanitizer) walk(values, siblings map[string]any) any {
 	if s.pairs {
-		return wire.PrivacyPairRuleValue(values, "", siblings, s.secrets.replace, s.risk, s.registered()...)
+		return s.registered().PairRuleValue(values, "", siblings, s.secrets.replace, s.risk)
 	}
-	if s.risk != nil {
-		return wire.PrivacyValueFailClosed(values, "", siblings, s.secrets.replace, *s.risk, s.registered()...)
-	}
-	return wire.PrivacyValueWithMasker(values, "", siblings, s.secrets.replace, s.registered()...)
+	return s.registered().Value(values, "", siblings, s.secrets.replace, s.risk)
 }
 
 func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int, _ int) []attribute.KeyValue {
@@ -1038,7 +1037,7 @@ func failedResult(span sdktrace.ReadOnlySpan, operation string) bool {
 // pairText is text for a value that always follows the credential pair rule.
 func (s *spanSanitizer) pairText(key, value string, risk *wire.MediaRisk) string {
 	s.spend(1, len(value), 0)
-	value = wire.PrivacyPairRuleString(key, value, s.secrets.replace, risk, s.registered()...)
+	value = s.registered().PairRuleString(key, value, s.secrets.replace, risk)
 	return sanitize(value, s.config.TraceConfig).(string)
 }
 

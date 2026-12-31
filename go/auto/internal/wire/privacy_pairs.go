@@ -1073,13 +1073,21 @@ func ExportKey(s string) string    { return (PrivacyEmitter{}).Key(s) }
 type PrivacyEmitter struct {
 	Registered []string
 	TakeText   func(int) bool
-	Pairs      bool // the values were walked by PrivacyPairRuleValue
+	Pairs      bool         // the values were walked by KnownValues.PairRuleValue
+	known      *KnownValues // the index of the snapshot (KnownValues.Emitter); without it, Registered is indexed at each call
+}
+
+func (e PrivacyEmitter) values() *KnownValues {
+	if e.known != nil {
+		return e.known
+	}
+	return IndexKnownValues(e.Registered)
 }
 
 func (e PrivacyEmitter) emit(value any, key bool) any {
 	b := newPrivacyBudget()
 	b.takeEmitText, b.pairs = e.TakeText, e.Pairs
-	return b.emitRoot(value, e.Registered, key)
+	return b.emitRoot(value, e.values(), key)
 }
 
 func (e PrivacyEmitter) String(s string) string { return e.emit(s, false).(string) }
@@ -1096,18 +1104,18 @@ func (e PrivacyEmitter) Value(value any) any { return e.emit(value, false) }
 func (e PrivacyEmitter) Leaf(s string, key bool) (string, bool) {
 	b := newPrivacyBudget()
 	b.takeEmitText, b.pairs = e.TakeText, e.Pairs
-	result, exceeded := b.emitChecked(s, e.Registered, key)
+	result, exceeded := b.emitChecked(s, e.values(), key)
 	return result.(string), exceeded
 }
 
-func (b *privacyBudget) emitRoot(value any, registered []string, key bool) any {
+func (b *privacyBudget) emitRoot(value any, registered *KnownValues, key bool) any {
 	result, _ := b.emitChecked(value, registered, key)
 	return result
 }
 
 // emitChecked is emitRoot that also reports whether a budget was exhausted
 // (the result is then the placeholder).
-func (b *privacyBudget) emitChecked(value any, registered []string, key bool) (result any, exceeded bool) {
+func (b *privacyBudget) emitChecked(value any, registered *KnownValues, key bool) (result any, exceeded bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			switch r.(type) {
@@ -1126,7 +1134,7 @@ func (b *privacyBudget) emitChecked(value any, registered []string, key bool) (r
 	return clean, false
 }
 
-func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {
+func (b *privacyBudget) emitText(s string, secrets *KnownValues, key bool) string {
 	pieces := !key && hasPieceMarker(s)
 	escaped := strings.Contains(s, `\`)
 	if !pieces && !escaped {

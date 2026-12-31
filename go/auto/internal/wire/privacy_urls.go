@@ -1071,9 +1071,10 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 	urls := urlRule{pairs: rule, words: rule}
 	ordered := orderedSecrets(secrets)
 	mask := b.mask
-	snapshot := ordered
+	listed := IndexKnownValues(ordered)
+	snapshot := listed
 	if b.registered != nil {
-		snapshot = admittedSecrets(b.registered)
+		snapshot = b.registered
 	}
 	var payer *privacyBudget
 	if charge {
@@ -1123,9 +1124,9 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 			steps = append(steps, catalogStep(before, written, urls))
 		}
 		before = s
-		rawSpans := rawSecretRuns(before, ordered)
+		rawSpans := rawSecretRuns(before, listed)
 		pairTriggerSpans := rawSpans
-		if mask != nil && len(snapshot) > 0 {
+		if mask != nil && !snapshot.empty() {
 			pairTriggerSpans = rawSecretRuns(before, snapshot)
 		}
 		var prePairs, preSweep []sourceEdit
@@ -1224,8 +1225,8 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		}
 		steps = append(steps, catalogStep(source, written, urls))
 	}
-	pairTriggerSpans := rawSecretRuns(value, ordered)
-	if mask != nil && len(snapshot) > 0 {
+	pairTriggerSpans := rawSecretRuns(value, listed)
+	if mask != nil && !snapshot.empty() {
 		pairTriggerSpans = rawSecretRuns(value, snapshot)
 	}
 	var prePairs []sourceEdit
@@ -1305,12 +1306,12 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 // By then no value shape or registered secret is left that a pair could take a part of; an escaped spelling of a registered
 // secret is replaced here first (not in a JSON document, whose strings were read one by one); that read is charged to charge, when
 // it is not nil. The steps are for the overlap union and are returned only with record.
-func urlPairs(s string, registered []string, structured, cut, record bool, charge *privacyBudget) (string, []overlapStep) {
+func urlPairs(s string, registered *KnownValues, structured, cut, record bool, charge *privacyBudget) (string, []overlapStep) {
 	if !strings.ContainsAny(s, "=%@") {
 		return s, nil
 	}
 	var steps []overlapStep
-	if !structured && len(registered) > 0 && strings.Contains(s, `\`) {
+	if !structured && !registered.empty() && strings.Contains(s, `\`) {
 		if charge != nil {
 			charge.chargeSpellings(len(s))
 		}
@@ -1361,20 +1362,6 @@ func innerUserinfo(s string) []sourceEdit {
 		}
 		next = authority // the authority can end in the scheme of the next address
 	}
-}
-
-// admittedSecrets is a masker's admitted values as given (their order is the masker's), each once, without the empty string and
-// the placeholder.
-func admittedSecrets(registered []string) []string {
-	admitted := make([]string, 0, len(registered))
-	seen := make(map[string]bool, len(registered))
-	for _, secret := range registered {
-		if secret != "" && secret != CredentialRedacted && !seen[secret] {
-			seen[secret] = true
-			admitted = append(admitted, secret)
-		}
-	}
-	return admitted
 }
 
 // overlapRun is a run of overlapping spans of a text (groupSpans): raw is true when it holds a raw occurrence or replacement,
@@ -1472,35 +1459,36 @@ func omissionStarts(text string) []int {
 // rawSecretRuns are the runs of text the raw secret pass replaces, by position (sorted byte spans): the secrets in order (longest
 // first), each found left to right without overlap in every stretch of text that holds no placeholder and no run an earlier
 // secret took. Writing the placeholder over these runs gives the raw pass's result on the same text.
-func rawSecretRuns(text string, secrets []string) [][2]int {
-	var taken [][2]int
-	for _, at := range placeholderStarts(text) {
-		taken = append(taken, [2]int{at, at + len(CredentialRedacted)})
+func rawSecretRuns(text string, secrets *KnownValues) [][2]int {
+	found := secrets.in(text)
+	if len(found) == 0 {
+		return nil
 	}
-	var runs [][2]int
-	for _, secret := range secrets {
-		blocked := append(append([][2]int(nil), taken...), runs...)
-		sort.Slice(blocked, func(i, j int) bool {
-			return blocked[i][0] < blocked[j][0] || blocked[i][0] == blocked[j][0] && blocked[i][1] < blocked[j][1]
-		})
+	var blocked, runs [][2]int // both disjoint; blocked is in order of position
+	for _, at := range placeholderStarts(text) {
+		blocked = append(blocked, [2]int{at, at + len(CredentialRedacted)})
+	}
+	for _, secret := range found {
+		next := make([][2]int, 0, len(blocked)+1)
 		search := func(first, last int) {
 			for first < last {
 				k := strings.Index(text[first:last], secret)
 				if k < 0 {
 					return
 				}
-				runs = append(runs, [2]int{first + k, first + k + len(secret)})
-				first += k + len(secret)
+				run := [2]int{first + k, first + k + len(secret)}
+				runs, next = append(runs, run), append(next, run)
+				first = run[1]
 			}
 		}
 		position := 0
 		for _, block := range blocked {
-			if block[0] > position {
-				search(position, block[0])
-			}
-			position = max(position, block[1])
+			search(position, block[0])
+			next = append(next, block)
+			position = block[1]
 		}
 		search(position, len(text))
+		blocked = next
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i][0] < runs[j][0] })
 	return runs
@@ -1510,26 +1498,25 @@ func rawSecretRuns(text string, secrets []string) [][2]int {
 // runs that only touch stay apart. A raw occurrence is each secret found at every position (overlapping and self-overlapping
 // ones included); one that holds a byte of a placeholder already in text is not one. With view (the decoded view of text), an
 // escaped occurrence is a secret match of the view whose source holds at least one escape (secretMatches); its source span is
-// the occurrence.
-func secretOccurrences(text string, secrets []string, view *spellingView) []overlapRun {
-	held := placeholderStarts(text)
+// the occurrence. Of the raw occurrences that start at one position the two longest are read, as secretMatches does: the runs,
+// and which of them hold more than one occurrence, are those of all occurrences.
+func secretOccurrences(text string, secrets *KnownValues, view *spellingView) []overlapRun {
 	var spans []secretSpan
-	for _, secret := range secrets {
-		for at := 0; ; {
-			k := strings.Index(text[at:], secret)
-			if k < 0 {
-				break
+	raw := func(first, last int) {
+		secrets.each(text[first:last], func(start, at int) {
+			start += first
+			spans = append(spans, secretSpan{start, start + len(secrets.sorted[at]), true})
+			if at = int(secrets.within[at]); at >= 0 {
+				spans = append(spans, secretSpan{start, start + len(secrets.sorted[at]), true})
 			}
-			start := at + k
-			end := start + len(secret)
-			// The first placeholder that ends after start: the occurrence is kept when it starts at or after end.
-			h := sort.SearchInts(held, start-len(CredentialRedacted)+1)
-			if h == len(held) || held[h] >= end {
-				spans = append(spans, secretSpan{start, end, true})
-			}
-			at = start + 1
-		}
+		})
 	}
+	first := 0
+	for _, held := range placeholderStarts(text) {
+		raw(first, held)
+		first = held + len(CredentialRedacted)
+	}
+	raw(first, len(text))
 	if view != nil {
 		view.secretMatches(secrets, true, func(first, last int) {
 			spans = append(spans, secretSpan{view.source[first], view.source[last], false})
@@ -1542,8 +1529,8 @@ func secretOccurrences(text string, secrets []string, view *spellingView) []over
 // union closes: the runs of secretOccurrences that hold at least one raw occurrence. view adds the escaped occurrences (the view
 // joinedEdits read for this same text). A text with no registered secret is not read. The read is charged to the text budget
 // (the text's length in bytes), once, exactly when one of these runs holds two or more occurrences; exhaustion fails closed.
-func overlapRuns(text string, secrets []string, view *spellingView, charge *privacyBudget) []overlapRun {
-	if len(secrets) == 0 {
+func overlapRuns(text string, secrets *KnownValues, view *spellingView, charge *privacyBudget) []overlapRun {
+	if secrets.empty() {
 		return nil
 	}
 	var runs []overlapRun
@@ -1572,8 +1559,8 @@ func overlapRuns(text string, secrets []string, view *spellingView, charge *priv
 // A text with no backslash, or with no registered secret, is not read. Otherwise the read is charged to the text budget (the
 // text's length in bytes) before the view is built; exhaustion fails closed. The view read is returned for overlapRuns. words is as
 // in urlRule.
-func joinedEdits(text string, secrets []string, charge *privacyBudget, words bool) ([]sourceEdit, *spellingView) {
-	if !strings.Contains(text, `\`) || len(secrets) == 0 {
+func joinedEdits(text string, secrets *KnownValues, charge *privacyBudget, words bool) ([]sourceEdit, *spellingView) {
+	if !strings.Contains(text, `\`) || secrets.empty() {
 		return nil, nil
 	}
 	if charge != nil {
@@ -1723,7 +1710,7 @@ func diffStep(before, after string) overlapStep {
 // raw occurrences of the registered secrets in before; overlapping pieces are one piece. A piece the masker writes as exactly
 // one marker is an edit known by position; any other write is opaque, so a run it holds becomes one placeholder over the whole
 // written piece. When the pieces do not reproduce after, the step is one opaque edit over the bytes that differ (diffStep).
-func maskStep(before, after string, mask func(string) string, runs []overlapRun, steps []overlapStep, secrets []string) overlapStep {
+func maskStep(before, after string, mask func(string) string, runs []overlapRun, steps []overlapStep, secrets *KnownValues) overlapStep {
 	if before == after {
 		return overlapStep{}
 	}

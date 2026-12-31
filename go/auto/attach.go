@@ -266,7 +266,9 @@ func (m moduleMask) capture(s string) string {
 	if !m.pairs {
 		return captureString(s, m.cfg)
 	}
-	return sanitize(wire.PrivacyPairRuleValue(s, "", nil, nil, nil), m.cfg.TraceConfig).(string)
+	// No list and no masker: as in captureString, the values are replaced at export.
+	var none *wire.KnownValues
+	return sanitize(none.PairRuleValue(s, "", nil, nil, nil), m.cfg.TraceConfig).(string)
 }
 
 // text replaces the agent's known credentials in s.
