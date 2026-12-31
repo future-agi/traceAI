@@ -195,6 +195,43 @@ test("redaction precedes truncation including escaped/nested aliases and Basic a
   }
 });
 
+test("command and search output that Grok writes as bytes is text", () => {
+  const config = { hideInputs: false, hideOutputs: false, hideErrorDetails: false, credentials: { apiKey: "known-api-value", secretKey: "known-secret-value" } };
+  const bytes = (s) => [...Buffer.from(s)], read = (v) => JSON.parse(text(v, config, true));
+  assert.deepEqual(read({ type: "Bash", output: bytes("नमस्ते 🚀\n"), exit_code: 0 }), { type: "Bash", output: "नमस्ते 🚀\n", exit_code: 0 });
+  assert.equal(read({ type: "Bash", output: bytes("stopped"), signal: "9" }).output, "stopped");
+  assert.equal(read({ type: "Bash", output: [104, 105, 255, 33], exit_code: 0 }).output, "hi\ufffd!");
+  assert.deepEqual(read({ type: "GrepSearch", stdout: bytes("a note"), stderr: [], exit_code: 0 }), { type: "GrepSearch", stdout: "a note", stderr: "", exit_code: 0 });
+  assert.equal(read({ ShellOutput: { output: bytes("nested"), exit_code: 1 } }).ShellOutput.output, "nested");
+  assert.equal(read([{ results: [{ stderr: bytes("in a list") }] }])[0].results[0].stderr, "in a list");
+  for (const numbers of [{ output: [72, 105, 33] }, { scores: [72, 105], exit_code: 0 }, { type: "Bash", output: [1, 300], exit_code: 0 }, [72, 105]])
+    assert.deepEqual(read(numbers), numbers);
+  for (const secret of ["known-api-value", "known-secret-value"]) {
+    const result = text({ type: "Bash", output: bytes(`key ${secret} end`), exit_code: 0 }, config, true);
+    assert.match(result, /key \[?[^ ]+ end/);
+    assert.ok(!result.includes(secret));
+  }
+  assert.equal(text({ type: "Bash", output: bytes("x".repeat(30000)), exit_code: 0 }, config, true).length, 20000);
+});
+
+test("command output is the same text on the tool and in the next generation", async (t) => {
+  const f = await fixture(t), tracer = core.createTurnTracer({ config: f.config }), observer = new plugin.GrokObserver(tracer, f.config);
+  const line = "a note, test-secret and more", bytes = [...Buffer.from(line)], result = { type: "Bash", output: bytes, exit_code: 0 };
+  observer.handle(event("UserPromptSubmit", { input: "prompt" }));
+  observer.handle(plugin.normalizeHook({ hookEventName: "PostToolUse", sessionId: "session", promptId: "prompt", toolUseId: "tool", toolName: "run_terminal_command", toolResult: result }, f.config));
+  observer.transcript(row({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: result }));
+  generation(observer, 0, "Answer");
+  observer.handle(event("Stop", { time: 1500 }));
+  observer.transcript(row({ sessionUpdate: "turn_completed", prompt_id: "prompt", stop_reason: "end_turn" }));
+  observer.finish("session");
+  await tracer.flush();
+  await tracer.shutdown();
+  const all = f.spans().map(attrs), sent = JSON.stringify(all);
+  assert.match(all.find((a) => a["fi.span.kind"] === "TOOL")["output.value"], /a note, .+ and more/);
+  assert.match(all.find((a) => a["fi.span.kind"] === "LLM")["input.value"], /a note, .+ and more/);
+  assert.ok(!sent.includes("test-secret"));
+});
+
 test("newer releases in qualified Grok major line remain supported", () => {
   for (const version of ["1.0.77", "1.0.78", "1.2.0"]) assert.equal(plugin.supportedHostVersion(version), true);
   for (const version of ["1.0.76", "2.0.0", "unknown", "1.0.78-beta", undefined]) assert.equal(plugin.supportedHostVersion(version), false);
