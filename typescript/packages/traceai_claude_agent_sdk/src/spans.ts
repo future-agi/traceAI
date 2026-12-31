@@ -41,6 +41,7 @@ import {
   NOTHING_USED,
   SYNTHETIC_MODEL,
   SessionStart,
+  TOKEN_FIELDS,
   USAGE_FIELDS,
   UsageTotals,
   cumulativeUsage,
@@ -254,7 +255,7 @@ export class QueryTracer {
   /** The model the CLI's init message reports for the main loop. */
   private initModel?: string;
   private finished = false;
-  /** What this query used after its last result was left to the next query of the session. */
+  /** The query ended without a result, and the next query of the session was told. */
   private left = false;
   private abortListener?: () => void;
 
@@ -275,6 +276,8 @@ export class QueryTracer {
   private messageSeen = false;
   /** No result came for the last prompt yet. */
   private promptOpen = true;
+  /** Background tasks of an earlier query that Claude Code told about and had no result for yet. */
+  private earlierTasks = 0;
   /** The model answered since the last result with totals, so its spend was not reported. */
   private usageNotReported = false;
   /** A result came that had nothing for an answer before it. */
@@ -348,7 +351,7 @@ export class QueryTracer {
       if (this.finished) {
         // The query was stopped and Claude Code took its prompt all the same.
         const { type, subtype, session_id } = message as SystemMessageLike;
-        if (type === "system" && subtype === "init") this.leaveUnfinished(session_id);
+        if (type === "system" && subtype === "init") this.leaveWithoutResult(session_id);
         return;
       }
       this.messageSeen = true;
@@ -392,10 +395,14 @@ export class QueryTracer {
     try {
       // A query that failed before its first message did not get to the model.
       const stopped = this.promptOpen && (this.messageSeen || outcome.kind !== "error");
-      if (stopped || this.usageNotReported || this.usageMissing) {
+      const agentWorks = [...this.subagents.values()].some((sub) => !sub.ended);
+      if (stopped || agentWorks || this.usageNotReported || this.usageMissing) {
         this.conversation.setAttribute(T.USAGE_UNKNOWN, true);
       }
-      if (this.promptOpen) this.leaveUnfinished(this.sessionId);
+      if (this.promptOpen) this.leaveWithoutResult(this.sessionId);
+      if (this.promptOpen && this.resultSeen && !this.answered() && typeof this.params.prompt === "string") {
+        this.sessionStart.waits(this.params.prompt);
+      }
       const signal = this.options?.abortController?.signal;
       const cancelled =
         outcome.kind === "aborted" ||
@@ -469,13 +476,16 @@ export class QueryTracer {
     }
   }
 
-  /** The next query of the session counts what this one used after its last result. Only the first call does something. */
-  private leaveUnfinished(sessionId: string | undefined): void {
-    if (this.left || !sessionId) return;
+  /** The main loop has answered in this query. */
+  private answered(): boolean {
+    return this.scopes.get(null)?.currentTurn !== undefined;
+  }
+
+  /** The next query of the session counts what this one used. After a result, recordUsage() saw to that. */
+  private leaveWithoutResult(sessionId: string | undefined): void {
+    if (this.left || !sessionId || this.usagePrev) return;
     this.left = true;
-    // The last totals are those of another session when `/clear` had no result.
-    if (this.usagePrev && this.usageSessionId !== sessionId) return;
-    this.sessionStart.leaveUnfinished(sessionId, this.usagePrev);
+    this.sessionStart.leave(sessionId);
   }
 
   /**
@@ -593,7 +603,9 @@ export class QueryTracer {
   private onResult(message: ResultMessageLike): void {
     const conversation = this.conversation!;
     this.resultSeen = true;
-    this.promptOpen = false;
+    // Claude Code first ends a turn for each background task of an earlier query, then takes the prompt.
+    this.promptOpen = !this.answered() && this.earlierTasks > 0;
+    if (this.promptOpen) this.earlierTasks -= 1;
 
     const main = this.scopes.get(null)?.currentTurn;
     if (main && !main.ended) {
@@ -694,6 +706,7 @@ export class QueryTracer {
         break;
       }
       case "task_notification": {
+        if (!this.answered()) this.earlierTasks += 1;
         // tool_use_id is optional (sdk.d.ts:5997); fall back to the task_started mapping.
         const id =
           message.tool_use_id ??
@@ -1041,6 +1054,10 @@ export class QueryTracer {
     this.countUsage(message, cumulativeUsage(message));
     // This result has nothing for an answer before it, and a later one is for later answers.
     if (this.usageNotReported) this.usageMissing = true;
+    // Claude Code can use more after this result, and the next query can begin at once.
+    if (this.usagePrev && this.usageSessionId === this.sessionId) {
+      this.sessionStart.leave(this.sessionId, this.usagePrev);
+    }
   }
 
   private countUsage(message: ResultMessageLike, cumulative: UsageTotals | undefined): void {
@@ -1110,10 +1127,9 @@ export class QueryTracer {
   /** The session's totals before this query, or null when they are not known. */
   private startTotals(turn: UsageTotals, cumulative: UsageTotals): UsageTotals | null {
     if (!this.sessionStart.resumed) return { ...NOTHING_USED };
-    const tokens = USAGE_FIELDS.filter((f) => f !== "costUsd");
     // The totals hold this turn only, so they started from zero.
-    if (tokens.every((f) => cumulative[f] === turn[f])) return { ...NOTHING_USED };
-    const start = this.sessionStart.totals(this.sessionId, cumulative);
+    if (TOKEN_FIELDS.every((f) => cumulative[f] === turn[f])) return { ...NOTHING_USED };
+    const start = this.sessionStart.totals(this.sessionId, cumulative, turn);
     // The turn itself is part of what is new. If it does not fit, the start is another one.
     if (start && USAGE_FIELDS.some((f) => cumulative[f] !== undefined && cumulative[f]! - start[f]! < (turn[f] ?? 0))) {
       return null;

@@ -38,7 +38,11 @@ import {
   simpleToolJourney,
   streamingInputJourney,
   subagentJourney,
+  taskNotification,
+  taskStarted,
   text,
+  toolResult,
+  toolUse,
   turnUsage,
 } from "./fixtures/messages";
 import { byName, drain, memoryProvider, one } from "./helpers";
@@ -773,6 +777,200 @@ describe("a stopped query is counted with the next one of its session in the sam
     const next = await runQuery(sessionQuery(id, times(3)), { resume: id });
     expect(fork.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(40);
     expect(next.conversation.attributes["gen_ai.usage.input_tokens"]).toBe(20);
+  });
+
+  describe("what Claude Code uses after a result", () => {
+    type Attributes = ReadableSpan["attributes"];
+
+    /** One query that the application ends at result number `results`, or lets run to its end. */
+    async function ask(options: object, messages: () => Iterable<SDKMessage>, results = 0, prompt = PROMPT): Promise<Attributes> {
+      const { provider, exporter } = memoryProvider();
+      const query = async function* () {
+        yield* messages();
+      };
+      let seen = 0;
+      const traced = wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider });
+      for await (const message of traced({ prompt, options })) {
+        if (message.type === "result" && ++seen === results) break;
+      }
+      return one(exporter.getFinishedSpans(), "claude_agent.conversation").attributes;
+    }
+
+    function result(id: string, totals: Totals, turn = 1): SDKMessage {
+      const modelTotals = { [MODEL]: modelUsage(totals.input, totals.output, totals.cost) };
+      const usage = turnUsage(turn * ONE.input, turn * ONE.output);
+      return resultSuccess("", { session_id: id, total_cost_usd: totals.cost, usage, modelUsage: modelTotals });
+    }
+
+    /** A turn that starts the agent `task` in the background and answers. */
+    function* startsAgent(id: string, promptId: string, totals: Totals, task: string): Generator<SDKMessage> {
+      const session_id = id;
+      const input = { description: "d", prompt: "p", subagent_type: "general-purpose", run_in_background: true };
+      writePrompt(id, promptId);
+      yield init({ session_id });
+      writeAnswer(id, promptId, `${promptId}-answer`);
+      const call = [toolUse(`tool-${task}`, "Agent", input), text("It runs.")];
+      yield assistant(`msg_${promptId}`, call, null, { session_id, uuid: `${promptId}-answer` as never });
+      yield taskStarted(`tool-${task}`, { session_id, task_id: task, is_backgrounded: true });
+      yield { ...toolResult(`tool-${task}`, "running in the background"), session_id };
+      yield result(id, totals);
+    }
+
+    /** What the next query starts with: a turn without a model call that tells that `task` was stopped. */
+    function* toldOf(id: string, task: string, totals: Totals): Generator<SDKMessage> {
+      const content = `<task-notification>\n<task-id>${task}</task-id>`;
+      const timestamp = new Date().toISOString();
+      const origin = { kind: "task-notification" };
+      writeEntries(id, { type: "user", uuid: `n-${task}`, promptId: `n-${task}`, timestamp, origin, message: { content } });
+      yield { ...taskNotification(`tool-${task}`, "stopped"), task_id: task, session_id: id };
+      yield init({ session_id: id });
+      yield result(id, totals, 0);
+    }
+
+    function* answers(id: string, promptId: string, totals: Totals): Generator<SDKMessage> {
+      yield init({ session_id: id });
+      writeAnswer(id, promptId, `${promptId}-answer`);
+      yield assistant(`msg_${promptId}`, [text("Yes.")], null, { session_id: id, uuid: `${promptId}-answer` as never });
+      yield result(id, totals);
+    }
+
+    /** The transcript of a fork begins with a copy of the other one. */
+    function writeCopy(id: string): void {
+      writePrompt(id, "copied", Date.now() - 60_000);
+      writeAnswer(id, "copied", "copied-answer");
+    }
+
+    describe.each([
+      ["a session", false],
+      ["a fork", true],
+    ])("%s", (_name, fork) => {
+      it.each([
+        ["written before the next query", true, false],
+        ["written after the next query began", false, false],
+        ["and the next prompt is in the transcript already", false, true],
+      ])("a background agent is counted once, with the next query: totals %s", async (_when, before, early) => {
+        const [parent, id] = [newSessionId(), newSessionId()];
+        if (fork) await runQuery(sessionQuery(parent, ONE));
+        const base = fork ? 1 : 0;
+        const first = await ask(
+          fork ? { resume: parent, forkSession: true } : { sessionId: id },
+          function* () {
+            if (fork) writeCopy(id);
+            yield* startsAgent(id, "p1", times(base + 1), "agent");
+          },
+          1,
+        );
+        expect(first["gen_ai.usage.input_tokens"]).toBe(20);
+        expect(first["claude_agent.usage.unknown"]).toBe(true);
+
+        const ended = times(base + 3); // The agent used two more until Claude Code ended.
+        if (before) writeState(id, ended);
+        const second = await ask({ resume: id }, function* () {
+          if (!before) writeState(id, ended);
+          const told = toldOf(id, "agent", ended);
+          yield told.next().value as SDKMessage;
+          if (early) writePrompt(id, "p2");
+          yield* told;
+          if (!early) writePrompt(id, "p2");
+          yield* answers(id, "p2", times(base + 4));
+        });
+        expect(second["gen_ai.usage.input_tokens"]).toBe(60);
+        expect(second["gen_ai.cost.total"]).toBeCloseTo(3 * ONE.cost, 12);
+        expect(second["claude_agent.usage.baseline_unknown"]).toBe(false);
+        expect(second["claude_agent.usage.unknown"]).toBeUndefined();
+      });
+    });
+
+    it("a query that ends at the result about the agent before it: its own prompt is counted with the one after", async () => {
+      const id = newSessionId();
+      await ask({ sessionId: id }, () => startsAgent(id, "p1", ONE, "agent"), 1);
+      const second = await ask(
+        { resume: id },
+        function* () {
+          writeState(id, times(2));
+          yield* toldOf(id, "agent", times(2));
+        },
+        1,
+        "the second question",
+      );
+      expect(second["gen_ai.usage.input_tokens"]).toBe(20);
+      expect(second["claude_agent.usage.unknown"]).toBe(true);
+      // Claude Code took the prompt all the same.
+      const timestamp = new Date(Date.now() + 5).toISOString();
+      const content = [{ type: "text", text: "the second question" }];
+      writeEntries(id, { type: "user", uuid: "p2", promptId: "p2", timestamp, message: { content } });
+      writeEntries(id, { type: "assistant", uuid: "p2-answer", parentUuid: "p2", message: { model: MODEL } });
+      writeState(id, times(4));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const third = await ask({ resume: id }, function* () {
+        writePrompt(id, "p3");
+        yield* answers(id, "p3", times(5));
+      });
+      expect(third["gen_ai.usage.input_tokens"]).toBe(60);
+    });
+
+    it("the next query begins at the result, before the totals are written", async () => {
+      const id = newSessionId();
+      await runQuery(sessionQuery(id, ONE));
+      const options = { resume: id };
+      const nextOf = async (totals: Totals, turn: () => Iterable<SDKMessage>) => {
+        await ask(options, () => startsAgent(id, "p1", times(2), "agent"), 1);
+        const { provider, exporter } = memoryProvider();
+        const query = async function* () {
+          yield* turn();
+          yield result(id, totals);
+        };
+        await drain(wrapQuery(query as unknown as FakeQuery, { tracerProvider: provider })({ prompt: PROMPT, options }));
+        return one(exporter.getFinishedSpans(), "claude_agent.conversation").attributes;
+      };
+      const own = [init({ session_id: id }), assistant("m", [text("Yes.")], null, { session_id: id, uuid: "p2-answer" as never })];
+      // The totals came after its prompt, so Claude Code went on from those of the first query.
+      const next = await nextOf(times(6), function* () {
+        writePrompt(id, "p2");
+        yield own[0];
+        writeState(id, times(2));
+        writeAnswer(id, "p2", "p2-answer");
+        yield own[1];
+      });
+      expect(next["gen_ai.usage.input_tokens"]).toBe(100);
+      expect(next["claude_agent.usage.baseline_unknown"]).toBe(false);
+    });
+
+    describe("in another process", () => {
+      const quiet = (id: string, totals: Totals) => [init({ session_id: id }), result(id, totals, 0)];
+
+      /** The session as another process left it, and what this one writes for a message without a model call. */
+      async function whenOthersEnd(during: (id: string) => void) {
+        const id = newSessionId();
+        writeState(id, ONE);
+        return ask({ resume: id }, function* () {
+          during(id);
+          yield* quiet(id, times(2));
+          writePrompt(id, "p2");
+          yield* answers(id, "p2", times(3));
+        });
+      }
+
+      it.each([
+        ["its totals", (id: string) => writeState(id, times(2))],
+        ["its totals, and then came this prompt", (id: string) => (writeState(id, times(2)), writePrompt(id, "p1"))],
+        ["a whole run", (id: string) => otherRun(id, times(2))],
+        ["a whole run, and then came this prompt", (id: string) => (otherRun(id, times(2)), writePrompt(id, "p1"))],
+      ])("a first message without a model call does not count what another run left meanwhile: %s", async (_name, during) => {
+        const attributes = await whenOthersEnd(during);
+        expect(attributes["claude_agent.usage.baseline_unknown"]).toBe(true);
+        expect(attributes["gen_ai.usage.input_tokens"]).toBe(20);
+      });
+
+      it("a command that uses the model is counted, also when Claude Code has ended already", async () => {
+        const attributes = await whenOthersEnd((id) => {
+          writePrompt(id, "p1");
+          writeState(id, times(2));
+        });
+        expect(attributes["claude_agent.usage.baseline_unknown"]).toBe(false);
+        expect(attributes["gen_ai.usage.input_tokens"]).toBe(40);
+      });
+    });
   });
 });
 

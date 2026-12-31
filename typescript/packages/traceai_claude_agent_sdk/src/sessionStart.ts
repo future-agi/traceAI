@@ -12,7 +12,7 @@ import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, s
 import { homedir } from "os";
 import { basename, join } from "path";
 import { diag } from "@opentelemetry/api";
-import { OptionsLike, QueryParamsLike, ResultMessageLike } from "./types";
+import { ContentBlockLike, OptionsLike, QueryParamsLike, ResultMessageLike } from "./types";
 
 /**
  * Running totals of a session: `total_cost_usd` and `modelUsage` summed over
@@ -26,7 +26,8 @@ export interface UsageTotals {
   cacheCreationTokens?: number;
 }
 
-export const USAGE_FIELDS = ["costUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"] as const;
+export const TOKEN_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"] as const;
+export const USAGE_FIELDS = ["costUsd", ...TOKEN_FIELDS] as const;
 
 export const NOTHING_USED: Readonly<UsageTotals> = {
   costUsd: 0,
@@ -41,8 +42,9 @@ export const SYNTHETIC_MODEL = "<synthetic>";
 
 const SESSION_ID = /^[0-9A-Za-z-]+$/;
 /** How much of the end of a transcript is read, until it holds totals. */
-const READ_BYTES = [1 << 20, 1 << 23, 1 << 26];
-const MAX_UNFINISHED = 1000;
+const MAX_BYTES = 1 << 26;
+const READ_BYTES = [1 << 20, 1 << 23, MAX_BYTES];
+const MAX_LEFT = 1000;
 
 /** The parts of a transcript entry that are read. */
 interface Entry {
@@ -55,7 +57,8 @@ interface Entry {
   promptId?: unknown;
   isMeta?: unknown;
   timestamp?: unknown;
-  message?: { model?: unknown };
+  origin?: { kind?: unknown };
+  message?: { model?: unknown; content?: unknown };
 }
 
 /** What an entry says: the session's totals at the end of a run, or that it belongs to a prompt or an answer. */
@@ -63,7 +66,12 @@ interface Fact {
   state?: UsageTotals;
   uuid?: string;
   parent?: string | null;
-  prompt?: { id: string; at: number };
+  at?: number;
+  /** The id of the prompt. */
+  prompt?: string;
+  text?: string;
+  /** Claude Code wrote the prompt itself: this background task ended. */
+  task?: string;
   answer?: boolean;
 }
 
@@ -72,8 +80,10 @@ interface Asked {
   start: number;
   /** When Claude Code said that it took a prompt. It writes the prompt into the transcript before. */
   taken: number[];
-  /** The ids of the answers: a message and its entry in the transcript have the same. */
-  answers: Set<string>;
+  /** The ids of the answers, which a message and its entry in the transcript share, and of the tasks that ended. */
+  seen: Set<string>;
+  /** The prompt that Claude Code takes next, when the query ended after it was told about earlier tasks only. */
+  waiting?: string;
 }
 
 /** The transcript that a query went on from. Positions are bytes of a file or entries of a store. */
@@ -86,16 +96,21 @@ interface Transcript {
   facts(from: number, to?: number): Fact[];
 }
 
-/** Queries of one session, one after the other, that ended without a result. Nobody counted what they used. */
-interface Unfinished {
+/**
+ * Queries of one session, one after the other: the first can have had a result,
+ * those after it had none. Nobody counted what they used since that result.
+ */
+interface Left {
   /** Where the transcript ended before the first of them. */
   from: number;
-  /** The totals that are counted already, when they are not those at `from`: the first query had results before. */
+  /** The first of them made the session as a fork, and went on from the totals of another one. */
+  forked: boolean;
+  /** The totals of its last result, when it had one. */
   counted?: UsageTotals;
   queries: Asked[];
 }
 
-const unfinished = new Map<string, Unfinished>();
+const left = new Map<string, Left>();
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -137,37 +152,66 @@ function factOf(entry: Entry | null | undefined): Fact {
     return { state: cumulativeUsage({ total_cost_usd: entry.totalCostUSD, modelUsage: entry.modelUsage }) ?? {} };
   }
   if (!entry || entry.isSidechain === true) return {};
-  const fact: Fact = { uuid: entry.uuid, parent: entry.parentUuid };
-  if (entry.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true) {
-    fact.prompt = { id: entry.promptId, at: Date.parse(String(entry.timestamp)) };
+  const fact: Fact = { uuid: entry.uuid, parent: entry.parentUuid, at: Date.parse(String(entry.timestamp)) };
+  const content = entry.message?.content;
+  const blocks = Array.isArray(content) ? (content as ContentBlockLike[]) : [];
+  const isTool = blocks.some((block) => block?.type === "tool_result");
+  if (entry.type === "user" && typeof entry.promptId === "string" && entry.isMeta !== true && !isTool) {
+    fact.prompt = entry.promptId;
+    fact.text = typeof content === "string" ? content : blocks.map((block) => block?.text ?? "").join("");
+    if (entry.origin?.kind === "task-notification") fact.task = /<task-id>([^<]*)/.exec(fact.text)?.[1] ?? "";
   }
   // Claude Code writes a synthetic answer itself, also for the query before.
   fact.answer = entry.type === "assistant" && entry.message?.model !== SYNTHETIC_MODEL;
   return fact;
 }
 
+/** Whether the entry is a prompt that `query` can have written, or that a task it was told about ended. */
+const isPromptOf = ({ start, seen }: Asked, { prompt, at, task }: Fact) =>
+  prompt !== undefined && at !== undefined && at >= start && (task === undefined || seen.has(task));
+
 /** Whether all prompts and answers in `facts` are of the queries `before` and of `last`, and none of another process. */
 function areOf(before: readonly Asked[], last: Asked, facts: readonly Fact[]): boolean {
-  const prompts = new Map<string, number>();
-  // The entries that hang on one of these prompts.
-  const known = new Set<string>();
-  for (const { uuid, parent, prompt, answer } of facts) {
-    if (prompt && !prompts.has(prompt.id)) prompts.set(prompt.id, prompt.at);
-    if (prompt || known.has(String(parent))) known.add(String(uuid));
-    else if (answer) return false;
+  const prompts = new Map<string, Fact>();
+  const tasks = new Set<string>();
+  // The entries that hang on one of these prompts, with its id.
+  const known = new Map<string, string>();
+  const answers: { id: string; prompt: string }[] = [];
+  for (const fact of facts) {
+    const prompt = fact.prompt ?? known.get(String(fact.parent));
+    if (prompt === undefined) {
+      if (fact.answer) return false;
+      continue;
+    }
+    known.set(String(fact.uuid), prompt);
+    if (fact.answer) answers.push({ id: String(fact.uuid), prompt });
+    if (fact.task !== undefined) {
+      known.set(fact.task, prompt);
+      tasks.add(prompt);
+    }
+    if (fact.prompt && !tasks.has(prompt) && !prompts.has(prompt)) prompts.set(prompt, fact);
   }
   // A query that saw answers left them. If they are missing, what is here is of another process.
-  if (!before.every(({ answers }) => answers.size === 0 || [...answers].some((id) => known.has(id)))) return false;
+  if (!before.every(({ seen }) => seen.size === 0 || [...seen].some((id) => known.has(id)))) return false;
   // A prompt is written after its query began and before Claude Code says that it
-  // took it. There can be fewer of them, when a query was stopped at once.
-  const taken = [...before, last].flatMap(({ start, taken: ends }) => ends.map((end) => ({ start, end })));
+  // took it. There can be fewer of them, when a query was stopped at once. That a
+  // task ended is told with the prompt after it, so it has no place of its own.
+  const taken = [...before, last].flatMap((query) => [
+    ...query.taken.map((end) => ({ query, end, text: undefined })),
+    ...(query.waiting === undefined ? [] : [{ query, end: Infinity, text: query.waiting }]),
+  ]);
+  const own = new Set<string>();
   let next = 0;
-  for (const at of prompts.values()) {
-    const place = taken.findIndex(({ start, end }, i) => i >= next && start <= at && at <= end);
+  for (const [prompt, { at = NaN, text }] of prompts) {
+    const place = taken.findIndex(
+      (one, i) => i >= next && one.query.start <= at && at <= one.end && (one.text === undefined || one.text === text),
+    );
     if (place === -1) return false;
+    if (taken[place].query === last) own.add(prompt);
     next = place + 1;
   }
-  return true;
+  // The last query saw all of its answers up to now.
+  return answers.every(({ id, prompt }) => !own.has(prompt) || last.seen.has(id));
 }
 
 /** `~/.claude/projects` as the subprocess sees it: `options.env` replaces its environment. */
@@ -225,33 +269,29 @@ class TranscriptFile implements Transcript {
   }
 
   facts(from: number, to = statSync(this.path).size): Fact[] {
-    if (to < from || to - from > READ_BYTES[READ_BYTES.length - 1]) throw new RangeError("transcript");
-    return factsIn(readRange(this.path, from, to), "{");
-  }
-
-  /** The totals that were added since; undefined when it is another file now. */
-  statesSince(): UsageTotals[] | undefined {
-    const length = statSync(this.path).size;
-    return length < this.size ? undefined : statesIn(readRange(this.path, this.size, length));
+    if (to < from) throw new RangeError("another transcript");
+    const text = readRange(this.path, from, to);
+    // Claude Code can be writing the last line.
+    return factsIn(text.slice(0, text.lastIndexOf("\n") + 1), "{");
   }
 }
 
+/** `entries` can be the store's own list, which grows while the SDK reads it. */
 class StoredTranscript implements Transcript {
   readonly size: number;
-  private readonly known: Fact[];
 
-  constructor(entries: readonly unknown[]) {
+  constructor(private readonly entries: readonly unknown[]) {
     this.size = entries.length;
-    this.known = entries.map((entry) => factOf(entry as Entry));
   }
 
   totalsBefore(end: number): UsageTotals {
-    const states = this.known.slice(0, end).flatMap(({ state }) => (state ? [state] : []));
+    const states = this.facts(0, end).flatMap(({ state }) => (state ? [state] : []));
     return { ...NOTHING_USED, ...states[states.length - 1] };
   }
 
   facts(from: number, to?: number): Fact[] {
-    return this.known.slice(from, to);
+    if (this.entries.length < this.size) throw new RangeError("another transcript");
+    return this.entries.slice(from, to).map((entry) => factOf(entry as Entry));
   }
 }
 
@@ -285,7 +325,7 @@ export class SessionStart {
   private readonly files?: readonly TranscriptFile[];
   /** With a session store: what the SDK loaded from it, by session id; null when the store had nothing. */
   private readonly loaded?: Map<string, StoredTranscript | null>;
-  private readonly asked: Asked = { start: Date.now(), taken: [], answers: new Set() };
+  private readonly asked: Asked = { start: Date.now(), taken: [], seen: new Set() };
 
   constructor(options: OptionsLike = {}) {
     const extra = (options.extraArgs ?? {}) as Record<string, unknown>;
@@ -369,28 +409,56 @@ export class SessionStart {
     return this.files.find(({ path }) => basename(path) === `${sessionId}.jsonl`) ?? null;
   }
 
+  /** Up to the first entry that is surely of this query: Claude Code had read the totals to go on from before it. */
+  private upToOwn(facts: Fact[]): Fact[] {
+    const { seen } = this.asked;
+    const own = facts.findIndex(({ uuid, task }) => seen.has(String(uuid)) || seen.has(String(task)));
+    return own === -1 ? facts : facts.slice(0, own + 1);
+  }
+
   /**
-   * The unfinished queries before this one, when nothing but them and this one
-   * was added to the transcript since. Without the totals of this one, `now`,
-   * that is looked at up to where this one began: it may be running still.
+   * Where the last prompt of this query is, -1 without one. The totals before
+   * it are of other runs, and Claude Code can have gone on from them.
    */
-  private unfinishedBefore(sessionId: string, transcript: Transcript, now?: UsageTotals): Unfinished | undefined {
-    const before = unfinished.get(sessionId);
-    unfinished.delete(sessionId);
-    if (!before || before.from > transcript.size) return undefined;
+  private lastPrompt(facts: readonly Fact[]): number {
+    return facts.reduce((last, fact, i) => (isPromptOf(this.asked, fact) ? i : last), -1);
+  }
+
+  /** The totals in `facts` that are not those of this query, `now`, which it adds at its end. */
+  private ofOthers(facts: readonly Fact[], now?: UsageTotals): Fact[] {
+    const prompt = now ? this.lastPrompt(facts) : -1;
+    return facts.filter(({ state }, i) => state && (prompt === -1 || i < prompt || differ(state, now!)));
+  }
+
+  /**
+   * The queries before this one, and what was added to the transcript since
+   * their first prompt, when that is only of them and this one. Without the
+   * totals of this one, `now`, that is looked at up to where this one began: it
+   * may be running still.
+   */
+  private leftBefore(sessionId: string, transcript: Transcript, now?: UsageTotals) {
+    const before = left.get(sessionId);
+    left.delete(sessionId);
+    if (!before || before.from > transcript.size || transcript.size - before.from > MAX_BYTES) return undefined;
     try {
-      const facts = transcript.facts(before.from, now ? undefined : transcript.size);
+      const all = transcript.facts(before.from, now ? undefined : transcript.size);
+      // What came before the first prompt is in the counted totals: a run that
+      // ended meanwhile, or the copy of the other session in a fork.
+      const first = before.counted ? all.findIndex((fact) => isPromptOf(before.queries[0], fact)) : 0;
+      const older = all.slice(0, Math.max(first, 0));
+      const facts = this.upToOwn(all.slice(older.length));
       // Each of them can have added its totals at the end.
-      const ended = facts.filter(({ state }) => state && (!now || differ(state, now))).length;
-      return ended <= before.queries.length && areOf(before.queries, this.asked, facts) ? before : undefined;
+      if (this.ofOthers(facts, now).length > before.queries.length) return undefined;
+      if (!areOf(before.queries, this.asked, facts)) return undefined;
+      return { before, facts, older: older.flatMap(({ state }) => (state ? [state] : [])).pop() };
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
       return undefined;
     }
   }
 
-  /** The totals to count this query from, whose first result has `now`; null when not known. */
-  totals(sessionId: string | undefined, now: UsageTotals): UsageTotals | null {
+  /** The totals to count this query from, whose first result has `now` after the turn `turn`; null when not known. */
+  totals(sessionId: string | undefined, now: UsageTotals, turn?: UsageTotals): UsageTotals | null {
     try {
       const transcript = this.transcript(sessionId);
       if (transcript === undefined) return null;
@@ -402,15 +470,28 @@ export class SessionStart {
           ? { ...NOTHING_USED }
           : null;
       }
-      // What a stopped query used is counted with the query after it.
-      const before = this.unfinishedBefore(this.resume ?? String(sessionId), transcript, now);
-      if (before) return before.counted ?? transcript.totalsBefore(before.from);
-      if (transcript instanceof TranscriptFile) {
-        // Another run of the session ended meanwhile; which totals this one started from is open.
-        const since = transcript.statesSince();
-        if (!since || since.some((state) => differ(state, now))) return null;
+      // What a query used after its last result is counted with the query after it.
+      const found = this.leftBefore(this.resume ?? String(sessionId), transcript, now);
+      if (found) {
+        const { before, facts, older } = found;
+        const prompt = this.lastPrompt(facts);
+        // The totals before the first of them. A fork went on from those of another session.
+        let start = older ? { ...NOTHING_USED, ...older } : null;
+        if (!start && !before.forked) start = transcript.totalsBefore(before.from);
+        // Totals that came after the prompt of this query were too late for it: it
+        // went on from older ones. So it did when only its first turn was added to them.
+        const inTime = facts.slice(0, prompt === -1 ? undefined : prompt).some(({ state }) => state);
+        const added = start && TOKEN_FIELDS.every((f) => (now[f] ?? 0) - (start[f] ?? 0) === turn?.[f]);
+        return before.counted && inTime && !added ? before.counted : start;
       }
-      return transcript.totalsBefore(transcript.size);
+      const start = transcript.totalsBefore(transcript.size);
+      if (start && differ(start, now)) {
+        // Another run of the session ended meanwhile; which totals this one started from is open.
+        const since = this.upToOwn(transcript.facts(transcript.size));
+        if (this.ofOthers(since, now).length > 0) return null;
+        if (since.some(({ state }) => state) && !areOf([], this.asked, since)) return null;
+      }
+      return start;
     } catch (error) {
       diag.debug(`@traceai/claude-agent-sdk: the transcript was not read: ${nameOf(error)}`);
       return null;
@@ -418,30 +499,40 @@ export class SessionStart {
   }
 
   /** Called with every message of the query, also with those that come after the application stopped it. */
-  saw(message: { type?: unknown; subtype?: unknown; uuid?: unknown }): void {
-    if (message.type === "assistant" && typeof message.uuid === "string") this.asked.answers.add(message.uuid);
-    if (message.type === "system" && message.subtype === "init") this.asked.taken.push(Date.now());
+  saw(message: { type?: unknown; subtype?: unknown; uuid?: unknown; task_id?: unknown }): void {
+    const { seen, taken } = this.asked;
+    if (message.type === "assistant" && typeof message.uuid === "string") seen.add(message.uuid);
+    if (message.type !== "system") return;
+    if (message.subtype === "task_notification" && typeof message.task_id === "string") seen.add(message.task_id);
+    if (message.subtype === "init") taken.push(Date.now());
+  }
+
+  /** The query ended, and Claude Code goes on to its `prompt`. */
+  waits(prompt: string): void {
+    this.asked.waiting = prompt;
   }
 
   /**
-   * The query ended without a result for its last prompt. The next query of the
-   * session in this process counts from here, or from the totals of the last
-   * result of this one, `counted`.
+   * The next query of the session in this process counts from the totals of the
+   * last result of this one, `counted`, or without a result from where this one
+   * began. Claude Code can go on after a result: with a background agent, a side
+   * call, or the next prompt.
    */
-  leaveUnfinished(sessionId: string | undefined, counted?: UsageTotals): void {
-    // The transcript of a fork begins with a copy of another session.
-    if (!sessionId || this.fork) return;
+  leave(sessionId: string | undefined, counted?: UsageTotals): void {
+    // A fork without a result began with the totals of another session.
+    if (!sessionId || (this.fork && !counted)) return;
     // After `/clear` the session is another one, with a new transcript.
-    const goesOn = this.resumed && (this.resume === undefined || this.resume === sessionId);
+    const goesOn = this.resumed && !this.fork && (this.resume === undefined || this.resume === sessionId);
     const transcript = goesOn ? this.transcript(sessionId) : null;
     if (transcript === undefined) return;
-    const before = transcript && !counted ? this.unfinishedBefore(sessionId, transcript) : undefined;
-    unfinished.delete(sessionId);
-    unfinished.set(sessionId, {
+    const before = transcript && !counted ? this.leftBefore(sessionId, transcript)?.before : undefined;
+    left.delete(sessionId);
+    left.set(sessionId, {
       from: before?.from ?? transcript?.size ?? 0,
+      forked: before?.forked ?? this.fork,
       counted: before?.counted ?? counted,
       queries: [...(before?.queries ?? []), this.asked],
     });
-    if (unfinished.size > MAX_UNFINISHED) unfinished.delete(unfinished.keys().next().value as string);
+    if (left.size > MAX_LEFT) left.delete(left.keys().next().value as string);
   }
 }
