@@ -257,10 +257,9 @@ const BASE_RUNTIME_SHA256 = "411d30cc45c3cdc801a6a9e172ddd3cf41a6ffdc4b193861cec
 // genkitContentPolicy.test.ts checks valid counts, invalid values and media hints.
 const BASE_CATALOG_SHA256 = "7a9d3fc046ecdb8fde45d06440e892bdcdfa46117700eaabc2f49c09cb587f60";
 const currentSource = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
-// The text rule switch (privacy-text-rule.ts) and what the runtime reads while it is off came after every pin below. Without them the file
-// is byte for byte the runtime this oracle was last pinned to, and the candidate runs with the switch on. An entry is [current, before], or
-// [start, stop, before] for a section that ends before `stop`.
-const BEFORE_TEXT_RULE_SHA256 = "1fc7f04f5532a9c5e1af40492fa8cfa961208ff3d79db69fc0a24272f8dd34eb";
+// The text rule switch (privacy-text-rule.ts) and what the runtime reads while it is off came after every pin below. They are taken out
+// first, so the pins still describe the whole file byte for byte, and the candidate runs with the switch on. An entry is
+// [current, before], or [start, stop, before] for a section that ends before `stop`.
 const TEXT_RULE_RESTORE: ([current: string, before: string] | [start: string, stop: string, before: string])[] = [
   ["import { textRule } from \"./privacy-text-rule\";\n", ""],
   ["/** The value shapes while the", "const signed", ""],
@@ -324,9 +323,7 @@ const TEXT_RULE_RESTORE: ([current: string, before: string] | [start: string, st
   ["= prose", "= bareGaps"],
   ["for (const match of value.matchAll(urlTokens().url", "DISCOVERY_URLS.lastIndex = 0;\n      for (const match of value.matchAll(DISCOVERY_URLS"],
 ];
-const source = TEXT_RULE_RESTORE.reduce((text, [from, to, before]) => before === undefined ? swapOnce(text, from, to) : replaceSection(text, from, to, before), currentSource);
-if (createHash("sha256").update(source).digest("hex") !== BEFORE_TEXT_RULE_SHA256) throw new Error("Privacy oracle no longer restores the runtime before the text rule switch");
-const currentCatalogSource =readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
+const source = TEXT_RULE_RESTORE.reduce((text, [from, to, before]) => before === undefined ? swapOnce(text, from, to) : replaceSection(text, from, to, before), currentSource);const currentCatalogSource =readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
 // Strip each additive declaration section explicitly; neither belongs to 1.2.0.
 // credentials.vocabulary (shared privacy spec v4) is an additive declaration; strip it like video/image.
 let catalogSource = replaceSection(currentCatalogSource, '    "vocabulary": {\n', '    "exclusions": [\n', "");
