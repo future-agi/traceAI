@@ -7,8 +7,10 @@ import { LIMITS } from "./schema.js";
  * is attached to an OTel span: finalization runs complete-value privacy with the
  * current registry, then truncates, then goes through FITracer admission/export.
  * A tracer-wide bound prevents many concurrently open turns retaining unbounded
- * source content. Consumed/discarded entries release their original immediately. */
-export function createContentBuffer(credentials: readonly string[] = [], maxBytes = 8 * LIMITS.ingress): {
+ * source content: beyond it, a value is replaced as a whole, never sent unchecked.
+ * It has room for 512 open steps with 20,000 characters of input and of output
+ * each, in any script. Consumed/discarded entries release their original immediately. */
+export function createContentBuffer(credentials: readonly string[] = [], maxBytes = 64 * LIMITS.ingress): {
   capture(value: string | undefined): number | undefined;
   take(id: number | undefined): string | undefined;
   clear(): void;

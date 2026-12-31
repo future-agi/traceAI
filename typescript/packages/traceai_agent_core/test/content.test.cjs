@@ -115,6 +115,15 @@ test('bounded originals are consumed once and cleared on discard', () => {
   assert.equal(buffer.take(buffer.capture('x'.repeat(1048577))), '[REDACTED_SIZE_LIMIT]');
 });
 
+test('originals of open spans stay bounded by default', () => {
+  const buffer = createContentBuffer(), value = 'x'.repeat(1048576);
+  const ids = Array.from({ length: 64 }, () => buffer.capture(value));
+  assert.ok(ids.every(id => id >= 0));
+  assert.equal(buffer.take(buffer.capture('one more')), '[REDACTED_SIZE_LIMIT]');
+  assert.equal(buffer.take(ids[0]), value);
+  assert.equal(buffer.take(buffer.capture('one more')), 'one more');
+});
+
 test('JSON-looking punctuation inside prose credentials does not erase public text', () => {
   for (const secret of ['SYNTHETIC_[1,2]_END', 'SYNTHETIC_{"x":"y"}_END', 'SYNTHETIC_[PASSWORD]_END']) {
     const clean = createContentSanitizer([secret])('PUBLIC ' + secret + ' public suffix');
