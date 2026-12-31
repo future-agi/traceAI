@@ -300,6 +300,15 @@ that supports `hide_error_details`.
   and text/SRT/VTT transcription formats are outside this audio extraction contract.
   Use the parsed JSON or SSE transcription route above for audio tracing.
 
+### Fields sent with `extra_body`
+
+A Responses span records only model names and settings from `extra_body`: `model`,
+`temperature`, `top_p`, `max_output_tokens`, `max_tool_calls`, `parallel_tool_calls`,
+`reasoning`, `service_tier`, `truncation`, `background`, `store`, `stream`, and
+Perplexity's `effort`, `preset`, `models`, `max_steps` and `language_preference`.
+Every other field is sent and not recorded. The spans of the other calls record only
+`model` from `extra_body`.
+
 ## Cloudflare AI Gateway
 
 Use the same `OpenAIInstrumentor` with Cloudflare's [REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/) base URL, `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1`. Existing `/v1/{account_id}/{gateway_id}/compat` clients on `gateway.ai.cloudflare.com` remain supported; Cloudflare recommends the REST API for new integrations.
