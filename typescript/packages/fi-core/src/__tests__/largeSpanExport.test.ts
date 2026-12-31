@@ -15,12 +15,15 @@ const sourceCode = (length: number) => {
   return text.slice(0, length);
 };
 const LIST = Array.from({ length: 16_000 }, (_, i) => `w${i}`);
+/** 15 texts of about 290,000 characters, and `last` after them. */
+const texts = (last: string): Attributes => ({ ...Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`text${i}`, `${ANSWER} `.repeat(6_450)])), last });
 
-interface Large { prompt?: string; answer?: string; request?: object; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes }
+interface Large { prompt?: string; answer?: string; request?: object; attributes?: Attributes; resource?: Attributes; native?: boolean; destination?: Attributes; limit?: number }
 /** Sends one batch: a small call, the large one, a small call. Both small ones arrive whole. */
-async function batch({ prompt = "hello", answer = ANSWER, request, attributes, resource, native = false, destination }: Large): Promise<ReadableSpan[]> {
+async function batch({ prompt = "hello", answer = ANSWER, request, attributes, resource, native = false, destination, limit }: Large): Promise<ReadableSpan[]> {
   const sent = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
+    ...(limit && { spanLimits: { attributeValueLengthLimit: limit } }),
     resource: resourceFromAttributes({ ...PROJECT, "service.name": "museum-guide", ...resource }),
     spanProcessors: [new BatchSpanProcessor(withExportPrivacy(sent, { resourceAttributes: destination }))],
   });
@@ -77,6 +80,8 @@ it("more JSON values than one reading takes, in several fields", async () => {
 it.each([
   ["a text that is too large to be searched on its own", { native: true, prompt: sourceCode(3_000_000) }],
   ["a list of 16,000 texts", { native: true, attributes: { list: LIST } }],
+  ["a long text with the mark of a cut at its end, after 15 others", { native: true, attributes: texts(`${ANSWER} `.repeat(6_700) + "[truncated]") }],
+  ["a long text cut by the limit of the tracer, after 15 others", { native: true, limit: 300_000, attributes: texts(`${ANSWER} `.repeat(7_500)) }],
 ])("%s: the span is withheld and has its project, and nothing else of its resource", async (_name, large: Large) => {
   const [, withheld] = await batch({ ...large, resource: { note: "from the resource" } });
   expect(withheld.name).not.toBe("large");

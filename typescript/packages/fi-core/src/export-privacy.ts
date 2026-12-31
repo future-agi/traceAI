@@ -1089,7 +1089,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
    * known from it stays hidden where a shorter field repeats it. Undefined when that search does not end, or when
    * there is nothing to replace; the span is withheld then.
    */
-  const withoutLongest = (span: ReadableSpan, kept: number, responseContext?: object): ReadableSpan | undefined => {
+  const withoutLongest = (span: ReadableSpan, kept: number, valueLimit: number, responseContext?: object): ReadableSpan | undefined => {
     if (types.isProxy(span)) return undefined;
     activeInspection = spanScanBudget = inspectionBudget();
     try {
@@ -1101,6 +1101,8 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       for (const [key, value] of texts) {
         if (total <= kept) break;
         const budget = activeInspection = spanScanBudget = inspectionBudget();
+        // A cut text can hide the beginning of a credential: the span stays withheld, as when the loss check sees it.
+        if (truncatedValue(value, valueLimit, budget)) return undefined;
         discoverAttributes({ [key]: value }, responseContext, false, 0, budget);
         if (budget.exhausted) return undefined;
         attrs[key] = REDACTED_VALUE;
@@ -1163,7 +1165,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
       // Even failure to access the lineage registry must restore the active ledger.
       let cell: Lineage = { limit: Infinity, hostLoss: false, uncertain: false, authored: 0 };
-      let rawContext: unknown, resourceRead: unknown, certainBefore = false, statusCode = 0;
+      let rawContext: unknown, resourceRead: unknown, limitRead = Infinity, certainBefore = false, statusCode = 0;
       let identity: SpanContext = { ...INVALID_SPAN_CONTEXT };
       const base: any = { kind: 0, startTime: [0, 0], endTime: [0, 0], duration: [0, 0], ended: true, droppedAttributesCount: 0, droppedEventsCount: 0, droppedLinksCount: 0 };
       try {
@@ -1206,6 +1208,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const priorLimit = root(cell).limit;
         const configuredLimit = nativeLimit ?? (Number.isFinite(priorLimit) ? priorLimit : undefined) ?? globalValueLimit() ?? Number(process.env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT ?? process.env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT);
         const valueLimit = Math.min(typeof configuredLimit === "number" && configuredLimit >= 0 ? configuredLimit : Infinity, priorLimit);
+        limitRead = valueLimit;
         const facts = inspectAttributeLoss(span, valueLimit, scanBudget, rawAttrs, extraResource, root(cell).uncertain, root(cell).hostLoss);
         retainLoss(cell, valueLimit, facts);
         discoveryIncomplete ||= facts.exhausted;
@@ -1324,7 +1327,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // Too much to read, and nothing else is wrong: read the span again, by the same rules, with its shorter texts only.
         if (scanBudget.exhausted && certainBefore && !root(cell).hostLoss) for (const kept of KEPT_CHARACTERS) {
           if (kept >= keptBefore) continue;
-          const shorter = withoutLongest(span, kept, lossContext(rawContext));
+          const shorter = withoutLongest(span, kept, limitRead, lossContext(rawContext));
           if (!shorter) continue;
           root(cell).uncertain = false;
           return this.span(shorter, requestSecrets, extraResource, strictIdentity, kept);
