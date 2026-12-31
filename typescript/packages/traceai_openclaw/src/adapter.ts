@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { readFile, unlink } from 'node:fs/promises';
 import * as json5 from 'jju';
@@ -25,6 +26,7 @@ export function supportedHostVersion(version: unknown): version is string {
 const VERSION = '0.1.0'; // x-release-please-version
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
 const PLUGIN = 'futureagi-openclaw';
+const BUSY_ATTEMPTS = 5;
 const exec = promisify(execFile);
 type HostConfig = Record<string, any>;
 interface Ownership { path: string; before?: unknown; installed: unknown }
@@ -80,11 +82,21 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       const result = await exec('openclaw', args, { env, timeout: 180000, maxBuffer: 1024 * 1024 });
       return result.stdout;
     } catch (error) {
-      throw new Error((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED');
+      const { code, stdout, stderr } = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+      throw Object.assign(new Error(code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED'),
+        { busy: /retry when it finishes/.test(`${stdout}${stderr}`) });
     }
   });
   async function plugin(id: string): Promise<any | undefined> {
-    try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; } catch { return undefined; }
+    for (let attempt = 1; ; attempt++) {
+      try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; }
+      catch (error) {
+        // OpenClaw locks its state for moments, also between two of our own calls,
+        // and asks the other command to retry. That says nothing about the plugin.
+        if (!(error as { busy?: boolean }).busy || attempt === BUSY_ATTEMPTS) return undefined;
+        await delay(1000);
+      }
+    }
   }
   async function inspect(context: AdapterContext): Promise<AdapterInspection> {
     const [official, lifecycle, record, hostOutput] = await Promise.all([

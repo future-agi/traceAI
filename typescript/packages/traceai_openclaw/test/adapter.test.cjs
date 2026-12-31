@@ -120,6 +120,30 @@ test('a missing OpenClaw and a failed plugin download have their own reasons', a
   await assert.rejects(offline.install({config:cfg,scope:'user'}), { message: 'OPENCLAW_PLUGIN_INSTALL_FAILED' });
   assert.match(offline.reasons.OPENCLAW_PLUGIN_INSTALL_FAILED, /network/);
 });
+test('a busy OpenClaw is asked again before setup counts as missing', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-busy-'));
+  const host = join(home,'.openclaw'); await mkdir(host,{mode:0o700});
+  await writeFile(join(host,'openclaw.json'),'{}',{mode:0o600});
+  const bin = join(home,'bin'); await mkdir(bin);
+  // The first inspect of each plugin fails the way OpenClaw 2026.12.24 does while its state is locked.
+  await writeFile(join(bin,'openclaw'),`#!${process.execPath}
+const fs=require('fs'),[command,action,id]=process.argv.slice(2);
+if(command==='--version')return console.log('OpenClaw 2026.12.24');
+const seen=${JSON.stringify(home)}+'/seen-'+id,mode=fs.existsSync(${JSON.stringify(home)}+'/locked');
+if(mode||!fs.existsSync(seen)){fs.writeFileSync(seen,'');console.error('[openclaw] Reason: OpenClaw state is undergoing offline maintenance by sqlite-maintenance process 566; retry when it finishes.');process.exit(1)}
+const official=id==='diagnostics-otel';
+console.log(JSON.stringify({plugin:{enabled:true,status:'loaded',trustedOfficialInstall:official,packageName:official?'@openclaw/diagnostics-otel':'@traceai/futureagi-openclaw',version:official?'2026.12.24':${JSON.stringify(require('../package.json').version)}}}));
+`,{mode:0o700});
+  const searchPath = process.env.PATH; process.env.PATH = bin;
+  try {
+    const context = {config:await resolveConfig({agent:'openclaw',home,env:{}}),scope:'user'}, adapter = createOpenClawAdapter();
+    assert.equal((await adapter.install(context)).registered,true);
+    await writeFile(join(home,'locked'),'');
+    assert.equal((await adapter.inspect(context)).registered,false,'a lock that stays is not waited for without end');
+    await writeFile(join(bin,'openclaw'),'#!/bin/sh\necho "state is locked; retry when it finishes." >&2; exit 1\n',{mode:0o700});
+    await assert.rejects(adapter.detect(), { message: 'OPENCLAW_COMMAND_FAILED' });
+  } finally { process.env.PATH = searchPath; }
+});
 test('host-directory override and symlink protection', async () => {
   const home = await mkdtemp(join(tmpdir(), 'fi-openclaw-path-'));
   const state = join(home,'state'); await mkdir(state,{mode:0o700});
