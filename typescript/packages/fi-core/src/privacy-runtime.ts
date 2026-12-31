@@ -4568,9 +4568,7 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
       if (typeof parsed === "string" && (read = knownSecretText(raw, secrets)) !== raw) {
         try { parsed = JSON.parse(read); } catch { parsed = undefined; }
         if (typeof parsed !== "string") { out += JSON.stringify(replacement); end = owner.end; continue; }
-        const alike = parsed === knownSecretText(owner.parsed as string, secrets), quoted = numbersQuoted(read);
-        if (quoted !== read) parsed = JSON.parse(read = quoted);
-        if (alike) {
+        if (parsed === knownSecretText(owner.parsed as string, secrets)) {
           const trial: PrivacyBudget = { nodes: catalog.limits.max_nodes, text: budget.text, seen: budget.seen };
           let clean: string | undefined;
           try { clean = scrubJSON(raw, owner.parsed, secrets, depth, trial, false, false, incomplete, incompleteURLs, payloadRole); }
@@ -4586,7 +4584,8 @@ function embeddedText(value: string, secrets: readonly string[], depth: number, 
             const bytes: PrivacyBudget = { nodes: catalog.limits.max_nodes, text: budget.text, seen: budget.seen };
             let escaped: string | undefined, kept = false;
             const escapedRead = () => {
-              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(read, parsed, secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
+              const source = numbersQuoted(read);
+              try { return escaped ??= (catalogued || nested) && pastDepth(parsed, below(parsed)) ? read : scrubJSON(source, JSON.parse(source), secrets, below(parsed), bytes, false, false, incomplete, incompleteURLs, payloadRole); }
               catch (error) { throw error instanceof Error && error.message === "Privacy structure budget" ? escapedRead : error; }
             };
             try { kept = lessShown(clean, secrets, escapedRead); } catch (error) { if (error !== escapedRead) throw error; }

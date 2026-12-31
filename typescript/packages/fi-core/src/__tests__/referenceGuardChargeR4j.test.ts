@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue, type PrivacyBudget } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests weigh the readings as written; without the rule they are weighed without quotes and blanks.
 
 // A JSON object or array in prose, or a name:value pair in prose, whose raw bytes hold a known secret is read two ways: leaf by leaf, and on
 // its raw bytes with the known secrets replaced there. Where a string inside it is a JSON text nested a few layers deep, the readings of the
@@ -72,6 +75,15 @@ describe("an object or pair in prose whose leaf read has too many readings to we
     expect(withSecret.nodes).toBe(control.nodes);
     // The exported text is shorter by what the placeholder saves on the secret, and so is the text charged for it.
     expect(withSecret.text).toBe(control.text - (S.length - "<redacted>".length));
+  });
+  test.each(single)("%s: without the text rule the leaf read is exported, and its charge is the one of the plain value", (_label, make) => {
+    textRule.on = false;
+    try {
+      const withSecret = charged(make(S)), control = charged(make(C));
+      expect({ nodes: withSecret.nodes, text: withSecret.text }).toEqual({ nodes: control.nodes, text: control.text });
+      const compact = (text: string) => text.replace(/([:,]) /g, "$1"); // JSON that is written again has no blanks.
+      expect(compact(withSecret.out as string)).toBe(compact(make(S).split(S).join("<redacted>")));
+    } finally { textRule.on = true; }
   });
 });
 
