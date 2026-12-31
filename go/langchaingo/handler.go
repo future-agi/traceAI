@@ -4,6 +4,7 @@ package traceailangchaingo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -64,6 +65,7 @@ type Handler struct {
 	callbacks.SimpleHandler
 	tracer                  trace.Tracer
 	hideInputs, hideOutputs bool
+	hideInputMessages       bool
 	model                   string
 }
 type Option func(*Handler)
@@ -77,7 +79,7 @@ func WithHideOutputs(v bool) Option { return func(h *Handler) { h.hideOutputs = 
 // WithModel supplies the configured model when LangChainGo omits it from callbacks.
 func WithModel(model string) Option { return func(h *Handler) { h.model = model } }
 func NewHandler(opts ...Option) *Handler {
-	h := &Handler{tracer: otel.Tracer(ScopeName, trace.WithInstrumentationVersion(Version)), hideInputs: envTrue("FI_HIDE_INPUTS") || envTrue("FI_HIDE_INPUT_TEXT"), hideOutputs: envTrue("FI_HIDE_OUTPUTS") || envTrue("FI_HIDE_OUTPUT_TEXT")}
+	h := &Handler{tracer: otel.Tracer(ScopeName, trace.WithInstrumentationVersion(Version)), hideInputs: envTrue("FI_HIDE_INPUTS") || envTrue("FI_HIDE_INPUT_TEXT"), hideOutputs: envTrue("FI_HIDE_OUTPUTS") || envTrue("FI_HIDE_OUTPUT_TEXT"), hideInputMessages: envTrue("FI_HIDE_INPUT_MESSAGES")}
 	for _, o := range opts {
 		o(h)
 	}
@@ -180,11 +182,13 @@ func (h *Handler) finish(ctx context.Context, kind string, err error, attrs ...a
 	}
 	f.span.End()
 }
+
+// clipped never ends in half a character.
 func clipped(s string) string {
 	if len(s) > 4096 {
-		return s[:4096]
+		s = s[:4096]
 	}
-	return s
+	return strings.ToValidUTF8(s, "")
 }
 func (h *Handler) HandleChainStart(ctx context.Context, _ map[string]any) {
 	h.start(ctx, "chain", "langchaingo.chain")
@@ -217,22 +221,75 @@ func (h *Handler) HandleRetrieverEnd(ctx context.Context, _ string, docs []schem
 	h.finish(ctx, "retriever", nil, attribute.Int("retriever.documents", len(docs)))
 }
 func (h *Handler) HandleLLMGenerateContentStart(ctx context.Context, ms []llms.MessageContent) {
+	if _, ok := ctx.Value(stateKey{}).(*runState); !ok {
+		return // no span without ContextWithRun, so there is no text to read
+	}
 	attrs := []attribute.KeyValue{attribute.String("gen_ai.operation.name", "chat")}
 	if h.model != "" {
 		attrs = append(attrs, attribute.String("gen_ai.request.model", h.model))
 	}
 	if !h.hideInputs {
-	messages:
-		for _, m := range ms {
-			for _, p := range m.Parts {
-				if t, ok := p.(llms.TextContent); ok {
-					attrs = append(attrs, attribute.String("input.value", safeContent(t.Text)))
-					break messages
-				}
-			}
-		}
+		attrs = append(attrs, h.inputAttributes(ms)...)
 	}
 	h.start(ctx, "llm", "langchaingo.chat", attrs...)
+}
+
+// maxInputMessages keeps the most recent messages of a long conversation that have text.
+const maxInputMessages = 32
+
+// inputAttributes records the text of each message with its role. input.value is the
+// last human message of the whole conversation, or its first text when it has no human
+// message. FI_HIDE_INPUT_MESSAGES leaves the messages out and keeps input.value.
+func (h *Handler) inputAttributes(ms []llms.MessageContent) []attribute.KeyValue {
+	type message struct{ role, text string }
+	var messages []message
+	var input string
+	hasHuman := false
+	for _, m := range ms {
+		var parts []string
+		for _, p := range m.Parts {
+			if t, ok := p.(llms.TextContent); ok {
+				parts = append(parts, t.Text)
+			}
+		}
+		text := strings.Join(parts, "\n")
+		if text == "" {
+			continue // tool calls, tool results and images take no place among the recorded messages
+		}
+		human := m.Role == llms.ChatMessageTypeHuman
+		if human || (input == "" && !hasHuman) {
+			input, hasHuman = text, hasHuman || human
+		}
+		messages = append(messages, message{messageRole(m.Role), text})
+	}
+	var attrs []attribute.KeyValue
+	if !h.hideInputMessages {
+		if len(messages) > maxInputMessages {
+			messages = messages[len(messages)-maxInputMessages:]
+		}
+		for i, m := range messages {
+			prefix := fmt.Sprintf("gen_ai.input.messages.%d.message.", i)
+			if m.role != "" {
+				attrs = append(attrs, attribute.String(prefix+"role", m.role))
+			}
+			attrs = append(attrs, attribute.String(prefix+"content", safeContent(m.text)))
+		}
+	}
+	if input != "" {
+		attrs = append(attrs, attribute.String("input.value", safeContent(input)))
+	}
+	return attrs
+}
+
+func messageRole(role llms.ChatMessageType) string {
+	switch role {
+	case llms.ChatMessageTypeHuman:
+		return "user"
+	case llms.ChatMessageTypeAI:
+		return "assistant"
+	default:
+		return string(role)
+	}
 }
 func (h *Handler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	// Some providers (Mistral v0.1.15) signal a nil end BEFORE either the
