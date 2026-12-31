@@ -473,6 +473,21 @@ public class TracedAdkTest {
         }
     }
 
+    /** The message settings hide the arguments and the result of a tool call wherever the span holds them. */
+    @Test
+    void theMessageSettingsHideTheArgumentsAndTheResultOfATool() {
+        Map<String, Object> result = Map.of("forecast", "SEED-RESULT");
+        String arguments = "{\"a\":\"b\"}", hidden = "__REDACTED__";
+        SpanData input = toolSpanForResult(TraceConfig.builder().hideInputMessages(true).build(), result);
+        assertThat(attr(input, "input.value")).isEqualTo(hidden);
+        assertThat(attr(input, "gen_ai.tool.call.arguments")).isEqualTo(hidden);
+        assertThat(attr(input, "gen_ai.tool.call.result")).contains("SEED-RESULT");
+        SpanData output = toolSpanForResult(TraceConfig.builder().hideOutputMessages(true).build(), result);
+        assertThat(attr(output, "gen_ai.tool.call.arguments")).isEqualTo(arguments);
+        assertThat(attr(output, "gen_ai.tool.call.result")).isEqualTo(hidden);
+        assertThat(output.toString()).doesNotContain("SEED-RESULT");
+    }
+
     /** An error that the model or the tool returns follows the same settings as one that is thrown. */
     @Test
     void aReturnedErrorIsWithheldByEveryContentHideSettingToo() {
