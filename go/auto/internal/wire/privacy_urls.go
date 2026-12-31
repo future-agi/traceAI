@@ -111,7 +111,10 @@ func markerEnd(s string) int {
 	}
 	return 0
 }
-func urlTokenEnd(s string) int {
+
+// urlTokenEnd is the end of the URL token that starts s, or 0. pairs is as in framedURLWithEdits: with it, any Unicode whitespace
+// ends the token, else only an ASCII one.
+func urlTokenEnd(s string, pairs bool) int {
 	prefix := urlPrefix(s)
 	if prefix == 0 {
 		return 0
@@ -124,7 +127,10 @@ func urlTokenEnd(s string) int {
 				continue
 			}
 		}
-		space, size := textSpaceAt(s, i)
+		space, size := textSpace(s[i]), 1
+		if pairs {
+			space, size = textSpaceAt(s, i)
+		}
 		if space || strings.IndexByte("\"<>\\", s[i]) >= 0 {
 			break
 		}
@@ -200,15 +206,17 @@ func queryHints(pairs []queryPair) privacyHints {
 	return hints
 }
 
-func (pair queryPair) replacement(hints privacyHints) (string, bool) {
-	if queryName(pair.name) || questionName(pair.rawName) {
+// replacement is what a query value becomes, if anything. pairs is as in framedURLWithEdits.
+func (pair queryPair) replacement(hints privacyHints, pairs bool) (string, bool) {
+	if queryName(pair.name) || pairs && questionName(pair.rawName) {
 		return CredentialRedacted, true
 	}
 	return mediaString(pair.value, pair.name, mediaHint{}, hints, true)
 }
 
 func isURLValue(value string) bool {
-	if urlTokenEnd(value) == len(value) && len(value) > 0 {
+	rule := textRule.Load()
+	if urlTokenEnd(value, rule) == len(value) && len(value) > 0 {
 		return true
 	}
 	if urlPrefix(value) == 0 {
@@ -237,7 +245,7 @@ func isURLValue(value string) bool {
 	b.WriteString(hash)
 	b.WriteString(fragment)
 	candidate := b.String()
-	return candidate != value && urlTokenEnd(candidate) == len(candidate)
+	return candidate != value && urlTokenEnd(candidate, rule) == len(candidate)
 }
 
 // rewrite is an output text built from kept and replaced pieces. It records by position (bytes) every span the catalog replaced:
@@ -594,7 +602,29 @@ func tailPairs(segment string, out *rewrite) {
 
 var userinfoPattern = regexp.MustCompile(`(?i)^(https?://)[^\s\v\x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}/@]+:[^\s\v\x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}/@]+@`)
 
-// framedURL scrubs one already-framed URL. It returns the text and the spans (byte positions) the catalog itself replaced.
+// userinfoSpan gives the user information of an absolute URL's base (up to its '?' or '#'), without the '@' that ends it. While
+// textRule is off, it is all of the authority before its last '@', when that part holds a ':'.
+func userinfoSpan(base string) (start, end int, found bool) {
+	if textRule.Load() {
+		m := userinfoPattern.FindStringSubmatchIndex(base)
+		if m == nil {
+			return 0, 0, false
+		}
+		return m[3], m[1] - 1, true
+	}
+	start = urlPrefix(base)
+	if start <= 1 {
+		return 0, 0, false
+	}
+	authority, _, _ := strings.Cut(base[start:], "/")
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 || !strings.Contains(authority[:at], ":") {
+		return 0, 0, false
+	}
+	return start, start + at, true
+}
+
+// regionDecoded writes a query value that holds a data URI percent-decoded, with the omission of each data URI in it.
 func (w *rewrite) regionDecoded(rawValue string) {
 	dec, rawStarts, rawEnds := percentDecodePositions(rawValue)
 	type dataSpan struct {
@@ -642,20 +672,27 @@ func (w *rewrite) regionDecoded(rawValue string) {
 	w.srcPos = base + len(rawValue)
 }
 
-func framedURLWithEdits(original string, cut bool) (string, []pairSpan, []sourceEdit) {
+// framedURLWithEdits scrubs one already-framed URL. It returns the text, the spans (byte positions) the catalog itself replaced
+// and its edits on original. pairs says whether it also reads the credential-named pairs that are no query parameters: those in
+// the path, after a second '?' and after the '#'.
+func framedURLWithEdits(original string, cut, pairs bool) (string, []pairSpan, []sourceEdit) {
 	out := &rewrite{}
 	base, question, query, hash, fragment := splitURL(original)
-	if m := userinfoPattern.FindStringSubmatchIndex(base); m != nil {
-		out.keep(base[:m[3]])
-		out.putSpan(CredentialRedacted, false, m[1]-1-m[3])
+	if start, end, ok := userinfoSpan(base); ok {
+		out.keep(base[:start])
+		out.putSpan(CredentialRedacted, false, end-start)
 		out.keep("@")
-		base = base[m[1]:]
+		base = base[end+1:]
 	}
-	pathPairs(base, out)
+	if pairs {
+		pathPairs(base, out)
+	} else {
+		out.region(base, nil)
+	}
 	out.keep(question)
-	pairs := queryPairs(query)
-	hints := queryHints(pairs)
-	for i, pair := range pairs {
+	parameters := queryPairs(query)
+	hints := queryHints(parameters)
+	for i, pair := range parameters {
 		if i > 0 {
 			out.keep("&")
 		}
@@ -663,12 +700,12 @@ func framedURLWithEdits(original string, cut bool) (string, []pairSpan, []source
 		if pair.equals == "" {
 			continue
 		}
-		if clean, ok := pair.replacement(hints); ok {
+		if clean, ok := pair.replacement(hints, pairs); ok {
 			out.putSpan(clean, clean != CredentialRedacted, len(pair.rawValue))
 			continue
 		}
 		prefix := pair.value
-		cutValue := cut && hash == "" && i == len(pairs)-1
+		cutValue := cut && hash == "" && i == len(parameters)-1
 		if cutValue {
 			if at := strings.LastIndexByte(pair.rawValue, '%'); at >= 0 && len(pair.rawValue)-at < 3 {
 				prefix = percentDecode(pair.rawValue[:at], true)
@@ -679,7 +716,11 @@ func framedURLWithEdits(original string, cut bool) (string, []pairSpan, []source
 			out.putSpan(failClosedReplacement(pair.value), true, len(pair.rawValue))
 			continue
 		}
-		if at := secondQuestionCut(pair.rawValue); at >= 0 {
+		at := -1
+		if pairs {
+			at = secondQuestionCut(pair.rawValue)
+		}
+		if at >= 0 {
 			out.keep(pair.rawValue[:at])
 			out.putSpan(CredentialRedacted, false, len(pair.rawValue)-at)
 		} else if scanDataText(pair.value, true) != pair.value {
@@ -689,19 +730,16 @@ func framedURLWithEdits(original string, cut bool) (string, []pairSpan, []source
 		}
 	}
 	out.keep(hash)
-	if hash != "" {
+	if hash != "" && pairs {
 		tailPairs(fragment, out)
+	} else {
+		out.region(fragment, nil)
 	}
 	return out.b.String(), out.spans, out.edits
 }
 
-func framedURL(original string, cut bool) (string, []pairSpan) {
-	text, spans, _ := framedURLWithEdits(original, cut)
-	return text, spans
-}
-
-func scrubURL(original string, cut bool) string {
-	text, _ := framedURL(original, cut)
+func scrubURL(original string, cut, pairs bool) string {
+	text, _, _ := framedURLWithEdits(original, cut, pairs)
 	return text
 }
 
@@ -711,7 +749,7 @@ func scanDataText(s string, framed bool) string {
 			return replacement
 		}
 	}
-	return scanPrivacyText(s, false, false)
+	return scanPrivacyTokens(s, false, false, false, nil)
 }
 
 // textSpaceAt reports Unicode whitespace (the reference's \s) at s[i], and its width.
@@ -795,6 +833,12 @@ func dataURIEnd(s string, start, end int) int {
 		if body == position || k == body {
 			break
 		}
+		if !textRule.Load() {
+			if name, value, pair := strings.Cut(s[body:k], "="); pair && value != "" && credentialNameRule(name) {
+				position = k // a credential-named pair goes with the data URI
+				continue
+			}
+		}
 		after, gap := k, k
 		for gap < len(s) {
 			if width := encodedSpaceAheadText(s, gap); width > 0 {
@@ -860,12 +904,12 @@ func dataMatches(s string) [][2]int {
 }
 
 // A single forward scan over URL and data URI tokens. Failed data: prefixes consume their token as well, so long malformed
-// media input cannot cause quadratic suffix rescanning.
-func privacyTokens(s string, urls bool, visit func(start, end int, url bool)) {
+// media input cannot cause quadratic suffix rescanning. pairs is as in urlTokenEnd, for the whitespace on both sides of a URL.
+func privacyTokens(s string, urls, pairs bool, visit func(start, end int, url bool)) {
 	for i := 0; i < len(s); {
 		prefix := urlPrefix(s[i:])
-		if urls && prefix > 0 && (prefix > 1 || i == 0 || precededBySpace(s, i)) {
-			if end := urlTokenEnd(s[i:]); end > 0 {
+		if urls && prefix > 0 && (prefix > 1 || i == 0 || textSpace(s[i-1]) || pairs && precededBySpace(s, i)) {
+			if end := urlTokenEnd(s[i:], pairs); end > 0 {
 				stop := i + end
 				if i > 0 && s[i-1] == '\'' && s[stop-1] == '\'' {
 					stop--
@@ -889,17 +933,16 @@ func privacyTokens(s string, urls bool, visit func(start, end int, url bool)) {
 	}
 }
 
-func scanPrivacyText(s string, urls, cut bool) string { return scanPrivacyTokens(s, urls, cut, nil) }
-
-// scanPrivacyTokens is scanPrivacyText that reports each token it rewrote to written (when written is not nil): its span in s
-// in bytes (a URL token without an enclosing closing single quote), whether it is a URL token, and the text written for it.
-func scanPrivacyTokens(s string, urls, cut bool, written func(start, end int, url bool, replacement string)) string {
+// scanPrivacyTokens rewrites the data URIs of a text and, with urls, its URL tokens (pairs as in framedURLWithEdits). It reports
+// each token it rewrote to written (when written is not nil): its span in s in bytes (a URL token without an enclosing closing
+// single quote), whether it is a URL token, and the text written for it.
+func scanPrivacyTokens(s string, urls, cut, pairs bool, written func(start, end int, url bool, replacement string)) string {
 	var out strings.Builder
 	last := 0
-	privacyTokens(s, urls, func(start, end int, url bool) {
+	privacyTokens(s, urls, pairs, func(start, end int, url bool) {
 		var replacement string
 		if url {
-			replacement = scrubURL(s[start:end], cut)
+			replacement = scrubURL(s[start:end], cut, pairs)
 		} else {
 			var ok bool
 			if replacement, ok = dataURI(s[start:end]); !ok {
@@ -1044,7 +1087,7 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		var joinedPairs []sourceEdit
 		if !structured && len(joined) > 0 {
 			var urlSpans []pairSpan
-			scanPrivacyTokens(source, true, cut, func(start, end int, _ bool, _ string) {
+			scanPrivacyTokens(source, true, cut, true, func(start, end int, _ bool, _ string) {
 				urlSpans = append(urlSpans, pairSpan{start, end, false})
 			})
 			var jp []sourceEdit
@@ -1066,10 +1109,11 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 				written = append(written, writtenToken{start, end, url, replacement})
 			}
 		}
+		rule := textRule.Load()
 		before := s
-		s = scanPrivacyTokens(s, true, cut, record)
+		s = scanPrivacyTokens(s, true, cut, rule, record)
 		if recordAll {
-			steps = append(steps, catalogStep(before, written))
+			steps = append(steps, catalogStep(before, written, rule))
 		}
 		before = s
 		rawSpans := rawSecretRuns(before, ordered)
@@ -1098,12 +1142,18 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		if union {
 			steps = append(steps, checkedStep(before, s, runEdits(rawSpans)))
 		}
-		if mask != nil {
-			before = s
+		maskRegistered := func() {
+			if mask == nil {
+				return
+			}
+			before := s
 			s = mask(s)
 			if union {
 				steps = append(steps, maskStep(before, s, mask, runs, steps, snapshot))
 			}
+		}
+		if rule {
+			maskRegistered()
 		}
 		if union {
 			for k := range privacyRules.shapes {
@@ -1114,6 +1164,13 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 			}
 		} else {
 			s = redactValueShapes(s)
+		}
+		if !rule {
+			// The value shapes read the text before a registered value can take a part of one.
+			maskRegistered()
+			var last []overlapStep
+			s, last = urlPairs(s, snapshot, structured, cut, recordAll, payer)
+			steps = append(steps, last...)
 		}
 		if structured {
 			return closeOverlaps(s, runs, steps)
@@ -1150,13 +1207,14 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		return s
 	}
 	runs := overlapRuns(source, snapshot, nil, payer)
-	value, spans := framedURL(source, cut)
+	rule := textRule.Load()
+	value, spans, _ := framedURLWithEdits(source, cut, rule)
 	if len(runs) > 0 {
 		var written []writtenToken
 		if value != source {
 			written = append(written, writtenToken{0, len(source), true, value})
 		}
-		steps = append(steps, catalogStep(source, written))
+		steps = append(steps, catalogStep(source, written, rule))
 	}
 	pairTriggerSpans := rawSecretRuns(value, ordered)
 	if mask != nil && len(snapshot) > 0 {
@@ -1189,12 +1247,18 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		}
 		value, spans = replaceRuns(value, hits, spans)
 	}
-	if mask != nil {
+	maskRegistered := func() {
+		if mask == nil {
+			return
+		}
 		before := value
 		value, spans = maskOutsideSpans(value, spans, mask)
 		if union {
 			steps = append(steps, maskStep(before, value, mask, runs, steps, snapshot))
 		}
+	}
+	if rule {
+		maskRegistered()
 	}
 	for k := range privacyRules.shapes {
 		shaped := shapeRuns(k, value)
@@ -1202,6 +1266,12 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 			steps = append(steps, overlapStep{edits: runEdits(shaped)})
 		}
 		value, spans = replaceRuns(value, shaped, spans)
+	}
+	if !rule {
+		maskRegistered()
+		var last []overlapStep
+		value, last = urlPairs(value, snapshot, false, cut, union, payer)
+		return closeOverlaps(value, runs, append(steps, last...))
 	}
 	if !union {
 		return basePairs(value, runeSpans(value, spans))
@@ -1219,6 +1289,67 @@ func privacyText(s string, secrets []string, framed, structured, cut bool, b *pr
 		value, _ = closePairEdits(value, prePairs, steps[pairStepStart:], nil)
 	}
 	return value
+}
+
+// urlPairs is the last step of privacyText while textRule is off: every URL of s is read with all of its credential-named pairs.
+// By then no value shape or registered secret is left that a pair could take a part of; an escaped spelling of a registered
+// secret is replaced here first (not in a JSON document, whose strings were read one by one); that read is charged to charge, when
+// it is not nil. The steps are for the overlap union and are returned only with record.
+func urlPairs(s string, registered []string, structured, cut, record bool, charge *privacyBudget) (string, []overlapStep) {
+	if !strings.ContainsAny(s, "=%@") {
+		return s, nil
+	}
+	var steps []overlapStep
+	if !structured && len(registered) > 0 && strings.Contains(s, `\`) {
+		if charge != nil {
+			charge.chargeSpellings(len(s))
+		}
+		spelled := newSpellingView(s).secretEdits(registered)
+		steps = append(steps, overlapStep{edits: spelled})
+		s = applySourceEdits(s, spelled)
+	}
+	// A pair's value can hold the start of another address: the user information of every address goes first.
+	inner := innerUserinfo(s)
+	steps = append(steps, overlapStep{edits: inner})
+	s = applySourceEdits(s, inner)
+	if !record {
+		return scanPrivacyTokens(s, true, cut, true, nil), nil
+	}
+	var written []writtenToken
+	out := scanPrivacyTokens(s, true, cut, true, func(start, end int, url bool, replacement string) {
+		written = append(written, writtenToken{start, end, url, replacement})
+	})
+	return out, append(steps, catalogStep(s, written, true))
+}
+
+// innerUserinfo replaces the user information of every absolute http or https address in s, also of one inside another URL.
+func innerUserinfo(s string) []sourceEdit {
+	const mark = "://"
+	var edits []sourceEdit
+	for next := 0; ; {
+		at := strings.Index(s[next:], mark)
+		if at < 0 {
+			return edits
+		}
+		first, end := next+at-len("http"), next+at+len(mark)
+		if first > 0 && prefixFold(s[first-1:], "https"+mark) {
+			first--
+		}
+		authority := end
+		for end < len(s) && strings.IndexByte("/?#\"\\", s[end]) < 0 {
+			space, size := textSpaceAt(s, end)
+			if space {
+				break
+			}
+			end += size
+		}
+		if first >= next && urlPrefix(s[first:]) > 1 {
+			if start, stop, ok := userinfoSpan(s[first:end]); ok {
+				edits = append(edits, sourceEdit{first + start, first + stop, CredentialRedacted})
+			}
+		}
+		next = authority // the authority can end in the scheme of the next address
+	}
 }
 
 // admittedSecrets is a masker's admitted values as given (their order is the masker's), each once, without the empty string and
@@ -1449,7 +1580,7 @@ func joinedEdits(text string, secrets []string, charge *privacyBudget) ([]source
 		spans = append(spans, secretSpan{run[0], run[1], true})
 	}
 	omissions := omissionStarts(text)
-	privacyTokens(text, true, func(start, stop int, url bool) {
+	privacyTokens(text, true, true, func(start, stop int, url bool) {
 		if !url {
 			return
 		}
@@ -1500,12 +1631,13 @@ func wholeMarker(s string) bool { return s != "" && markerEnd(s) == len(s) }
 // URL token whose userinfo and sensitive query value edits (spellingURL) write exactly the catalog's replacement gives those
 // edits, and a token replaced whole by one marker gives one edit. Any other rewrite (a URL path or fragment pair, a data URI in a
 // query value, anything else not recorded by position) is one edit over the whole token (or the whole URL value), and opaque.
-func catalogStep(text string, written []writtenToken) overlapStep {
+// pairs is what the rewrite was made with.
+func catalogStep(text string, written []writtenToken, pairs bool) overlapStep {
 	var step overlapStep
 	for _, token := range written {
 		if token.url {
 			core := text[token.start:token.end]
-			rewritten, _, fine := framedURLWithEdits(core, false)
+			rewritten, _, fine := framedURLWithEdits(core, false, pairs)
 			if rewritten == token.replacement && applySourceEdits(core, fine) == token.replacement {
 				for _, e := range fine {
 					step.edits = append(step.edits, sourceEdit{token.start + e.start, token.start + e.end, e.text})

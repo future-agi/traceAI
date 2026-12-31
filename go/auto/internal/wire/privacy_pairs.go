@@ -10,9 +10,21 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
+
+// textRule turns on the credential pair rule and the catalog's vocabulary words. It is off: credential handling inside texts is
+// as in go/auto v0.2.1. Every site reads it at call time, and what is compiled at load exists for both states.
+var textRule atomic.Bool
+
+// SetTextRule turns the text rule on or off for the process and returns a function that puts the previous state back. It is for
+// this module's tests.
+func SetTextRule(on bool) (restore func()) {
+	previous := textRule.Swap(on)
+	return func() { textRule.Store(previous) }
+}
 
 const (
 	pairNameCap     = 128 // a bounded name is read through its last pairNameCap characters
@@ -1131,7 +1143,7 @@ func (b *privacyBudget) emitText(s string, secrets []string, key bool) string {
 		edits = b.spellingEdits(s, secrets)
 		pieces = pieces || !key && len(edits) > 0 && strings.Contains(s, `"`)
 	}
-	if pieces || strings.Contains(s, escapedSeparator) {
+	if textRule.Load() && (pieces || strings.Contains(s, escapedSeparator)) {
 		p := newPairScan(s, nil)
 		var sweep []sourceEdit
 		p.scanSweep(document, pieces, edits, p.sweepValueEnd, func(e sourceEdit) { sweep = append(sweep, e) })
@@ -1315,7 +1327,7 @@ func (p *pairScan) scanSweep(document, pieces bool, pending []sourceEdit, valueE
 
 // sweepPairsEdits collects the escaped-separator sweep edits on s (non-document, no decoded-piece markers).
 func sweepPairsEdits(s string) []sourceEdit {
-	if !strings.Contains(s, escapedSeparator) {
+	if !textRule.Load() || !strings.Contains(s, escapedSeparator) {
 		return nil
 	}
 	p := newPairScan(s, nil)
@@ -1399,6 +1411,9 @@ func basePairs(s string, skip []pairSpan) string { return basePairsEdits(s, skip
 // basePairsEdits is basePairs that also appends each of its writes to *edits (when edits is not nil), as a source edit on s in
 // bytes, in order: a value it replaces (an empty one included) and the text it writes there.
 func basePairsEdits(s string, skip []pairSpan, edits *[]sourceEdit) string {
+	if !textRule.Load() {
+		return s
+	}
 	p := newPairScan(s, skip)
 	t := p.t
 	length, copied, i := len(t), 0, 0
@@ -1680,6 +1695,9 @@ func (p *pairScan) dashesName(i int, dashesColon, next *int) (start, stop int, m
 // unit that is not a letter or decimal digit (a character outside the BMP is two such units) and at a lowercase letter followed
 // by an uppercase one; words compare in lowercase.
 func vocabulary(name string) bool {
+	if !textRule.Load() {
+		return false
+	}
 	p := privacyRules
 	lowered := strings.ToLower(name)
 	present := false

@@ -224,8 +224,8 @@ func (v spellingView) secretMatches(secrets []string, escaped bool, visit func(f
 // path pair, fragment pair or value shape in decoded prose acquires no owner.
 func spellingURL(token string, put func(start, end int, text string)) {
 	base, question, query, _, _ := splitURL(token)
-	if m := userinfoPattern.FindStringSubmatchIndex(base); m != nil {
-		put(m[3], m[1]-1, CredentialRedacted)
+	if start, end, ok := userinfoSpan(base); ok {
+		put(start, end, CredentialRedacted)
 	}
 	if question == "" {
 		return
@@ -240,7 +240,7 @@ func spellingURL(token string, put func(start, end int, text string)) {
 		if start == end {
 			continue
 		}
-		if clean, ok := pair.replacement(hints); ok {
+		if clean, ok := pair.replacement(hints, true); ok {
 			put(start, end, clean)
 		} else if cut := secondQuestionCut(pair.rawValue); cut >= 0 && start+cut < end {
 			put(start+cut, end, CredentialRedacted)
@@ -256,7 +256,7 @@ func (b *privacyBudget) spellingEdits(s string, secrets []string) []sourceEdit {
 	v := newSpellingView(s)
 	var urls []sourceEdit
 	bound := 0
-	privacyTokens(v.text, true, func(start, end int, url bool) {
+	privacyTokens(v.text, true, true, func(start, end int, url bool) {
 		if !url || v.source[end]-v.source[start] == end-start {
 			return
 		}
