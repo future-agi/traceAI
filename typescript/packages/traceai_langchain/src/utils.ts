@@ -746,14 +746,19 @@ function formatToolCalls(run: Run) {
 /**
  * Formats the metadata of a langchain run into FI attributes.
  * @param run - The langchain run to extract the metadata from
+ * @param contextMetadata - The metadata the application set on the context (`setMetadata`,
+ * `setAttributes`). It is kept next to the run's own, which wins for a key in both.
  * @returns The FI attributes for the metadata
  */
-function formatMetadata(run: Run) {
+function formatMetadata(run: Run, contextMetadata?: Record<string, unknown>) {
   if (!isObject(run.extra) || !isObject(run.extra.metadata)) {
     return null;
   }
   return {
-    [SemanticConventions.METADATA]: safelyJSONStringify(run.extra.metadata),
+    [SemanticConventions.METADATA]: safelyJSONStringify({
+      ...contextMetadata,
+      ...run.extra.metadata,
+    }),
   };
 }
 
