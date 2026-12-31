@@ -48,6 +48,15 @@ class BracketedProseTest < Minitest::Test
     end
   end
 
+  def test_a_printed_list_or_object_behind_a_bracket_is_not_prose
+    ["[INFO] [{\"name\": \"x-api-key\", \"value\": \"#{SECRET}\"}]", "[1, 2]\n[\"api_key\", \"#{SECRET}\"]",
+     "[DEBUG] [Header(name=\"x-api-key\", value=\"#{SECRET}\")]", "[x] [y] [[\"api_key\", \"#{SECRET}\"]]", "[1] [api_key, #{SECRET}]",
+     "[INFO] #<struct Pair name=\"api_key\", value=\"#{SECRET}\">"].each do |text|
+      assert_raises(TraceAI::Auto::Codec::ParserError, text) { scrub(text) }
+    end
+    assert_equal '[1] #1 is Paris', scrub('[1] #1 is Paris')
+  end
+
   def test_json_is_read_as_json
     assert_equal "{\"api_key\":\"#{TraceAI::Auto::Privacy::REDACTED}\"}", scrub("{\"api_key\":\"#{SECRET}\"}")
     ['[1, 2.5e3, -4, true, false, null]', '[]', '{}', '[["Paris"]]', '[[1], [2]]', '[[ ]]'].each { |text| assert_equal text, scrub(text) }

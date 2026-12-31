@@ -41,8 +41,10 @@ without `bundle exec` is traced only if the script itself runs
 warning at exit only when a Future AGI key pair is set (without keys it prints
 nothing about Bundler). In a directory without a `Gemfile`, `ruby app.rb` works as is.
 
-With Bundler you can also add the gem to the application's `Gemfile` and keep the
-same `RUBYOPT`. Use `require: false`, so that `RUBYOPT` stays the switch:
+With Bundler you can also add the gem to the application's `Gemfile`. Keep the same
+`RUBYLIB` and `RUBYOPT`: Ruby loads the agent before Bundler reads the `Gemfile`, and
+stops with a `LoadError` when it does not find it. Use `require: false`, so that
+`RUBYOPT` stays the switch:
 
 ```ruby
 gem 'traceai-auto', path: '/path/to/traceAI/ruby', require: false
