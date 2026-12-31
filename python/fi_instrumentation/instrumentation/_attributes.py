@@ -331,7 +331,8 @@ def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
         try:
             return {
                 name: _coerce_json_keys(getattr(obj, name), _seen)
-                for name in type(obj).model_fields
+                for name, field in type(obj).model_fields.items()
+                if field.exclude is not True  # as model_dump()
             }
         except Exception:
             return _safe_str(obj)
