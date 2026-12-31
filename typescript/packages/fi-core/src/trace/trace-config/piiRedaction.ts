@@ -591,7 +591,7 @@ export function redactPiiInString(text: string): string {
  * after the catalog, so a marker never stands where the catalog looks for an address or a known secret.
  */
 export function redactPersonalInValue<T>(value: T): T {
-  return mapStrings(value, redactPersonalInString);
+  return mapStrings(value, (text) => keepJson(text, redactPersonalInString(text)));
 }
 
 /** Every string of `value`, the names of plain objects included, read by `read`; an object met again inside itself is kept as it is. */
