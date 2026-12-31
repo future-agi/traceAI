@@ -431,9 +431,12 @@ numeric values even though their names contain `audio`.
 In text that holds JSON, such as JSON lines, JSON inside a sentence or a body cut
 short, the value after a credential name in double quotes is replaced with
 `<redacted>` too. In URLs, credential-named pairs after `#`, after a second `?` in a query
-value, and, in an `http` or `https` address, in a path segment
+value, and, in an address that begins with `http://` or `https://`, in a path segment
 (`https://example.com/password=value/`, `%3D` included) are replaced as query pairs
-are, and so is the `user:password` before the `@` of such an address. Map and attribute keys go through the same text rules; keys that
+are, and so is the `user:password` before the `@` of such an address. In the spans of
+the `go/eino/auto` import, and in the error message and status of a Responses result
+in `go/openai`, credentials given by name in any text (`password=value`,
+`--token value`) are replaced too. Map and attribute keys go through the same text rules; keys that
 become equal keep one key whose value is `<redacted>`. A path or key of more than
 32 components (`.`, `[` and `]` separate them) makes its whole value `<redacted>`.
 A JSON string is scrubbed leaf by leaf and written back compactly with its members
@@ -473,7 +476,7 @@ content/metadata is dropped while span identity, timing and status code survive.
 ### Privacy differences from other traceAI SDKs
 
 The agent embeds a byte-identical copy of the shared privacy catalog (version 4).
-Credential handling inside texts is as in go/auto v0.2.1. Four rules differ. The first three are catalog
+Credential handling inside texts is as in go/auto v0.2.1, except in the two captures named above. Four rules differ. The first three are catalog
 rules that are not ported yet, and in each Go removes more than the other SDKs.
 In the fourth, by design, Go removes less:
 

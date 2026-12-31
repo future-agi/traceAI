@@ -217,7 +217,8 @@ func (v spellingView) secretMatches(secrets *KnownValues, escaped bool, visit fu
 
 // Only userinfo and query values have owners on this read. In particular a
 // path pair, fragment pair or value shape in decoded prose acquires no owner.
-func spellingURL(token string, put func(start, end int, text string)) {
+// words is as in urlRule.
+func spellingURL(token string, words bool, put func(start, end int, text string)) {
 	base, question, query, _, _ := splitURL(token)
 	if start, end, ok := userinfoSpan(base); ok {
 		put(start, end, CredentialRedacted)
@@ -235,9 +236,9 @@ func spellingURL(token string, put func(start, end int, text string)) {
 		if start == end {
 			continue
 		}
-		if clean, ok := pair.replacement(hints, true); ok {
+		if clean, ok := pair.replacement(hints, urlRule{pairs: true, words: words}); ok {
 			put(start, end, clean)
-		} else if cut := secondQuestionCut(pair.rawValue); cut >= 0 && start+cut < end {
+		} else if cut := secondQuestionCut(pair.rawValue, words); cut >= 0 && start+cut < end {
 			put(start+cut, end, CredentialRedacted)
 		}
 	}
@@ -255,7 +256,7 @@ func (b *privacyBudget) spellingEdits(s string, secrets *KnownValues) []sourceEd
 		if !url || v.source[end]-v.source[start] == end-start {
 			return
 		}
-		spellingURL(v.text[start:end], func(first, last int, replacement string) {
+		spellingURL(v.text[start:end], b.pairRule(), func(first, last int, replacement string) {
 			first, last = start+first, start+last
 			for bound < len(v.blocked) && v.blocked[bound][0] < last {
 				k := v.blocked[bound][0]

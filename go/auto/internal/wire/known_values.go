@@ -211,8 +211,25 @@ func (k *KnownValues) in(text string) []string {
 // Value is PrivacyValue with a masker and the values it replaces. With risk, the MIME/type context of value may be incomplete
 // (see PrivacyValueFailClosed).
 func (k *KnownValues) Value(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk) any {
+	return k.walk(value, path, siblings, mask, risk, false)
+}
+
+// PairRuleValue is Value for a value whose texts always follow the credential pair rule with the vocabulary words, whatever
+// textRule says. The rule belongs to this walk only. The value's final emission needs PrivacyEmitter.Pairs.
+func (k *KnownValues) PairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk) any {
+	return k.walk(value, path, siblings, mask, risk, true)
+}
+
+// PairRuleString is PairRuleValue and the final emission of one text.
+func (k *KnownValues) PairRuleString(key, value string, mask func(string) string, risk *MediaRisk) string {
+	emit := k.Emitter(nil)
+	emit.Pairs = true
+	return emit.String(k.PairRuleValue(value, key, nil, mask, risk).(string))
+}
+
+func (k *KnownValues) walk(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, pairs bool) any {
 	budget := newPrivacyBudget()
-	budget.mask, budget.registered = mask, k
+	budget.mask, budget.registered, budget.pairs = mask, k, pairs
 	if risk != nil {
 		budget.degraded, budget.risk = true, *risk
 	}

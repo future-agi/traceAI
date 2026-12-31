@@ -51,6 +51,20 @@ type privacyBudget struct {
 	// cutText follows a possibly-truncated string into decoded JSON tokens and
 	// URL query values; their shorter lengths cannot disprove the original cut.
 	cutText bool
+	// pairs applies the text rule to this one walk or emission (see PrivacyPairRuleValue).
+	pairs bool
+}
+
+// pairRule reports that this walk reads credential pairs in its texts.
+func (b *privacyBudget) pairRule() bool { return b.pairs || textRule.Load() }
+
+// shapeRules are the readings of the value shapes this walk applies, in order (see shapeRuns): the one of the switch, and before
+// it the text rule's own when only this walk follows that rule.
+func (b *privacyBudget) shapeRules() []bool {
+	if b.pairs && !textRule.Load() {
+		return []bool{true, false}
+	}
+	return []bool{textRule.Load()}
 }
 
 func newPrivacyBudget() *privacyBudget {
@@ -95,6 +109,17 @@ func PrivacyAttributeStringWithMasker(key, value string, mask func(string) strin
 }
 func privacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
 	return privacyValueWithMasker(value, key, nil, mask, registered...).(string)
+}
+
+// PrivacyPairRuleValue is PrivacyValueWithMasker, or with risk PrivacyValueFailClosed, for a value whose texts always follow the
+// credential pair rule with the vocabulary words (see KnownValues.PairRuleValue).
+func PrivacyPairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, registered ...string) any {
+	return IndexKnownValues(registered).PairRuleValue(value, path, siblings, mask, risk)
+}
+
+// PrivacyPairRuleString is PrivacyPairRuleValue and the final emission of one text.
+func PrivacyPairRuleString(key, value string, mask func(string) string, risk *MediaRisk, registered ...string) string {
+	return IndexKnownValues(registered).PairRuleString(key, value, mask, risk)
 }
 
 // PrivacyString is shared by core attributes, status descriptions and OTel
@@ -217,8 +242,8 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			for start < len(s) && jsonSpace(s[start]) {
 				start++
 			}
-			if CredentialAttributeKey(key) {
-				if !textRule.Load() {
+			if len(pathParts(key)) > privacyRules.Limits.Depth || credentialNameRule(key, budget.pairRule()) {
+				if !budget.pairRule() {
 					stop = partialValueEnd(s, start)
 					writes = append(writes, sourceEdit{start, stop, dump(CredentialRedacted)})
 					i = stop - 1
@@ -273,7 +298,7 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 		}
 		i = stop - 1
 	}
-	if !textRule.Load() {
+	if !budget.pairRule() {
 		writes = budget.wholeSecrets(s, writes, registered)
 	}
 	return applySourceEdits(s, writes)

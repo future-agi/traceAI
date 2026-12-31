@@ -331,9 +331,12 @@ func (p *compiledPrivacy) excluded(s string) bool {
 // redactValueShapes replaces every catalog credential value shape (provider
 // keys, access key IDs, JWTs, authorization values, private-key PEM) in text,
 // whatever key the text sits under. The replacement marker matches no shape.
-func redactValueShapes(s string) string {
+func redactValueShapes(s string) string { return redactShapes(s, textRule.Load()) }
+
+// redactShapes is redactValueShapes with rule as in shapeRuns.
+func redactShapes(s string, rule bool) string {
 	for k := range privacyRules.shapes {
-		runs := shapeRuns(k, s)
+		runs := shapeRuns(k, s, rule)
 		if len(runs) == 0 {
 			continue
 		}
@@ -374,10 +377,10 @@ func pyBoundary(s string, x int) bool {
 // trailing \b does not hold as Python reads it is dropped and the search goes on from the next character. The catalog shapes
 // that end with \b have one length per start, so no shorter match at the same start needs to be tried.
 //
-// While textRule is off, the spans are those of the catalog's expression itself (RE2, ASCII \s and \b).
-func shapeRuns(k int, s string) [][2]int {
+// Without rule (the text rule), the spans are those of the catalog's expression itself (RE2, ASCII \s and \b).
+func shapeRuns(k int, s string, rule bool) [][2]int {
 	var runs [][2]int
-	if !textRule.Load() {
+	if !rule {
 		for _, loc := range privacyRules.catalogShapes[k].FindAllStringIndex(s, -1) {
 			runs = append(runs, [2]int{loc[0], loc[1]})
 		}
@@ -427,19 +430,21 @@ func CredentialAttributeKey(name string) bool {
 	if len(pathParts(name)) > privacyRules.Limits.Depth {
 		return true
 	}
-	return credentialNameRule(name)
+	return credentialNameRule(name, textRule.Load())
 }
 
 // credentialName is CredentialAttributeKey inside an export: a name of more
 // than limits.max_depth components raises pathBudgetExceeded.
-func credentialName(name string) bool {
+// words is as in credentialNameRule.
+func credentialName(name string, words bool) bool {
 	pathBudget(name)
-	return credentialNameRule(name)
+	return credentialNameRule(name, words)
 }
 
-// credentialNameRule tests the catalog patterns and vocabulary words per path
-// component, then on the whole name; an excluded component is not tested.
-func credentialNameRule(name string) bool {
+// credentialNameRule tests the catalog patterns and, with words, the vocabulary
+// words per path component, then on the whole name; an excluded component is
+// not tested.
+func credentialNameRule(name string, words bool) bool {
 	p := privacyRules
 	excluded := false
 	var context []string
@@ -455,7 +460,7 @@ func credentialNameRule(name string) bool {
 		}
 		if local {
 			excluded = true
-		} else if p.pattern(folded) || vocabulary(part) {
+		} else if p.pattern(folded) || words && vocabulary(part) {
 			return true
 		}
 	}
@@ -463,15 +468,15 @@ func credentialNameRule(name string) bool {
 		return false
 	}
 	folded := p.normalize(name)
-	return !p.excluded(folded) && (p.pattern(folded) || vocabulary(name))
+	return !p.excluded(folded) && (p.pattern(folded) || words && vocabulary(name))
 }
 func queryCredentialKey(name string) bool {
 	return privacyRules.signed[privacyRules.normalize(name)] || CredentialAttributeKey(name)
 }
 
 // queryName is queryCredentialKey inside an export (see credentialName).
-func queryName(name string) bool {
-	return privacyRules.signed[privacyRules.normalize(name)] || credentialName(name)
+func queryName(name string, words bool) bool {
+	return privacyRules.signed[privacyRules.normalize(name)] || credentialName(name, words)
 }
 
 func base64Alphabet(s string) bool {
@@ -1087,7 +1092,7 @@ func privacyWalk(value any, path string, secrets []string, budget *privacyBudget
 	if !budget.take(0, depth) {
 		panic("traceai privacy structure budget")
 	}
-	if credentialName(path) {
+	if credentialName(path, budget.pairRule()) {
 		return CredentialRedacted
 	}
 	switch x := value.(type) {
@@ -1184,7 +1189,7 @@ func privacyStringWalk(x, path string, secrets []string, budget *privacyBudget, 
 			return budget.text(x, secrets, framed, object || array)
 		}
 	}
-	if !textRule.Load() {
+	if !budget.pairRule() {
 		// JSON string tokens of unparseable (for example cut) JSON are decoded
 		// and walked on their own first, then the text with their results in it.
 		text := partialPrivacy(x, secrets, budget, depth+1)
