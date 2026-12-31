@@ -142,6 +142,20 @@ class CatalogAndConfigurationTest {
             assertEquals("FILE_PAIR_API", blank.get("FI_API_KEY")); assertEquals("FILE_PAIR_SECRET", blank.get("FI_SECRET_KEY"));
         } finally { System.setErr(stderr); Files.deleteIfExists(file); }
     }
+    @Test void theTracesUrlOfTheEnvironmentNamesTheCollector() throws Exception {
+        Path file = Files.createTempFile(Path.of("target"), "traces-url-", ".toml");
+        try {
+            Files.writeString(file, "base_url = \"http://file\"\n");
+            for (String url : List.of("http://localhost:8100", "http://localhost:8100/tracer/v1/traces")) {
+                var environment = Map.of("FI_TRACES_URL", url, "FI_BASE_URL", "http://localhost:8000");
+                var config = AutoConfig.resolve(Map.of("config_file", file.toString()), environment);
+                assertEquals("http://localhost:8100", config.get("FI_BASE_URL")); assertNull(config.get("FI_TRACES_URL"));
+                assertEquals("http://localhost:8100", AutoConfig.resolve(Map.of("config_file", file.toString()), Map.of("FI_TRACES_URL", url)).get("FI_BASE_URL"));
+                assertEquals("http://code", AutoConfig.resolve(Map.of("config_file", file.toString(), "base_url", "http://code"), environment).get("FI_BASE_URL"));
+            }
+            assertEquals("http://file", AutoConfig.resolve(Map.of("config_file", file.toString()), Map.of("FI_TRACES_URL", " ")).get("FI_BASE_URL"));
+        } finally { Files.deleteIfExists(file); }
+    }
     @Test void fiProfilePairsAreAtomicWithinEachFileAndLowestPrecedence() throws Exception {
         Path root = Files.createTempDirectory(Path.of("target"), "s6-profiles-").toAbsolutePath();
         Path user = root.resolve("xdg/fi/config.toml"), project = root.resolve(".fi/config.toml"), file = root.resolve("futureagi.toml");

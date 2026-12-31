@@ -247,6 +247,10 @@ class AgentE2ETest {
             }
         }
     }
+    @ParameterizedTest @ValueSource(strings = {"", "/tracer/v1/traces"}) void theTracesUrlNamesTheCollector(String path) throws Exception {
+        run("jdk", "basic", Map.of("FI_BASE_URL", "http://127.0.0.1:1", "FI_TRACES_URL", "http://127.0.0.1:" + server.getAddress().getPort() + path), true);
+        assertSpan();
+    }
     @Test void deadCollectorDoesNotAffectApplication() throws Exception { String log = run("jdk", "basic", Map.of("FI_BASE_URL", "http://127.0.0.1:1"), true); assertTrue(spans.isEmpty()); assertEquals(1, log.lines().filter(l -> l.contains("[traceai-auto]")).count(), log); }
     @ParameterizedTest @ValueSource(strings = {"jdk", "okhttp"}) void individualTransportCanBeDisabled(String client) throws Exception { run(client, "basic", Map.of("FI_DISABLED_INSTRUMENTATIONS", client.equals("jdk") ? "java.net.http" : "okhttp"), true); assertTrue(spans.isEmpty()); }
     @Test void disabledWireDoesNotAffectApplication() throws Exception { run("okhttp", "basic", Map.of("FI_DISABLED_INSTRUMENTATIONS", "wire"), true); assertTrue(spans.isEmpty()); }

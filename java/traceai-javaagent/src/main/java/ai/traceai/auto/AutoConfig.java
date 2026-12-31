@@ -90,6 +90,10 @@ public final class AutoConfig {
         resolvePair(result, file, "config file", credentialValues);
         resolvePair(result, environment, "environment", credentialValues);
         resolvePair(result, explicit, "explicit arguments", credentialValues);
+        // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
+        String traces = ai.traceai.TracesUrl.base(environment.get(ai.traceai.TracesUrl.VARIABLE));
+        result.remove(ai.traceai.TracesUrl.VARIABLE);
+        if (traces != null && !explicit.containsKey("FI_BASE_URL")) result.put("FI_BASE_URL", traces);
         result.putIfAbsent("FI_BASE_URL", "https://api.futureagi.com");
         String directory = "DEFAULT_PROJECT_NAME";
         try { Path name = Path.of(System.getProperty("user.dir", "")).toAbsolutePath().getFileName(); if (name != null && !name.toString().isBlank()) directory = name.toString(); } catch (RuntimeException ignored) { }

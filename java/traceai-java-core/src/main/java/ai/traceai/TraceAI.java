@@ -213,6 +213,7 @@ public final class TraceAI {
      * <p>Environment variables:</p>
      * <ul>
      *   <li>FI_BASE_URL - The base URL for the backend</li>
+     *   <li>FI_TRACES_URL - The trace collector, when its address is not FI_BASE_URL</li>
      *   <li>FI_API_KEY - The API key for authentication</li>
      *   <li>FI_PROJECT_NAME - The project name</li>
      * </ul>

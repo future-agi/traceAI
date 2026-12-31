@@ -1,5 +1,6 @@
 package ai.traceai.nativeotel;
 
+import ai.traceai.TracesUrl;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.api.common.AttributeKey;
@@ -55,9 +56,9 @@ public final class GoogleAdkTelemetry {
             }
         }
 
-        /** Reads the four FI destination variables; none are logged. */
+        /** Reads the FI destination variables (FI_TRACES_URL, else FI_BASE_URL, names the collector); none are logged. */
         public static Config fromEnv() {
-            return new Config(System.getenv("FI_BASE_URL"), System.getenv("FI_API_KEY"),
+            return new Config(TracesUrl.fromEnvironment(System::getenv), System.getenv("FI_API_KEY"),
                     System.getenv("FI_SECRET_KEY"), System.getenv("FI_PROJECT_NAME"));
         }
 
