@@ -1,16 +1,17 @@
-"""An object of the application is recorded with its text; types of the SDK and of pydantic as JSON."""
+"""An object of the application, also a pydantic model, is recorded with its text; types of the SDK as JSON."""
 
 import json
 import sys
 from contextlib import suppress
 from pathlib import Path
+from typing import Any, Dict
 
 import anthropic
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import Field
+from pydantic import BaseModel, Field, RootModel
 
 from traceai_anthropic import AnthropicInstrumentor
 
@@ -23,8 +24,9 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 from harness.application_objects import (  # noqa: E402
-    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Turn, assert_not_opened, dead_reference,
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, Holder, Turn, assert_not_opened, dead_reference,
 )
+from harness.application_values import SHORTENED, Payment, assert_not_recorded  # noqa: E402
 
 MESSAGE = {
     "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [{"type": "text", "text": "hi"}],
@@ -56,12 +58,48 @@ def call(request):
     provider.shutdown()
 
 
+def block_with(**values):
+    """A model of the SDK that holds values of the application."""
+    return anthropic.types.ToolUseBlock(type="tool_use", id="1", name="f", input=values)
+
+
 @pytest.mark.parametrize("item,text,inside", OBJECTS)
 def test_an_object_in_the_parameters(call, item, text, inside):
-    attributes = call(metadata={"user_id": "u", "item": item, "list": [item, (item,)], "holder": Holder(item=item)})
-    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {
-        "user_id": "u", "item": text, "list": [text, [text]], "holder": {"item": inside},
-    }
+    attributes = call(metadata={"user_id": "u", "item": item, "list": [item, (item,)], "block": block_with(item=item)})
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata.pop("block")["input"] == {"item": inside}
+    assert metadata == {"user_id": "u", "item": text, "list": [text, [text]]}
+
+
+@pytest.mark.parametrize("item,text,inside", OBJECTS)
+def test_an_object_inside_a_model_of_the_application(call, item, text, inside):
+    holder = "<Holder>" if inside in ("<NoText>", "<Lazy>") else f"item={inside}"
+    attributes = call(metadata={"holder": Holder(item=item), "list": [Holder(item=item)]})
+    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"holder": holder, "list": [holder]}
+
+
+@pytest.mark.parametrize("item,inside,value", SHORTENED)
+def test_a_text_or_number_class_inside_a_model(call, item, inside, value):
+    payment = Payment(item=item)
+    nested = Payment(item=[{"number": item}])
+    attributes = call(
+        metadata={"payment": payment, "nested": nested, "block": block_with(item=item, list=[item], dict={"a": item})},
+        tools=[{"name": "f", "input_schema": {"type": "object", "default": payment}}],
+        messages=[
+            {"role": "user", "content": "Pay"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "f", "input": payment}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": [payment]}]},
+        ],
+    )
+    assert_not_recorded(attributes, value)
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata.pop("block")["input"] == {"item": inside, "list": [inside], "dict": {"a": inside}}
+    assert metadata == {"payment": f"amount=5 item={inside}", "nested": f"amount=5 item=[{{'number': {inside}}}]"}
+
+
+def test_a_generic_model_of_pydantic_is_a_model_of_the_application(call):
+    attributes = call(metadata={"root": RootModel[Dict[str, int]]({"a": 1})})
+    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"root": "root={'a': 1}"}
 
 
 @pytest.mark.parametrize("item,text,inside", OBJECTS)
@@ -75,8 +113,10 @@ def test_an_object_in_the_definition_of_a_tool(call, item, text, inside):
 
 @pytest.mark.parametrize("item,inside", CONTAINERS)
 def test_a_container_with_its_own_text_inside_a_model(call, item, inside):
-    attributes = call(metadata={"holder": Holder(item=[item])})
-    assert json.loads(attributes["gen_ai.request.parameters"])["metadata"] == {"holder": {"item": [inside]}}
+    attributes = call(metadata={"holder": Holder(item=[item]), "block": block_with(items=[item])})
+    metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
+    assert metadata["holder"] == f"item=[{inside}]"
+    assert metadata["block"]["input"] == {"items": [inside]}
 
 
 class CustomBlock(anthropic.types.TextBlock):
@@ -96,27 +136,44 @@ def test_a_class_of_the_sdk_that_the_application_extends(call):
     content = [{"type": "text", "text": "question"}, {"type": "tool_result", "tool_use_id": "1", "content": [block]}]
     attributes = call(metadata={"item": block, "holder": Holder(item=block)}, messages=[{"role": "user", "content": content}])
     metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
-    assert metadata == {"item": "a block", "holder": {"item": "CustomBlock(...)"}}
+    assert metadata == {"item": "a block", "holder": "item=CustomBlock(...)"}
 
 
-def test_a_message_with_its_own_text_is_read_as_a_message(call):
-    attributes = call(messages=[Turn(), Turn(role="assistant", content=[{"type": "text", "text": "hi"}])])
+class Paragraph(BaseModel):
+    """A content block of the application."""
+
+    type: str = "text"
+    text: str = "hi"
+    detail: str = Field(default=NOT_IN_TEXT, repr=False)
+
+
+class Note(BaseModel):
+    """A message of the application that does not say how it is written."""
+
+    role: str = "user"
+    content: Any = "hello"
+    detail: str = Field(default=NOT_IN_TEXT, repr=False)
+
+
+@pytest.mark.parametrize("kind", [Turn, Note])
+@pytest.mark.parametrize("block", [{"type": "text", "text": "hi"}, Paragraph()], ids=["dict", "model"])
+def test_a_model_of_the_application_is_read_as_a_message(call, kind, block):
+    attributes = call(messages=[kind(), kind(role="assistant", content=[block])])
     assert attributes["gen_ai.input.messages.0.message.role"] == "user"
     assert attributes["gen_ai.input.messages.0.message.content"] == "hello"
     assert attributes["gen_ai.input.messages.1.message.role"] == "assistant"
     assert "hi" in str({key: value for key, value in attributes.items() if key.startswith("gen_ai.input.messages.1.")})
 
 
-def test_types_of_the_sdk_and_of_pydantic_stay_json(call):
-    block = anthropic.types.ToolUseBlock(type="tool_use", id="1", name="f", input={"question": "hello"})
+def test_types_of_the_sdk_stay_json(call):
+    block = block_with(question="hello")
     attributes = call(
         messages=[{"role": "user", "content": "hello"}, {"role": "assistant", "content": [block]}],
-        metadata={"user_id": "u", "city": City(name="Rome"), "block": block},
+        metadata={"user_id": "u", "block": block},
     )
     tool_call = "gen_ai.input.messages.1.message.tool_calls.0.tool_call."
     assert json.loads(attributes[tool_call + "function.arguments"]) == {"question": "hello"}
     metadata = json.loads(attributes["gen_ai.request.parameters"])["metadata"]
-    assert metadata["city"] == {"name": "Rome"}
     assert {"type": "tool_use", "id": "1", "name": "f", "input": {"question": "hello"}}.items() <= metadata["block"].items()
 
 
