@@ -13,6 +13,7 @@ from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import Field
 
 from traceai_cohere import CohereInstrumentor
 
@@ -20,7 +21,9 @@ from .test_sdk_coverage import client_class, payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
-from harness.application_objects import CONTAINERS, OBJECTS, City, Holder, assert_not_opened  # noqa: E402
+from harness.application_objects import (  # noqa: E402
+    CONTAINERS, NOT_IN_TEXT, OBJECTS, City, Holder, Turn, assert_not_opened,
+)
 
 TOOL = "gen_ai.tool.definitions.0.tool.json_schema"
 DOCUMENT = "reranker.input_documents.0.document.content"
@@ -137,6 +140,32 @@ def test_a_message_of_the_application_keeps_the_fields_of_a_message(call):
     assert json.loads(attributes["input.value"]) == [{"role": "user", "content": content}]
     assert attributes[MESSAGE + "role"] == "user"
     assert json.loads(attributes[MESSAGE + "content"]) == content
+
+
+def test_a_message_with_its_own_text_is_read_as_a_message(call):
+    attributes = call(2, "chat", messages=[Turn(), Turn(role="assistant", content=[{"type": "text", "text": "hi"}])])
+    assert json.loads(attributes["input.value"]) == [
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+    ]
+    assert (attributes[MESSAGE + "role"], attributes[MESSAGE + "content"]) == ("user", "hello")
+
+
+def test_a_class_of_the_sdk_that_the_application_extends(call):
+    if not hasattr(cohere, "ToolV2"):
+        pytest.skip("this SDK has no types for v2")
+
+    class CustomTool(cohere.ToolV2):
+        detail: str = Field(default=NOT_IN_TEXT, repr=False)
+
+        def __str__(self):
+            return "a tool"
+
+        def __repr__(self):
+            return "CustomTool(...)"
+
+    tool = CustomTool()
+    attributes = call(2, "chat", messages=[{"role": "user", "content": "hello", "extra": Holder(item=tool)}], tools=[tool])
+    assert json.loads(attributes[TOOL]) == "a tool"
 
 
 def test_types_of_the_sdk_and_of_pydantic_stay_json(call):
