@@ -11,7 +11,7 @@ from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import DocumentAttributes
 from opentelemetry.util.types import AttributeValue
 
-from traceai_cohere._utils import _to_dict
+from traceai_cohere._utils import _request_value
 
 # Bound document telemetry, not the request or response seen by the caller.
 MAX_DOCUMENTS = 10
@@ -33,9 +33,9 @@ def _hide_output_content(config: TraceConfig) -> bool:
 def _document_attributes(document: Any, prefix: str) -> Iterator[Tuple[str, AttributeValue]]:
     # Strings are the v2 format. Preserve all fields of structured v1 documents
     # as JSON so multi-field/rank_fields requests are replayable within the cap.
-    content = (
-        document if isinstance(document, str) else safe_json_dumps(_to_dict(document))
-    )
+    content = _request_value(document)
+    if not isinstance(content, str):
+        content = safe_json_dumps(content)
     yield f"{prefix}.{DocumentAttributes.DOCUMENT_CONTENT}", content[:MAX_DOCUMENT_CHARS]
     if len(content) > MAX_DOCUMENT_CHARS:
         yield f"{prefix}.cohere.truncated", True

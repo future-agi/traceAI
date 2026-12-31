@@ -17,7 +17,15 @@ from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from opentelemetry.util.types import AttributeValue
 
 from traceai_cohere._content import MAX_DOCUMENTS, _document_attributes, _hide_input_content
-from traceai_cohere._utils import _message_attributes, _to_dict
+from traceai_cohere._utils import (
+    _BLOCK_FIELDS,
+    _IMAGE_FIELDS,
+    _MESSAGE_FIELDS,
+    _message_attributes,
+    _request_fields,
+    _request_value,
+    _to_dict,
+)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -29,19 +37,31 @@ class _ChatRequestAttributesExtractor:
     def __init__(self, config: Optional[TraceConfig] = None) -> None:
         self._config = config if config is not None else TraceConfig()
 
-    def _mask_message_images(self, message: Any, index: int) -> Dict[str, Any]:
+    def _object_text(self, text: str) -> str:
+        # The text of an object does not say whether it holds an image.
+        return REDACTED_VALUE if self._config.hide_input_images else text
+
+    def _mask_message_images(self, message: Any, index: int) -> Any:
         # Both input.value and message.content serialize entire content blocks.
         # Apply the core's image mask before either copy loses its semantic keys.
         # Copy only telemetry data: never redact the request sent to Cohere.
-        message = dict(_to_dict(message))
+        message = _request_fields(message, _MESSAGE_FIELDS)
+        if not isinstance(message, dict):
+            return self._object_text(message)
+        message = dict(message)
         content = message.get("content")
         if not isinstance(content, (list, tuple)):
             return message
         masked_content = []
         for block_index, item in enumerate(content):
-            block = _to_dict(item)
+            block = _request_fields(item, _BLOCK_FIELDS)
+            if not isinstance(block, dict):
+                masked_content.append(self._object_text(block))
+                continue
             if block.get("type") == "image_url":
-                image = _to_dict(block.get("image_url"))
+                image = _request_fields(block.get("image_url"), _IMAGE_FIELDS)
+                if not isinstance(image, dict):
+                    image = {"url": image}
                 key = (
                     f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}.{index}."
                     f"{MessageAttributes.MESSAGE_CONTENTS}.{block_index}."
@@ -128,7 +148,7 @@ class _ChatRequestAttributesExtractor:
                         yield (
                             f"{SpanAttributes.GEN_AI_TOOL_DEFINITIONS}.{i}."
                             f"{ToolAttributes.TOOL_JSON_SCHEMA}",
-                            safe_json_dumps(_to_dict(tool)),
+                            safe_json_dumps(_request_value(tool)),
                         )
 
     def _extract_invocation_parameters(
