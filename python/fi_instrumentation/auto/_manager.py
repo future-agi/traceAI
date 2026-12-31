@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.sampling import (
 )
 from opentelemetry.trace import Link, Status
 
+from fi_instrumentation.instrumentation import pii_redaction
 from fi_instrumentation.auto import _privacy, _registry
 from fi_instrumentation.auto._config import AutoConfig, resolve
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
@@ -586,13 +587,14 @@ def _masked(attributes: Mapping[str, Any], config: Any) -> Dict[str, Any]:
     return masked
 
 
-def _replace_keys(copy: ReadableSpan, config: Any) -> None:
+def _replace_keys(copy: ReadableSpan) -> None:
     """Replace every key that the secret redaction knows in the checked copy of a span, which only the agent holds."""
     def replaced(attributes: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-        return {key: config.redact_value(value, attribute_key=key) for key, value in (attributes or {}).items()}
+        return {key: pii_redaction.redact_secrets_in_value(value, None, pii_redaction.replace_keys_in_string)
+                for key, value in (attributes or {}).items()}
 
     if copy.status.description is not None:
-        copy._status = Status(copy.status.status_code, config.redact_value(copy.status.description))
+        copy._status = Status(copy.status.status_code, pii_redaction.replace_keys_in_string(copy.status.description))
     copy._attributes = replaced(copy.attributes)
     copy._events = [Event(event.name, replaced(event.attributes), timestamp=event.timestamp) for event in copy.events]
     copy._links = [Link(link.context, replaced(link.attributes)) for link in copy.links]
@@ -713,6 +715,20 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._shutdown_operation = threading.Lock()
         self._closed = False
         self._merged: Tuple[Any, Any] = (None, None)
+        # The provider's processors when they were last looked at, and whether this route was the only Future AGI export.
+        self._only_export: Tuple[Any, bool] = (None, False)
+
+    def replaces_keys(self, processors: Tuple[Any, ...]) -> bool:
+        """Whether the tracers of the provider leave the replacement of keys to this route: it replaces them, and none
+        of the provider's other ``processors`` sends the same spans to Future AGI past it."""
+        if not self.enabled or self._config is None or not self._config.secret_redaction:
+            return False
+        seen, only = self._only_export
+        if seen is not processors:
+            only = not any(processor is not self and _is_future_agi_exporter(_shown_exporter(processor))
+                           for processor in processors)
+            self._only_export = (processors, only)
+        return only
 
     @property
     def span_exporter(self) -> Any:
@@ -889,9 +905,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
             if not self._forwards(span):
                 return
             routed = self._future_agi_copy(span, session)
-            keys = self._config._key_step_only() if self._config is not None else None
-            if routed is not None and keys is not None:
-                _replace_keys(routed, keys)
+            if routed is not None and self._config is not None and self._config.secret_redaction:
+                _replace_keys(routed)
         except Exception as error:
             # Never fail the application's span.end(); a copy that cannot be prepared is not sent.
             if not self._warned:
@@ -1039,8 +1054,17 @@ def _exports_elsewhere(provider: Any) -> bool:
     return exporter is not None and not _is_future_agi_exporter(exporter)
 
 
+def _check_text(text: str) -> str:
+    """A text that holds a key, as the export check of the agent leaves it, while the agent sends spans on. Settings and
+    integrations that replace keys in a text themselves read it before the route does."""
+    if not any(route.enabled for route in tuple(_state.overlays.values())):
+        return text
+    return _privacy.check_text(text)
+
+
 def _add_route(provider: Any, route: _ResourceOverlayProcessor) -> None:
     """Note the route of a provider. The tracers of that provider then leave the replacement of keys to it."""
+    pii_redaction.check_texts_with_keys_first(_check_text)
     _state.overlays[provider] = route
     active = getattr(provider, "_active_span_processor", None)
     if active is not None:

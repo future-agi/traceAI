@@ -168,8 +168,9 @@ def _agent_replaces_keys(tracer: Tracer) -> bool:
     """Whether the zero-code agent sends the spans of ``tracer`` on and replaces the keys in them itself."""
     # The API's tracer from before a provider was set holds the SDK's tracer.
     sdk_tracer = getattr(tracer, "_tracer", tracer)
-    route = getattr(getattr(sdk_tracer, "span_processor", None), "_traceai_key_route", None)
-    return getattr(route, "enabled", False) is True
+    active = getattr(sdk_tracer, "span_processor", None)
+    route = getattr(active, "_traceai_key_route", None)
+    return route is not None and route.replaces_keys(getattr(active, "_span_processors", ()))
 
 
 class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]

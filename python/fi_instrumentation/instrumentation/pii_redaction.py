@@ -6,7 +6,7 @@ Zero external dependencies — uses only stdlib `re`.
 """
 
 import re
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Quick-check: a single regex that matches if the string *might* contain PII.
@@ -578,43 +578,43 @@ def _redact_api_keys(text: str) -> str:
     return _BEARER_TOKEN_RE.sub("Bearer <API_KEY>", text)
 
 
-# Known secrets of the zero-code agent that hold a key next to other text, longest first. They are replaced before
-# the key in them is, so that no rest of them stays.
-_SECRETS_AROUND_A_KEY: Tuple[str, ...] = ()
-_MAX_SECRETS_AROUND_A_KEY = 256
+# While the zero-code agent sends spans on, its check of a whole text (``fi_instrumentation.auto._manager``). It reads a
+# text that holds a key before the key is replaced: a marker in an address or in a known secret would hide where that
+# address or secret ends.
+_check_first: Optional[Callable[[str], str]] = None
 
 
-def replace_whole(secret: str) -> None:
-    """Remember a known secret that the replacement of keys would take a part out of."""
-    global _SECRETS_AROUND_A_KEY
-    if secret in _SECRETS_AROUND_A_KEY or _SECRET_QUICK_CHECK.search(secret) is None:
-        return
-    if _redact_api_keys(secret) not in (secret, "<API_KEY>"):
-        kept = (*_SECRETS_AROUND_A_KEY[-_MAX_SECRETS_AROUND_A_KEY + 1:], secret)
-        _SECRETS_AROUND_A_KEY = tuple(sorted(kept, key=len, reverse=True))
+def check_texts_with_keys_first(check: Callable[[str], str]) -> None:
+    """Have ``check`` read every text that holds a key before the key is replaced."""
+    global _check_first
+    _check_first = check
 
 
-def _without_known_secrets(text: str) -> str:
-    for secret in _SECRETS_AROUND_A_KEY:
-        if secret in text:
-            text = text.replace(secret, "<redacted>")
-    return text
+def _checked(text: str) -> str:
+    check = _check_first
+    return text if check is None or not _SECRET_QUICK_CHECK.search(text) else check(text)
 
 
 def redact_secrets_in_string(text: str) -> str:
     """Scan *text* for credential/token patterns only and replace each match."""
+    return replace_keys_in_string(_checked(text)) if text else text
+
+
+def replace_keys_in_string(text: str) -> str:
+    """The keys of a text that the agent has checked already."""
     if not text or not _SECRET_QUICK_CHECK.search(text):
         return text
-    return _redact_api_keys(_without_known_secrets(text))
+    return _redact_api_keys(text)
 
 
-def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
-    """Apply credential/token redaction to *value* recursively."""
+def redact_secrets_in_value(value: Any, _seen: Optional[set] = None,
+                            _string: Callable[[str], str] = redact_secrets_in_string) -> Any:
+    """Apply credential/token redaction to *value* recursively, with ``_string`` for each text."""
     if isinstance(value, str):
-        return redact_secrets_in_string(value)
+        return _string(value)
     if isinstance(value, (bytes, bytearray)):
         decoded = bytes(value).decode("utf-8", errors="replace")
-        redacted = redact_secrets_in_string(decoded)
+        redacted = _string(decoded)
         return redacted.encode("utf-8") if redacted != decoded else value
     if isinstance(value, (list, tuple)):
         if _seen is None:
@@ -624,7 +624,7 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
             return value
         _seen.add(obj_id)
         try:
-            items = [redact_secrets_in_value(item, _seen) for item in value]
+            items = [redact_secrets_in_value(item, _seen, _string) for item in value]
         finally:
             _seen.discard(obj_id)
         if all(a is b for a, b in zip(items, value)):
@@ -641,8 +641,8 @@ def redact_secrets_in_value(value: Any, _seen: Optional[set] = None) -> Any:
             changed = False
             out = {}
             for k, v in value.items():
-                nk = redact_secrets_in_string(k) if isinstance(k, str) else k
-                nv = redact_secrets_in_value(v, _seen)
+                nk = _string(k) if isinstance(k, str) else k
+                nv = redact_secrets_in_value(v, _seen, _string)
                 if nk is not k or nv is not v:
                     changed = True
                 out[nk] = nv
@@ -656,7 +656,7 @@ def redact_pii_in_string(text: str) -> str:
     """Scan *text* for PII patterns and replace each match with its entity token."""
     if not text or ("@" not in text and not _QUICK_CHECK.search(text)):
         return text
-    text = _without_known_secrets(text)
+    text = _checked(text)
     if "@" in text:
         text = _redact_email_addresses(text)
     for pattern, replacement in _PII_PATTERNS:
