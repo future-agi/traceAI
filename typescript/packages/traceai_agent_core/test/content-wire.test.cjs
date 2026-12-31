@@ -6,7 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const core = require('../dist/src/index.js');
 
-test('all five OTLP content surfaces retain readable JSON within 20,000 UTF-8 bytes', async t => {
+test('all five OTLP content surfaces retain readable JSON within 20,000 characters', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'fi-content-wire-'));
   const bodies = [];
   const server = http.createServer((req, res) => {
@@ -45,8 +45,8 @@ test('all five OTLP content surfaces retain readable JSON within 20,000 UTF-8 by
       assert.match(value, /PUBLIC_RESULT/);
       assert.doesNotMatch(value, /�|<omitted: incomplete audio>/);
       assert.doesNotThrow(() => JSON.parse(value));
-      assert.ok(Buffer.byteLength(value) <= 20000);
-      assert.ok(Buffer.byteLength(value) > 19000);
+      assert.ok(value.length <= 20000);
+      assert.ok(value.length > 19000);
     }
   }
 });
