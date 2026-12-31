@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A registered value only adds redaction: a value shape is read on the original text, so a registered value that starts inside a
 // shape's run (it holds the run's tail, or a part between its ends) never leaves the run's head shown. Planted markers only; every

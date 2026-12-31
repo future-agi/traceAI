@@ -1,6 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
 import { privacyFilter } from "../export-privacy";
 import { indexPrivacyHints, scrubAttribute, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A known secret that crosses the opener of an unclosed JSON tail: the text holds a pair whose name a first secret cuts, then a bracket
 // that is never closed, and a second secret starts at that bracket (or a few characters before it) and ends inside the credential the

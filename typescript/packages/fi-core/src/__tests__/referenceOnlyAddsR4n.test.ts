@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A registered value only adds redaction, and the check that keeps it so stays linear and fails closed.
 // 1. When the joined read (value shapes and pair rule on the text before any registered value is replaced) and the reference-order

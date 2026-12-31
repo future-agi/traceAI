@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A percent-spelled credential name in a URL query or fragment ('?%74oken=...') has its value replaced by the URL catalog. That
 // replaced value (the placeholder, then '&', '#', ';' or the end of the text, inside the URL token) is not read again as a prose

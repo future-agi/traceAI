@@ -1,5 +1,8 @@
 import { describe, expect, it } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A text that begins as a JSON object or array and is not one JSON value (trailing prose, a second document, a stray quote or bracket).
 // The d2dab4e8 Reference (spec/auto-instrumentation/generate_privacy_fixtures.py, Reference.unreadable(), version 6 round 3) makes the

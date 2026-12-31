@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 import * as runtime from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Verbatim oracle functions from 15c96fdcc12af3eba0a6c4859930f34cc7781a0f.
 // Evaluate them in their original module scope so scrubAttribute uses the OLD
@@ -253,8 +256,74 @@ const BASE_RUNTIME_SHA256 = "411d30cc45c3cdc801a6a9e172ddd3cf41a6ffdc4b193861cec
 // counters). Runtime seals and all equivalence assertions are unchanged;
 // genkitContentPolicy.test.ts checks valid counts, invalid values and media hints.
 const BASE_CATALOG_SHA256 = "7a9d3fc046ecdb8fde45d06440e892bdcdfa46117700eaabc2f49c09cb587f60";
-const source = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
-const currentCatalogSource = readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
+const currentSource = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
+// The text rule switch (privacy-text-rule.ts) and what the runtime reads while it is off came after every pin below. They are taken out
+// first, so the pins still describe the whole file byte for byte, and the candidate runs with the switch on. An entry is
+// [current, before], or [start, stop, before] for a section that ends before `stop`.
+const TEXT_RULE_RESTORE: ([current: string, before: string] | [start: string, stop: string, before: string])[] = [
+  ["import { textRule } from \"./privacy-text-rule\";\n", ""],
+  ["/** The value shapes while the", "const signed", ""],
+  ["/** The URL patterns for one k", "const dataTe", "// Fragment-only references own their delimiters without becoming query URLs.\nconst ASSIGNMENT_URL_TOKEN = String.raw`(?:${URL_TOKEN}|(?<!\\S)#${URL_BODY})`;\nconst URL_WHOLE = new RegExp(`^(?:${URL_TOKEN})$`, \"i\");\nconst TEXT = new RegExp(`(${URL_TOKEN})|(${DATA})`, \"gi\");\nconst DISCOVERY_URLS = new RegExp(URL_TOKEN, \"gi\");\n"],
+  ["The whole-URL pattern", "URL_WHOLE"],
+  ["(urlTokens().whole", "(URL_WHOLE"],
+  ["urlTokens().whole", "URL_WHOLE"],
+  ["  for (const shape of activeShapes()) v", "  for (const shape of valueShapes) v"],
+  ["word character (the word side of \\\\b): Python's \\\\w, or JS \\\\w while the text rule is off", "Python \\\\w character (the word side of \\\\b)"],
+  ["  if (!textRule.on) return isRunCode(low) && low !== 45;\n", ""],
+  [" * Returns the text and the sp", "  // A priva", " * Returns the text and the spans the catalog wrote in it (see spanUnion), by position. */\nfunction catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true): [string, Span[]] {\n"],
+  [", beside: OccurrenceRun[] = []", ""],
+  [".\n  for (const [start, stop, data] of scanText(textScan(value), value, 2)) {\n", ".\n  for (const [start, stop, data] of scanText(typeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags), value, 2)) {\n"],
+  ["    if (whole && start > end &", "    if (!dat", ""],
+  ["  let crossing = whole ? [...b", "  const foun", "  if (!secretIn(value, secrets)) return [output, spans];\n"],
+  ["  return spanUnion(output, edi", "}\n/** Whethe", "  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false)), value.length);\n"],
+  ["a] of scanText(textScan(value", "a] of scanText(typeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags"],
+  ["  const read = (known: readonl", "}\nfunction o", "  return typeof value === \"string\" && secretIn(value, secrets) ? onlyAdds(value, undefined, () => orderedText(value, secrets, framed, incomplete, pairs, bare)) : orderedText(value, secrets, framed, incomplete, pairs, bare);\n"],
+  [", !textRule.on", ""],
+  ["{\n  if (!textRule.on) return false;\n", "{\n"],
+  ["r textScan", "r TEXT"],
+  ["/** The scanner of URLs and da", "function sub", "const TEXT_SCAN = new RegExp(TEXT.source, TEXT.flags);\n"],
+  ["  if (!textRule.on) return text;\n", ""],
+  ["}\n  for (const shape of activeShapes()) {\n", "}\n  for (const shape of valueShapes) {\n"],
+  ["While the text rule\n * is off, the scheme can stand inside a path that is written right before it. ", ""],
+  ["(textRule.on ? /^https?:\\/\\//i : /https?:\\/\\//i)", "/^https?:\\/\\//i"],
+  [".index + scheme", ""],
+  ["(textRule.on ? pySpace(c) : JS_SPACE.test(c)", "pySpace(c"],
+  ["pathPairs(base.slice(0, userinfo.start), out", "out.keep(base.slice(0, userinfo.start)"],
+  ["];\n  for (const shape of activeShapes()) {\n", "];\n  for (const shape of valueShapes) {\n"],
+  ["// While the text rule is off, the read with no known secret is joined with this one instead (withRulesRead).\n  if (!forcing || !textRule.on", "if (!forcing"],
+  ["if (!union) return text(name, secrets, true, incomplete, true);\n    const clean = union.close(text(union.text, secrets, true, incomplete, true));\n    return textRule.on ? clean : withRulesRead(name, clean, () => text(name, [], true, incomplete, true)", "return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true"],
+  ["extScan(value", "ypeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags"],
+  ["0;\n  for (const [start, stop, data] of [...scanText(textScan(text), text, 2)]) {\n", "0;\n  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {\n"],
+  ["g][] = [];\n  for (const [start, stop, data] of [...scanText(textScan(text), text, 2)]) {\n", "g][] = [];\n  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {\n"],
+  ["textScan(text)", "TEXT_SCAN"],
+  ["  // While the text rule is off, a t", "  if ((budge", "  if (scanTally ? ++scanTally.nodes >= catalog.limits.max_nodes || depth > catalog.limits.max_depth : left < 0 || depth > catalog.limits.max_depth) throw new Error(\"Privacy structure budget\");\n"],
+  ["textScan(view)", "TEXT_SCAN"],
+  ["  // Read as text, owner by owner, while the text rule is off.\n  if (!textRule.on) return false;\n", ""],
+  ["he values of text assignments, by position: they use the same catalog predicate as structured fields. */\nfunction assignedValues(value: string, owners: readonly TextOwner[]): SourceRange[]", "ext assignments use the same catalog predicate as structured fields. */\nfunction scrubAssignments(value: string, owners: readonly TextOwner[] = []): string"],
+  ["urlTokens().assignment", "new RegExp(ASSIGNMENT_URL_TOKEN, \"gi\")"],
+  ["const ranges: SourceRange[] = [];\n  let", "let result = \"\", offset = 0,"],
+  ["anges.push({ start, end, text: JSON.stringify(replacement) })", "esult += value.slice(offset, start) + JSON.stringify(replacement);\n    offset = end"],
+  ["  return ranges;", "  return result + value.slice(offset);"],
+  ["const KEY_BLOCK_START = /-----", " * or a nega", "/** End (exclusive) of the quoted string that opens at `start`, read as /\"(?:\\\\.|[^\"\\\\])*\"/ reads it ('.' stops at a line terminator),\n"],
+  ["for (const match of value.matchAll(textMatches(value", "TEXT.lastIndex = 0;\n  for (const match of value.matchAll(typeof value === \"string\" ? TEXT : new RegExp(TEXT.source, TEXT.flags"],
+  ["const urls = [...value.matchAll(textMatches(value", "TEXT.lastIndex = 0;\n  const urls = [...value.matchAll(typeof value === \"string\" ? TEXT : new RegExp(TEXT.source, TEXT.flags"],
+  ["activeShapes()", "valueShapes"],
+  ["  const given = value;\n", ""],
+  ["  if (!textRule.on && !documen", "  const oute", ""],
+  ["|| !textRule.on ", ""],
+  ["  if (union) out = union.close", "}\n/** Whethe", "  return union ? union.close(out) : out;\n"],
+  ["/** While the text rule is off", "  if (depth ", "function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {\n"],
+  ["  // While the text rule is off, the c", "  // A union", "  if (!nested && !wholeContainer(value)) { [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }\n"],
+  [" && textRule.on", ""],
+  ["  // While the text rule is of", "  let end = ", ""],
+  ["   out += prose", "   out += bareGaps"],
+  ["deep(read)", "read"],
+  ["  out += depth + 1 > catalog.limits.max_depth ? deep(raw)", "  out += depth + 1 > catalog.limits.max_depth ? raw"],
+  ["deep(raw)", "raw"],
+  ["= prose", "= bareGaps"],
+  ["for (const match of value.matchAll(urlTokens().url", "DISCOVERY_URLS.lastIndex = 0;\n      for (const match of value.matchAll(DISCOVERY_URLS"],
+];
+const source = TEXT_RULE_RESTORE.reduce((text, [from, to, before]) => before === undefined ? swapOnce(text, from, to) : replaceSection(text, from, to, before), currentSource);const currentCatalogSource =readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
 // Strip each additive declaration section explicitly; neither belongs to 1.2.0.
 // credentials.vocabulary (shared privacy spec v4) is an additive declaration; strip it like video/image.
 let catalogSource = replaceSection(currentCatalogSource, '    "vocabulary": {\n', '    "exclusions": [\n', "");
@@ -840,16 +909,17 @@ function loadRuntime(input: string, exposeMemo = false): LoadedRuntime {
   // written to disk and private helpers do not become production exports.
   const evaluate = new Function("require", "module", "exports", compiled.outputText
     + "\nmodule.exports.__perfInternals = { knownSecretText, knownSecretRanges, text, textOwners, redactCrossOwnerSecrets, scrubEmbeddedText, discover,"
-    + " textRanges: value => [...value.matchAll(new RegExp(TEXT.source, TEXT.flags))].map(match => ({start: match.index, end: match.index + match[0].length}))"
+    + ` textRanges: value => [...value.matchAll(new RegExp(${/^const TEXT = /m.test(input) ? "TEXT" : "urlTokens().text"}, "gi"))].map(match => ({start: match.index, end: match.index + match[0].length}))`
     + (exposeMemo ? ", normalizedPrivacyNames, prepareSecrets, preparedMemo: () => preparedSecrets, admissions: () => preparedSecretAdmissions" : "") + " };\n");
   evaluate((id: string) => {
+    if (id === "./privacy-text-rule") return { textRule: { on: true } };
     if (id !== "./privacy.json") throw new Error("Unexpected privacy fixture import");
     return catalog;
   }, module, module.exports);
   return module.exports as LoadedRuntime;
 }
 const oracle = loadRuntime(extendedOracleSource);
-const candidate = loadRuntime(source, true);
+const candidate = loadRuntime(currentSource, true);
 const parent = loadRuntime(extendedParentSource);
 
 type Outcome = { kind: "return"; value: unknown } | {

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubAttribute, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Phase 2 round 2: value shapes read as Python's re reads them, structured JSON means the whole input, known secrets apply one at
 // a time, and the '://' userinfo lookup is linear. Each expected text is what Reference.scrub (spec/auto-instrumentation/

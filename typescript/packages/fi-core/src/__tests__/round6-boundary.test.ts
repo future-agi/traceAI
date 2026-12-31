@@ -5,6 +5,7 @@ import { FITracer } from "../trace/trace-config/FITracer";
 import { privacyFilter } from "../export-privacy";
 import { registerSecret } from "../secrets";
 import { rememberProviderResponse } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
 import { REDACTED_VALUE } from "../trace/trace-config/constants";
 import { DROPPED_CONTENT_COUNT, projectAttributes, PROJECTION_METADATA } from "../attribute-projection";
 
@@ -52,6 +53,7 @@ test("escaped pairs are emitted from the detached span, not from SDK capture", a
   const eq = "\\" + "u003d", value = "log password" + eq + "TAILV";
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  textRule.on = true;
   try {
     const tracer = new FITracer({ tracer: provider.getTracer("library") });
     const span = tracer.startSpan("example", { attributes: { note: value } });
@@ -61,7 +63,7 @@ test("escaped pairs are emitted from the detached span, not from SDK capture", a
     expect(native.attributes.note).toBe(value);
     expect(privacyFilter().span(native).attributes.note).toBe("log password" + eq + "<redacted>");
     expect(native.attributes.note).toBe(value);
-  } finally { await provider.shutdown(); }
+  } finally { textRule.on = false; await provider.shutdown(); }
 });
 
 test("provider vector hiding decides on the unswept response", () => {

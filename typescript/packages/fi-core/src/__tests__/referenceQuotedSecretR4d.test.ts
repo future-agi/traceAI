@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A given secret that is a pair value with its double quotes is replaced by the placeholder alone in the text the reference reads, so the pair
 // rule reads the value on past the closing quote, up to the end of the value-like text that follows it. The expected outputs are the reference's

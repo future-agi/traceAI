@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubValue, type PrivacyBudget } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A quoted name with a string value in prose is charged for the read it exports, even when it falls back to reading the raw bytes.
 // A JSON string literal read on its escaped bytes uses the containing value's node budget for the nodes it reads. A single-dash flag

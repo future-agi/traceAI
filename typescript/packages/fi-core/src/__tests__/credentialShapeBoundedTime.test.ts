@@ -1,7 +1,8 @@
-import { afterAll, describe, expect, it } from "@jest/globals";
+import { afterAll, beforeAll, describe, expect, it } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { scrubAttribute, scrubText } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
 
 // Shared constants: reuse these in other SDK ports.
 const N = 10000;
@@ -105,11 +106,16 @@ describe("large JWTs (header > 1024 or payload > 8192 characters) are replaced w
 });
 
 // ---- Differential: scrubText against the plain unbounded reference regex. ----
-describe("differential: jwt value shape equals the unbounded reference regex", () => {
-  // Python 3 re reads \b with Unicode \w (a letter, a number or '_'); the oracle spells that boundary out.
-  const R = /(?<![\p{L}\p{N}_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu;
-  // A catalog regex read as Python reads it: a leading \b is a Unicode lookbehind, a trailing one a lookahead.
-  const python = (item: any) => new RegExp(item.regex.replace(/^\\b/, "(?<![\\p{L}\\p{N}_])").replace(/\\b$/, "(?![\\p{L}\\p{N}_])"), item.flags + "gu");
+describe.each([
+  // Python 3 re reads \b with Unicode \w (a letter, a number or '_'), JS with ASCII \w; the oracle spells that boundary out.
+  { on: true, word: "\\p{L}\\p{N}_" },
+  { on: false, word: "A-Za-z0-9_" },
+])("differential: jwt value shape equals the unbounded reference regex (text rule on: $on)", ({ on, word }) => {
+  beforeAll(() => { textRule.on = on; });
+  afterAll(() => { textRule.on = false; });
+  const R = new RegExp(`(?<![${word}])eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`, "gu");
+  // A catalog regex read with that boundary: a leading \b is a lookbehind, a trailing one a lookahead.
+  const python = (item: any) => new RegExp(item.regex.replace(/^\\b/, `(?<![${word}])`).replace(/\\b$/, `(?![${word}])`), item.flags + "gu");
   const PIECES = ["eyJ", "eyJaaaaaaaa", "aaaaaaaa", ".", "-", "_", " ", "x", "é", "eyJ-", "-eyJ", "..", "a.", ".a"];
   const catalog = JSON.parse(readFileSync(resolve(__dirname, "../privacy.json"), "utf8"));
   const entry = catalog.credentials.value_shapes.find((item: any) => item.id.includes("jwt"));
@@ -169,13 +175,13 @@ describe("differential: jwt value shape equals the unbounded reference regex", (
     walk("", 0);
     expect(rounds - before).toBeGreaterThan(5000);
   });
-  it("non-ASCII letters before eyJ are word characters and block a match, as in Python", () => {
+  it("non-ASCII letters before eyJ block a match where they are word characters", () => {
     const token = "eyJaaaaaaaa.bbbbbbbb.cccccccc";
     for (const s of ["é" + token, "á" + token, token + "é", "é" + token + "é", "aeyJaaaaaaaa.bbbbbbbb.cccccccc", "_" + token, "-" + token]) {
       check(s);
       expect(scrubText(s)).toBe(s.replace(R, MARKER));
     }
-    expect(scrubText("é" + token)).toBe("é" + token);
+    expect(scrubText("é" + token)).toBe(on ? "é" + token : "é" + MARKER);
   });
   it("one large input (2080000 characters) matches the backtracking reference", () => {
     // Many tokens, near-misses and long runs; the reference finishes this size because it has no 'eyJ-' x N pathology.
