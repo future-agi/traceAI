@@ -89,7 +89,8 @@ describe("many registered values", () => {
   test("the limit on the work for one text is met at the same text", () => {
     const list = Array.from({ length: 300 }, (_, i) => "registered-value-" + i), fixed = fixedSecrets(Object.freeze([...list]));
     const refused = new Set<boolean>();
-    for (const held of ["", " registered-value-7", " registered-value-0 registered-value-299"]) for (let markers = 40; markers < 64; markers++) {
+    const counts = [44, 52, 53, 54, 55, 56, 210, 216, 217, 218, 219, 220, 230];
+    for (const held of ["", " registered-value-7", " registered-value-0 registered-value-299"]) for (const markers of counts) {
       const value = "a <redacted>".repeat(markers) + held + " b";
       for (const read of [exportText, exportAttribute]) for (const written of [value, JSON.stringify([value])]) {
         const [one, each] = [fixed, list].map(secrets => outcome(() => read(written, secrets), { nodes: 0, text: 0, seen: new WeakSet() }));
