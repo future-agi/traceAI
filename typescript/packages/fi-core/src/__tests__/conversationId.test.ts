@@ -97,8 +97,8 @@ test("caller start attributes are not mutated", async () => {
 });
 
 // A copy of an FI span with a cloned context is not an FI span: session.id keeps
-// the credential name rule there, and a conversation id with the same value
-// exports as session.id does.
+// the credential name rule there. A conversation id keeps its value, also when it
+// is the same as the session id.
 function cloned(native: ReadableSpan, attributes: Attributes): any {
   return { _spanContext: { ...native.spanContext() }, name: "application", kind: 2, startTime: [1, 0], endTime: [2, 0], _duration: [1, 0], attributes,
     status: { code: 1 }, resource: { attributes: {} }, instrumentationScope: { name: "application" }, events: [], links: [] };
@@ -108,16 +108,15 @@ describe("a span not made by an FI tracer", () => {
   test.each([
     ["plain", "conversation-plain-correlation", "conversation-plain-correlation", { piiRedaction: false }],
     ["PII redaction", "person@example.com", "<EMAIL_ADDRESS>", { piiRedaction: true }],
-  ] as const)("exports an equal conversation id as its session.id (%s)", async (_label, id, expected, options) => {
+  ] as const)("keeps a conversation id that is equal to its session.id (%s)", async (_label, id, expected, options) => {
     const native = await record(starts[1][1], setSession(ROOT_CONTEXT, { sessionId: id }), { [CONVERSATION]: id }, options);
     const fi = privacyFilter(options).span(native);
     const other = cloned(native, { [SESSION]: id, [CONVERSATION]: id, "control.label": "public-control" });
     const first = privacyFilter(options).span(other);
     for (const clean of [first, privacyFilter(options).span(first)]) {
       expect(clean.attributes[SESSION]).toBe("<redacted>");
-      expect(clean.attributes[CONVERSATION]).toBe(clean.attributes[SESSION]);
+      expect(clean.attributes[CONVERSATION]).toBe(expected);
       expect(clean.attributes["control.label"]).toBe("public-control");
-      expect(JSON.stringify(clean.attributes)).not.toContain(id);
     }
     // The FI span itself keeps both keys as grouping keys.
     expect(fi.attributes[CONVERSATION]).toBe(fi.attributes[SESSION]);
@@ -138,5 +137,40 @@ describe("a span not made by an FI tracer", () => {
     const clean = privacyFilter().span(other);
     expect(clean.attributes[SESSION]).toBe("<redacted>");
     expect(clean.attributes[CONVERSATION]).toBe("conversation-own-value");
+  });
+
+  test("a library's own span on the provider, with one or both ids", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    try {
+      for (const attributes of [{ [CONVERSATION]: "conv-1" }, { [SESSION]: "conv-1" }, { [CONVERSATION]: "conv-1", [SESSION]: "conv-1" }]) {
+        provider.getTracer("other-library").startSpan("span", { attributes }).end();
+      }
+      const privacy = privacyFilter();
+      expect(exporter.getFinishedSpans().map(span => privacy.span(span).attributes)).toEqual([
+        { [CONVERSATION]: "conv-1" },
+        { [SESSION]: "<redacted>" },
+        { [CONVERSATION]: "conv-1", [SESSION]: "<redacted>" },
+      ]);
+    } finally { await provider.shutdown(); }
+  });
+});
+
+describe("a credential in both ids is replaced in both", () => {
+  const shaped = ["ghp", "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"].join("_");
+  const known = "violet harbour lantern 4417";
+
+  test.each([
+    ["with the shape of a key", shaped, {}],
+    ["known from another attribute", known, { "app.api_key": known }],
+  ] as [string, string, Attributes][])("%s", async (_label, id, more) => {
+    const native = await record(starts[1][1], ROOT_CONTEXT, { [SESSION]: id, [CONVERSATION]: id, ...more });
+    const other = cloned(native, { [SESSION]: id, [CONVERSATION]: id, ...more });
+    for (const span of [native, other]) {
+      const clean = privacyFilter().span(span);
+      expect(clean.attributes).toHaveProperty([SESSION]);
+      expect(clean.attributes).toHaveProperty([CONVERSATION]);
+      expect(JSON.stringify(clean.attributes)).not.toContain(id);
+    }
   });
 });

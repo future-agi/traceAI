@@ -210,20 +210,6 @@ const METADATA_KEY = "metadata";
 const METADATA_GROUPING_FIELDS = ["session_id", "user_id"] as const;
 const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const hasOwn = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
-// Off FI spans session.id keeps the credential name rule. A conversation id
-// that holds the raw value of the same map's session.id exports exactly as that
-// session.id does (or not at all when it is not exported), so the two keys
-// cannot differ in exposure.
-function followSessionExport(pairs: readonly [string, unknown][], target: Attributes): void {
-  let session: unknown, conversation: unknown;
-  for (const [key, item] of pairs) {
-    if (key === "session.id") session = item;
-    else if (key === "gen_ai.conversation.id") conversation = item;
-  }
-  if (typeof session !== "string" || session !== conversation) return;
-  if (hasOwn(target, "session.id")) target["gen_ai.conversation.id"] = target["session.id"];
-  else delete target["gen_ai.conversation.id"];
-}
 /** Discovery view of FI metadata with grouping fields: the object without
  * them, then each grouping value on its own. Undefined keeps the original. */
 function metadataDiscoverySources(value: string, charge: (characters: number) => void): string[] | undefined {
@@ -702,7 +688,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           withheld[name] = clean === raw ? item : clean;
         }
       }
-      if (!identityExemption) followSessionExport(pairs, withheld);
       return withheld;
     }
     // Only discriminator values are examined by the hint index. Do not copy or
@@ -932,7 +917,6 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
     }
     const masked = maskAttributes({ config: tc, attributes: clean });
-    if (!admission && !identityExemption) followSessionExport(pairs, masked);
     if (genkit && attrs && typeof attrs === "object") {
       for (const [key, original] of entries(attrs)) {
         if (isGenkitMappedAlias(attrs, key, original, tc) && clean[key] !== undefined) masked[key] = clean[key];
