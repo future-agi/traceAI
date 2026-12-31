@@ -2,20 +2,21 @@
 
 import dataclasses
 import json
+from collections import OrderedDict
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, time
 from enum import Enum
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel
+from pydantic import BaseModel, HttpUrl, SecretStr
 
 from traceai_langchain import LangChainInstrumentor
 
@@ -99,10 +100,14 @@ def exported():
     instrumentor = LangChainInstrumentor()
     instrumentor.instrument(tracer_provider=provider)
 
-    def read(name):
+    def find(name):
         (span,) = [span for span in exporter.get_finished_spans() if span.name == name]
-        return span.attributes
+        return span
 
+    def read(name):
+        return find(name).attributes
+
+    read.status = lambda name: find(name).status
     yield read
     instrumentor.uninstrument()
     provider.shutdown()
@@ -188,6 +193,125 @@ def test_the_types_of_a_graph_are_json(exported):
     output = json.loads(attributes["output.value"])["output"]
     assert output["update"] == {"messages": [{"role": "user", "content": "hello", "id": "1"}], "item": "Client(...)"}
     assert output["goto"] == "next"
+
+
+class Lookup(BaseTool):
+    name: str = "lookup"
+    description: str = "Look it up."
+    region: str = "the default region"
+
+    def _run(self, question: str) -> str:
+        return self.region
+
+
+@pytest.mark.parametrize("module", ["app.tools", "langchain_tools"])
+def test_a_tool_of_the_application_is_recorded_with_its_text(exported, monkeypatch, module):
+    monkeypatch.setattr(Lookup, "__module__", module)
+    lookup = Lookup()
+    message = HumanMessage("hello", additional_kwargs={"tool": lookup})
+    step().invoke({"tool": lookup, "tools": [lookup], "message": message, "holder": Holder(item=lookup)})
+    attributes = exported("step")
+    recorded = json.loads(attributes["input.value"])
+    assert recorded["tool"] == str(lookup)
+    assert recorded["tools"] == [str(lookup)]
+    assert recorded["message"]["additional_kwargs"] == {"tool": repr(lookup)}
+    assert recorded["holder"] == {"item": repr(lookup)}
+    assert "the default region" not in attributes["input.value"]
+
+
+@dataclasses.dataclass
+class Row:
+    """A row of a database: reading ``orders`` runs a query."""
+
+    id: int
+    orders: Any = dataclasses.field(default=None, repr=False)
+
+
+class Query:
+    def __init__(self):
+        self.runs = 0
+
+    def __get__(self, row, kind):
+        self.runs += 1
+        raise RuntimeError("the session is closed")
+
+    def __set__(self, row, value):
+        pass
+
+
+class Closed(Mapping):
+    """A mapping whose values can no longer be read."""
+
+    def __getitem__(self, name):
+        raise RuntimeError("closed")
+
+    def __iter__(self):
+        raise RuntimeError("closed")
+
+    def __len__(self):
+        return 1
+
+    def __repr__(self):
+        return "Closed(...)"
+
+
+def test_the_fields_of_an_object_are_not_read(exported, monkeypatch):
+    query = Query()
+    monkeypatch.setattr(Row, "orders", query, raising=False)
+    value = {"row": Row(1), "rows": [Row(2)], "closed": Closed(), "holder": Holder(item=Row(3))}
+    assert step(lambda given: value).invoke(value) is value
+    attributes = exported("step")
+    recorded = {"row": "Row(id=1)", "rows": ["Row(id=2)"], "closed": "Closed(...)", "holder": {"item": "Row(id=3)"}}
+    assert json.loads(attributes["input.value"]) == json.loads(attributes["output.value"]) == recorded
+    assert query.runs == 0
+
+
+@dataclasses.dataclass
+class Slots:
+    __slots__ = ("message",)
+    message: Any
+
+
+@pytest.mark.parametrize("container", [Slots, lambda message: Holder(item=message), lambda message: {"row": Closed(), "m": [message]}])
+def test_a_tool_error_is_found_in_the_output(exported, container):
+    failed = ToolMessage("it failed", tool_call_id="1", status="error")
+    step(lambda value: container(failed)).invoke({"question": "hello"})
+    assert exported.status("step").description == "it failed"
+
+
+class Address(tuple):
+    def __repr__(self):
+        return "db://user:***@host"
+
+
+class Options(dict):
+    def __repr__(self):
+        return "Options(...)"
+
+
+class Point(NamedTuple):
+    x: int
+
+
+def test_a_tuple_or_dict_class_with_its_own_text(exported):
+    values = [Address(("user", "x")), Options(size=3), Point(1), OrderedDict(a=1)]
+    recorded = ["db://user:***@host", "Options(...)", [1], {"a": 1}]
+    step().invoke({"holder": Holder(item=values), "message": HumanMessage("hello", additional_kwargs={"values": values})})
+    attributes = json.loads(exported("step")["input.value"])
+    assert attributes["holder"] == {"item": recorded}
+    assert attributes["message"]["additional_kwargs"] == {"values": recorded}
+
+
+def test_the_types_of_pydantic_fields_in_a_model(exported):
+    class Page(BaseModel):
+        url: HttpUrl
+        opens: time
+        code: SecretStr
+
+    step().invoke({"page": Page(url="https://example.com/a", opens=time(3, 4), code="synthetic")})
+    assert json.loads(exported("step")["input.value"]) == {
+        "page": {"url": "https://example.com/a", "opens": "03:04:00", "code": "**********"},
+    }
 
 
 def test_ordinary_values_stay_json(exported):

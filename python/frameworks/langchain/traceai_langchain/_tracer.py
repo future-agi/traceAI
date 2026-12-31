@@ -8,11 +8,13 @@ import traceback
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as clock_time
 from decimal import Decimal
 from enum import Enum
 from itertools import chain
 from pathlib import PurePath
 from threading import RLock
+from types import MemberDescriptorType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -54,6 +56,7 @@ from fi_instrumentation.fi_types import (
 )
 from fi_instrumentation.instrumentation._tracers import FITracer
 from langchain_core.documents import Document
+from langchain_core.load.serializable import Serializable
 from pydantic import BaseModel as PydanticBaseModel
 from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.messages.human import HumanMessage
@@ -623,6 +626,27 @@ def _hides_output_content(span: Span) -> bool:
     )
 
 
+def _is_text(value: Any, text: str) -> bool:
+    return isinstance(value, str) and value == text
+
+
+def _stored(obj: Any, name: str) -> Any:
+    """The value of a field that ``obj`` holds itself, else ``None``.
+
+    ``getattr()`` can run code of the application, for example a property or the query of a database row.
+    """
+    held = getattr(obj, "__dict__", None)
+    if isinstance(held, dict) and name in held:
+        return held[name]
+    member = next((vars(cls)[name] for cls in type(obj).__mro__ if name in vars(cls)), None)
+    if isinstance(member, MemberDescriptorType):  # a dataclass with slots
+        try:
+            return member.__get__(obj)
+        except AttributeError:
+            return None
+    return None if hasattr(type(member), "__get__") else member
+
+
 def _match_error_tool_message(
     obj: Any,
 ) -> Optional[Tuple[Optional[str], Optional[str], Any, Any]]:
@@ -639,8 +663,8 @@ def _match_error_tool_message(
                 getattr(obj, "tool_call_id", None),
             )
         return None
-    if isinstance(obj, Mapping):
-        if obj.get("status") == "error" and obj.get("type", obj.get("role")) == "tool":
+    if isinstance(obj, dict):
+        if _is_text(obj.get("status"), "error") and _is_text(obj.get("type", obj.get("role")), "tool"):
             name = obj.get("name")
             text = _extract_message_text(obj.get("content"))
             return (
@@ -654,9 +678,10 @@ def _match_error_tool_message(
         if (
             isinstance(id_parts, list)
             and id_parts
-            and str(id_parts[-1]).startswith("ToolMessage")
-            and isinstance(kwargs, Mapping)
-            and kwargs.get("status") == "error"
+            and isinstance(id_parts[-1], str)
+            and id_parts[-1].startswith("ToolMessage")
+            and isinstance(kwargs, dict)
+            and _is_text(kwargs.get("status"), "error")
         ):
             name = kwargs.get("name")
             text = _extract_message_text(kwargs.get("content"))
@@ -689,7 +714,7 @@ def _iter_error_tool_messages(
             return
         if isinstance(value, BaseMessage):
             return
-        if isinstance(value, Mapping):
+        if isinstance(value, dict):
             for v in value.values():
                 yield from _iter_error_tool_messages(v, _depth + 1, _seen)
             return
@@ -699,17 +724,15 @@ def _iter_error_tool_messages(
             return
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             for f in dataclasses.fields(value):
-                yield from _iter_error_tool_messages(
-                    getattr(value, f.name, None), _depth + 1, _seen
-                )
+                yield from _iter_error_tool_messages(_stored(value, f.name), _depth + 1, _seen)
             return
         if isinstance(value, PydanticBaseModel):
             fields = getattr(type(value), "model_fields", None)
             if isinstance(fields, Mapping):
                 for name in fields:
-                    yield from _iter_error_tool_messages(
-                        getattr(value, name, None), _depth + 1, _seen
-                    )
+                    yield from _iter_error_tool_messages(_stored(value, name), _depth + 1, _seen)
+    except Exception:  # noqa: BLE001 - a value that cannot be read must not cost the span
+        logger.debug("A value of the run could not be searched for tool errors.")
     finally:
         _seen.discard(obj_id)
 
@@ -1202,7 +1225,7 @@ def _serialize_base_message(
 
 # Dataclasses of ``langgraph.types`` that a graph has as its input or output.
 _LANGGRAPH_TYPES = frozenset({"Command", "GraphOutput", "Interrupt", "Overwrite"})
-_VALUE_TYPES = (date, timedelta, Decimal, Enum, PurePath, UUID)
+_VALUE_TYPES = (date, clock_time, timedelta, Decimal, Enum, PurePath, UUID)
 
 
 def _text(obj: Any, inside: bool = False) -> str:
@@ -1213,13 +1236,37 @@ def _text(obj: Any, inside: bool = False) -> str:
         return f"<{type(obj).__name__}>"
 
 
+_LIBRARIES = frozenset({"pydantic", "pydantic_core", "langchain", "langchain_core", "langchain_classic", "langgraph"})
+
+
+def _is_library(module: Any) -> bool:
+    """Whether a class is LangChain's or pydantic's own. ``langchain_tools`` can be a module of the application."""
+    return str(module).partition(".")[0] in _LIBRARIES
+
+
 def _has_own_text(model: PydanticBaseModel) -> bool:
-    """Whether the application's class says how the model is written."""
+    """Whether the application's class says how the model is written.
+
+    A tool, model or retriever of the application is one: LangChain writes it without the fields that have their
+    default value.
+    """
+    if isinstance(model, Serializable) and not _is_library(type(model).__module__):
+        return True
     for name in ("__str__", "__repr__", "__repr_str__", "__repr_args__"):
         owner = next((cls for cls in type(model).__mro__ if name in vars(cls)), None)
-        if owner is not None and not owner.__module__.startswith(("pydantic", "langchain", "langgraph")):
+        if owner is not None and not _is_library(owner.__module__):
             return True
     return False
+
+
+def _is_written_by_its_class(container: Any) -> bool:
+    """Whether a dict, list or tuple is of a class with its own text, such as the URL of a database driver."""
+    kind = type(container)
+    if kind in (dict, list, tuple):
+        return False
+    owner = next((cls for cls in kind.__mro__ if "__repr__" in vars(cls)), object)
+    module = getattr(vars(owner).get("__repr__"), "__module__", None) or owner.__module__
+    return module not in ("builtins", "collections") and not _is_library(module)
 
 
 def _to_jsonable(
@@ -1256,6 +1303,8 @@ def _to_jsonable(
             if (doc_id := getattr(obj, "id", None)) is not None:
                 doc["id"] = _to_jsonable(doc_id, _depth + 1, _seen, True)
             return doc
+        if _inside and isinstance(obj, (dict, list, tuple)) and _is_written_by_its_class(obj):
+            return _text(obj, True)
         if isinstance(obj, dict):
             entries: Dict[Any, Any] = {}
             for k, v in obj.items():
@@ -1277,9 +1326,7 @@ def _to_jsonable(
                     or getattr(field_info, "repr", None) is False
                 ):
                     continue
-                out[field_name] = _to_jsonable(
-                    getattr(obj, field_name, None), _depth + 1, _seen, True
-                )
+                out[field_name] = _to_jsonable(_stored(obj, field_name), _depth + 1, _seen, True)
             extra = getattr(obj, "model_extra", None)
             if isinstance(extra, Mapping):
                 for ek, ev in extra.items():
@@ -1294,7 +1341,8 @@ def _to_jsonable(
                     except Exception:
                         pass
             return out
-        return _text(obj, _inside)
+        # The types of pydantic fields, such as a URL or a secret, write their value with str().
+        return _text(obj, _inside and type(obj).__module__.partition(".")[0] not in ("pydantic", "pydantic_core"))
     finally:
         _seen.discard(obj_id)
 
