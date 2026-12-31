@@ -6,7 +6,7 @@ Claude Agent SDK (formerly Claude Code SDK).
 
 import logging
 import sys
-from typing import Any, Collection, Optional
+from typing import Any, Collection, Mapping, Optional
 
 from fi_instrumentation import TraceConfig
 from opentelemetry import trace as trace_api
@@ -103,8 +103,8 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         Args:
             **kwargs: Configuration options
                 - tracer_provider: OpenTelemetry tracer provider
-                - config: TraceConfig; when omitted, settings are read from
-                  the environment
+                - config: TraceConfig, or a dict of its settings; when omitted,
+                  settings are read from the environment
         """
         if self._is_instrumented:
             logger.warning("Claude Agent SDK is already instrumented")
@@ -116,11 +116,12 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
             tracer_provider = trace_api.get_tracer_provider()
 
         # Read environment-backed settings when instrumentation starts
-        config = kwargs.get("config")
-        if config is None:
-            config = TraceConfig()
+        given_config = kwargs.get("config")
+        if isinstance(given_config, Mapping):
+            given_config = TraceConfig(**given_config)
+        config = TraceConfig() if given_config is None else given_config
         if not isinstance(config, TraceConfig):
-            raise TypeError("config must be a TraceConfig")
+            raise TypeError("config must be a TraceConfig or a dict of its settings")
         self._config = _ClaudeAgentTraceConfig(config)
 
         # Create tracer
@@ -136,7 +137,7 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
         # The provider-owned shared manager, passed as ``attachments`` (auto also passes
         # ``attachment_manager``). Nothing is captured unless an enabled manager is supplied.
         self._attachments = _attachment_manager(kwargs)
-        self._trace_config = kwargs.get("config")
+        self._trace_config = given_config
         self._attachment_capture = kwargs.get("attachment_capture")
 
         # Try to import and patch Claude Agent SDK
@@ -259,14 +260,14 @@ class ClaudeAgentInstrumentor(BaseInstrumentor):
 # Convenience function for simple initialization
 def instrument_claude_agent_sdk(
     tracer_provider: Optional[Any] = None,
-    config: TraceConfig | None = None,
+    config: TraceConfig | Mapping[str, Any] | None = None,
 ) -> ClaudeAgentInstrumentor:
     """Convenience function to instrument Claude Agent SDK.
 
     Args:
         tracer_provider: Optional OpenTelemetry tracer provider
-        config: Optional TraceConfig; when omitted, settings are read from
-            the environment
+        config: Optional TraceConfig, or a dict of its settings; when omitted,
+            settings are read from the environment
 
     Returns:
         The instrumentor instance
