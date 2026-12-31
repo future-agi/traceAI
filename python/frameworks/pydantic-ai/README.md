@@ -90,6 +90,12 @@ from traceai_pydantic_ai import instrument_pydantic_ai
 instrument_pydantic_ai(use_builtin=True)
 ```
 
+### Hiding Content
+
+Prompts, answers, and tool arguments and results are recorded. `FI_HIDE_INPUTS=true` and `FI_HIDE_OUTPUTS=true` hide them.
+
+`FI_HIDE_OUTPUTS` hides the result of a tool on the tool's own span. The next model call receives this result as input, so set `FI_HIDE_INPUTS` as well to hide it there.
+
 ## Examples
 
 ### Basic Agent
