@@ -127,6 +127,22 @@ async def test_real_sdk_return_contract(tracing, endpoint, asynchronous, streami
             client._client.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
+@pytest.mark.parametrize("awaits", [1, 2, 3])
+async def test_an_async_stream_can_be_awaited_again(tracing, endpoint, awaits):
+    exporter = tracing()
+    client = ollama.AsyncClient(host="http://offline.invalid", transport=transport(endpoint), trust_env=False)
+    stream = getattr(client, endpoint)(**parameters(endpoint))
+    for _ in range(awaits):
+        stream = await stream
+    assert exporter.get_finished_spans() == ()
+    received = [item async for item in stream]
+    await client._client.aclose()
+    assert len(received) == 3
+    assert wire_attributes(exporter)["gen_ai.output.messages.0.message.content"] == "hello world"
+
+
 @pytest.mark.parametrize("endpoint", ["chat", "generate", "embed", "embeddings"])
 def test_alias_restoration_and_reinstrumentation(tracing, endpoint):
     if not hasattr(ollama, endpoint):
