@@ -175,8 +175,7 @@ class FiTracingProcessor(TracingProcessor):
             },
         )
         if isinstance(span.span_data, CustomSpanData):
-            otel_span.set_attribute(INPUT_VALUE, safe_json_dumps(span.span_data.data))
-            otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(INPUT_VALUE, INPUT_MIME_TYPE, span.span_data))
         self._otel_spans[span.span_id] = otel_span
         self._parents[span.span_id] = span.parent_id
         self._tokens[span.span_id] = attach(set_span_in_context(otel_span))
@@ -310,8 +309,7 @@ class FiTracingProcessor(TracingProcessor):
         elif isinstance(data, GuardrailSpanData):
             otel_span.set_attribute("guardrail.triggered", data.triggered)
         elif isinstance(data, CustomSpanData):
-            otel_span.set_attribute(OUTPUT_VALUE, safe_json_dumps(data.data))
-            otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+            otel_span.set_attributes(self._custom_data(OUTPUT_VALUE, OUTPUT_MIME_TYPE, data))
         elif isinstance(data, HandoffSpanData):
             for field in ("from_agent", "to_agent"):
                 if (value := getattr(data, field)) is not None:
@@ -351,6 +349,15 @@ class FiTracingProcessor(TracingProcessor):
             otel_span.set_attributes(dict(_get_attributes_from_audio(data)))
         if (metadata := getattr(data, "metadata", None)) is not None:
             otel_span.set_attribute(METADATA, safe_json_dumps(metadata))
+
+    def _custom_data(self, value_key: str, mime_type_key: str, data: CustomSpanData) -> dict[str, AttributeValue]:
+        """The data of a custom span. It can hold input and output, so each of the settings that hide one covers it."""
+        value: Optional[AttributeValue] = safe_json_dumps(data.data)
+        if self._trace_config is not None:
+            for key in (INPUT_VALUE, OUTPUT_VALUE):
+                if value is not None:
+                    value = self._trace_config.mask(key, value)
+        return {} if value is None else {value_key: value, mime_type_key: JSON}
 
     def _propagate_model_io(
         self,
