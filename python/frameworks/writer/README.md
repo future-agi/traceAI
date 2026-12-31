@@ -9,10 +9,12 @@ pip install traceAI-writer
 
 ```python
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_writer import WriterInstrumentor
 from writerai import Writer
 
-WriterInstrumentor().instrument(tracer_provider=register(project_name="my-project"))
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-project")
+WriterInstrumentor().instrument(tracer_provider=trace_provider)
 
 client = Writer()
 client.chat.chat(model="palmyra-x5", messages=[{"role": "user", "content": "Hello"}])

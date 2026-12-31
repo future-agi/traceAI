@@ -20,10 +20,11 @@ Instrument **before creating clients**. PyMongo attaches command listeners when 
 import os
 
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from pymongo import MongoClient
 from traceai_mongodb import MongoDBInstrumentor
 
-trace_provider = register(project_name="my-rag-app")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-rag-app")
 MongoDBInstrumentor().instrument(tracer_provider=trace_provider)
 
 with MongoClient(os.environ["MONGODB_URI"]) as client:
