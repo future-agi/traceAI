@@ -119,7 +119,7 @@ class _DSPyCallback(BaseCallback):
                 attributes.update(_llm_input_messages(inputs))
                 if prompt := inputs.get("prompt"):
                     attributes[SpanAttributes.GEN_AI_PROMPTS] = _payload(prompt)
-                model =getattr(instance, "model", None) or getattr(
+                model = getattr(instance, "model", None) or getattr(
                     instance, "model_name", None
                 )
                 if isinstance(model, str):
