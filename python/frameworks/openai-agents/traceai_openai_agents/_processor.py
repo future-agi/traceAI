@@ -205,11 +205,16 @@ class FiTracingProcessor(TracingProcessor):
                     except ValueError:
                         pass
                 span_status = _get_span_status(span)
-                if span_status.status_code == StatusCode.ERROR:
-                    if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+                failed = span_status.status_code == StatusCode.ERROR
+                if isinstance(span.span_data, (AgentSpanData, GenerationSpanData, ResponseSpanData)):
+                    if failed:
                         self._trace_errors.setdefault(span.trace_id, span_status)
                     else:
-                        self._trace_fallback_errors.setdefault(span.trace_id, span_status)
+                        # The workflow has recovered from its earlier errors.
+                        self._trace_errors.pop(span.trace_id, None)
+                        self._trace_fallback_errors.pop(span.trace_id, None)
+                elif failed:
+                    self._trace_fallback_errors.setdefault(span.trace_id, span_status)
                 otel_span.set_status(status=span_status)
             finally:
                 otel_span.end(end_time)
