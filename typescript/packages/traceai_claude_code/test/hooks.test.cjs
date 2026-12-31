@@ -1191,6 +1191,45 @@ test("a session with a waiting turn of an earlier version goes on after the upda
   assert.equal(JSON.parse(await fs.readFile(statePath(f), "utf8")).promptId, "next-prompt");
 });
 
+test("the first turn of a forked session is the new prompt, not a copied one with the same ID", async (t) => {
+  const f = await fixture(t);
+  const rows = await readRows(f), answer = rows.at(-1).message.content[0].text;
+  const copies = structuredClone(rows).map((row, i) => ({
+    ...row,
+    uuid: `00000000-0000-4000-8000-0000000000${10 + i}`,
+    ...(row.requestRef ? { requestRef: `copied-${row.requestRef}` } : {}),
+    message: { ...row.message, ...(row.message.id ? { id: `copied-${row.message.id}` } : {}) },
+  }));
+  copies[0].message.content = "an earlier question";
+  await writeRows(f, [...copies, ...rows]);
+  await hooks(f, prompt, ["UserPromptSubmit"]);
+  await handleHook({
+    session_id: session,
+    prompt_id: prompt,
+    transcript_path: f.transcript,
+    cwd: f.home,
+    hook_event_name: "Stop",
+    last_assistant_message: answer,
+  });
+  await hooks(f, prompt, ["SessionEnd"]);
+  const all = spans(f.received), roots = all.filter((s) => !s.parentSpanId);
+  assert.equal(all.length, 4);
+  assert.equal(roots.length, 1);
+  assert.equal(attrs(roots[0])["fi.agent.outcome"], "success");
+  assert.doesNotMatch(attrs(roots[0])["input.value"], /an earlier question/);
+  assert.equal(total(all, "gen_ai.usage.output_tokens"), 22);
+});
+
+test("/exit finishes the last turn although the end of the session names the command", async (t) => {
+  const f = await fixture(t);
+  await hooks(f, prompt, ["UserPromptSubmit", "Stop"]);
+  assert.equal(spans(f.received).filter((s) => !s.parentSpanId).length, 0);
+  await hooks(f, "exit-command", ["SessionEnd"]);
+  const all = spans(f.received);
+  assert.equal(all.length, 4);
+  assert.equal(all.filter((s) => !s.parentSpanId).length, 1);
+});
+
 test("host disableAllHooks overrides historical activation without changing the host setting", async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.home, "bin");
