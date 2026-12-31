@@ -45,7 +45,16 @@ class TraceAIAutoConfigurationTest {
                 });
             assertThat(exporter.getFinishedSpanItems()).isEmpty();
         }
-        assertThat(output.getOut().lines().filter(line -> line.contains("TraceAI sends no traces"))).hasSize(1);
+        assertThat(output.getOut().lines().filter(line -> line.contains("TraceAI sends no traces"))).singleElement().asString()
+            .contains("or traceai.use-application-opentelemetry=true to send them");
+    }
+
+    @Test
+    void theWarningSaysThatTheApplicationHasNoOpenTelemetryBean(CapturedOutput output) {
+        borrowing.run(context -> assertThat(context).hasNotFailed().hasSingleBean(FITracer.class));
+        assertThat(output.getOut().lines().filter(line -> line.contains("TraceAI sends no traces"))).singleElement().asString()
+            .contains("the application has no OpenTelemetry bean", "traceai.base-url, traceai.api-key and traceai.secret-key")
+            .doesNotContain("or traceai.use-application-opentelemetry=true");
     }
 
     @Test

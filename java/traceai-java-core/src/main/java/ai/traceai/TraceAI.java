@@ -11,7 +11,6 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SdkTracerProviderBuilder;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.exporter.logging.LoggingSpanExporter;
-import io.opentelemetry.semconv.ResourceAttributes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -109,8 +108,10 @@ public final class TraceAI {
                     ? config.getProjectName()
                     : "traceai-java-app";
 
+            // The name is written here because newer versions of opentelemetry-semconv, which an application may bring,
+            // have no ResourceAttributes class.
             var resourceAttrsBuilder = Attributes.builder()
-                .put(ResourceAttributes.SERVICE_NAME, serviceName);
+                .put(AttributeKey.stringKey("service.name"), serviceName);
 
             if (config.getProjectName() != null) {
                 resourceAttrsBuilder.put(AttributeKey.stringKey("project_name"), config.getProjectName());
