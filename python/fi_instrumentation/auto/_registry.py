@@ -66,8 +66,9 @@ INTEGRATIONS: Tuple[Integration, ...] = (
     Integration("vertexai", ("vertexai",), "traceAI-vertexai", "traceai_vertexai", "VertexAIInstrumentor"),
     Integration("bedrock", ("boto3",), "traceAI-bedrock", "traceai_bedrock", "BedrockInstrumentor"),
     Integration("sagemaker", ("boto3",), "traceAI-sagemaker", "traceai_sagemaker", "SageMakerInstrumentor"),
-    Integration("mistralai", ("mistralai",), "traceAI-mistralai", "traceai_mistralai", "MistralAIInstrumentor",
-                scopes=("mistralai",)),
+    # Since 2.0 mistralai has no __init__.py. The import hook does not see such a package, only the modules in it.
+    Integration("mistralai", ("mistralai", "mistralai.client"), "traceAI-mistralai", "traceai_mistralai",
+                "MistralAIInstrumentor", scopes=("mistralai",)),
     Integration("cohere", ("cohere",), "traceAI-cohere", "traceai_cohere", "CohereInstrumentor"),
     Integration("groq", ("groq",), "traceAI-groq", "traceai_groq", "GroqInstrumentor"),
     Integration("together", ("together",), "traceAI-together", "traceai_together", "TogetherInstrumentor"),

@@ -4,6 +4,7 @@ import importlib
 import logging
 import signal
 import sys
+from dataclasses import replace
 
 import pytest
 from opentelemetry import trace as trace_api
@@ -212,7 +213,9 @@ _ENVIRONMENT = (
 
 # Stand-ins that single tests write; removed from sys.modules around every test.
 _STAND_INS = ("fakeweblib", "fakewebinstr", "traceai_livekit", "latelib", "traceai_latelib",
-              "partiallib", "traceai_partiallib", "traceai_wrapped")
+              "partiallib", "traceai_partiallib", "traceai_wrapped", "mistralai", "traceai_mistralai")
+# The row of the real registry; the tests replace the registry.
+MISTRAL = _registry.find("mistralai")
 
 
 def _instrumentor(target, fail):
@@ -301,6 +304,24 @@ def test_lazy_enable_on_first_import(fresh_state):
     assert "not traced" in report["orphan"].detail
     assert "pip install traceAI-orphan" in report["orphan"].detail
     assert report["manual"].detail == "call setup()"
+
+
+@pytest.mark.parametrize("has_init", [True, False], ids=["mistralai-1", "mistralai-3"])
+def test_mistral_is_enabled_on_first_import(fresh_state, monkeypatch, has_init):
+    """The registry row of Mistral, with an SDK that has an ``__init__.py`` and one that has none."""
+    _write_packages(fresh_state, {
+        "mistralai/client": FAKE_LIBRARY, "traceai_mistralai": _instrumentor("mistralai.client", fail=False),
+        **({"mistralai": "from mistralai.client import complete"} if has_init else {}),
+    })
+    monkeypatch.setattr(_registry, "ALL", (replace(MISTRAL, entry="FakeInstrumentor"),))
+    statuses = _manager.auto_instrument(tracer_provider=TracerProvider())
+    assert statuses == {"mistralai": _manager.PENDING}
+
+    import mistralai.client  # noqa: F401
+    import traceai_mistralai
+
+    assert [s.status for s in _manager.report()] == [_manager.INSTRUMENTED]
+    assert len(traceai_mistralai.CALLS) == 1
 
 
 def test_failures_are_reported_not_raised(fresh_state, caplog):
