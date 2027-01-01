@@ -11,7 +11,7 @@
  *    - ollama pull llama3.2
  *    - ollama pull nomic-embed-text
  * 4. Set environment variables (see .env.example)
- * 5. Install dependencies: pnpm install
+ * 5. Install dependencies: npm install
  * 6. Run: npx ts-node example.ts
  */
 

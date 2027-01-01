@@ -41,18 +41,20 @@ const provider = register({
     projectType: ProjectType.OBSERVE,
 });
 
-// 2. Register instrumentations BEFORE importing SDK
+// 2. Register the instrumentation
+const instrumentation = new OpenAIInstrumentation();
 registerInstrumentations({
     tracerProvider: provider,
-    instrumentations: [new OpenAIInstrumentation()],
+    instrumentations: [instrumentation],
 });
 
-// 3. NOW import and use the SDK
+// 3. Hand the SDK to the instrumentation, then create a client
 import OpenAI from "openai";
+instrumentation.manuallyInstrument(OpenAI);
 const client = new OpenAI();
 ```
 
-**Important**: Register instrumentations BEFORE creating framework clients! With ES modules, imports run before the rest of the file, wherever they stand. Then the library is loaded before the instrumentation is registered: pass it to `manuallyInstrument()` before you create a client, as in the examples below. With CommonJS, register the instrumentation before `require("openai")` instead.
+**Important**: Register instrumentations BEFORE creating framework clients! With ES modules, imports run before the rest of the file, wherever they stand. Then the library is loaded before the instrumentation is registered: pass it to `manuallyInstrument()` before you create a client, as above and in the examples below. With CommonJS, register the instrumentation before `require("openai")` instead.
 
 ## @traceai/openai
 

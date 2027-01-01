@@ -49,10 +49,11 @@ else:
 
 TEST_DIR = Path(__file__).resolve().parent
 RECIPE_DIR = TEST_DIR.parent
-# Registry versions up to 0.1.16 lack the Responses extensions; later ones and the source must have them.
-EXTENSIONS = Path(traceai_openai.__file__).resolve() == (
+SOURCE_OPENAI = Path(traceai_openai.__file__).resolve() == (
     RECIPE_DIR.parents[1] / "frameworks/openai/traceai_openai/__init__.py"
-).resolve() or tuple(int(part) for part in OPENAI_DISTRIBUTION.version.split(".")) > (0, 1, 16)
+).resolve()
+# Registry versions up to 0.1.16 lack the Responses extensions; later ones and the source must have them.
+EXTENSIONS = SOURCE_OPENAI or tuple(int(part) for part in OPENAI_DISTRIBUTION.version.split(".")) > (0, 1, 16)
 VENDOR_KEY = "placeholder-perplexity-key"
 FI_KEY = "placeholder-fi-key"
 FI_SECRET = "placeholder-fi-secret"
@@ -106,6 +107,11 @@ def validation_servers():
     """All rejected configurations must leave both loopback servers untouched."""
     with Receiver() as receiver, fake.FakeOpenAI() as server:
         yield receiver, server
+
+
+def test_installed_version_fits_the_requirements():
+    if not SOURCE_OPENAI:
+        assert tuple(int(part) for part in OPENAI_DISTRIBUTION.version.split(".")) >= (0, 1, 17)
 
 
 def _attributes(span):

@@ -13,7 +13,7 @@ Pick your language:
 | .NET 8 / .NET 10 | `TraceAI.AutoInstrumentation` (build from source) | `DOTNET_STARTUP_HOOKS=<path>/TraceAI.AutoInstrumentation.dll` | [.NET](dotnet.md) |
 | Ruby 3.2+ | `traceai-auto` (install from this repository) | `RUBYOPT="-rtraceai/auto"` | [Ruby](ruby.md) |
 
-The .NET and Ruby agents are not on NuGet or RubyGems yet; their guides show how to use them from this repository.
+The .NET and Ruby guides show how to use the agents from this repository.
 
 ## The same three steps in every language
 

@@ -4,7 +4,7 @@ Trace Qwen Chat Completions through the official `openai` Python SDK using Aliba
 
 ## Install
 
-From `python/examples/qwen/`, install the dependency pins:
+From `python/examples/qwen/`, install the dependencies:
 
 ```bash
 pip install -r requirements.txt
@@ -181,7 +181,7 @@ env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
 | 1.69.0 | Repository source (SDK floor) |
 | 3.24.0 | Published `traceAI-openai>=0.1.17` + `fi-instrumentation-otel>=1.5.3` |
 
-The fixtures cover chat, streaming with and without final usage, response-versus-request model IDs, provider errors, privacy controls, project-name precedence, strict URL validation, and CLI subprocesses. Synthetic response IDs and usage counts are fixture data, not provider output. Provider assertions require the exact label for each shared and workspace host, including the Hong Kong shared host, across chat, streaming, and errors. Proxy and look-alike hosts must keep `openai`. Expected provider/model attributes are selected by the imported source or pinned published package, not by accepting either value.
+The fixtures cover chat, streaming with and without final usage, response-versus-request model IDs, provider errors, privacy controls, project-name precedence, strict URL validation, and CLI subprocesses. Synthetic response IDs and usage counts are fixture data, not provider output. Provider assertions require the exact label for each shared and workspace host, including the Hong Kong shared host, across chat, streaming, and errors. Proxy and look-alike hosts must keep `openai`. The same provider and model are expected from the repository source and from the published package.
 
 ## Official API references
 

@@ -159,9 +159,8 @@ def assert_export(receiver, project):
 
 
 def assert_parameters(attrs, *, stream=False, hide_inputs=False):
-    # The CI compatibility cell pins core 1.1.0, before hide_inputs also hid
-    # invocation parameters. Require the sentinel on the repaired core; only
-    # that historical release retains the JSON contract in masked cases.
+    # hide_inputs also hides the invocation parameters. Only core 1.1.0, which
+    # the recipe no longer installs, still sends them as JSON then.
     if hide_inputs and not LEGACY_CORE:
         assert attrs["gen_ai.request.parameters"] == "__REDACTED__"
     else:

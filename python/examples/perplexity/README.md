@@ -98,7 +98,7 @@ export FI_HIDE_OUTPUTS=true
 export FI_HIDE_LLM_INVOCATION_PARAMETERS=true
 ```
 
-Raw response output can include search queries derived from your prompt, search-result URLs and snippets, and the response's `instructions`. Hiding inputs alone does not remove those output fields. Perplexity still receives your prompt; these settings control tracing, not Perplexity's own logging.
+Raw response output can include search queries derived from your prompt, and search-result URLs and snippets. Hiding inputs alone does not remove those output fields. Perplexity still receives your prompt; these settings control tracing, not Perplexity's own logging.
 
 ## Troubleshooting
 

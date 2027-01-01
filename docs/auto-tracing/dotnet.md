@@ -24,7 +24,7 @@ does not capture every possible AI call; see [Limits](#limits).
 
 ## Install
 
-The startup hook is not on NuGet yet; build it from this repository as shown below.
+Build the startup hook from this repository as shown below.
 
 From the repository root, publish the hook with a .NET 10 SDK:
 
@@ -36,11 +36,6 @@ dotnet publish csharp/src/TraceAI.AutoInstrumentation/TraceAI.AutoInstrumentatio
 This writes the hook directory to `csharp/artifacts/auto`. Keep **all** files in
 that directory together, not only `TraceAI.AutoInstrumentation.dll`. Deploy the whole
 directory with your application.
-
-Once the package is on NuGet, `dotnet add package TraceAI.AutoInstrumentation`
-unpacks the same directory into the NuGet global packages folder under
-`~/.nuget/packages/traceai.autoinstrumentation/<version>/tools/net8.0/any/`. The
-package holds no library to reference.
 
 ## Turn it on
 

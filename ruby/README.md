@@ -17,8 +17,7 @@ OpenTelemetry provider and its other spans are left as they are.
 - Gem name `traceai-auto`, require path `traceai/auto`, Ruby 3.2 or newer.
 - No runtime gem dependencies. The agent never activates a gem version on your
   application's behalf, so it is safe to inject before Bundler.
-- Status: version 0.1.0, not yet published to RubyGems. Install it from this
-  repository as shown below.
+- Status: version 0.1.0. Install it from this repository as shown below.
 
 ## Quick start
 

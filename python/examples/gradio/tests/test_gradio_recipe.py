@@ -634,8 +634,9 @@ def test_content_is_exported_when_the_recipe_turns_it_on(content_run: dict[str, 
     assert first["output.value"] == ANSWER
     assert second["gen_ai.input.messages.1.message.content"] == ANSWER
     assert second["gen_ai.input.messages.2.message.content"] == QUESTION
-    # input.value holds the first message of the request, for every turn.
-    assert first["input.value"] == second["input.value"] == QUESTION
+    # input.value holds the text of all messages of the request.
+    assert first["input.value"] == QUESTION
+    assert [text.strip() for text in second["input.value"].split("\n")] == [QUESTION, ANSWER, QUESTION]
     dump = _export_dump(record)
     for secret in (FI_API_KEY, FI_SECRET_KEY, OPENAI_KEY):
         assert secret not in dump
@@ -656,10 +657,10 @@ def test_reload_keeps_the_first_provider_and_ignores_tracing_edits(tmp_path: Pat
             assert resource["project_version_id"] == first_provider
     # init_tracing() ran on the watcher thread twice, at startup and after the
     # save. Each run's register() made another provider, which exported
-    # nothing, and each run logged two warnings.
+    # nothing, and each run logged one warning.
     stderr = record["stderr"]
     assert stderr.count("Attempting to instrument while already instrumented") == 2
-    assert stderr.count("Failed to register signal handlers") == 2
+    assert "Failed to register signal handlers" not in stderr
     # The reloaded source turned content on; the instrumentor ignored it.
     for marker in CONTENT_MARKERS:
         assert marker not in _export_dump(record)
@@ -688,10 +689,23 @@ def test_a_model_error_is_exported_as_an_error_span_without_content(tmp_path: Pa
         assert marker not in _export_dump(record)
     assert not [k for k in attrs if k.startswith(CONTENT_KEY_PREFIXES)]
     assert attrs["input.value"] == REDACTED
-    # What it does carry, whatever TraceConfig says: the exception, including
-    # the error body the model host returned.
+    # What it does carry is the type of the exception, and nothing the host returned.
     (event,) = span["events"]
     assert event["name"] == "exception"
+    exception = _otlp_attrs(event)
+    assert exception["exception.type"] == "openai.InternalServerError"
+    assert "exception.message" not in exception and "exception.stacktrace" not in exception
+    assert "fixture failure" not in _export_dump(record)
+
+
+def test_a_model_error_carries_the_error_body_when_content_is_on(tmp_path: Path) -> None:
+    record = _run_driver(
+        tmp_path, "--model-error", "--content", status=HTTPStatus.INTERNAL_SERVER_ERROR
+    )
+    _assert_ran(record)
+    (span,) = record["spans"]
+    assert span["status"]["code"] == "STATUS_CODE_ERROR"
+    (event,) = span["events"]
     exception = _otlp_attrs(event)
     assert exception["exception.type"] == "openai.InternalServerError"
     assert "fixture failure" in exception["exception.message"]

@@ -6,7 +6,7 @@
  *
  * Prerequisites:
  * 1. Set environment variables (see .env.example)
- * 2. Install dependencies: pnpm install
+ * 2. Install dependencies: npm install
  * 3. Run: npx ts-node example.ts
  */
 
@@ -112,8 +112,9 @@ async function main() {
 
     process.stdout.write("Streaming response: ");
     for await (const chunk of stream) {
-      const content = chunk.data?.choices?.[0]?.delta?.content || "";
-      process.stdout.write(content);
+      // The SDK also allows a list of content parts; this example prints plain text.
+      const content = chunk.data?.choices?.[0]?.delta?.content;
+      if (typeof content === "string") process.stdout.write(content);
     }
     console.log("\n");
 

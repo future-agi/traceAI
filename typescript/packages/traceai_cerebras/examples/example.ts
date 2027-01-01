@@ -39,8 +39,8 @@ async function main() {
 
   console.log("=== Chat Completion Example ===\n");
 
-  // Example 1: Chat completion
-  const chatResponse = await client.chat.completions.create({
+  // Example 1: Chat completion. The SDK has one type for answers, stream chunks and errors.
+  const chatResponse = (await client.chat.completions.create({
     model: "llama3.1-8b",
     messages: [
       { role: "system", content: "You are a helpful assistant." },
@@ -48,7 +48,7 @@ async function main() {
     ],
     max_tokens: 100,
     temperature: 0.7,
-  });
+  })) as Cerebras.Chat.ChatCompletion.ChatCompletionResponse;
 
   console.log("Chat Response:", chatResponse.choices[0]?.message?.content);
 
@@ -76,7 +76,8 @@ async function main() {
 
   process.stdout.write("Stream Response: ");
   for await (const chunk of stream) {
-    const content = chunk.choices[0]?.delta?.content;
+    const { choices } = chunk as Cerebras.Chat.ChatCompletion.ChatChunkResponse;
+    const content = choices?.[0]?.delta?.content;
     if (content) {
       process.stdout.write(content);
     }
@@ -88,20 +89,20 @@ async function main() {
   // Example 3: Cerebras is known for ultra-fast inference
   const startTime = Date.now();
 
-  const fastResponse = await client.chat.completions.create({
+  const fastResponse = (await client.chat.completions.create({
     model: "llama3.1-70b",
     messages: [
       { role: "user", content: "Summarize the benefits of AI in healthcare in one paragraph." },
     ],
     max_tokens: 200,
-  });
+  })) as Cerebras.Chat.ChatCompletion.ChatCompletionResponse;
 
   const endTime = Date.now();
   console.log("Response:", fastResponse.choices[0]?.message?.content);
   console.log(`\nClient-side latency: ${endTime - startTime}ms`);
 
   if (fastResponse.usage) {
-    const tokensPerSecond = fastResponse.usage.completion_tokens /
+    const tokensPerSecond = (fastResponse.usage.completion_tokens ?? 0) /
       (fastResponse.time_info?.completion_time || 1);
     console.log(`Server throughput: ~${Math.round(tokensPerSecond)} tokens/second`);
   }

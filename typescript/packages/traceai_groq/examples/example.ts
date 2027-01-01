@@ -6,7 +6,7 @@
  *
  * Prerequisites:
  * 1. Set environment variables (see .env.example)
- * 2. Install dependencies: pnpm install
+ * 2. Install dependencies: npm install
  * 3. Run: npx ts-node example.ts
  */
 
