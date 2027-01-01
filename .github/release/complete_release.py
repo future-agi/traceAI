@@ -41,6 +41,12 @@ def with_version(package, version):
     return {**package, "version": version, "tag": tag}
 
 
+def never_published(path, root=REPO_ROOT):
+    """Whether this path is an npm package marked private: release-please raises its version, and no registry ever gets it."""
+    package = root / path / "package.json"
+    return package.is_file() and json.loads(package.read_text()).get("private") is True
+
+
 def unreleased(packages, tags, skip):
     """The first reason these package versions are not fully released, or None."""
     missing = [p["tag"] for p in packages if skip_reason(skip, p) is None and p["tag"] not in tags]
@@ -79,6 +85,7 @@ def main():
             print(f"Still pending: release PR #{pr['number']}: could not read the versions it released")
             continue
         known = {p.get("release_path", p["dir"]): p for p in packages}
+        changed = {path: version for path, version in changed.items() if path in known or not never_published(path)}
         unknown = changed.keys() - known.keys()
         if unknown:
             print(f"Still pending: release PR #{pr['number']}: release paths missing from current inventory: {', '.join(sorted(unknown))}")

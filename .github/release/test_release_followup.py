@@ -1,4 +1,5 @@
 """Regression coverage for historical release completion and Java reconciliation."""
+import json
 import os
 import sys
 import unittest
@@ -55,6 +56,28 @@ class ReleaseFollowupTests(unittest.TestCase):
              patch('subprocess.run') as run:
             complete_release.main()
         run.assert_not_called()
+
+    def test_a_private_npm_package_is_not_waited_for(self):
+        root = complete_release.REPO_ROOT
+        manifest = json.loads((root / '.release-please-manifest.json').read_text())
+        private = {path: version for path, version in manifest.items() if complete_release.never_published(path)}
+        self.assertIn('typescript/packages/traceai_kiro_plugin', private)
+        self.assertNotIn('typescript/packages/fi-core', private)
+        self.assertFalse(private.keys() & {p['dir'] for p in release_plan.typescript_packages(root)})
+        p = {'ecosystem': 'python', 'name': 'a', 'version': '1.0.0', 'tag': 'a-v1.0.0', 'dir': 'python/a'}
+        pending = [{'number': 7, 'headRefName': 'release-please--branches--main', 'mergeCommit': {'oid': 'm'}}]
+        for released, done in (([{'tag_name': 'a-v1.0.0'}], True), ([], False)):
+            with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo'}), \
+                 patch.object(complete_release, 'gh_json', side_effect=[pending, [released]]), \
+                 patch.object(complete_release, 'changed_release_paths', return_value={'python/a': '1.0.0', **private}), \
+                 patch.object(complete_release, 'python_packages', return_value=[p]), \
+                 patch.object(complete_release, 'typescript_packages', return_value=[]), \
+                 patch.object(complete_release, 'other_packages', return_value=[]), \
+                 patch.object(complete_release, 'load_config', return_value={'skip': {}}), \
+                 patch.object(complete_release, 'published_versions', return_value={'1.0.0'}), \
+                 patch('subprocess.run') as run:
+                complete_release.main()
+            self.assertEqual(any(c.args[0][:3] == ['gh', 'pr', 'edit'] for c in run.call_args_list), done)
 
     def test_one_registry_failure_does_not_block_other_pending_pr(self):
         packages = [{'ecosystem': 'python', 'name': name, 'version': '1.0.0', 'tag': f'{name}-v1.0.0', 'dir': f'python/{name}'} for name in ('a', 'b')]
