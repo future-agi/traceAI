@@ -75,6 +75,9 @@ def release_commits(repo: str, tag: str, version: str, sha: str, path: str | Non
         total_commits = int(data.get("total_commits", 0))
         if total_commits == 0:
             return since, []
+        if total_commits > COMMIT_PAGES * 100:
+            # The pages cannot hold them all, so there is no list: do not spend the other requests.
+            return None, None
         batch = data.get("commits") or []
         for item in batch:
             compared.append((item[0], item[1], item[2]))

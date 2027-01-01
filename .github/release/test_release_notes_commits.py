@@ -121,6 +121,13 @@ class ReleaseCommitsTests(unittest.TestCase):
         with patch.object(github_release, '_gh_api', side_effect=self._gh(compare, total_commits=300)):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
 
+    def test_range_that_the_pages_cannot_hold_costs_one_compare_request(self):
+        compare = [[[f'c{p}-{i}', '2026-12-03T00:00:00Z', 'feat: x'] for i in range(100)]
+                   for p in range(github_release.COMMIT_PAGES + 1)]
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare)) as gh:
+            self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
+        self.assertEqual(gh.call_count, 2)
+
     def test_diverged_or_behind_compare_gives_nothing(self):
         with patch.object(github_release, '_gh_api', side_effect=self._gh([[]], status='diverged', total_commits=1)):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
