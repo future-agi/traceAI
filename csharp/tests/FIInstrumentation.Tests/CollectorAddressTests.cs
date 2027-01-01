@@ -43,12 +43,56 @@ public class CollectorAddressTests : IDisposable
     [InlineData("http://v1/traces", null, "http://v1/traces")]
     // An address with a traces path in FI_BASE_URL is used as it is written.
     [InlineData(null, "http://localhost:8000/v1/traces", "http://localhost:8000/v1/traces")]
-    [InlineData(null, "  ", "https://api.futureagi.com")]
     public void TheTracesUrlNamesTheHttpCollector(string? traces, string? baseUrl, string expected)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
         Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
         Assert.Equal(expected, Settings.GetCollectorEndpoint());
+        Assert.Equal(expected, Settings.FindCollectorEndpoint());
+    }
+
+    [Theory]
+    [InlineData(null, " ", null, null, null)]
+    [InlineData(" ", " ", null, null, null)]
+    [InlineData("http://localhost:8100", " ", null, "http://localhost:8100", null)]
+    [InlineData("https://api.futureagi.com", " ", null, "https://api.futureagi.com", "https://grpc.futureagi.com")]
+    [InlineData(null, " ", "http://localhost:4317", null, "http://localhost:4317")]
+    [InlineData(" ", null, null, "https://api.futureagi.com", "https://grpc.futureagi.com")]
+    [InlineData(null, null, " ", "https://api.futureagi.com", null)]
+    [InlineData(null, "http://localhost:8000", " ", "http://localhost:8000", null)]
+    public void ABlankVariableNamesNoCollector(string? traces, string? baseUrl, string? grpc, string? http, string? expectedGrpc)
+    {
+        Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);
+        Environment.SetEnvironmentVariable("FI_BASE_URL", baseUrl);
+        Environment.SetEnvironmentVariable("FI_GRPC_URL", grpc);
+        Assert.Equal(http, Settings.FindCollectorEndpoint());
+        Assert.Equal(expectedGrpc, Settings.FindGrpcEndpoint());
+    }
+
+    [Theory]
+    [InlineData("FI_BASE_URL", Transport.Http)]
+    [InlineData("FI_GRPC_URL", Transport.Grpc)]
+    public void ABlankVariableSendsNothingAndSaysSoOnce(string variable, Transport transport)
+    {
+        Environment.SetEnvironmentVariable(variable, " ");
+        var error = new StringWriter();
+        var output = new StringWriter();
+        Console.SetError(error);
+        Console.SetOut(output);
+
+        var ran = 0;
+        for (var i = 0; i < 2; i++)
+        {
+            Register(null, transport).Trace("one", FISpanKind.Chain, _ => { ran++; });
+            TraceAI.Shutdown();
+        }
+
+        Assert.Equal(2, ran);
+        var line = Assert.Single(error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal($"[traceAI] {variable} is set but empty, so no traces are sent. Give it the address of your Future AGI server, "
+            + "or remove it to send to the Future AGI cloud.", line.Trim());
+        Assert.DoesNotContain("futureagi.com", output.ToString());
+        Assert.Contains("-> no export", output.ToString());
     }
 
     [Theory]
@@ -69,12 +113,9 @@ public class CollectorAddressTests : IDisposable
     [InlineData("https://api.futureagi.com", "http://localhost:8000", null, null)]
     [InlineData(null, "api.futureagi.com.", null, "https://grpc.futureagi.com")]
     [InlineData(null, "api.futureagi.com:443/x", null, "https://grpc.futureagi.com")]
-    [InlineData(" ", " ", null, "https://grpc.futureagi.com")]
     [InlineData(null, "localhost:8000", null, null)]
     [InlineData(null, "http://", null, null)]
     [InlineData(null, "http://localhost:8000", "http://localhost:4317", "http://localhost:4317")]
-    [InlineData(null, null, " ", "https://grpc.futureagi.com")]
-    [InlineData(null, "http://localhost:8000", " ", null)]
     public void TheCloudGrpcAddressIsUsedOnlyWhenNoOtherHostIsNamed(string? traces, string? baseUrl, string? grpc, string? expected)
     {
         Environment.SetEnvironmentVariable("FI_TRACES_URL", traces);

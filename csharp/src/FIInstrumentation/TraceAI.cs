@@ -161,8 +161,9 @@ public static class TraceAI
         // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and no redirect takes the keys to another host.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
-            ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
-        // Null when another host is named and its gRPC address is not: the spans then go nowhere, never to a host nobody named.
+            ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.FindCollectorEndpoint());
+        // Null when the variable of the address is blank, or when another host is named and its gRPC address is not: the spans
+        // then go nowhere, never to a host nobody named.
         FiKeyDecision? decision;
         try
         {
@@ -175,7 +176,7 @@ public static class TraceAI
             var variable = options.Transport == Transport.Grpc ? "FI_GRPC_URL" : Settings.GetTracesUrl() != null ? "FI_TRACES_URL" : "FI_BASE_URL";
             throw new FiKeyRefusedException(refused.Code, variable + ": " + refused.Message);
         }
-        if (decision == null) WarnNoGrpcAddress();
+        if (decision == null) WarnNoAddress(options.Transport == Transport.Grpc);
 
         // Build TracerProvider
         var builder = Sdk.CreateTracerProviderBuilder()
@@ -192,7 +193,7 @@ public static class TraceAI
 
         if (endpoint == null || decision == null)
         {
-            // No exporter: see WarnNoGrpcAddress.
+            // No exporter: see WarnNoAddress.
         }
         else if (options.Transport == Transport.Grpc)
         {
@@ -261,16 +262,19 @@ public static class TraceAI
         return s_tracer;
     }
 
-    private static readonly HashSet<string> s_warnedGrpcHosts = [];
+    private static readonly HashSet<string> s_warnedAddresses = [];
 
-    /// <summary>One line per host and process, in the words of the Python and TypeScript packages.</summary>
-    private static void WarnNoGrpcAddress()
+    /// <summary>One line per blank variable or other host and process; that on gRPC in the words of the Python and TypeScript packages.</summary>
+    private static void WarnNoAddress(bool grpc)
     {
+        var blank = Settings.BlankAddress(grpc);
         var host = Settings.OtherHost() ?? "";
-        if (!s_warnedGrpcHosts.Add(host)) return;
+        if (!s_warnedAddresses.Add(blank ?? host)) return;
         try
         {
-            Console.Error.WriteLine($"[traceAI] gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
+            Console.Error.WriteLine(blank != null
+                ? $"[traceAI] {blank} is set but empty, so no traces are sent. Give it the address of your Future AGI server, or remove it to send to the Future AGI cloud."
+                : $"[traceAI] gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
                 + "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, or use HTTP export, which works without it.");
         }
         catch { }

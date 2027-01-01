@@ -14,11 +14,28 @@ public static class Settings
     /// The base URL that spans are sent to over HTTP: FI_TRACES_URL, else FI_BASE_URL, else the Future AGI cloud.
     /// </summary>
     public static string GetCollectorEndpoint() =>
-        GetTracesUrl() ?? Address("FI_BASE_URL") ?? DefaultBaseUrl;
+        GetTracesUrl() ?? Environment.GetEnvironmentVariable("FI_BASE_URL") ?? DefaultBaseUrl;
 
-    /// <summary>The value of an address variable. One that is blank counts as not set.</summary>
-    private static string? Address(string name) =>
-        Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
+    /// <summary>The address that spans are sent to over HTTP. Null when a variable is blank: see <see cref="BlankAddress"/>.</summary>
+    internal static string? FindCollectorEndpoint() => BlankAddress(grpc: false) == null ? GetCollectorEndpoint() : null;
+
+    /// <summary>
+    /// The variable that is set but empty where the address should stand, or null. Which collector it was meant to name is
+    /// not known, so the spans are sent nowhere, and not to the Future AGI cloud. The same rule as in the startup hook. A
+    /// blank FI_TRACES_URL counts as not set, because FI_BASE_URL then names the collector.
+    /// </summary>
+    internal static string? BlankAddress(bool grpc)
+    {
+        if (grpc)
+        {
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FI_GRPC_URL")) || OtherHost() != null) return null;
+            if (IsBlank("FI_GRPC_URL")) return "FI_GRPC_URL";
+        }
+        return GetTracesUrl() == null && IsBlank("FI_BASE_URL") ? "FI_BASE_URL" : null;
+    }
+
+    private static bool IsBlank(string name) =>
+        Environment.GetEnvironmentVariable(name) is { } value && string.IsNullOrWhiteSpace(value);
 
     /// <summary>
     /// The base URL in FI_TRACES_URL, which names the trace collector when its address is not FI_BASE_URL, as on
@@ -65,15 +82,20 @@ public static class Settings
     }
 
     public static string GetGrpcEndpoint() =>
-        Address("FI_GRPC_URL") ?? DefaultGrpcUrl;
+        Environment.GetEnvironmentVariable("FI_GRPC_URL") ?? DefaultGrpcUrl;
 
     /// <summary>
     /// The gRPC address that spans are sent to: FI_GRPC_URL, else the Future AGI cloud when FI_BASE_URL and
     /// FI_TRACES_URL name no other host. Null when one does: the gRPC address of that host is not known, and
-    /// its spans and keys must not go to another host. The same rule as in the Python and TypeScript packages.
+    /// its spans and keys must not go to another host. The same rule as in the Python and TypeScript packages. Null
+    /// also when a variable is blank: see <see cref="BlankAddress"/>.
     /// </summary>
-    internal static string? FindGrpcEndpoint() =>
-        Address("FI_GRPC_URL") ?? (OtherHost() == null ? DefaultGrpcUrl : null);
+    internal static string? FindGrpcEndpoint()
+    {
+        var address = Environment.GetEnvironmentVariable("FI_GRPC_URL");
+        if (!string.IsNullOrWhiteSpace(address)) return address;
+        return OtherHost() == null && BlankAddress(grpc: true) == null ? DefaultGrpcUrl : null;
+    }
 
     /// <summary>The host of the first address in the environment that is not the default one, in lower case.</summary>
     internal static string? OtherHost()

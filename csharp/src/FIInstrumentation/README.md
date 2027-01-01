@@ -22,8 +22,11 @@ trace collector has a different address, as on self-hosted Docker installs, set
 `FI_TRACES_URL`, with or without the path: it is used in place of `FI_BASE_URL`. A
 `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`; a path in
 front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
-`https://`; `Register` stops with an error that names the variable when it cannot be read. A variable
-that is blank counts as not set.
+`https://`; `Register` stops with an error that names the variable when it cannot be read.
+
+When `FI_BASE_URL` is set but empty, no traces are sent, one line on the error output says so, and your
+application runs on. The same holds for an empty `FI_GRPC_URL` with `Transport.Grpc`. Remove the variable
+to send to the Future AGI cloud. An empty `FI_TRACES_URL` counts as not set.
 
 A redirect of the collector with HTTP 307 or 308 is followed on the same host, on any port, but never
 from `https://` to `http://`. Any other redirect is not followed, so your keys never go to another
