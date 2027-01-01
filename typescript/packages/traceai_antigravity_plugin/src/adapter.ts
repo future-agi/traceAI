@@ -9,7 +9,7 @@ import {
 import { EVENTS } from './mapper.js';
 
 export const PLUGIN_NAME = 'futureagi-tracing';
-export const VERSION = '0.1.0'; // x-release-please-version
+export const VERSION = '0.1.1'; // x-release-please-version
 export const TESTED_HOST_VERSION = '1.5.2';
 interface Plugin {name: string; enabled: boolean; path: string; version?: string}
 interface Receipt {schemaVersion: 1; hostVersion: string; installedPath: string; hashes: Record<string, string>; node?: string; runtimePath?: string}

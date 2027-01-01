@@ -1,6 +1,6 @@
 {
   "name": "@traceai/kiro-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Maintained Future AGI Kiro CLI and IDE hooks; qualification pending",
   "main": "./dist/index.js",
