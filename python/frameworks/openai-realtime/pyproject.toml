@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "traceAI-openai-realtime"
-version = "0.1.0"
+version = "0.1.1"
 description = "OpenTelemetry instrumentation for OpenAI Realtime WebSocket sessions (client.realtime.connect)"
 authors = ["Future AGI <no-reply@futureagi.com>"]
 license = "Apache-2.0"
