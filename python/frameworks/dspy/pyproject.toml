@@ -28,8 +28,12 @@ classifiers = [
 [tool.poetry.dependencies]
 python = ">=3.10, <3.13"
 dspy = ">=2.5.0"
-fi-instrumentation-otel = ">=1.3.0"
+fi-instrumentation-otel = ">=1.5.3"
 
+# Test with the core of this repository. This dev-only source never appears in the
+# wheel's runtime requirements (which keep >=1.5.3).
+[tool.poetry.group.dev.dependencies]
+fi-instrumentation-otel = {path = "../..", develop = true}
 
 [tool.poetry.urls]
 Homepage = "https://futureagi.com"
