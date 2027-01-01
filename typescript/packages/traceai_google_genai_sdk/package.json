@@ -1,6 +1,6 @@
 {
   "name": "@traceai/google-genai-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Per-client OpenTelemetry instrumentation for the modern @google/genai Node.js SDK",
   "license": "Apache-2.0",
   "main": "./dist/index.js",
