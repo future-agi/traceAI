@@ -102,7 +102,7 @@ jobs:
     defaults:
       run:
         # A separate module: go/auto and go/eino never require each other. It
-        # resolves both from this working tree until they are released.
+        # requires released versions of both.
         working-directory: go/eino/auto
     env:
       GOWORK: 'off'
@@ -116,23 +116,17 @@ jobs:
           cache-dependency-path: |
             go/eino/auto/go.sum
             go/eino/auto/zerocode/go.sum
-      - name: Check module identity and in-repo replaces
-        # Unlike the matrix modules this one is developed against the working
-        # tree of go/auto and go/eino, so it carries exactly those two replaces.
-        # The release gate (.github/release/release_plan.py --go-gate) refuses
-        # to tag it while they, or requirements older than the first release
-        # with the APIs it uses, remain.
+      - name: Check module identity and portable dependencies
         run: |
           go mod edit -json | python3 -c '
           import json, sys
           mod = json.load(sys.stdin)
           assert mod["Module"]["Path"] == "github.com/future-agi/traceAI/go/eino/auto"
           assert mod["Go"] == "1.26.0"
-          replaces = {r["Old"]["Path"]: r["New"]["Path"] for r in mod.get("Replace") or []}
-          assert replaces == {"github.com/future-agi/traceAI/go/auto": "../../auto", "github.com/future-agi/traceAI/go/eino": "../"}, replaces
+          assert not mod.get("Replace"), mod["Replace"]
           '
-      - name: Report the release gate
-        run: python3 "$GITHUB_WORKSPACE/.github/release/release_plan.py" --root "$GITHUB_WORKSPACE" --go-gate go/eino/auto || echo "not taggable yet (expected until go/auto and go/eino are released)"
+      - name: Check the release gate
+        run: python3 "$GITHUB_WORKSPACE/.github/release/release_plan.py" --root "$GITHUB_WORKSPACE" --go-gate go/eino/auto
       - name: Check tidy
         run: go mod tidy -diff
       - name: The releasable module needs no Eino extension package

@@ -40,8 +40,6 @@ provider and no handler registration of your own. It links the zero-code agent
 import _ "github.com/future-agi/traceAI/go/eino/auto"
 ```
 
-`go/eino/auto` is released after the next `go/auto` and `go/eino` releases.
-
 ```sh
 go get github.com/future-agi/traceAI/go/eino/auto@latest
 export FI_API_KEY=... FI_SECRET_KEY=... FI_PROJECT_NAME=my-service

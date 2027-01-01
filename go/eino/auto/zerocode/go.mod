@@ -5,8 +5,8 @@ go 1.26.0
 require (
 	github.com/cloudwego/eino v0.9.19
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
-	github.com/future-agi/traceAI/go/auto v0.2.0
-	github.com/future-agi/traceAI/go/eino v0.1.0
+	github.com/future-agi/traceAI/go/auto v0.2.2
+	github.com/future-agi/traceAI/go/eino v0.1.1
 	github.com/future-agi/traceAI/go/eino/auto v0.0.0-00010101000000-000000000000
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0

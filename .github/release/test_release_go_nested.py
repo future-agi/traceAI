@@ -48,20 +48,20 @@ class NestedGoModules(unittest.TestCase):
             dirs = {p["dir"] for p in release_plan.other_packages(root) if p["ecosystem"] == "go"}
             self.assertEqual(dirs, {"go/eino", "go/eino/auto"})  # not go/auto/sdkcompat: unpublished test module
 
-    def test_the_blank_import_module_stays_out_of_the_release_config_until_it_is_releasable(self):
+    def test_the_blank_import_module_has_a_release_of_its_own(self):
         root = release_plan.REPO_ROOT
         cfg = json.loads((root / "release-please-config.json").read_text())["packages"]
         manifest = json.loads((root / ".release-please-manifest.json").read_text())
-        self.assertNotIn("go/eino/auto", cfg)
-        self.assertNotIn("go/eino/auto", manifest)
+        self.assertIn("go/eino/auto", cfg)
+        self.assertIn("go/eino/auto", manifest)
         # Its files are excluded from go/eino's own release, so go/eino's version and changelog
         # do not move with it.
         self.assertIn("go/eino/auto", cfg["go/eino"].get("exclude-paths", []))
         pkgs = {p["dir"] for p in release_plan.other_packages(root) if p["ecosystem"] == "go"}
-        self.assertNotIn("go/eino/auto", pkgs)
+        self.assertIn("go/eino/auto", pkgs)
         self.assertNotIn("go/auto/sdkcompat", pkgs)
 
-    def test_checks_pass_with_the_module_pending(self):
+    def test_checks_pass_for_this_tree(self):
         root = release_plan.REPO_ROOT
         pkgs = release_plan.python_packages(root) + release_plan.typescript_packages(root) + release_plan.other_packages(root)
         self.assertEqual(release_plan.coverage_problems(root, pkgs), [])
@@ -83,7 +83,7 @@ class NestedGoModules(unittest.TestCase):
         packages = release_plan.python_packages(root) + release_plan.typescript_packages(root) + release_plan.other_packages(root)
         go = {p["dir"]: p for p in packages if p["ecosystem"] == "go"}
         changed = {path: manifest[path] for path in go if path in manifest}
-        self.assertNotIn("go/eino/auto", changed)
+        self.assertIn("go/eino/auto", changed)
         tagged = {p["tag"] for p in release_plan.plan(list(go.values()), {}, offline=True)["go"]}
         pending = [{"number": 7, "headRefName": "release-please--branches--main", "mergeCommit": {"oid": "m"}}]
         gh = [pending, [[{"tag_name": t} for t in sorted(tagged)]]]
@@ -162,18 +162,19 @@ class ReleaseGate(unittest.TestCase):
             self.assertEqual([s["name"] for s in out["skipped"]], [NESTED])
             self.assertIn("replace", out["skipped"][0]["reason"])
 
-    def test_this_head_is_refused_until_the_requires_move_past_the_floor(self):
+    def test_this_head_can_be_tagged(self):
         root = release_plan.REPO_ROOT
-        pkg = {"ecosystem": "go", "name": NESTED, "version": "0.1.0", "dir": "go/eino/auto", "tag": "go/eino/auto/v0.1.0", "core": False}
-        found = release_plan.go_release_blockers(root, pkg)
-        self.assertTrue(found, "the development go.mod must not be taggable")
-        out = release_plan.plan([pkg], {}, offline=True)
-        self.assertEqual(out["go"], [])
+        pkg = next(p for p in release_plan.other_packages(root) if p["dir"] == "go/eino/auto")
+        self.assertEqual(release_plan.go_release_blockers(root, pkg), [])
+        # go/auto has the API this module uses since 0.2.2, and go/eino since 0.1.1.
+        required = {f[0]: release_plan._version_tuple(f[1]) for f in release_plan._go_directives((root / "go/eino/auto/go.mod").read_text(), "require")}
+        self.assertGreaterEqual(required[AUTO], (0, 2, 2))
+        self.assertGreaterEqual(required[EINO], (0, 1, 1))
 
     def test_the_command_line_gate_exits_non_zero_for_a_refused_module(self):
-        res = subprocess.run([sys.executable, str(SCRIPT), "--go-gate", "go/eino/auto"], capture_output=True, text=True)
+        res = subprocess.run([sys.executable, str(SCRIPT), "--go-gate", "go/auto/sdkcompat"], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("go/eino/auto", res.stderr)
+        self.assertIn("go/auto/sdkcompat", res.stderr)
 
     def test_the_go_release_workflow_runs_the_gate_before_it_tags(self):
         text = (Path(__file__).parents[1] / "workflows/release-go.yml").read_text()

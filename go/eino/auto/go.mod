@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/cloudwego/eino v0.9.19
-	github.com/future-agi/traceAI/go/auto v0.2.0
-	github.com/future-agi/traceAI/go/eino v0.1.0
+	github.com/future-agi/traceAI/go/auto v0.2.2
+	github.com/future-agi/traceAI/go/eino v0.1.1
 	go.opentelemetry.io/otel v1.47.0
 )
 
@@ -57,9 +57,3 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-// Both modules are released before this one. Until then the repository
-// resolves them from the working tree, as go/auto/sdkcompat does.
-replace github.com/future-agi/traceAI/go/auto => ../../auto
-
-replace github.com/future-agi/traceAI/go/eino => ../
