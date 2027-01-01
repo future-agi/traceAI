@@ -29,12 +29,12 @@
         <dependency>
             <groupId>com.futureagi</groupId>
             <artifactId>traceai-spring-boot-starter</artifactId>
-            <version>1.4.1</version>
+            <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>com.futureagi</groupId>
             <artifactId>traceai-spring-ai</artifactId>
-            <version>1.4.1</version>
+            <version>${project.version}</version>
         </dependency>
 
         <!-- Spring AI OpenAI -->

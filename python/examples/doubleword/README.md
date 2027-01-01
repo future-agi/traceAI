@@ -4,7 +4,7 @@ Trace Chat Completions through the official `openai` Python SDK at Doubleword's 
 
 ## Install
 
-From this directory, install the dependency pins:
+From this directory, install the dependencies:
 
 ```bash
 pip install -r requirements.txt
@@ -147,7 +147,7 @@ env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="python/examples/doubleword/src:python/tests" \
   uv run --no-project --python 3.11 \
   --with 'openai==3.24.0' --with httpx --with 'wrapt<2' \
-  --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \
+  --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \
   --with opentelemetry-api --with opentelemetry-sdk --with opentelemetry-instrumentation \
   --with opentelemetry-exporter-otlp-proto-http --with requests --with protobuf \
   --with opentelemetry-proto --with pydantic --with jsonschema --with pytest \
@@ -158,7 +158,7 @@ env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
 |---|---|---|---|
 | 3.10, 3.11, 3.12, 3.13 | 3.24.0 | `traceai-openai` and `fi_instrumentation` from this repository | Commands above |
 | 3.11 | 1.69.0 (the `traceai-openai` floor) | from this repository | Commands above |
-| 3.11 | 3.24.0 | published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0` from PyPI | Commands above |
+| 3.11 | 3.24.0 | published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3` from PyPI | Commands above |
 
 The chat fixtures use `deepseek-ai/DeepSeek-V4-Flash`, a model id listed in Doubleword's [API reference](https://doubleword.ai/llms.txt). Its current catalog availability is not asserted. The dated response model and embedding model are synthetic fixture ids.
 

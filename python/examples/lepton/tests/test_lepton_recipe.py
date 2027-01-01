@@ -726,7 +726,7 @@ def test_readme_and_requirements_pin_customer_contract():
         'PYTHONPATH="python/examples/lepton/src:python/tests"',
         "pytest python/examples/lepton/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs",
         "| 3.10, 3.11, 3.12, 3.13 | 3.24.0 |", "| 3.11 | 1.69.0 (the `traceai-openai` floor) |",
-        "published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0`",
+        "published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3`",
     ):
         assert text in readme
     assert "TBD" not in readme
@@ -738,4 +738,4 @@ def test_readme_and_requirements_pin_customer_contract():
     assert "sk-" not in readme
     pins = (RECIPE_DIR / "requirements.txt").read_text().splitlines()
     assert pins[0].startswith("#")
-    assert pins[1:] == ["openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0"]
+    assert pins[1:] == ["openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]

@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 For an existing application, install the same packages directly:
 
 ```bash
-python -m pip install 'openai==3.42.1' 'traceAI-openai==0.1.12' 'fi-instrumentation-otel==1.2.2'
+python -m pip install 'openai==3.42.1' 'traceAI-openai>=0.1.17' 'fi-instrumentation-otel>=1.5.3'
 ```
 
 ## Start the local server

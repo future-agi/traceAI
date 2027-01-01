@@ -723,9 +723,9 @@ def test_readme_contract_and_no_real_keys():
   pytest python/examples/nodecode/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs"""
     assert source_command in readme
     assert 'PYTHONPATH="python/examples/nodecode/src:python/tests"' in readme
-    assert "--with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0'" in readme
+    assert "--with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3'" in readme
     assert (RECIPE / "requirements.txt").read_text().splitlines()[1:] == [
-        "openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0",
+        "openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3",
     ]
     # Only text sources; a __pycache__ or editor file must not break the check.
     for path in RECIPE.rglob("*"):

@@ -242,7 +242,7 @@ for everything else (for example `sqlalchemy.exc.OperationalError`).
 
 Some libraries write their own OpenTelemetry spans, for example AutoGen, Pydantic AI, Google ADK, Semantic Kernel, Microsoft Agent Framework and the Anthropic SDK. When the provider from `register()` is the global one, these spans are sent to Future AGI too.
 
-In Python, with `fi-instrumentation-otel` newer than 1.5.2, the hide settings are applied to these spans as well: message lists, system instructions, tool arguments and results, message events and error text. This happens on the copy sent to Future AGI; other exporters of your application receive the span as the library wrote it.
+In Python, with `fi-instrumentation-otel` 1.5.3 or later, the hide settings are applied to these spans as well: message lists, system instructions, tool arguments and results, message events and error text. This happens on the copy sent to Future AGI; other exporters of your application receive the span as the library wrote it.
 
 ### Which spans are covered
 
@@ -295,7 +295,7 @@ Run your application once with the settings on and look at a trace before you re
 - `init(config=...)`: the settings of the automatic instrumentation, whoever made the tracer provider. They replace the privacy settings of `futureagi.toml`.
 - `init(trace_config=...)`: hides what it names in addition to `config`, the variables and `futureagi.toml`. With several of them, everything that one of them hides is hidden. One exception: on the spans of the integrations, a `False` given in `config` wins over the variable, for example `config=TraceConfig(hide_inputs=False)` next to `FI_HIDE_INPUTS=true`.
 - A later `init()` or `auto_instrument()` adds the settings it is given and never turns one off. Where settings that you give cannot hold, one warning in the log says so, for example for `instrument(config=...)` of an integration that the automatic instrumentation has already turned on.
-- `traceai-cognee` and `traceai-agentscope` send through an exporter of their own. The variables hold there. The settings of `register()` hold with the versions after traceai-cognee 0.1.2 and traceai-agentscope 0.1.0.
+- `traceai-cognee` and `traceai-agentscope` send through an exporter of their own. The variables hold there. The settings of `register()` hold from traceai-cognee 0.1.3 and traceai-agentscope 0.1.1 on.
 - `traceai-temporal`, `traceai-grafi`, `traceai-hermes-agent`, `traceai-harbor` and `traceai-openwebui` start a tracer provider of their own, so the settings of `register()` do not reach them. Their README files say how they treat content.
 
 ### What each setting takes

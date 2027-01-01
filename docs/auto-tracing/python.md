@@ -2,7 +2,7 @@
 
 Zero-code tracing traces a Python AI app without changes to its code. You start the app through one command, or set one environment variable, and every installed traceAI integration turns on the first time the app imports its library. Future AGI receives the AI spans: model calls, agent steps, tool calls and vector database calls, with their inputs, outputs, token usage and timing. Your other OpenTelemetry exporters keep receiving every span.
 
-Zero-code tracing ships in the core package, published on PyPI as `fi-instrumentation-otel` 1.5.1. The full Python guide is [Zero-code tracing for Python](../python/auto-instrumentation.md).
+Zero-code tracing ships in the core package, published on PyPI as `fi-instrumentation-otel`. The full Python guide is [Zero-code tracing for Python](../python/auto-instrumentation.md).
 
 ## Requirements
 

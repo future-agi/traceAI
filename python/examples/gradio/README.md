@@ -344,8 +344,7 @@ opens a browser or a Gradio server port.
 - **Opt-in: the published releases.** With `GRADIO_RECIPE_PUBLISHED_PINS=1`,
   one more test creates a fresh virtualenv, runs
   `pip install -r requirements.txt` from PyPI, checks that
-  `fi_instrumentation` and `traceai_openai` load from that virtualenv at
-  `fi-instrumentation-otel` 1.1.0 and `traceAI-openai` 0.1.10, and runs the
+  `fi_instrumentation` and `traceai_openai` load from that virtualenv, and runs the
   same two turns into the `Receiver`: one export at `/tracer/v1/traces` with
   both keys, two LLM spans with one session digest, content off, no key or
   session hash in the export. It needs network access to PyPI and is
@@ -374,13 +373,7 @@ The thread-pool results depend on anyio, so it is pinned with Gradio.
 
 In that command, `register()` and the instrumentor come from this
 repository's `python/fi_instrumentation` and `python/frameworks/openai`, not
-from the releases pinned in `requirements.txt`. The published
-`traceAI-openai` 0.1.10 wheel's `traceai_openai` package is byte-identical to
-`python/frameworks/openai/traceai_openai`. The published
-`fi-instrumentation-otel` 1.1.0 differs from `python/fi_instrumentation`
-only in shutdown handling (log calls instead of `print`, a lock, and its
-exporters also calling the base `shutdown()`) and one extra provider enum
-value.
+from the releases that `requirements.txt` installs.
 
 The opt-in test runs the published releases instead. Add
 `GRADIO_RECIPE_PUBLISHED_PINS=1` after `env -u PYTHONPATH` in the command

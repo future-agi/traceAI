@@ -16,13 +16,14 @@ provider or change your providers, processors, exporters or spans.
 
 ## Install
 
-The agent is published on Maven Central as `com.futureagi:traceai-javaagent`, version
-`1.4.1`. Download the jar:
+The agent is published on Maven Central as `com.futureagi:traceai-javaagent`. Download the jar:
 
+<!-- x-release-please-start-version -->
 ```sh
-VERSION=1.4.1
+VERSION=1.5.0
 curl -fLO "https://repo1.maven.org/maven2/com/futureagi/traceai-javaagent/$VERSION/traceai-javaagent-$VERSION.jar"
 ```
+<!-- x-release-please-end -->
 
 The jar is self-contained. ByteBuddy, OpenTelemetry, Gson and SLF4J are bundled under private
 package names, so they do not clash with your application's versions. OkHttp is not bundled;

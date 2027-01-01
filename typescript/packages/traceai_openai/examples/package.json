@@ -6,8 +6,8 @@
         "@opentelemetry/sdk-trace-base": "^2.0.0",
         "@opentelemetry/sdk-trace-node": "^2.0.0",
         "@posthog/ai": "^3.3.2",
-        "@traceai/fi-core": "workspace:*",
-        "@traceai/openai": "workspace:*",
+        "@traceai/fi-core": "^1.4.3",
+        "@traceai/openai": "^0.1.18",
         "dotenv": "^16.5.0"
     },
     "devDependencies": {

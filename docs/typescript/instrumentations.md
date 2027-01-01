@@ -6,9 +6,9 @@ Framework-specific instrumentation packages for TypeScript.
 
 | Package | Framework | Version Support |
 |---------|-----------|-----------------|
-| `@traceai/openai` | OpenAI | ^4.0.0 |
+| `@traceai/openai` | OpenAI | ^4.0.0, ^5.0.0, ^6.0.0, ^7.0.0 |
 | `@traceai/anthropic` | Anthropic | >=0.20.0 <1 |
-| `@traceai/langchain` | LangChain | ^0.1.0, ^0.2.0, ^0.3.0 |
+| `@traceai/langchain` | LangChain | `@langchain/core` ^0.2.0, ^0.3.0, ^1.0.0 |
 | `@traceai/llamaindex` | LlamaIndex | - |
 | `@traceai/bedrock` | AWS Bedrock | - |
 | `@traceai/sagemaker` | Amazon SageMaker Runtime | `@aws-sdk/client-sagemaker-runtime` ^3.693.0 |
@@ -20,7 +20,7 @@ Framework-specific instrumentation packages for TypeScript.
 
 ```bash
 # Install core and your frameworks
-npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation@^0.202.0
+npm install @traceai/fi-core @traceai/openai "@opentelemetry/instrumentation@^0.202.0"
 
 # Or multiple frameworks
 npm install @traceai/fi-core @traceai/openai @traceai/anthropic @traceai/langchain
@@ -28,11 +28,11 @@ npm install @traceai/fi-core @traceai/openai @traceai/anthropic @traceai/langcha
 
 ## Basic Usage Pattern
 
-All instrumentations follow the same pattern:
+All instrumentations follow the same pattern, shown here with OpenAI:
 
 ```typescript
 import { register, ProjectType } from "@traceai/fi-core";
-import { XInstrumentation } from "@traceai/x";
+import { OpenAIInstrumentation } from "@traceai/openai";
 import { registerInstrumentations } from "@opentelemetry/instrumentation";
 
 // 1. Register provider FIRST
@@ -44,15 +44,15 @@ const provider = register({
 // 2. Register instrumentations BEFORE importing SDK
 registerInstrumentations({
     tracerProvider: provider,
-    instrumentations: [new XInstrumentation()],
+    instrumentations: [new OpenAIInstrumentation()],
 });
 
 // 3. NOW import and use the SDK
-import X from "x";
-const client = new X();
+import OpenAI from "openai";
+const client = new OpenAI();
 ```
 
-**Important**: Register instrumentations BEFORE creating framework clients! With ES modules, imports run before the rest of the file, wherever they stand. Then the library is loaded before the instrumentation is registered: pass it to `manuallyInstrument()` before you create a client, as in the examples below. With CommonJS, register the instrumentation before `require("x")` instead.
+**Important**: Register instrumentations BEFORE creating framework clients! With ES modules, imports run before the rest of the file, wherever they stand. Then the library is loaded before the instrumentation is registered: pass it to `manuallyInstrument()` before you create a client, as in the examples below. With CommonJS, register the instrumentation before `require("openai")` instead.
 
 ## @traceai/openai
 

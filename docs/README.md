@@ -39,7 +39,7 @@ Welcome to the traceAI documentation. This guide covers installation, configurat
 | [Main README](../README.md) | Project overview and supported frameworks |
 | [Python SDK](../python/README.md) | Python-specific documentation |
 | [External Docs](https://docs.futureagi.com/) | Full documentation site |
-| [Cookbooks](https://docs.futureagi.com/cookbook) | Step-by-step tutorials |
+| [Cookbooks](https://docs.futureagi.com/docs/cookbook) | Step-by-step tutorials |
 
 ## Key Concepts
 

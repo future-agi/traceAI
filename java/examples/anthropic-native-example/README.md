@@ -19,7 +19,7 @@ Run from this example directory. The endpoint is the full traces URL. For self-h
 
 The example selects metadata-only tracing explicitly. To export prompt and response content, change `OpenTelemetryContentMode.METADATA_ONLY` to `CONTENT`, after reviewing your access and retention settings. Native tracing uses Anthropic's controls, not traceAI's `FI_HIDE_*` settings. Input-token usage includes cache reads and writes; do not add cache tokens again.
 
-Do not combine native tracing with `TracedAnthropicClient`. The released `com.futureagi:traceai-java-anthropic:1.0.0` wrapper remains available for existing blocking-call integrations. If retaining it with a modern SDK, build that SDK client with `.openTelemetry(false)` so only the wrapper emits request spans. No wrapper or traceAI initialization is needed for the native example.
+Do not combine native tracing with `TracedAnthropicClient`. The `com.futureagi:traceai-java-anthropic` wrapper remains available for existing blocking-call integrations. If retaining it with a modern SDK, build that SDK client with `.openTelemetry(false)` so only the wrapper emits request spans. No wrapper or traceAI initialization is needed for the native example.
 
 ## Server-tool billing
 

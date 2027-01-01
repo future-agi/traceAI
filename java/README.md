@@ -451,7 +451,7 @@ To compile only the ownership example against a source install, run `python3 -I 
 python3 -I scripts/test_consumers.py --central --core-only
 ```
 
-This check passes for `1.4.1`. It is expected to fail for Central `1.0.0` and `1.0.1`; do not replace those immutable releases. The check never publishes or calls a provider.
+This check passes for the releases from `1.4.1` on. It is expected to fail for Central `1.0.0` and `1.0.1`; do not replace those immutable releases. The check never publishes or calls a provider.
 
 ### Validate release artifacts without publishing
 

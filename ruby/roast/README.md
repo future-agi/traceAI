@@ -4,7 +4,13 @@
 
 ## Install
 
-Add `traceai-roast`, `opentelemetry-sdk`, and `opentelemetry-exporter-otlp` to your Gemfile, then run `bundle install`. Ruby 3.3 or newer is required.
+Install the gem from this repository. Add these lines to your Gemfile, then run `bundle install`. Ruby 3.3 or newer is required.
+
+```ruby
+gem "traceai-roast", git: "https://github.com/future-agi/traceAI.git", glob: "ruby/roast/*.gemspec"
+gem "opentelemetry-sdk"
+gem "opentelemetry-exporter-otlp"
+```
 
 ## Configure
 

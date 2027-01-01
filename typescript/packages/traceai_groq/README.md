@@ -387,8 +387,8 @@ cd examples
 cp .env.example .env
 # Edit .env with your API keys
 
-pnpm install
-pnpm run example
+npm install
+npm run example
 ```
 
 ## License

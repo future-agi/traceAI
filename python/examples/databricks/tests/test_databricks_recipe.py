@@ -656,14 +656,14 @@ def test_readme_and_requirement_pins():
     assert "trailing slash" in readme
     assert SOURCE_TEST_COMMAND in readme
     assert 'PYTHONPATH="python/examples/databricks/src:python/tests"' in readme
-    assert "--with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0'" in readme
+    assert "--with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3'" in readme
     assert "TBD" not in readme
     assert "| 3.10, 3.11, 3.12, 3.13 | 3.24.0 |" in readme
     assert "| 3.11 | 1.69.0 (the `traceai-openai` floor) |" in readme
-    assert "published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0`" in readme
+    assert "published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3`" in readme
     for key_prefix in ("dapi-", "sk-"):
         assert key_prefix not in readme
     requirements = (RECIPE / "requirements.txt").read_text().splitlines()
     assert requirements[0].startswith("#")
-    assert requirements[1:] == ["openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0"]
+    assert requirements[1:] == ["openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]
     assert "databricks-openai" not in "\n".join(requirements)

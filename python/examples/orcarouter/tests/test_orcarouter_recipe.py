@@ -704,7 +704,7 @@ def test_readme_contract_and_no_real_keys():
     assert "TBD" not in readme
     pins = [line for line in (RECIPE / "requirements.txt").read_text().splitlines()
             if line and not line.startswith("#")]
-    assert pins == ["openai==3.24.0", "traceAI-openai==0.1.11", "fi-instrumentation-otel==1.1.0"]
+    assert pins == ["openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]
     for pin in pins:
         assert f"'{pin}'" in readme
     # Only text sources; a __pycache__ or editor file must not break the check.

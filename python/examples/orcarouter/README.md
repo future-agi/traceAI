@@ -13,7 +13,7 @@ pip install -r requirements.txt
 Or install the same packages directly:
 
 ```bash
-pip install 'openai==3.24.0' 'traceAI-openai==0.1.11' 'fi-instrumentation-otel==1.1.0'
+pip install 'openai==3.24.0' 'traceAI-openai>=0.1.17' 'fi-instrumentation-otel>=1.5.3'
 ```
 
 Use `traceAI-openai` 0.1.11 or later for OrcaRouter provider attribution and model names on streamed and failed calls.
@@ -104,6 +104,6 @@ These settings control trace content sent to Future AGI. They do not remove prom
 ## Troubleshooting
 
 - **No traces:** Confirm both Future AGI keys are set in the same shell as the app, instrument before making calls, and flush the provider before exiting.
-- **Provider shows `openai` at the hosted endpoint, or streamed/error model names are missing:** Reinstall the requirements above to use `traceAI-openai==0.1.11`. Custom proxy URLs may use a different provider label.
+- **Provider shows `openai` at the hosted endpoint, or streamed/error model names are missing:** Reinstall the requirements above to use `traceAI-openai>=0.1.17`. Custom proxy URLs may use a different provider label.
 - **OrcaRouter returns 401:** Use your OrcaRouter key, not an OpenAI or Future AGI key.
 - **OrcaRouter returns `403 insufficient_user_quota`:** `orcarouter/auto` requires a funded OrcaRouter wallet. Add credit or choose a model available to your workspace. Provider errors are recorded as ERROR spans; they are not Future AGI ingest failures. See [OrcaRouter errors](https://docs.orcarouter.ai/operations/errors).

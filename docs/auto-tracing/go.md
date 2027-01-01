@@ -18,13 +18,12 @@ agent, not runtime instrumentation. It is an alpha release.
 
 ## Install
 
-The module is released as the tag `go/auto/v0.2.0`.
-
 ```sh
-go get github.com/future-agi/traceAI/go/auto@v0.2.0
+go get github.com/future-agi/traceAI/go/auto@latest
 ```
 
-Use `@latest` instead of `@v0.2.0` to take the newest release.
+The releases are the tags `go/auto/vX.Y.Z` of this repository. To stay on one of them, write its
+version instead of `latest`.
 
 ## Turn it on
 

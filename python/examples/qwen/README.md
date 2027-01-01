@@ -168,7 +168,7 @@ Published packages (keep only the recipe and harness on `PYTHONPATH` so reposito
 env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="python/examples/qwen/src:python/tests" \
   uv run --no-project --python 3.11 \
-  --with 'openai==3.24.0' --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \
+  --with 'openai==3.24.0' --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \
   --with httpx --with protobuf --with opentelemetry-proto --with pytest \
   pytest python/examples/qwen/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs
 ```
@@ -179,7 +179,7 @@ env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
 | --- | --- |
 | 3.24.0 | Repository source |
 | 1.69.0 | Repository source (SDK floor) |
-| 3.24.0 | Published `traceAI-openai==0.1.10` + `fi-instrumentation-otel==1.1.0` |
+| 3.24.0 | Published `traceAI-openai>=0.1.17` + `fi-instrumentation-otel>=1.5.3` |
 
 The fixtures cover chat, streaming with and without final usage, response-versus-request model IDs, provider errors, privacy controls, project-name precedence, strict URL validation, and CLI subprocesses. Synthetic response IDs and usage counts are fixture data, not provider output. Provider assertions require the exact label for each shared and workspace host, including the Hong Kong shared host, across chat, streaming, and errors. Proxy and look-alike hosts must keep `openai`. Expected provider/model attributes are selected by the imported source or pinned published package, not by accepting either value.
 

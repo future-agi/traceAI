@@ -20,7 +20,7 @@ import pytest
 import traceai_openai
 from traceai_openai import OpenAIInstrumentor
 
-# Both the recipe's published 0.1.11 pin and source must attribute Perplexity.
+# Both the published versions that the recipe installs and source must attribute Perplexity.
 PROVIDER_NAMES = ("perplexity",)
 
 # Use distribution metadata: the 1.1.0 wheel's runtime version says 0.1.19.
@@ -35,8 +35,7 @@ else:
         == Path(CORE_DISTRIBUTION.locate_file("fi_instrumentation/__init__.py")).resolve()
     )
 
-# The recipe CI deliberately retains the old published SDK as a compatibility
-# control. Only those exact published distributions export echoed instructions;
+# Only the old published distributions named here export echoed instructions;
 # current source must not reintroduce them to satisfy legacy expectations.
 try:
     OPENAI_DISTRIBUTION = distribution("traceAI-openai")
@@ -50,10 +49,10 @@ else:
 
 TEST_DIR = Path(__file__).resolve().parent
 RECIPE_DIR = TEST_DIR.parent
-# Registry 0.1.11 lacks Responses extensions; source tests must require them.
-SOURCE_OPENAI = Path(traceai_openai.__file__).resolve() == (
+# Registry versions up to 0.1.16 lack the Responses extensions; later ones and the source must have them.
+EXTENSIONS = Path(traceai_openai.__file__).resolve() == (
     RECIPE_DIR.parents[1] / "frameworks/openai/traceai_openai/__init__.py"
-).resolve()
+).resolve() or tuple(int(part) for part in OPENAI_DISTRIBUTION.version.split(".")) > (0, 1, 16)
 VENDOR_KEY = "placeholder-perplexity-key"
 FI_KEY = "placeholder-fi-key"
 FI_SECRET = "placeholder-fi-secret"
@@ -130,7 +129,7 @@ def _assert_export(
     # A successful response overrides the request model, including on streams.
     assert attrs["gen_ai.request.model"] == (requested_model if error else fake.RESPONSE_MODEL)
     # Source masks private invocation parameters even with older core releases.
-    if hide_inputs and (SOURCE_OPENAI or not LEGACY_CORE):
+    if hide_inputs and (EXTENSIONS or not LEGACY_CORE):
         assert attrs["gen_ai.request.parameters"] == "__REDACTED__"
     else:
         parameters = json.loads(attrs["gen_ai.request.parameters"])
@@ -149,7 +148,7 @@ def _assert_export(
     assert VENDOR_KEY not in json.dumps(span)
     assert VENDOR_KEY not in json.dumps(export)
     assert not any("citation" in key for key in attrs)
-    if SOURCE_OPENAI and "gen_ai.usage.total_tokens" in attrs:
+    if EXTENSIONS and "gen_ai.usage.total_tokens" in attrs:
         assert attrs["gen_ai.cost.total"] == fake.USAGE["cost"]["total_cost"]
     else:
         assert not any(key.startswith("gen_ai.cost.") for key in attrs)
@@ -305,7 +304,7 @@ def test_preset_fixture(tracing):
         assert len(requests) == 1
         _, attrs = _assert_export(receiver, provider, project, requested_model=None)
         _assert_usage(attrs)
-        assert json.loads(attrs["gen_ai.request.parameters"]) == ({"preset": "low"} if SOURCE_OPENAI else {})
+        assert json.loads(attrs["gen_ai.request.parameters"]) == ({"preset": "low"} if EXTENSIONS else {})
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["nonstream", "stream"])
@@ -331,8 +330,8 @@ def test_responses_stream(tracing):
         assert attrs["output.value"] == fake.ANSWER
         _assert_usage(attrs)
         # The non-streamed test proves these markers exist in the provider fixture.
-        assert (fake.SEARCH_URL in json.dumps(attrs)) is SOURCE_OPENAI
-        assert (fake.SEARCH_SNIPPET in json.dumps(attrs)) is SOURCE_OPENAI
+        assert (fake.SEARCH_URL in json.dumps(attrs)) is EXTENSIONS
+        assert (fake.SEARCH_SNIPPET in json.dumps(attrs)) is EXTENSIONS
         assert fake.QUERY_MARKER not in json.dumps(attrs)
         assert fake.INSTRUCTIONS_MARKER not in json.dumps(attrs)
         assert json.loads(attrs["gen_ai.request.parameters"])["stream"] is True
@@ -385,7 +384,7 @@ def test_hide_outputs_with_control(tracing, monkeypatch, stream):
             _assert_usage(attrs)
             assert (fake.ANSWER in json.dumps(span)) is (not hidden)
             for marker in (fake.SEARCH_URL, fake.SEARCH_SNIPPET):
-                assert (marker in json.dumps(span)) is (not hidden and (SOURCE_OPENAI or not stream))
+                assert (marker in json.dumps(span)) is (not hidden and (EXTENSIONS or not stream))
             assert (fake.QUERY_MARKER in json.dumps(span)) is (not hidden and not stream)
             assert (fake.INSTRUCTIONS_MARKER in json.dumps(span)) is (
                 LEGACY_OUTPUT and not hidden and not stream
@@ -417,7 +416,7 @@ def test_cache_details_without_output_details(tracing):
     with tracing() as (receiver, provider, project):
         assert _call(lambda request: httpx.Response(200, json=response)) == fake.ANSWER
         _, attrs = _assert_export(receiver, provider, project)
-        if SOURCE_OPENAI:
+        if EXTENSIONS:
             assert int(attrs.pop("gen_ai.usage.input_tokens.cache_read")) == 9
         _assert_usage(attrs, details=False)
 
@@ -482,8 +481,8 @@ def test_subprocess_app(tmp_path, stream, cli_model):
         assert json.loads(attrs["gen_ai.request.parameters"])["model"] == fake.REQUEST_MODEL
         _assert_usage(attrs)
         assert fake.ANSWER in attrs["output.value"]
-        assert (fake.SEARCH_URL in json.dumps(attrs)) is (SOURCE_OPENAI or not stream)
-        assert (fake.SEARCH_SNIPPET in json.dumps(attrs)) is (SOURCE_OPENAI or not stream)
+        assert (fake.SEARCH_URL in json.dumps(attrs)) is (EXTENSIONS or not stream)
+        assert (fake.SEARCH_SNIPPET in json.dumps(attrs)) is (EXTENSIONS or not stream)
         assert (fake.QUERY_MARKER in json.dumps(attrs)) is (not stream)
         assert (fake.INSTRUCTIONS_MARKER in json.dumps(attrs)) is (LEGACY_OUTPUT and not stream)
         [export] = receiver.requests()
@@ -646,7 +645,7 @@ def test_readme_pins():
     readme = (RECIPE_DIR / "README.md").read_text()
     assert readme.startswith("# Perplexity Agent API (OpenAI SDK, Responses) with traceAI\n")
     for required in (
-        app.DEFAULT_BASE_URL, "traceAI-openai==0.1.11", "client.responses.create",
+        app.DEFAULT_BASE_URL, "traceAI-openai>=0.1.17", "client.responses.create",
         "gen_ai.provider.name=perplexity", "gen_ai.request.model",
         "pip install -r requirements.txt", "python src/app.py --stream",
         "https://docs.perplexity.ai/docs/agent-api/models",
@@ -663,7 +662,7 @@ def test_readme_pins():
     assert not re.search(r"\b(?:sk-|pplx-)[A-Za-z0-9_-]{12,}", readme)
     requirements = (RECIPE_DIR / "requirements.txt").read_text().splitlines()
     assert [line for line in requirements if line and not line.startswith("#")] == [
-        "openai==3.24.0", "traceAI-openai==0.1.11", "fi-instrumentation-otel==1.1.0",
+        "openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3",
     ]
 
 

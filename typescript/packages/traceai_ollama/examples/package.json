@@ -6,8 +6,8 @@
     "example": "npx ts-node example.ts"
   },
   "dependencies": {
-    "@traceai/fi-core": "workspace:*",
-    "@traceai/ollama": "workspace:*",
+    "@traceai/fi-core": "^1.4.3",
+    "@traceai/ollama": "^0.1.2",
     "@opentelemetry/instrumentation": "^0.57.0",
     "@opentelemetry/api": "^1.4.0",
     "ollama": "^0.5.0",

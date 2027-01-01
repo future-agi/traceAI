@@ -695,9 +695,9 @@ def test_readme_requirements_and_public_contract():
     for py_path in ("python/examples/doubleword/src:python:python/frameworks/openai:python/tests", "python/examples/doubleword/src:python/tests"):
         assert f'PYTHONPATH="{py_path}"' in readme
     assert readme.count("pytest python/examples/doubleword/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs") == 2
-    assert "--with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0'" in readme
+    assert "--with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3'" in readme
     requirements = (RECIPE / "requirements.txt").read_text()
-    assert [line for line in requirements.splitlines() if line and not line.startswith("#")] == ["openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0"]
+    assert [line for line in requirements.splitlines() if line and not line.startswith("#")] == ["openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]
     assert not re.search(r"\b(?:sk|fi)-[a-zA-Z0-9]{16,}\b", readme)
     for path in RECIPE.rglob("*"):
         if (path.is_file() and path.suffix in {".py", ".md", ".txt"}

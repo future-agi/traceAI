@@ -1017,6 +1017,14 @@
         {
           "type": "generic",
           "path": "traceai-java-weaviate/README.md"
+        },
+        {
+          "type": "generic",
+          "path": "traceai-javaagent/README.md"
+        },
+        {
+          "type": "generic",
+          "path": "/docs/auto-tracing/java.md"
         }
       ]
     },

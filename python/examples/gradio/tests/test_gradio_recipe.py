@@ -815,8 +815,8 @@ def test_requirements_txt_from_pypi_traces_into_the_receiver(tmp_path: Path) -> 
     assert probe.returncode == 0, probe.stderr.decode("utf-8", "replace")
     installed = json.loads(probe.stdout)
     print(json.dumps(installed, indent=1, sort_keys=True))  # shown with -rP
-    assert installed["versions"]["fi-instrumentation-otel"] == "1.1.0"
-    assert installed["versions"]["traceAI-openai"] == "0.1.10"
+    for name, oldest in (("fi-instrumentation-otel", (1, 5, 3)), ("traceAI-openai", (0, 1, 17))):
+        assert tuple(int(part) for part in installed["versions"][name].split(".")) >= oldest, name
     for module_file in installed["files"].values():
         assert Path(module_file).resolve().is_relative_to(venv.resolve()), module_file
 

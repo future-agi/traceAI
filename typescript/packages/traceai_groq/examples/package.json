@@ -10,8 +10,8 @@
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/instrumentation": "^0.200.0",
     "@opentelemetry/sdk-trace-node": "^2.0.0",
-    "@traceai/fi-core": "workspace:*",
-    "@traceai/groq": "workspace:*",
+    "@traceai/fi-core": "^1.4.3",
+    "@traceai/groq": "^0.1.1",
     "dotenv": "^16.5.0",
     "groq-sdk": "^0.5.0"
   },
