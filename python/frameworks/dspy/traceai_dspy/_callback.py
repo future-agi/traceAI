@@ -1,12 +1,14 @@
 """DSPy's lifecycle callbacks adapted to FITracer (no provider calls or patches)."""
 
 import inspect
+import os
 import sys
 from asyncio import CancelledError
 from dataclasses import dataclass
 from functools import partial
 from threading import RLock
 from typing import Any
+from weakref import WeakSet
 
 import dspy
 from dspy.utils.callback import BaseCallback
@@ -72,6 +74,19 @@ def _named_inputs(module: Any, inputs: dict[str, Any]) -> dict[str, Any]:
         return inputs
 
 
+_callbacks: "WeakSet[_DSPyCallback]" = WeakSet()
+
+
+def _new_locks() -> None:
+    for callback in list(_callbacks):
+        callback._lock = RLock()
+
+
+# Another thread of the parent process can hold a lock at the moment of the fork.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_locks)
+
+
 class _DSPyCallback(BaseCallback):
     def __init__(self, tracer: FITracer, config: TraceConfig) -> None:
         self._tracer = tracer
@@ -79,6 +94,7 @@ class _DSPyCallback(BaseCallback):
         self._calls: dict[str, _Call] = {}
         self._lock = RLock()
         self._enabled = True
+        _callbacks.add(self)
 
     def disable(self) -> None:
         with self._lock:

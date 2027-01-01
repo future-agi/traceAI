@@ -6,7 +6,7 @@ import os
 import signal
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Event, Thread
 
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
@@ -189,6 +189,20 @@ def test_keys_in_headers(headers):
     assert _call_keys.replace_keys(text) == "no <API_KEY> at /check?key=<API_KEY>"
 
 
+@pytest.mark.parametrize(
+    "name", ["X-Api-Keys", "X-Auth-Tokens", "X-Passwd", "X-JWT", "X-JWT-Assertion", "X-Gateway-Key", "Cookie"]
+)
+def test_names_of_headers_with_keys(name):
+    _call_keys.remember_keys({"extra_headers": {name: "hEader-Name-1234567"}})
+    assert _call_keys.replace_keys("no hEader-Name-1234567") == "no <API_KEY>"
+
+
+def test_key_with_a_byte_that_is_no_text():
+    key = b"bYte-Key-1234567-\xff".decode("utf-8", "surrogateescape")  # as os.environ gives it
+    _call_keys.remember_keys({"api_key": key, "token": "nExt-Key-1234567"})
+    assert _call_keys.replace_keys(f"no {key}, no nExt-Key-1234567") == "no <API_KEY>, no <API_KEY>"
+
+
 def test_settings_that_cannot_be_read():
     class Changing(dict):
         def items(self):
@@ -210,6 +224,38 @@ def test_child_process_of_a_fork_while_another_thread_replaces():
             finally:
                 os._exit(2)
     assert os.waitpid(child, 0)[1] == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_child_process_of_a_fork_while_another_thread_starts_a_step(traced):
+    class Echo(dspy.Module):
+        def forward(self, question):
+            return dspy.Prediction(answer=question)
+
+    traced()
+    callback = DSPyInstrumentor()._callback
+    held, done = Event(), Event()
+
+    def start_a_step():
+        with callback._lock:
+            held.set()
+            done.wait(30)
+
+    thread = Thread(target=start_a_step)
+    thread.start()
+    assert held.wait(10)
+    child = os.fork()
+    if child == 0:
+        signal.alarm(20)
+        try:
+            os._exit(0 if Echo()(question="q").answer == "q" else 1)
+        finally:
+            os._exit(2)
+    status = os.waitpid(child, 0)[1]
+    done.set()
+    thread.join()
+    assert status == 0
 
 
 def test_the_number_of_keys_is_limited(monkeypatch):

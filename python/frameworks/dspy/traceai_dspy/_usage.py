@@ -7,7 +7,6 @@ library, and an answer from DSPy's cache sends no request: each token counts onc
 """
 
 import logging
-from threading import Lock
 from typing import Any
 
 from opentelemetry import context
@@ -29,23 +28,24 @@ class LMUsage:
     """What the requests of one LM call used. One call sends several with ``n=2``."""
 
     def __init__(self) -> None:
-        self._lock = Lock()
-        self._counts: dict[str, int] = {}
+        # Requests can end in several threads. Appending needs no lock, which a child process
+        # made by fork could find held for ever.
+        self._requests: list[dict] = []
 
     def attach_to(self, ctx: context.Context) -> context.Context:
         return context.set_value(_LM_CALL, self, ctx)
 
     def add(self, usage: dict) -> None:
-        counts = {**usage, **(usage.get("prompt_tokens_details") or {})}
-        with self._lock:
+        self._requests.append({**usage, **(usage.get("prompt_tokens_details") or {})})
+
+    def attributes(self) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for counts in list(self._requests):
             for name, attribute in _COUNTERS.items():
                 count = counts.get(name)
                 if isinstance(count, int):
-                    self._counts[attribute] = self._counts.get(attribute, 0) + count
-
-    def attributes(self) -> dict[str, int]:
-        with self._lock:
-            return dict(self._counts)
+                    totals[attribute] = totals.get(attribute, 0) + count
+        return totals
 
 
 def native_engine_classes() -> list[type]:

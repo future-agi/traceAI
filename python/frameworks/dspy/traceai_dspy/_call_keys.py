@@ -23,7 +23,10 @@ from traceai_dspy._privacy import _is_credential_key
 MIN_KEY_LENGTH = 12
 _ADDRESS_OR_PATH = re.compile(r"[\w.+-]+://|~?/[\w.-]+/|\.{1,2}/|[A-Za-z]:[\\/]")
 # Headers also hold model names, versions and dates: only these names and forms are a credential.
-_CREDENTIAL_HEADER = ("key", "token", "secret", "auth", "authorization", "password", "credential", "cookie")
+_CREDENTIAL_HEADER = (
+    "key", "keys", "token", "tokens", "secret", "auth", "authorization",
+    "password", "passwd", "credential", "cookie", "jwt", "assertion",
+)
 _CREDENTIAL_SCHEME = re.compile(r"\s*(?:bearer|basic|token|apikey|api-key)\s", re.IGNORECASE)
 # Programs that take a key per customer do not make this grow without end.
 MAX_KEYS = 1000
@@ -85,12 +88,18 @@ def _credentials(settings: Any, group: bool = False, depth: int = 0) -> Iterator
 def remember_keys(*settings: Any) -> None:
     """Remember the keys in the settings of a client or of one call."""
     try:
-        found = [value for source in settings for value in _credentials(source)]
+        found = {
+            # "replace": a value from an environment variable can hold bytes that are no text.
+            value: quote(value, safe="", errors="replace")
+            for source in settings
+            for value in _credentials(source)
+            if _looks_like_a_key(value)
+        }
     except Exception:  # e.g. settings that another thread changes: the call goes on
         return
-    for value in filter(_looks_like_a_key, found):
+    for value, in_url in found.items():
         with _lock:
-            _keys[value] = quote(value, safe="")
+            _keys[value] = in_url
             _keys.move_to_end(value)
             if len(_keys) > MAX_KEYS:
                 _keys.popitem(last=False)
