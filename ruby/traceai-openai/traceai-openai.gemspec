@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 Gem::Specification.new do |spec|
   spec.name = 'traceai-openai'
-  spec.version = '0.1.0' # x-release-please-version
+  spec.version = '0.1.1' # x-release-please-version
   spec.summary = 'Opt-in OpenTelemetry spans for the official OpenAI Ruby SDK'
   spec.description = 'Chat Completions and Responses traces, including streaming usage and errors.'
   spec.authors = ['Future AGI']
